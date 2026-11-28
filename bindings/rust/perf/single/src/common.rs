@@ -768,6 +768,7 @@ where
         (request_timeout.as_millis().saturating_mul(4).max(1_000)) as u64,
     ));
     let payload_size = config.size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; payload_size];
     let active_ns = config.duration_seconds.max(1).saturating_mul(1_000_000_000);
     let active_deadline_ns = now_ns().saturating_add(active_ns);
     let mut stats = LatencyStats::new();
@@ -787,17 +788,17 @@ where
         let mut progressed = false;
         if admission.is_none() {
             while now_ns() < active_deadline_ns {
-                let mut payload =
-                    Message::with_size(payload_size).map_err(|error| error.to_string())?;
                 encode_header(
-                    payload.data_mut(),
+                    &mut payload,
                     PHASE_ACTIVE,
                     config.size as u32,
                     sequence,
                 );
+                let message =
+                    Message::try_from(payload.as_slice()).map_err(|error| error.to_string())?;
                 sequence = sequence.wrapping_add(1);
                 let submission =
-                    submit(payload, request_timeout).map_err(|error| error.to_string())?;
+                    submit(message, request_timeout).map_err(|error| error.to_string())?;
                 progressed = true;
                 if submission.result == SubmitResult::Backpressured {
                     admission = Some(submission);
