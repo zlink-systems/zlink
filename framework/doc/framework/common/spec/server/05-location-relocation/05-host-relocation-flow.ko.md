@@ -618,7 +618,8 @@ Spot을 첫 message로 새로 만드는 [cold activation](../00-foundation/02-gl
 
 Entry Spot과 `PerActor` User Spot의 Actor relocation은 application이 요청한 join이나 leave가
 아니다. 따라서 `OnActorJoin`, `OnJoinedActor`와 `OnLeaveActor`를 호출하지 않는다. Framework가
-Actor state, 실행 전 queue와 timer를 옮기고 현재 처리 node만 바꾼다.
+Actor state, 실행 전 queue와 timer를 옮기고 현재 처리 node를 바꾼다. Entry Spot Actor는 target node의
+Entry Spot에 속하게 된다.
 
 `SpotWide` User Spot도 각 Actor가 어느 Spot에 속하는지 바꾸지 않고 처리 node만 바꾸므로
 member Actor의 join·joined·leave callback을 호출하지 않는다. `ApplicationSignaled`를

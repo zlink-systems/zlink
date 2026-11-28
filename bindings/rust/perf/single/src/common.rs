@@ -360,15 +360,15 @@ pub fn poll_idle(timeout: Duration) {
 pub fn perf_context() -> Context {
     let ctx = Context::new().expect("context");
     ctx.options().set_blocky(false).expect("set blocky");
-    if let Ok(value) = std::env::var("PERF_IO_THREADS") {
-        if let Ok(io_threads) = value.parse::<i32>() {
-            if io_threads > 0 {
-                ctx.options()
-                    .set_io_threads(io_threads)
-                    .expect("set io threads");
-            }
-        }
-    }
+    // PERF_SINGLE_TEST_POLICY.md section 7: single default I/O threads is 1.
+    let io_threads = std::env::var("PERF_IO_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1);
+    ctx.options()
+        .set_io_threads(io_threads)
+        .expect("set io threads");
     ctx
 }
 

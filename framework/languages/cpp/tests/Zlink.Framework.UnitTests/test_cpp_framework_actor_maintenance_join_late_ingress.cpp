@@ -272,7 +272,7 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
                             .get ();
     ASSERT_TRUE (delivery);
     target_evidence->release_completion.complete (fw::result_t<void>::success ());
-    ASSERT_TRUE (delivery->task ().result_for (wait_budget));
+    ASSERT_TRUE (delivery->terminal.task ().result_for (wait_budget));
     const auto closed =
       state->actor_transfer_coordinator->wait_for_source_completions ().result_for (wait_budget);
     EXPECT_TRUE (closed && *closed);
