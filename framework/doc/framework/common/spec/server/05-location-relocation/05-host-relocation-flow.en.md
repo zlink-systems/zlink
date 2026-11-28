@@ -683,7 +683,8 @@ Instance Spot not on the source from its first message.
 Entry Spot and `PerActor` User Spot Actor relocation isn't a join or leave requested by
 the application. So `OnActorJoin`, `OnJoinedActor`, and `OnLeaveActor` aren't
 called. The Framework moves Actor state, not-yet-executed queue, and timers, and
-changes only the current processing node.
+changes the current processing node. An Entry Spot Actor ends up in the target node's
+Entry Spot.
 
 A `SpotWide` User Spot also only changes the processing node without changing which
 Spot each Actor belongs to, so member Actors' join/joined/leave callbacks aren't

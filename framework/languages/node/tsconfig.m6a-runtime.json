@@ -10,6 +10,8 @@
   },
   "include": [
     "../../runtime/protocol/generated/node/service_wire_constants.ts",
+    "packages/framework/src/runtime/diagnostics/message-flow-bootstrap.ts",
+    "packages/framework/src/runtime/diagnostics/message-flow-worker.ts",
     "packages/framework/src/runtime/backend/node/node-raw-binding-port.ts",
     "packages/framework/src/runtime/foundation/**/*.ts",
     "test/m6a/**/*.ts"

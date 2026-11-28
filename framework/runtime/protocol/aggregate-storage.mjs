@@ -109,7 +109,7 @@ export function validateJsonStorageFormats(storage, fail) {
     requireEqual(`records.page.${name}.maxItems`, defs.page?.properties?.[name]?.maxItems, 1024);
   }
   requireEqual("rawBytesRecords", storage.rawBytesRecords, {
-    authorityPayload: "application-defined-opaque-bytes",
+    authorityPayload: "framework-authority-payload-zlau",
     membershipMutation: "aggregate-participant-mutation-bytes",
   });
   requireEqual("pagePartition", storage.pagePartition, {
