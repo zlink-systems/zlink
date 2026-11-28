@@ -2936,7 +2936,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
   target_compile_definitions(test_cpp_framework_authority_aggregate_relocation PRIVATE
-    ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/golden/authority-aggregate-relocation-v1.json")
+    ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/golden/authority-aggregate-relocation-v2.json")
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_authority_aggregate_relocation
     COMMAND test_cpp_framework_authority_aggregate_relocation
