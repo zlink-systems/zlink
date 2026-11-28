@@ -2062,6 +2062,8 @@ and input limits of provider functions are defined by
 
 On a transient error or indeterminate response, the target resubmits its original `NewOwner` CAS (the §8.1 whole-unit batch for `SpotWide`) with the same expected source fence, `RelocationId`, and expected `StoreVersion`. The target sets no deadline or separate timeout on this resubmission. Resubmission ends on confirmed target commit with that `RelocationId`, a definitive `Conflict` that excludes this target commit, a confirmed source `Preserve`, or target lease expiry before commit confirmation. Confirmed target commit opens target dispatch; every other end discards staging. Dispatch stays closed until target commit is confirmed.
 
+A standalone Actor target that discards its staging without a commit also resubmits, under this rule, the CAS that sets the relocation `phase` to `aborted` (§9.1); besides the ending conditions above, this resubmission also ends when that CAS is applied. A `Conflict` that leaves the expected `StoreVersion` unchanged doesn't exclude the target commit, so it is handled as an indeterminate response.
+
 The source decides Restore validity (the deadline of the operation that started the relocation). At that time the source conditions §6.1's `Preserve` on the `StoreVersion` expected
 by the target's `NewOwner` CAS. A confirmed source `Preserve` success proves the target's
 late CAS cannot commit; the source remains owner and resumes its retained work under

@@ -581,10 +581,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                         new IllegalStateException(
                                                                                                 "Source relocation queue was lost during abort"));
                                                                     return coordinator
-                                                                            .clearSourceProgress(
+                                                                            .clearStandaloneSourceProgress(
                                                                                     phaseParticipants
                                                                                             .getFirst(),
-                                                                                    fence,
+                                                                                    fence
+                                                                                            .aggregateId(),
                                                                                     admission
                                                                                             .owned()
                                                                                             .snapshot()
@@ -1607,7 +1608,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         .thenCompose(
                                 retained ->
                                         coordinator
-                                                .abortSource(
+                                                .abortSourceProgress(
                                                         new ZLinkAggregateRelocationCoordinator
                                                                 .ExpectedParticipant(
                                                                 ZLinkAuthorityKeyCodec.actor(
@@ -1615,8 +1616,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 owned.snapshot().objectGeneration(),
                                                                 owned.snapshot()
                                                                         .authorityOwnerGeneration()),
-                                                        ZLinkAggregateFence.markerlessRelocation(
-                                                                stageRequest.fence().aggregateId()),
+                                                        stageRequest.fence().aggregateId(),
                                                         owned.snapshot().ownerId(),
                                                         owned.snapshot().ownerLeaseGeneration(),
                                                         () -> false)
@@ -1655,7 +1655,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 "Actor relocation source queue was lost");
                                     }
                                     return coordinator
-                                            .clearSourceProgress(
+                                            .clearStandaloneSourceProgress(
                                                     new ZLinkAggregateRelocationCoordinator
                                                             .ExpectedParticipant(
                                                             ZLinkAuthorityKeyCodec.actor(
@@ -1663,8 +1663,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                             owned.snapshot().objectGeneration(),
                                                             owned.snapshot()
                                                                     .authorityOwnerGeneration()),
-                                                    ZLinkAggregateFence.markerlessRelocation(
-                                                            relocationId),
+                                                    relocationId,
                                                     owned.snapshot().ownerId(),
                                                     owned.snapshot().ownerLeaseGeneration(),
                                                     () -> false)

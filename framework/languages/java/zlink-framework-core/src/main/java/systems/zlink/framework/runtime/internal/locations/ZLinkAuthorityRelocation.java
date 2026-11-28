@@ -117,6 +117,19 @@ public final class ZLinkAuthorityRelocation {
         return phaseOrdinal() >= PHASES.indexOf(phase) + 1;
     }
 
+    public boolean prepared() {
+        return phase().equals("prepared");
+    }
+
+    /** Compares the prepared record with the same record observed in another phase. */
+    boolean matchesPrepared(ZLinkAuthorityRelocation expected) {
+        return expected.prepared() && expected.equals(prepared() ? this : phase("prepared"));
+    }
+
+    public boolean captured() {
+        return phase().equals("captured");
+    }
+
     public boolean aborted() {
         return phase().equals("aborted");
     }
@@ -250,7 +263,6 @@ public final class ZLinkAuthorityRelocation {
         if (existing != null && !existing.relocationId().equals(request.aggregateId()))
             throw new IllegalArgumentException("Relocation identity differs");
         value.put("relocationId", request.aggregateId().toString());
-        value.put("phase", "prepared");
         if (existing == null) {
             var source = fence(snapshot);
             var coordinator = fence(snapshot);
@@ -280,18 +292,42 @@ public final class ZLinkAuthorityRelocation {
             value.put("sourceInventorySha256", java.util.HexFormat.of().formatHex(digest));
             value.put("applicationVersion", Long.toUnsignedString(root.applicationVersion()));
         }
-        var target = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-        target.put("nodeRid", request.targetDescriptor().rid().toHex());
-        target.put(
-                "nodeGeneration",
-                Long.toUnsignedString(request.targetDescriptorLifecycleGeneration()));
-        target.put("ownerId", request.targetOwner().ownerId());
-        target.put(
-                "ownerLeaseGeneration",
-                Long.toUnsignedString(request.targetOwner().leaseGeneration()));
-        target.put("attemptGeneration", Long.toUnsignedString(request.targetAttemptGeneration()));
-        if (existing != null && !existing.target().isNull() && !existing.target().equals(target))
-            throw new IllegalArgumentException("Relocation successor target fence differs");
+        var target =
+                targetFence(
+                        request.targetOwner(),
+                        request.targetDescriptor().rid(),
+                        request.targetDescriptorLifecycleGeneration(),
+                        request.targetAttemptGeneration());
+        if (existing != null && !existing.target().isNull() && !existing.target().equals(target)) {
+            var previousTarget = (ObjectNode) existing.target();
+            previousTarget.remove("attemptGeneration");
+            var nextTarget = target.deepCopy();
+            nextTarget.remove("attemptGeneration");
+            if (!existing.prepared() || !previousTarget.equals(nextTarget))
+                throw new IllegalArgumentException("Relocation successor target fence differs");
+        }
+        return withPreparedTarget(value, target);
+    }
+
+    ZLinkAuthorityRelocation forPreparedTarget(
+            ZLinkLocationOwnerToken owner, RoutingId node, long nodeGeneration, long attempt) {
+        return withPreparedTarget(json(), targetFence(owner, node, nodeGeneration, attempt));
+    }
+
+    private static ObjectNode targetFence(
+            ZLinkLocationOwnerToken owner, RoutingId node, long nodeGeneration, long attempt) {
+        var target = JsonNodeFactory.instance.objectNode();
+        target.put("nodeRid", node.toHex());
+        target.put("nodeGeneration", Long.toUnsignedString(nodeGeneration));
+        target.put("ownerId", owner.ownerId());
+        target.put("ownerLeaseGeneration", Long.toUnsignedString(owner.leaseGeneration()));
+        target.put("attemptGeneration", Long.toUnsignedString(attempt));
+        return target;
+    }
+
+    private static ZLinkAuthorityRelocation withPreparedTarget(
+            ObjectNode value, ObjectNode target) {
+        value.put("phase", "prepared");
         value.set("target", target);
         return new ZLinkAuthorityRelocation(value);
     }

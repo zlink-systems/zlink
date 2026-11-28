@@ -22,8 +22,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -206,7 +206,8 @@ final class ZLinkRelocationSettlementFixture {
                                                 && authorityKey.equals(args[0]))
                                             return CompletableFuture.completedFuture(
                                                     authorityRead.get());
-                                        if (method.getName().equals("prepareAggregate")) {
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandalonePrepare(method, args)) {
                                             prepareEntered.complete(null);
                                             return prepareCompletion.thenCompose(
                                                     ignored -> {
@@ -221,7 +222,8 @@ final class ZLinkRelocationSettlementFixture {
                                                         }
                                                     });
                                         }
-                                        if (method.getName().equals("commitAggregate")) {
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandaloneCommit(method, args)) {
                                             commits.incrementAndGet();
                                             if (ambiguousCommit.get()) {
                                                 return ((CompletionStage<?>)
@@ -235,16 +237,13 @@ final class ZLinkRelocationSettlementFixture {
                                                                                                         + " lost")));
                                             }
                                         }
-                                        if (method.getName().equals("readAggregateProgress")
+                                        if (method.getName().equals("read")
+                                                && authorityKey.equals(args[0])
                                                 && ambiguousCommit.get()
-                                                && commits.get() != 0) {
-                                            reconciliationEntered.complete(null);
+                                                && commits.get() != 0
+                                                && reconciliationEntered.complete(null)) {
                                             return reconciliationRelease.thenCompose(
-                                                    ignored ->
-                                                            locations.readAggregateProgress(
-                                                                    (ZLinkAggregateFence) args[0],
-                                                                    (ZLinkStoreCancellation)
-                                                                            args[1]));
+                                                    ignored -> locations.read(authorityKey, OPEN));
                                         }
                                         try {
                                             return method.invoke(locations, args);
