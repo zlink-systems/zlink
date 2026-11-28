@@ -27,7 +27,7 @@ import {
   type RelocationReplyRecord
 } from './relocation-reply-record';
 
-const LIVE_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const RELOCATION_REPLY_RETENTION_MS = 24 * 60 * 60 * 1000;
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 
 export class RelocationReplyStore {
@@ -52,7 +52,7 @@ export class RelocationReplyStore {
       kind: 'put',
       key: storeKey(relocationReplyKey(row)),
       bytes: encodeRelocationReplyRecord(row),
-      retentionMs: LIVE_RETENTION_MS
+      retentionMs: RELOCATION_REPLY_RETENTION_MS
     };
   }
 
@@ -108,7 +108,7 @@ export class RelocationReplyStore {
       writer,
       (current, remainingMs) =>
         (current.state === 'accepted' || current.state === 'pending') &&
-        remainingMs <= LIVE_RETENTION_MS / 2
+        remainingMs <= RELOCATION_REPLY_RETENTION_MS / 2
           ? current
           : undefined,
       signal
@@ -129,7 +129,7 @@ export class RelocationReplyStore {
     signal?: AbortSignal
   ): (() => Promise<void>) | undefined {
     // Use the existing owner heartbeat. Two scans fit in the renewal window.
-    const scanPeriodMs = LIVE_RETENTION_MS / 4;
+    const scanPeriodMs = RELOCATION_REPLY_RETENTION_MS / 4;
     if (
       Math.floor(previousStoreNow.getTime() / scanPeriodMs) >=
       Math.floor(storeNow.getTime() / scanPeriodMs)
@@ -143,7 +143,10 @@ export class RelocationReplyStore {
     signal?: AbortSignal
   ): Promise<void> {
     for await (const { key, value } of this.snapshot(RELOCATION_REPLY_PREFIX, signal)) {
-      if ((value.expiresAt?.getTime() ?? 0) - value.storeNow.getTime() > LIVE_RETENTION_MS / 2)
+      if (
+        (value.expiresAt?.getTime() ?? 0) - value.storeNow.getTime() >
+        RELOCATION_REPLY_RETENTION_MS / 2
+      )
         continue;
       const row = decodeRelocationReplyRecord(value.bytes, key.value);
       if (
@@ -203,7 +206,7 @@ export class RelocationReplyStore {
         if (replacement === undefined) return row;
         const retentionMs =
           replacement.state === 'accepted' || replacement.state === 'pending'
-            ? LIVE_RETENTION_MS
+            ? RELOCATION_REPLY_RETENTION_MS
             : TERMINAL_RETENTION_MS;
         const result = await this.provider.write(
           {

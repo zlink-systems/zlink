@@ -35,6 +35,7 @@ import {
 } from '../routing-id';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { decodeActorRequestDeadlineUnixMs, decodeStreamHeader } from '../streams/protocol';
+import { RELOCATION_REPLY_RETENTION_MS } from '../locations/relocation-reply-store';
 import {
   actorMessageFollowContext,
   actorMessageFollowPayloadChecksum,
@@ -1042,6 +1043,12 @@ export class ZLinkActorHandoffCoordinator {
             },
             Math.max(0, context.deadlineUnixMs - Date.now())
           );
+          route.deadline.unref();
+        } else {
+          route.deadline = setTimeout(() => {
+            this.removeReplyRoute(source);
+            route.reject(actorLocationStale(actorId));
+          }, RELOCATION_REPLY_RETENTION_MS);
           route.deadline.unref();
         }
         this.replyRoutes.set(source.replyRouteId, route);

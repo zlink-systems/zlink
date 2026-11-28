@@ -2673,6 +2673,48 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
   }
 });
 
+test('operationless relocated reply route expires after the reply retention period', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { coordinator } = harness();
+  const requestHeader = streamProtocol.encodeStreamHeader({
+    kind: streamProtocol.ZLinkStreamMessageKind.Request,
+    codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+    requestSeq: 732n,
+    name: 'HandoffRequest',
+    metadata: new Map()
+  });
+  const parts = [
+    zlink.Message.from(Buffer.from(requestHeader)),
+    zlink.Message.from(Buffer.from('{}'))
+  ];
+
+  coordinator.begin('actor-1', 1n);
+  const pendingReply = coordinator.capture('remote', 'actor-1', parts, true, undefined, actorRef());
+  parts.forEach((part) => part.close());
+  const [packet] = coordinator.snapshot('actor-1');
+  coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
+  assert.equal(coordinator[inspectRuntime]().replyRouteCount, 1);
+
+  let result;
+  const outcome = pendingReply.then(
+    () => {
+      result = { status: 'resolved' };
+    },
+    (error) => {
+      result = { status: 'rejected', error };
+    }
+  );
+  assert.equal(packet.returnResponse, true);
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
+  await Promise.resolve();
+
+  assert.equal(coordinator[inspectRuntime]().replyRouteCount, 0);
+  await Promise.race([outcome, Promise.resolve()]);
+  assert.equal(result?.status, 'rejected');
+  assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+});
+
 test('in-flight request preserves framing, reply correlation, and the caller timeout', async () => {
   const { coordinator, setRequestSource } = harness();
   const requestHeader = streamProtocol.encodeStreamHeader({
