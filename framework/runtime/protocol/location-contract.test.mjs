@@ -168,7 +168,7 @@ test("aggregate storage keys use lowercase UUIDs and unpadded decimal components
     decoded.entries.some(({ index }) => index === input.participantIndex)));
 });
 
-test("standalone Actor commit records the target payload and a single-entry digest", () => {
+test("standalone Actor inventory hashes the source authority payload", () => {
   const { input, provenance, expected } = storageGolden.standaloneActorCommit;
   assert.match(input.relocationId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
   assert.match(input.actorId, /^[a-z0-9-]+$/);
@@ -178,10 +178,10 @@ test("standalone Actor commit records the target payload and a single-entry dige
     assert.match(spot.generation, /^[1-9][0-9]*$/);
   }
   assert.match(provenance.command, /exportStandaloneActorCommitGolden/);
-  const { targetAuthorityPayloadHex, digestSha256 } = expected;
-  assert.match(targetAuthorityPayloadHex, /^5a4c4155(?:[0-9a-f]{2})+$/);
+  const { sourceAuthorityPayloadHex, digestSha256 } = expected;
+  assert.match(sourceAuthorityPayloadHex, /^5a4c4155(?:[0-9a-f]{2})+$/);
   assert.match(digestSha256, /^[0-9a-f]{64}$/);
-  const authorityPayload = Buffer.from(targetAuthorityPayloadHex, "hex");
+  const authorityPayload = Buffer.from(sourceAuthorityPayloadHex, "hex");
   const idBytes = Buffer.from(input.actorId);
   const page = {
     level: 0, index: 0, startIndex: 0, entryCount: 1, children: [],

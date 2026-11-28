@@ -17,8 +17,12 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -48,6 +52,53 @@ final class ZLinkAggregateInventoryStoreTest {
             directory = directory.getParent();
         }
         throw new IllegalStateException("aggregate storage golden is missing");
+    }
+
+    @Test
+    void exportStandaloneActorCommitGolden() throws java.io.IOException {
+        var vector = GOLDEN.required("standaloneActorCommit");
+        var input = vector.required("input");
+        var source = input.required("source");
+        var entry = source.required("entrySpot");
+        String actorId = input.required("actorId").asText();
+        byte[] payload =
+                new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                input.required("stableType").asText(),
+                                actorId,
+                                entry.required("id").asText(),
+                                entry.required("generation").asLong(),
+                                ZLinkSpotKind.ENTRY.value(),
+                                source.required("ownerId").asText(),
+                                source.required("ownerLeaseGeneration").asLong(),
+                                source.required("meshName").asText(),
+                                RoutingId.from(
+                                        HEX.parseHex(source.required("routingIdHex").asText())),
+                                source.required("nodeGeneration").asLong());
+        var participant =
+                new ZLinkAggregateParticipant(
+                        ZLinkAuthorityKeyCodec.actor(actorId),
+                        input.required("objectGeneration").asLong(),
+                        input.required("sourceAuthorityOwnerGeneration").asLong(),
+                        input.required("expectedStoreVersion").asText(),
+                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                        payload,
+                        "[]".getBytes(StandardCharsets.UTF_8));
+        var mapper = new ObjectMapper();
+        var expected =
+                mapper.createObjectNode()
+                        .put("sourceAuthorityPayloadHex", HEX.formatHex(payload))
+                        .put(
+                                "digestSha256",
+                                HEX.formatHex(
+                                        ZLinkAggregateInventoryStore.digest(List.of(participant))));
+        String output = System.getenv("ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT");
+        if (output == null) {
+            assertEquals(vector.required("expected"), expected);
+        } else {
+            mapper.writerWithDefaultPrettyPrinter().writeValue(Path.of(output).toFile(), expected);
+        }
     }
 
     static Stream<String> acceptedCases() {
