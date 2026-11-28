@@ -107,7 +107,7 @@ final class ZLinkSpotPublisherRuntime implements AutoCloseable {
         this.serializer = serializer;
         this.messages = messages;
         this.flow = flow;
-        this.telemetryHost = flow == null ? null : ZLinkTelemetryOwner.hostOf(flow);
+        this.telemetryHost = flow == null ? null : flow.telemetryHost();
         this.contentTypeResolver =
                 Objects.requireNonNull(contentTypeResolver, "contentTypeResolver");
         this.multicastExecutor =

@@ -5886,7 +5886,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     @Override
     ZLinkTelemetryOwner.Host telemetryHost() {
-        return ZLinkTelemetryOwner.hostOf(relocationFlow());
+        return relocationFlow().telemetryHost();
     }
 
     @Override

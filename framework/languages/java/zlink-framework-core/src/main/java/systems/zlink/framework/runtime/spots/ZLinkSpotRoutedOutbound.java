@@ -115,7 +115,7 @@ final class ZLinkSpotRoutedOutbound {
                                         ZLinkFrameworkMultipartView.closeAll(parts);
                                         if (error != null) {
                                             ZLinkTelemetryOwner.log(
-                                                    ZLinkTelemetryOwner.hostOf(flow),
+                                                    flow.telemetryHost(),
                                                     LOGGER,
                                                     Level.SEVERE,
                                                     () -> "one-way routed SPOT submission failed",

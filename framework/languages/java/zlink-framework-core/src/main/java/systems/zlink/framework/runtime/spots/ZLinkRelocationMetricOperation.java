@@ -68,7 +68,7 @@ final class ZLinkRelocationMetricOperation {
                 kind == ZLinkPlacementObjectKind.ACTOR && flow != null && flow.captureEnabled()
                         ? flow
                         : null;
-        telemetryHost = flow == null ? null : ZLinkTelemetryOwner.hostOf(flow);
+        telemetryHost = flow == null ? null : flow.telemetryHost();
         flowContext = this.flow == null ? null : ZLinkFlowContext.current();
         this.actorId = actorId;
         ZLinkRuntimeMetrics.increment(
