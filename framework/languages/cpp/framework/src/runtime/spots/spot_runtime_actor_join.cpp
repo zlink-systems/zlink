@@ -2685,14 +2685,17 @@ spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
 task_t<result_t<void>>
 spot_node_runtime_t::deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                                     const actor_join_completion_t &completion,
-                                                    std::optional<spot_id_t> source_spot_id)
+                                                    std::optional<spot_id_t> source_spot_id,
+                                                    const char *stop_deadline_message)
 {
     try {
         auto settled = std::make_shared<task_completion_source_t<result_t<void>>> ();
         deliver_actor_join_completion_async (
-          actor_ref, completion, std::move (source_spot_id), [settled] (result_t<void> value) {
+          actor_ref, completion, std::move (source_spot_id),
+          [settled] (result_t<void> value) {
               settled->complete (result_t<result_t<void>>::success (std::move (value)));
-          });
+          },
+          {}, stop_deadline_message);
         return settled->task ();
     }
     catch (...) {
@@ -2705,12 +2708,14 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
   actor_join_completion_t completion,
   std::optional<spot_id_t> source_spot_id,
   std::function<void (result_t<void>)> completed,
-  std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery)
+  std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery,
+  const char *stop_deadline_message)
 {
     /* A commit-preceding failure can arrive after source membership removal.
      * The Actor instance and generation are the completion fence; the source
      * Spot is only a routing hint. */
     (void) source_spot_id;
+    std::optional<result_t<void>> immediate;
     std::shared_ptr<join_completion_delivery_fence_scope_t> fallback_delivery_scope;
     if (!settle_delivery) {
         auto root_services = _state->lane.run ([&] { return _state->root_services; }).get ();
@@ -2720,25 +2725,24 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
                   root_services->get_required<actor_gateway_runtime_t> (), actor_ref);
             }
             catch (const framework_exception_t &error) {
-                completed (detail::result_access_t::failure<void> (error));
-                return;
+                immediate.emplace (detail::result_access_t::failure<void> (error));
             }
             catch (const std::exception &error) {
-                completed (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                    error.what ()));
-                return;
+                immediate.emplace (result_t<void>::failure (
+                  framework_error_kind_t::internal_failure, error.what ()));
             }
             catch (...) {
-                completed (
+                immediate.emplace (
                   result_t<void>::failure (framework_error_kind_t::internal_failure,
                                            "Actor Join delivery fence initialization failed"));
-                return;
             }
-            settle_delivery =
-              [fallback_delivery_scope] (result_t<void> result,
-                                         std::function<void (result_t<void>)> settled) mutable {
-                  fallback_delivery_scope->settle (std::move (result), std::move (settled));
-              };
+            if (!immediate) {
+                settle_delivery =
+                  [fallback_delivery_scope] (result_t<void> result,
+                                             std::function<void (result_t<void>)> settled) mutable {
+                      fallback_delivery_scope->settle (std::move (result), std::move (settled));
+                  };
+            }
         }
     }
     auto settle_result = [settle_delivery = std::move (settle_delivery)] (
@@ -2757,57 +2761,77 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
                                                          value.operation_id_low};
       },
       *completion_owner);
-    if (operation.first == 0 && operation.second == 0) {
-        auto failure =
+    if (!immediate && operation.first == 0 && operation.second == 0)
+        immediate.emplace (
           result_t<void>::failure (framework_error_kind_t::protocol_error,
-                                   "Actor Join completion operation ID must be non-zero");
-        settle_result (std::move (failure), std::move (completed));
-        return;
-    }
+                                   "Actor Join completion operation ID must be non-zero"));
 
     actor_join_completion_callback_t callback;
     std::shared_ptr<spot_context_state_t> callback_context;
     std::shared_ptr<void> actor;
     std::shared_ptr<spot_node_builder_state_t::join_delivery_work_t> work;
     std::stop_token callback_cancellation;
-    std::optional<result_t<void>> immediate;
-    _state->lane
-      .run ([&] {
-          if (_state->delivered_join_completions.contains (operation)
-              || _state->delivering_join_completions.contains (operation)) {
-              immediate.emplace (result_t<void>::success ());
-          } else if (_state->stopping.load (std::memory_order_acquire)) {
-              immediate.emplace (result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                                          "Spot node is stopping"));
-          } else {
-              const auto key = actor_key (actor_ref);
-              const auto factory = _state->actor_factories.find (std::string (
-                ::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)));
-              const auto instance = _state->actor_instances.find (key);
-              if (factory == _state->actor_factories.end ()
-                  || instance == _state->actor_instances.end () || !instance->second) {
-                  immediate.emplace (
-                    result_t<void>::failure (framework_error_kind_t::not_found,
-                                             "Actor Join completion Actor is not registered"));
+    if (!immediate) {
+        _state->lane
+          .run ([&] {
+              if (_state->delivered_join_completions.contains (operation)
+                  || _state->delivering_join_completions.contains (operation)) {
+                  immediate.emplace (result_t<void>::success ());
+              } else if (_state->stopping.load (std::memory_order_acquire)) {
+                  immediate.emplace (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                              "Spot node is stopping"));
               } else {
-                  callback = factory->second.on_join_completed;
-                  actor = instance->second;
-                  const auto membership = _state->actor_spot_ids.find (key);
-                  if (membership != _state->actor_spot_ids.end ()) {
-                      const auto context =
-                        _state->spot_contexts_by_id.find (std::string (membership->second));
-                      if (context != _state->spot_contexts_by_id.end ())
-                          callback_context = context->second._state;
+                  const auto key = actor_key (actor_ref);
+                  const auto factory = _state->actor_factories.find (std::string (
+                    ::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)));
+                  const auto instance = _state->actor_instances.find (key);
+                  if (factory == _state->actor_factories.end ()
+                      || instance == _state->actor_instances.end () || !instance->second) {
+                      immediate.emplace (
+                        result_t<void>::failure (framework_error_kind_t::not_found,
+                                                 "Actor Join completion Actor is not registered"));
+                  } else {
+                      callback = factory->second.on_join_completed;
+                      actor = instance->second;
+                      const auto membership = _state->actor_spot_ids.find (key);
+                      if (membership != _state->actor_spot_ids.end ()) {
+                          const auto context =
+                            _state->spot_contexts_by_id.find (std::string (membership->second));
+                          if (context != _state->spot_contexts_by_id.end ())
+                              callback_context = context->second._state;
+                      }
+                      work = std::make_shared<spot_node_builder_state_t::join_delivery_work_t> (
+                        operation);
+                      callback_cancellation = _state->worker_cancellation.get_token ();
+                      _state->pending_join_delivery_work.insert (work);
+                      _state->delivering_join_completions.insert (operation);
                   }
-                  work =
-                    std::make_shared<spot_node_builder_state_t::join_delivery_work_t> (operation);
-                  callback_cancellation = _state->worker_cancellation.get_token ();
-                  _state->pending_join_delivery_work.insert (work);
-                  _state->delivering_join_completions.insert (operation);
               }
-          }
-      })
-      .get ();
+          })
+          .get ();
+    }
+
+    // A stop-deadline terminal is observable even if the callback cannot be admitted.
+    if (const auto *failure = std::get_if<actor_join_failed_t> (completion_owner.get ());
+        failure && (stop_deadline_message || !immediate)) {
+        detail::message_flow_tracer_t (_state->dispatch)
+          .trace (message_flow_outcome_t::replied, message_flow_result_t::failed, [&] {
+              return message_flow_event_t{
+                .outcome = message_flow_outcome_t::replied,
+                .surface = dispatch_error_surface_t::spot_actor,
+                .message_kind = dispatch_message_kind_t::actor_request,
+                .packet_name = "JoinSpot",
+                .actor_id = std::string (actor_ref.actor_id ().value ()),
+                .error_reason = dispatch_error_reason_t::handler_exception,
+                .error_action = dispatch_error_action_t::reply_error,
+                .exception = std::make_exception_ptr (framework_exception_t (
+                  failure->error_kind,
+                  stop_deadline_message ? stop_deadline_message : "deferred Actor Join failed")),
+                .result = message_flow_result_t::failed,
+                .reason = stop_deadline_message ? message_flow_reason_t::shutdown
+                                                : message_flow_reason_t::activation_rejected};
+          });
+    }
     if (immediate) {
         settle_result (std::move (*immediate), std::move (completed));
         return;
@@ -2896,31 +2920,6 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
         work->waiting.store ("delivery_fence", std::memory_order_relaxed);
         settle_result (std::move (result), std::move (settle));
     };
-
-    if (std::holds_alternative<actor_join_failed_t> (*completion_owner)) {
-        const auto failed_kind = std::get<actor_join_failed_t> (*completion_owner).error_kind;
-        detail::message_flow_tracer_t (_state->dispatch)
-          .trace (message_flow_outcome_t::replied, message_flow_result_t::failed, [&] {
-              auto event = message_flow_event_t{message_flow_outcome_t::replied,
-                                                dispatch_error_surface_t::spot_actor,
-                                                dispatch_message_kind_t::actor_request,
-                                                std::string ("JoinSpot"),
-                                                std::nullopt,
-                                                std::nullopt,
-                                                std::nullopt,
-                                                std::nullopt,
-                                                std::nullopt,
-                                                std::string (actor_ref.actor_id ().value ()),
-                                                std::nullopt,
-                                                dispatch_error_reason_t::handler_exception,
-                                                dispatch_error_action_t::reply_error,
-                                                std::make_exception_ptr (framework_exception_t (
-                                                  failed_kind, "deferred Actor Join failed"))};
-              event.result = message_flow_result_t::failed;
-              event.reason = message_flow_reason_t::activation_rejected;
-              return event;
-          });
-    }
 
     if (!callback) {
         settle_after_delivery (result_t<void>::success ());

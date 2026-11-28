@@ -51,8 +51,6 @@ app_state_t::app_state_t () :
 }
 app_state_t::~app_state_t ()
 {
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     delays.stop_and_join ();
     wait_relocation_cleanup ();
     if (application_job_queue)
@@ -68,6 +66,8 @@ app_state_t::~app_state_t ()
         std::cerr << "zlink-cpp-host-stop stage=before-app-state-destroy-services" << std::endl;
     }
     hosted_services.clear ();
+    if (framework_options)
+        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     {
         std::unique_lock lock (status_access->mutex);
         status_access->state = nullptr;
@@ -118,14 +118,14 @@ app_state_t::enter_serving_after_publication (std::shared_ptr<app_state_access_t
 
 void app_state_t::close_framework_resources (service_provider_t &provider) noexcept
 {
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     const auto &failures = monitoring->runtime_failures;
     failures->capture ([&] { channel_runtime_t::from (zlink.message_bus ()).shutdown (); });
     failures->capture ([&] { drain_zlink_builder_runtime (zlink); });
     failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
     failures->capture ([&] { shutdown_stream_dispatch_executor (); });
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
+    if (framework_options)
+        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     failures->capture ([&] { provider.close (); });
 }
 

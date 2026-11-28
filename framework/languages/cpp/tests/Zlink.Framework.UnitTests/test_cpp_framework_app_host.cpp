@@ -12,6 +12,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1426,8 +1427,13 @@ int verify_telemetry_host_progress ()
     bool frozen_ok, records_ok;
     {
         std::unique_lock lock (provider->mutex);
-        const bool delivered =
-          provider->changed.wait_for (lock, 2s, [&] { return provider->delivered.size () >= 2; });
+        constexpr std::array expected{"A:inflight-host-A", "A:queued-host-A", "B:queued-host-B"};
+        const auto count = [&] (const char *id) {
+            return std::ranges::count (provider->delivered, id);
+        };
+        const bool delivered = provider->changed.wait_for (lock, 2s, [&] {
+            return std::ranges::all_of (expected, [&] (const char *id) { return count (id) > 0; });
+        });
         frozen_ok = provider->finished;
         bool packet = false, corr = false;
         for (const auto &field : provider->frozen) {
@@ -1436,17 +1442,9 @@ int verify_telemetry_host_progress ()
             corr = corr || (field.key == "corr" && field.value == "inflight-host-A");
         }
         frozen_ok = frozen_ok && packet && corr;
-        records_ok = delivered
-                     && std::count (provider->delivered.begin (), provider->delivered.end (),
-                                    "A:inflight-host-A")
-                          == 1
-                     && std::count (provider->delivered.begin (), provider->delivered.end (),
-                                    "B:queued-host-B")
-                          == 1
-                     && std::none_of (provider->delivered.begin (), provider->delivered.end (),
-                                      [] (const auto &id) {
-                                          return id.starts_with ("A:") && id != "A:inflight-host-A";
-                                      });
+        records_ok = delivered && std::ranges::all_of (expected, [&] (const char *id) {
+                         return count (id) == 1;
+                     });
         if (!records_ok)
             for (const auto &id : provider->delivered)
                 std::cout << "delivered=" << id << std::endl;

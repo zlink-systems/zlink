@@ -251,25 +251,17 @@ class process_telemetry_delivery_t
 
     void retire (std::uint64_t registration) noexcept
     {
-        std::list<telemetry_record_t> retired;
-        {
-            std::lock_guard lock (_mutex);
-            _registrations.erase (registration);
-            for (auto at = _pending.begin (); at != _pending.end ();) {
-                auto current = at++;
-                if (current->registration == registration)
-                    retired.splice (retired.end (), _pending, current);
-            }
-        }
-        // Provider closures may run application destructors; release outside the lock.
+        std::lock_guard lock (_mutex);
+        // Closing the lease ends admission. The worker owns everything it has accepted.
+        _registrations.erase (registration);
     }
 
-    void submit (telemetry_record_t record) noexcept
+    void submit (std::uint64_t registration, telemetry_record_t record) noexcept
     {
         std::list<telemetry_record_t> unscheduled;
         try {
             std::lock_guard lock (_mutex);
-            if (!_registrations.contains (record.registration))
+            if (!_registrations.contains (registration))
                 return;
             if (_pending.size () == pending_capacity) {
                 dropped_count.fetch_add (1, std::memory_order_relaxed);
@@ -350,7 +342,6 @@ class process_telemetry_delivery_t
                     current.splice (current.end (), _pending, _pending.begin ());
             }
             if (current.empty ()) {
-                // Retirement can remove every waiting record before the worker takes one.
                 flush_overflow ();
                 return;
             }
@@ -424,9 +415,9 @@ void retire_process_telemetry (std::uint64_t registration) noexcept
 {
     delivery ().retire (registration);
 }
-void submit_process_telemetry (telemetry_record_t record) noexcept
+void submit_process_telemetry (std::uint64_t registration, telemetry_record_t record) noexcept
 {
-    delivery ().submit (std::move (record));
+    delivery ().submit (registration, std::move (record));
 }
 std::atomic<std::uint64_t> &telemetry_traced_count () noexcept
 {

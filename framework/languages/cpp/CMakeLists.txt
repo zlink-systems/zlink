@@ -3691,6 +3691,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_message_flow
     tests/Zlink.Framework.UnitTests/test_cpp_framework_message_flow.cpp
     "framework-unit;framework-regression;framework-observability;diagnostics")
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_telemetry_retire_preserves_pending
+    COMMAND test_cpp_framework_message_flow --retire-process
+    LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
+    TIER contract
+    TIMEOUT 30)
   add_zlink_framework_test(
     test_cpp_framework_dispatch_failure_flow
     tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_failure_flow.cpp

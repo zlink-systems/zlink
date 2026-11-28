@@ -531,8 +531,10 @@ int blocked_public_provider (bool reporter = false)
     return entered && progressed ? 0 : 81;
 }
 
-int bounded_process_delivery (bool retire_first, int waiting = 8192)
+int bounded_process_delivery (bool retire_first, int waiting_limit = 8192)
 {
+    // Leave room to observe admission for both registrations after retirement.
+    const int waiting = waiting_limit - (retire_first ? 2 : 0);
     using access = detail::dispatch_options_access_t;
     struct state_t
     {
@@ -590,8 +592,10 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
     // Both registrations share the spec's process limit, excluding the executing record.
     for (int index = 0; index != waiting; ++index)
         submit (index % 2 == 0 ? *first : *second, index, std::to_string (index));
-    for (int index = 0; index != 3; ++index)
-        submit (index % 2 == 0 ? *first : *second, index, "overflow-" + std::to_string (index));
+    if (!retire_first) {
+        for (int index = 0; index != 3; ++index)
+            submit (index % 2 == 0 ? *first : *second, index, "overflow-" + std::to_string (index));
+    }
     const auto overflow = message_flow_tracer_t::observer_dropped () - before;
     // Host metric attachment must preserve the registration and its already queued records.
     access::bind_telemetry (*first, provider, meter);
@@ -608,16 +612,15 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
         state->release = true;
         state->changed.notify_all ();
     }
-    const auto expected = retire_first ? waiting / 2 + 2 : waiting + 1;
-    bool delivered;
+    const auto expected = waiting + (retire_first ? 2 : 1);
     {
         std::unique_lock lock (state->mutex);
-        // The process delivery drain notifies through the provider; the bound only catches a stall.
-        delivered = state->changed.wait_for (lock, std::chrono::seconds (30), [&] {
-            return state->ids.size () >= std::size_t (expected);
-        });
+        // Once one pending record has been taken, the FIFO acknowledgment can fit.
+        if (!state->changed.wait_for (lock, std::chrono::seconds (5),
+                                      [&] { return state->ids.size () >= 2; }))
+            return 82;
     }
-    acknowledge_delivery ();
+    acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (5));
     bool ids_ok;
     {
         std::lock_guard lock (state->mutex);
@@ -625,8 +628,7 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
         ids_ok = state->ids.size () == std::size_t (expected) && ids.size () == state->ids.size ()
                  && ids.contains ("inflight-A") && !ids.contains ("closed-A");
         for (int index = 0; index != waiting; ++index)
-            ids_ok =
-              ids_ok && ids.contains (std::to_string (index)) == (!retire_first || index % 2 == 1);
+            ids_ok = ids_ok && ids.contains (std::to_string (index));
         for (int index = 0; index != 3; ++index)
             ids_ok = ids_ok && !ids.contains ("overflow-" + std::to_string (index));
         if (retire_first)
@@ -637,8 +639,10 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
         if (fields.at ("name") == "zlink.observability.events.overflow"
             && fields.at ("unit") == "{event}" && fields.at ("source") == "message_flow")
             exported += std::stod (fields.at ("value"));
-    const bool passed = entered && delivered && overflow == 3 && ids_ok && exported == 3
-                        && message_flow_tracer_t::observer_dropped () - before == 3;
+    const auto expected_overflow = retire_first ? 0u : 3u;
+    const bool passed = entered && overflow == expected_overflow && ids_ok
+                        && exported == expected_overflow
+                        && message_flow_tracer_t::observer_dropped () - before == expected_overflow;
     std::cout << "bounded_process_delivery retire=" << retire_first << " entered=" << entered
               << " overflow=" << overflow << " metric=" << exported
               << " delivered=" << state->ids.size () << " expected=" << expected

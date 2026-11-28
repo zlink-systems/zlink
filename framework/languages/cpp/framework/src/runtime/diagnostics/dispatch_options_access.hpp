@@ -153,7 +153,6 @@ class dispatch_options_access_t
     {
         try {
             telemetry_record_t record;
-            record.registration = options._telemetry_registration->id;
             record.mode = mode;
             record.include_sizes = options.diagnostics.include_message_sizes ();
             if constexpr (std::is_same_v<Event, message_flow_event_t>)
@@ -179,7 +178,7 @@ class dispatch_options_access_t
                 event.exception = nullptr;
             record.event = std::move (event);
             record.logger = options._diagnostics_logger;
-            submit_process_telemetry (std::move (record));
+            submit_process_telemetry (options._telemetry_registration->id, std::move (record));
         }
         catch (...) {
             telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
