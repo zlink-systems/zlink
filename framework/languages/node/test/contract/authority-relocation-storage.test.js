@@ -207,3 +207,46 @@ for (const vector of aggregateGolden.cases.filter(
     assert.equal(raw.payload, envelope.payload);
   });
 }
+
+const storageGolden = require('../../../../runtime/protocol/golden/aggregate-storage-v1.json');
+for (const vector of storageGolden.authorityReadCases) {
+  test(`authority read projects common golden ${vector.name}`, async () => {
+    const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const store = new internal.ZLinkLocationStoreRepository(provider, () => new Date(100));
+    const key = storeKey(opaqueRecordPreimage('authority', 'actor', 'user:42'));
+    const aggregateKey = storeKey(vector.aggregateRow.key);
+    const payloadKey = storeKey(vector.participantPayloadRow.key);
+    const paddingKeys = Array.from({ length: 9 }, (_, index) => storeKey(`zlink:v11:test:${index}`));
+    await provider.write({
+      conditions: paddingKeys.map((item) => ({ kind: 'missing', key: item })),
+      mutations: paddingKeys.map((item) => ({ kind: 'put', key: item, bytes: Buffer.from('x') }))
+    });
+    await provider.write({
+      conditions: [key, aggregateKey, payloadKey].map((item) => ({ kind: 'missing', key: item })),
+      mutations: [
+        { kind: 'put', key, bytes: Buffer.from(JSON.stringify(vector.participantRow.record)) },
+        { kind: 'put', key: aggregateKey, bytes: Buffer.from(vector.aggregateRow.jcsHex, 'hex') },
+        { kind: 'put', key: payloadKey, bytes: Buffer.from(vector.participantPayloadRow.hex, 'hex') }
+      ]
+    });
+    const read = provider.read.bind(provider);
+    provider.read = async (item, signal) => {
+      const result = await read(item, signal);
+      if (item.value === key.value) {
+        assert.equal(result.kind, 'found');
+        assert.equal(result.value.version.value, vector.participantRow.storeVersion);
+      }
+      return result;
+    };
+    const result = await store.readAuthority({ value: vector.authorityKey });
+    const expected = vector.expected;
+    assert.equal(result.ownerId, expected.ownerId);
+    assert.equal(result.ownerLeaseGeneration, BigInt(expected.ownerLeaseGeneration));
+    assert.equal(result.authorityOwnerGeneration, BigInt(expected.authorityOwnerGeneration));
+    assert.equal(result.allocation.descriptor.meshName, expected.descriptor.meshName);
+    assert.equal(result.allocation.descriptor.rid.toHex(), expected.descriptor.routingIdHex);
+    assert.equal(result.allocation.descriptorLifecycleGeneration, BigInt(expected.descriptorLifecycleGeneration));
+    assert.equal(result.objectGeneration, BigInt(expected.objectGeneration));
+    assert.equal(Buffer.from(result.payload).toString('hex'), expected.payload);
+  });
+}

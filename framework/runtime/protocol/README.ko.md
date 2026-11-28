@@ -141,6 +141,9 @@ encode한 body도 원래 bytes와 일치하는지 확인한다.
 hex(`jcsHex`), 저장 bytes 전체의 SHA-256이 있습니다. Root의 `digestSha256`은 root 전체의
 `sha256`과 다릅니다. `rootDigestInputJcsHex`를 hash하고, `digestSha256` field는 입력에서 뺍니다.
 각 언어의 test는 `jcsHex`를 decode하고, re-encode한 bytes와 page reference·root digest를 대조합니다.
+`authorityReadCases`는 committed aggregate와 아직 prepared인 participant authority row를 함께 저장한 뒤 authority를
+읽는 입력입니다. `expected`의 owner, owner lease, owner generation, descriptor, object generation과 payload는
+aggregate commit 결과(§8.1~§8.3)이며, relocation phase와 공개 `StoreVersion`은 대조하지 않습니다.
 
 생성기는 RFC 8785 구현 `canonicalize@2.1.0`을 사용합니다. `participantHashInputs`는 항목에 기록한
 확인값의 raw bytes 입력을 hex로 담습니다. Authority payload는 application 정의 opaque bytes이며,
