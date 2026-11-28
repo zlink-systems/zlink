@@ -99,6 +99,8 @@ public sealed class StreamFlowEndToEndTests
             Assert.Equal("next", reply.Value);
             Assert.True(next.IsConnected);
 
+            // The failure diagnostic reaches the provider on the process delivery worker.
+            await logs.CreationError.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var error = Assert.Single(logs.Errors.Where(entry => entry.Message.Contains(nodeName)));
             Assert.Contains(nameof(CreationSession), error.Message);
             Assert.Same(failures.Error, error.Exception);
@@ -333,6 +335,8 @@ public sealed class StreamFlowEndToEndTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> CreationFlow { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource CreationError { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public IReadOnlyList<string> Messages
         {
@@ -390,6 +394,11 @@ public sealed class StreamFlowEndToEndTests
                     && message.Contains("reason=session_creation_failed", StringComparison.Ordinal)
                 )
                     owner.CreationFlow.TrySetResult(message);
+                if (
+                    logLevel == LogLevel.Error
+                    && message.StartsWith("STREAM session creation failed", StringComparison.Ordinal)
+                )
+                    owner.CreationError.TrySetResult();
             }
         }
     }
