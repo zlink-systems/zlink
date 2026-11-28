@@ -1809,7 +1809,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         try {
             callback.run();
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "MeshNode state observer failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "MeshNode state observer failed",
+                    failure);
         }
     }
 
