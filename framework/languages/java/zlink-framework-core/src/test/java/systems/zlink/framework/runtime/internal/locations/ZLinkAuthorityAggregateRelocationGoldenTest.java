@@ -18,7 +18,7 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
 
     @Test
     void rejectsAnUnknownFieldAtEveryRelocationRecordLevel() throws Exception {
-        var input = getClass().getResourceAsStream("/authority-aggregate-relocation-v1.json");
+        var input = getClass().getResourceAsStream("/authority-aggregate-relocation-v2.json");
         assertNotNull(input);
         try (input) {
             var cases = JSON.readTree(input).path("cases");
@@ -46,7 +46,7 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
 
     @TestFactory
     Stream<DynamicTest> canonicalProviderReaderAndWriter() throws Exception {
-        var input = getClass().getResourceAsStream("/authority-aggregate-relocation-v1.json");
+        var input = getClass().getResourceAsStream("/authority-aggregate-relocation-v2.json");
         assertNotNull(input);
         JsonNode cases;
         try (input) {

@@ -252,7 +252,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var json = new com.fasterxml.jackson.databind.ObjectMapper();
         com.fasterxml.jackson.databind.JsonNode golden;
         try (var input =
-                getClass().getResourceAsStream("/authority-aggregate-relocation-v1.json")) {
+                getClass().getResourceAsStream("/authority-aggregate-relocation-v2.json")) {
             golden = json.readTree(input).path("cases");
         }
         var value =
@@ -432,7 +432,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var json = new com.fasterxml.jackson.databind.ObjectMapper();
         com.fasterxml.jackson.databind.JsonNode golden;
         try (var input =
-                getClass().getResourceAsStream("/authority-aggregate-relocation-v1.json")) {
+                getClass().getResourceAsStream("/authority-aggregate-relocation-v2.json")) {
             golden = json.readTree(input).path("cases");
         }
         var value =
