@@ -3,7 +3,7 @@
 mod common;
 mod one_way;
 
-use zlink::{Message, RecvFlags, SocketMonitor, SubmitResult, TopicMessage};
+use zlink::{Message, RecvFlags, SubmitResult, TopicMessage};
 
 fn main() {
     let config = common::PerfConfig::from_env_and_args();
@@ -31,8 +31,8 @@ fn main() {
         common::setup_raw_tls_client(&sub_sock, &tls).expect("sub tls");
     }
 
-    let mut pub_mon = SocketMonitor::open(&pub_sock).expect("pub monitor");
-    let mut mon = SocketMonitor::open(&sub_sock).expect("monitor");
+    let mut pub_mon = common::open_ready_monitor(&pub_sock).expect("pub monitor");
+    let mut mon = common::open_ready_monitor(&sub_sock).expect("monitor");
     if let Err(err) = pub_sock.bind(&bind_endpoint) {
         if common::handle_transport_setup_error("PUBSUB", &config.transport, "bind", err) {
             return;
@@ -50,6 +50,8 @@ fn main() {
     let ready_timeout = common::resolve_single_ready_timeout();
     common::wait_monitor_ready(&mut pub_mon, ready_timeout, "pubsub publisher");
     common::wait_monitor_ready(&mut mon, ready_timeout, "pubsub subscriber");
+    pub_mon.close().expect("close pub_mon monitor");
+    mon.close().expect("close mon monitor");
     std::thread::sleep(common::resolve_single_pubsub_ready_settle());
 
     let collector = common::MetricCollector::new();
