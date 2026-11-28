@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
@@ -872,16 +873,25 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> start(RoutingId nodeRid) {
-        return startWithStopDeadline(nodeRid, null);
+        return startWithStopDeadline(nodeRid, null, null);
     }
 
     public CompletionStage<Void> start(RoutingId nodeRid, Supplier<Instant> cleanupDeadline) {
+        return start(nodeRid, cleanupDeadline, null);
+    }
+
+    public CompletionStage<Void> start(
+            RoutingId nodeRid,
+            Supplier<Instant> cleanupDeadline,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         return startWithStopDeadline(
-                nodeRid, Objects.requireNonNull(cleanupDeadline, "cleanupDeadline"));
+                nodeRid, Objects.requireNonNull(cleanupDeadline, "cleanupDeadline"), telemetryHost);
     }
 
     private CompletionStage<Void> startWithStopDeadline(
-            RoutingId nodeRid, Supplier<Instant> hostStopDeadline) {
+            RoutingId nodeRid,
+            Supplier<Instant> hostStopDeadline,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         Objects.requireNonNull(nodeRid, "nodeRid");
         StartState state =
                 inStateLane(
@@ -907,7 +917,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     .whenComplete(
                             (ignored, failure) -> {
                                 if (failure == null) {
-                                    attemptInitialOwnerLeaseClaim(lifecycle);
+                                    attemptInitialOwnerLeaseClaim(lifecycle, telemetryHost);
                                 } else {
                                     lifecycle.cleanup().complete(null);
                                     stateLane
@@ -2373,7 +2383,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return publicationWait;
     }
 
-    private void attemptInitialOwnerLeaseClaim(StartupLifecycle lifecycle) {
+    private void attemptInitialOwnerLeaseClaim(
+            StartupLifecycle lifecycle, ZLinkTelemetryOwner.Host telemetryHost) {
         CompletableFuture<Void> completion = lifecycle.completion();
         boolean shouldClaim =
                 inStateLane(() -> started && ownsStartupCore(completion) && !completion.isDone());
@@ -2431,10 +2442,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 lifecycle.cleanup().complete(null);
                             } else {
                                 if (unwrap(failure) instanceof OwnerLeaseDeadlineExceeded) {
-                                    LOGGER.log(
+                                    ZLinkTelemetryOwner.log(
+                                            telemetryHost,
+                                            LOGGER,
                                             Level.WARNING,
-                                            "location.startup_claim_cleanup_abandoned",
-                                            new Object[] {ownerId});
+                                            () ->
+                                                    "location.startup_claim_cleanup_abandoned owner="
+                                                            + ownerId,
+                                            null);
                                 }
                                 stateLane
                                         .runAsync(

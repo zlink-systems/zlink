@@ -146,7 +146,7 @@ hex(`jcsHex`), 저장 bytes 전체의 SHA-256이 있습니다. Root의 `digestSh
 aggregate commit 결과(§8.1~§8.3)이며, relocation phase와 공개 `StoreVersion`은 대조하지 않습니다.
 
 생성기는 RFC 8785 구현 `canonicalize@2.1.0`을 사용합니다. `participantHashInputs`는 항목에 기록한
-확인값의 raw bytes 입력을 hex로 담습니다. Authority payload는 application 정의 opaque bytes이며,
+확인값의 raw bytes 입력을 hex로 담습니다. Authority payload는 Framework `ZLAU` envelope bytes(스펙 01-location-runtime §3.4 authority record `payload`)이며,
 membership 변경은 `aggregate-participant-mutation-bytes` 본문 bytes입니다. 두 record에는 JSON
 canonicalization을 적용하지 않습니다. Fixture의 bytes는 hash 입력 예시입니다.
 Page는 §8.3에 따라 연속된 항목 또는 reference를 1,024개씩 묶고, page가 둘 이상일 때만

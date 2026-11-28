@@ -20,6 +20,7 @@ impl Default for MessageParts {
 }
 
 impl MessageParts {
+    #[inline]
     pub(crate) fn push(&mut self, message: Message) {
         if let Some(parts) = self.heap.as_mut() {
             parts.push(message.into_raw());

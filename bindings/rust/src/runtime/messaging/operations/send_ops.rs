@@ -16,6 +16,7 @@ use crate::runtime::errors::native_errors::submit_error_from_rc;
 use crate::runtime::native::ffi;
 
 impl crate::internal::SocketStorage {
+    #[inline]
     pub(crate) fn socket_send_op(&self) -> SendOp<Empty> {
         let handle = self.handle;
         let completion_owner = self
@@ -194,16 +195,14 @@ impl SendOpStorage {
 }
 
 impl SendOpStorage {
-    pub(crate) fn submit_send_blocking(self) -> Result<(), SubmitError> {
-        let mut op = self;
-        let owner = Arc::clone(&op.completion_owner);
-        owner.ensure_open()?;
-        let handle = live_handle(&op)?;
-        let target: *const ffi::zlink_routing_id_t = op
+    pub(crate) fn submit_send_blocking(&mut self) -> Result<(), SubmitError> {
+        self.completion_owner.ensure_open()?;
+        let handle = live_handle(self)?;
+        let target: *const ffi::zlink_routing_id_t = self
             .target
             .as_ref()
             .map_or(std::ptr::null(), |rid| rid.as_raw() as *const _);
-        let (rc, errno) = submit_owned_message(&mut op.parts, |parts, count| unsafe {
+        let (rc, errno) = submit_owned_message(&mut self.parts, |parts, count| unsafe {
             if target.is_null() {
                 ffi::zlink_send(
                     handle,
