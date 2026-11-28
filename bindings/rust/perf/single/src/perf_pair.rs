@@ -53,7 +53,6 @@ fn main() {
     let active = std::time::Duration::from_secs(config.duration_seconds);
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&sender);
         common::send_loop(
             active_deadline,
             config.size,
@@ -68,7 +67,7 @@ fn main() {
         common::send_stop_token(|msg| {
             // Match C perf: the phase terminator must be queued after every
             // accepted payload even when the data path has reached its HWM.
-            common::submit_now(sender.send().message(msg).submit()).map(|()| true)
+            sender.send().message(msg).submit_sync().map(|()| true)
         });
         sender
     });

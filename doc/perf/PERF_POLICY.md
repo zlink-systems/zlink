@@ -368,6 +368,12 @@ total: 29 bytes (고정)
 - payload가 29바이트 미만이면 metric header를 포함할 수 없으므로 perf 최소
   메시지 크기는 29바이트 이상이어야 한다. 실제 정책 기본값은 64바이트부터 시작.
 - header 이후 나머지 바이트는 패딩(0 또는 임의값)이며 측정에 사용하지 않는다.
+- sender는 C perf와 같이 payload 크기의 application 버퍼를 송신 loop 밖에서 미리 채워 둔다.
+  송신마다 그 버퍼에 header를 기록한 뒤, 버퍼 전체(header와 패딩)를 새 payload part
+  메시지에 복사해 보낸다. C는 `zlink_msg_init_size`와 `memcpy`로, bindings는 public
+  송신 API의 바이트 입력이나 메시지 생성 API로 복사한다. 메시지 할당과 전체 복사는
+  측정 비용에 포함하며, send timestamp는 복사 전에 기록한다. 메시지를 직접 할당해
+  header만 쓰고 패딩을 채우지 않는 방식은 공식 측정에 쓰지 않는다.
 - 수신 측은 `magic` 필드로 유효 perf 메시지를 판별하고, `phase == 1`(active)인
   메시지만 throughput/latency 집계에 포함한다.
 
