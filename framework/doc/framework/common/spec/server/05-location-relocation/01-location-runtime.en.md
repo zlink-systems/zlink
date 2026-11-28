@@ -43,8 +43,8 @@ The Framework guarantees the following results.
 
 - It finds the service and connection address that can handle the current request.
 - It recognizes only one current owner per Actor/Spot.
-- It secures the needed capacity in advance on the node that will create or move an
-  Actor/Spot.
+- It secures the needed capacity in advance on the node that will create an Actor/Spot.
+  Capacity for a move follows §8.1 and §8.2.
 - It doesn't create the same Actor/Spot twice at once.
 - It prevents a previous owner from belatedly changing the location.
 - It restores application state and not-yet-executed work on another node during a host
@@ -1108,8 +1108,9 @@ a whole User Spot move. There's no separate create operation name.
 The Framework puts the expected version, counter, record, and lookup-index changes into
 one Store request. `Preserve`, `Reincarnate`, and `Delete` verify the current owner lease.
 For §5.1 token replacement, verify the validity of the new owner lease being installed. `NewOwner`
-verifies the target lease and that the capacity it moves (the record's kind, stable type, and
-amount) is unchanged from the first read. The creation transitions
+verifies the first-read `StoreVersion`, the target lease, and the target's remaining capacity. On
+success it keeps the record's object kind, stable type, and capacity bundle and updates source and
+target usage in the same request. The creation transitions
 (`Reserve`, `Commit`, `Abort`) verify both the target owner lease (owner ID and lease generation)
 and the `StoreVersion` of the target MeshNode descriptor record as first read. The descriptor
 condition carries the `descriptorLifecycleGeneration` CAS — the owner lease may stay the same when
@@ -1246,12 +1247,10 @@ repetition happens within the operation's deadline with no separate retry cap, e
 [§10](#10-when-a-store-response-isnt-received) decides when the repetition of a relocation target's
 `NewOwner` and a `SpotWide` whole-unit batch ends.
 
-A regular `Preserve` has no relocation reservation information. Only for a standalone
-relocation, when updating the completion-record payload location or recording target
-readiness, can pre-secured reservation information be passed along. The Framework checks
-the authority key, first-read `StoreVersion`, source/target owner, and current capacity,
-all together. On success, the `StoreVersion` the reservation expects is also updated in
-the same request. Owner, capacity, and reservation state are kept. Relocation settlement uses this same `Preserve` operation. For a `SpotWide` unit, source `Preserve` and the target's whole-unit conditional batch both compare the `StoreVersion` of the Spot aggregate authority record and a successful request changes that version, so both cannot commit. For a single-row unit: if the source first commits it against the `StoreVersion` expected
+`Preserve` carries no relocation capacity reservation information. A standalone relocation's
+`Preserve` updates the completion-record payload location or target readiness data on the
+first-read `StoreVersion` and keeps the owner and usage. Target readiness follows
+[§8.2](#82-which-node-is-owner-at-each-stage). Relocation settlement uses this same `Preserve` operation. For a `SpotWide` unit, source `Preserve` and the target's whole-unit conditional batch both compare the `StoreVersion` of the Spot aggregate authority record and a successful request changes that version, so both cannot commit. For a single-row unit: if the source first commits it against the `StoreVersion` expected
 by target `NewOwner`, owner and generation stay put while that version changes, so a late
 target CAS fails. The source verifies its current owner lease and clears target data for
 the same `RelocationId`. If target `NewOwner` committed first, source `Preserve` cannot
