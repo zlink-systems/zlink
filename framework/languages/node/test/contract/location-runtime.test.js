@@ -534,7 +534,6 @@ test(
     assert.equal(stopped.reason.cause?.name, 'DeadlineExceededError');
     assert.deepEqual(claim.calls, []);
     assert.equal(sweep.mock.callCount(), 0);
-    // #5996: emit location.startup_claim_cleanup_abandoned here
     assert.deepEqual(timers.map(({ delayMs }) => delayMs), [DEFAULT_HOST_CONTROL_TIMEOUT_MS]);
     assert.deepEqual(clearedTimers, [0]);
     assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');

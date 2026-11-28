@@ -230,7 +230,6 @@ for (const deadlineExpires of [false, true]) {
     }
     assert.deepEqual(claim.calls, deadlineExpires ? [] : ['read', 'release']);
     assert.equal(sweep.mock.callCount(), 0);
-    // #5996: emit location.startup_claim_cleanup_abandoned here
     assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, deadlineExpires ? 'found' : 'missing');
   });
 }
