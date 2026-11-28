@@ -7,6 +7,9 @@ package systems.zlink.perf;
 import java.util.Locale;
 
 final class PerfArgs {
+    /** Single perf context I/O threads (PERF_SINGLE_TEST_POLICY.md: default 1 for every language). */
+    private static final int SINGLE_DEFAULT_IO_THREADS = 1;
+
     private PerfArgs() {
     }
 
@@ -22,7 +25,7 @@ final class PerfArgs {
         }
         int duration = intEnv("PERF_SINGLE_DURATION_SECONDS",
             intEnv("PERF_DURATION_SECONDS", 5));
-        int ioThreads = intEnv("PERF_IO_THREADS", 0);
+        int ioThreads = intEnv("PERF_IO_THREADS", SINGLE_DEFAULT_IO_THREADS);
         long sendHwm = unsignedLongEnv("PERF_SINGLE_SNDHWM",
             unsignedLongEnv("PERF_SNDHWM", unsignedLongEnv("PERF_SINGLE_HWM",
                 unsignedLongEnv("PERF_HWM", 0L))));
