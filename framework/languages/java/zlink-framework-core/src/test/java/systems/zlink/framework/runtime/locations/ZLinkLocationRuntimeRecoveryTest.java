@@ -693,6 +693,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
             var stopping = runtime.stop().toCompletableFuture();
             assertFalse(stopping.isDone(), "Stop must observe the pending claim");
             store.release.complete(ZLinkOwnerLeaseReleaseResult.RELEASED);
+            assertEquals(0, store.readCount.get(), "No confirmation read before the claim reply");
             store.completeClaim();
             stopping.get(5, TimeUnit.SECONDS);
             assertEquals(1, store.readCount.get());
