@@ -434,13 +434,13 @@ cap의 기본값·`0` 처리·percentile 보정이 C reference와 다르면 해�
 PERF_FAIL_FAST=1 <c-runner> \
   --pattern <pattern> \
   --msg-sizes 64 \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 
 PERF_FAIL_FAST=1 <binding-runner> \
   --pattern <pattern> \
   --msg-sizes 64 \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 ```
 
@@ -451,7 +451,7 @@ PERF_FAIL_FAST=1 <runner> \
   --pattern <pattern> \
   --transports <transport> \
   --msg-sizes <sizes> \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 ```
 
@@ -462,7 +462,7 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 
 | 단계 | 기본 조건 | 용도 |
 |------|-----------|------|
-| smoke | 1초, 1회 | 실행 경로와 종료 상태 확인 |
+| smoke | 3초, 1회 | 실행 경로와 종료 상태 확인 |
 | 기본 판정 | 기본 duration, **1회** | 탐색, before/after, C 대비 비율 판정 — 모든 셀의 기본 |
 | 경계 확인 | 기본 duration, **3회**, CPU pin 없음 | 1회 결과가 목표 경계(aggregate mean이 목표 ±5%p) 안이거나 반복값과 어긋나는 이상치일 때만 |
 
