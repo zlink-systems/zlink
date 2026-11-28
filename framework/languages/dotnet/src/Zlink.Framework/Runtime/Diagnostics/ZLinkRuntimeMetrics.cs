@@ -1522,7 +1522,9 @@ internal static class ZLinkRuntimeMetrics
                 {
                     ZLinkSourceSettlement.TargetCommitted => ZLinkRelocationMetricOutcome.Completed,
                     ZLinkSourceSettlement.SourcePreserved => ZLinkRelocationMetricOutcome.Aborted,
-                    ZLinkSourceSettlement.SourceLeaseExpired => ZLinkRelocationMetricOutcome.Failed,
+                    ZLinkSourceSettlement.SourceLeaseExpired
+                    or ZLinkSourceSettlement.AuthorityMissing =>
+                        ZLinkRelocationMetricOutcome.Failed,
                     _ => sourceStopped
                         ? ZLinkRelocationMetricOutcome.Shutdown
                         : ZLinkRelocationMetricOutcome.Failed,

@@ -469,13 +469,14 @@ internal sealed class ZLinkActorRemoteJoiner(
                 ) != true
             )
             {
-                await runtime
-                    .FailStandaloneActorRelocationSourceAsync(actorState, sourceActorRef)
+                var unavailable = await runtime
+                    .FailStandaloneActorRelocationSourceAsync(
+                        actorState,
+                        sourceActorRef,
+                        ZLinkSourceSettlement.SourceLeaseExpired
+                    )
                     .ConfigureAwait(false);
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actor.Context.ActorId}' source owner lease expired during relocation."
-                );
+                throw unavailable;
             }
             try
             {
@@ -1120,15 +1121,23 @@ internal sealed class ZLinkActorRemoteJoiner(
                     )
                     .ConfigureAwait(false);
                 //  Relocation flow §4.4: a confirmed Preserve returns the retained
-                //  work to the source (the caller's rollback); an expired source
-                //  lease ends the unit without reopening its dispatch.
+                //  work to the source (the caller's rollback). Loss of source
+                //  authority ends the unit without reopening its dispatch.
                 if (settlement.Outcome == ZLinkSourceSettlement.SourcePreserved)
                     return settlement;
                 relocationMetric.CompleteSource(settlement.Outcome);
-                if (settlement.Outcome == ZLinkSourceSettlement.SourceLeaseExpired)
+                if (
+                    settlement.Outcome
+                    is ZLinkSourceSettlement.SourceLeaseExpired
+                        or ZLinkSourceSettlement.AuthorityMissing
+                )
                 {
                     await runtime
-                        .FailStandaloneActorRelocationSourceAsync(actorState, actorRef)
+                        .FailStandaloneActorRelocationSourceAsync(
+                            actorState,
+                            actorRef,
+                            settlement.Outcome
+                        )
                         .ConfigureAwait(false);
                     return settlement;
                 }

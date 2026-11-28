@@ -35,6 +35,7 @@ internal enum ZLinkSourceSettlement
     TargetCommitted,
     SourcePreserved,
     SourceLeaseExpired,
+    AuthorityMissing,
 }
 
 // For TargetCommitted, Snapshot is the current first-target Follow fence;
@@ -388,17 +389,28 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             if (settlement.Outcome != ZLinkSourceSettlement.TargetCommitted)
             {
                 //  Relocation flow §4.4: a confirmed Preserve returns the
-                //  retained work to the source; an expired source lease ends
+                //  retained work to the source. Loss of source authority ends
                 //  the unit without reopening its dispatch.
                 settled = settlement.Outcome;
                 var preserved = settlement.Outcome == ZLinkSourceSettlement.SourcePreserved;
+                ZLinkFrameworkException failure;
                 if (preserved)
+                {
                     await RestoreSourceAsync().ConfigureAwait(false);
+                    failure = new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        $"Actor '{actorState.ActorId}' target commit was not confirmed before the Restore deadline; the source Preserve fence won."
+                    );
+                }
                 else
                 {
                     relocationMetric.CompleteSource(settlement.Outcome);
-                    await runtime
-                        .FailStandaloneActorRelocationSourceAsync(actorState, sourceRef.Value)
+                    failure = await runtime
+                        .FailStandaloneActorRelocationSourceAsync(
+                            actorState,
+                            sourceRef.Value,
+                            settlement.Outcome
+                        )
                         .ConfigureAwait(false);
                 }
                 throw new ZLinkActorRelocationFailureException(
@@ -407,14 +419,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ? ZLinkRelocationCommitKnowledge.NotCommitted
                         : ZLinkRelocationCommitKnowledge.Unknown,
                     preserved,
-                    new ZLinkFrameworkException(
-                        preserved
-                            ? ZLinkFrameworkErrorKind.DeadlineExceeded
-                            : ZLinkFrameworkErrorKind.Unavailable,
-                        preserved
-                            ? $"Actor '{actorState.ActorId}' target commit was not confirmed before the Restore deadline; the source Preserve fence won."
-                            : $"Actor '{actorState.ActorId}' source owner lease expired or its authority is Missing."
-                    )
+                    failure
                 );
             }
             committed = true;
@@ -536,8 +541,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     /// generation and a different owner proves target commit → <see cref="ZLinkSourceSettlement.TargetCommitted"/>.
     /// From the Restore deadline on, with the target commit unconfirmed, the
     /// source runs its <c>Preserve</c> fence on the version the target CAS
-    /// expects → <see cref="ZLinkSourceSettlement.SourcePreserved"/>; its own
-    /// lease already ended or authority Missing → <see cref="ZLinkSourceSettlement.SourceLeaseExpired"/>.
+    /// expects → <see cref="ZLinkSourceSettlement.SourcePreserved"/>.
+    /// Missing authority yields <see cref="ZLinkSourceSettlement.AuthorityMissing"/>.
+    /// An ended source lease yields <see cref="ZLinkSourceSettlement.SourceLeaseExpired"/>.
     /// A Store failure or a lost Preserve race is not an answer: the source
     /// keeps every copy and reads again. A different selected route makes
     /// the whole boundary batch and cutover eligible for retransmission.
@@ -617,7 +623,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ? found.Snapshot
                         : null
                 );
-            if (read is ZLinkAuthorityReadResult.Missing || settleNow && !isSourceLeaseValid())
+            if (read is ZLinkAuthorityReadResult.Missing)
+                return new(ZLinkSourceSettlement.AuthorityMissing, null);
+            if (settleNow && !isSourceLeaseValid())
                 return new(ZLinkSourceSettlement.SourceLeaseExpired, null);
             if (
                 read is ZLinkAuthorityReadResult.Found moved
@@ -3730,15 +3738,18 @@ internal sealed partial class ZLinkFrameworkRuntime
         return ValueTask.CompletedTask;
     }
 
-    internal async ValueTask FailStandaloneActorRelocationSourceAsync(
+    internal async ValueTask<ZLinkFrameworkException> FailStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
-        ZLinkBackendActorRef sourceActorRef
+        ZLinkBackendActorRef sourceActorRef,
+        ZLinkSourceSettlement outcome
     )
     {
         var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef);
         var unavailable = new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.Unavailable,
-            $"Actor '{actorState.ActorId}' source owner lease expired during relocation."
+            outcome == ZLinkSourceSettlement.AuthorityMissing
+                ? $"Actor '{actorState.ActorId}' source authority missing during relocation."
+                : $"Actor '{actorState.ActorId}' source owner lease expired during relocation."
         );
         await Task.WhenAll(
                 frames.Select(frame =>
@@ -3746,6 +3757,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
             )
             .ConfigureAwait(false);
+        return unavailable;
     }
 
     private async Task<bool> RejectStandaloneActorRelocationFrameAsync(

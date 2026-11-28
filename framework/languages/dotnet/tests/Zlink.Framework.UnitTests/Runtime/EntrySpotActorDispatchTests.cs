@@ -4450,8 +4450,13 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task Expired_relocation_source_replies_unavailable_once_on_the_saved_direct_route()
+    [Theory]
+    [InlineData(false, "source owner lease expired")]
+    [InlineData(true, "source authority missing")]
+    public async Task Relocation_source_failure_replies_unavailable_once_on_the_saved_direct_route(
+        bool authorityMissing,
+        string reason
+    )
     {
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
         try
@@ -4515,11 +4520,16 @@ public sealed partial class EntrySpotActorDispatchTests
             actorState.Handoff.SealCapture();
             _ = actorState.Handoff.FreezeCaptureCommitBoundary();
 
-            await runtime.FailStandaloneActorRelocationSourceAsync(actorState, actorRef);
-            await runtime.FailStandaloneActorRelocationSourceAsync(actorState, actorRef);
+            var outcome = authorityMissing
+                ? ZLinkSourceSettlement.AuthorityMissing
+                : ZLinkSourceSettlement.SourceLeaseExpired;
+            await runtime.FailStandaloneActorRelocationSourceAsync(actorState, actorRef, outcome);
+            await runtime.FailStandaloneActorRelocationSourceAsync(actorState, actorRef, outcome);
 
             var reply = Assert.Single(replies);
-            Assert.Equal("unavailable", DecodeReplyFrame<ZLinkStreamWireError>(reply).Payload.Code);
+            var error = DecodeReplyFrame<ZLinkStreamWireError>(reply).Payload;
+            Assert.Equal("unavailable", error.Code);
+            Assert.Equal($"Actor '{actorRef.ActorId}' {reason} during relocation.", error.Message);
             Assert.Equal(
                 ZLinkActorFrameRoute.Stale,
                 actorState.Handoff.ResolveFrameRoute(actorRef, actorRef, out _)

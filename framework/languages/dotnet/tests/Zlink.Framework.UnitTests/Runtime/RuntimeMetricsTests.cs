@@ -12,6 +12,7 @@ public sealed class RuntimeMetricsTests
     [InlineData((int)ZLinkSourceSettlement.TargetCommitted, false, "completed")]
     [InlineData((int)ZLinkSourceSettlement.SourcePreserved, false, "aborted")]
     [InlineData((int)ZLinkSourceSettlement.SourceLeaseExpired, false, "failed")]
+    [InlineData((int)ZLinkSourceSettlement.AuthorityMissing, true, "failed")]
     [InlineData(null, true, "shutdown")]
     [InlineData(null, false, "failed")]
     [InlineData((int)ZLinkSourceSettlement.TargetCommitted, true, "completed")]

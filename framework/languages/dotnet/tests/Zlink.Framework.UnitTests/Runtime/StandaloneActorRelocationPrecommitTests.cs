@@ -801,7 +801,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
             CancellationToken.None,
             ReadyRoute
         );
-        Assert.Equal(ZLinkSourceSettlement.SourceLeaseExpired, settlement.Outcome);
+        Assert.Equal(ZLinkSourceSettlement.AuthorityMissing, settlement.Outcome);
         Assert.Equal(0, store.CompareExchangeCount);
         Assert.Equal(1, store.ReadCount);
     }
