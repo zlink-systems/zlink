@@ -1097,7 +1097,7 @@ CAS to confirm the first-read `StoreVersion` is unchanged.
 | `Commit` | That reservation's `Reserved → Active`. |
 | `Abort` | That reservation's `Reserved → Missing`. |
 | `Preserve` | Keeps the Active owner, ObjectGeneration, AuthorityOwnerGeneration, and capacity in use; changes only `StoreVersion` and Framework-internal data. During §5.1 retention recovery, only the lease token of the same owner and incarnation may change to the new token. Ordinary use requires no target information; relocation settlement may clear target information for the same `RelocationId`. |
-| `NewOwner` | Changes an Active record to the target owner. Keeps ObjectGeneration and increments AuthorityOwnerGeneration. Uses the pre-secured target capacity. |
+| `NewOwner` | Changes an Active record to the target owner. Keeps ObjectGeneration and increments AuthorityOwnerGeneration. Moves the capacity the record uses from the source usage to the target usage in the same request. A single-object move has no relocation-specific capacity reservation ([§8.2](#82-which-node-is-owner-at-each-stage)). |
 | `Delete` | Removes the Active record and lookup index, and decreases capacity in use in the same request. |
 | `Reincarnate` | Changes an Active record under explicit Close into a new incarnation of the same owner. Issues a new ObjectGeneration and the first AuthorityOwnerGeneration, and keeps the owner, lease, and capacity in use. Used only in step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary). |
 
@@ -1108,7 +1108,8 @@ a whole User Spot move. There's no separate create operation name.
 The Framework puts the expected version, counter, record, and lookup-index changes into
 one Store request. `Preserve`, `Reincarnate`, and `Delete` verify the current owner lease.
 For §5.1 token replacement, verify the validity of the new owner lease being installed. `NewOwner`
-verifies the target lease and the capacity that relocation pre-secured. The creation transitions
+verifies the target lease and that the capacity it moves (the record's kind, stable type, and
+amount) is unchanged from the first read. The creation transitions
 (`Reserve`, `Commit`, `Abort`) verify both the target owner lease (owner ID and lease generation)
 and the `StoreVersion` of the target MeshNode descriptor record as first read. The descriptor
 condition carries the `descriptorLifecycleGeneration` CAS — the owner lease may stay the same when
