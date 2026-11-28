@@ -1038,7 +1038,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           undefined,
           stopSignal
         );
-        stopSignal?.throwIfAborted();
       }
     } catch (error) {
       // #5996: when stopSignal is aborted, emit location.startup_claim_cleanup_abandoned here

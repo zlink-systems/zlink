@@ -11,6 +11,9 @@ const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const {
+  DEFAULT_HOST_CONTROL_TIMEOUT_MS
+} = require('../../packages/framework/dist/contracts/Configuration/InternalDefaults');
+const {
   ZLinkActorLocationClaims
 } = require('../../packages/framework/dist/runtime/locations/actor-location-claims');
 const {
@@ -522,7 +525,7 @@ test(
     const testTimeoutGuard = setTimeout(() => {}, 2_000);
     t.after(() => clearTimeout(testTimeoutGuard));
     const stopping = runtime.stop();
-    timers.find(({ delayMs }) => delayMs === 30_000)?.callback();
+    timers.find(({ delayMs }) => delayMs === DEFAULT_HOST_CONTROL_TIMEOUT_MS)?.callback();
     await starting;
     const [stopped] = await Promise.allSettled([stopping]);
 
@@ -532,7 +535,7 @@ test(
     assert.deepEqual(claim.calls, []);
     assert.equal(sweep.mock.callCount(), 0);
     // #5996: emit location.startup_claim_cleanup_abandoned here
-    assert.deepEqual(timers.map(({ delayMs }) => delayMs), [30_000]);
+    assert.deepEqual(timers.map(({ delayMs }) => delayMs), [DEFAULT_HOST_CONTROL_TIMEOUT_MS]);
     assert.deepEqual(clearedTimers, [0]);
     assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
   }
