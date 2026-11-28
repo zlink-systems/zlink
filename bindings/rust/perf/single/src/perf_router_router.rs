@@ -104,7 +104,6 @@ fn main() {
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_target = target.clone();
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&sender);
         common::send_loop(
             active_deadline,
             config.size,
@@ -117,7 +116,11 @@ fn main() {
             },
         );
         common::send_stop_token(|msg| {
-            common::submit_now(sender.send(&send_target).message(msg).submit()).map(|()| true)
+            sender
+                .send(&send_target)
+                .message(msg)
+                .submit_sync()
+                .map(|()| true)
         });
         sender
     });
