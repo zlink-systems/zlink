@@ -104,74 +104,105 @@ for (const targetLimit of [2, 1]) {
   });
 }
 
-test('aggregate prepare reuses the persisted ID generation after a marker reply is lost', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
-  let loseMarkerReply = false;
-  const repository = new ZLinkLocationStoreRepository({
-    read: store.read.bind(store),
-    scan: store.scan.bind(store),
-    async write(request, signal) {
-      const result = await store.write(request, signal);
-      if (
-        loseMarkerReply &&
-        request.mutations.some(
-          (mutation) =>
-            mutation.key.value === 'zlink:v12:authority-owner-counter\0spot\0room-lost-reply'
-        )
-      ) {
-        assert.equal(result.kind, 'applied');
-        loseMarkerReply = false;
-        throw new Error('applied participant marker reply lost');
+for (const scenario of ['lost publish reply', 'lost marker reply', 'failed reconciliation read']) {
+  test(`aggregate prepare handles a ${scenario}`, async (t) => {
+    const store = new ZLinkInMemoryProviderLocationStore();
+    const repository = new ZLinkLocationStoreRepository(store);
+    async function target(nodeRid) {
+      const lease = await repository.claimOwnerLease(nodeRid, 60_000);
+      assert.equal(lease.kind, 'claimed');
+      const value = {
+        meshName: 'play',
+        nodeRid,
+        nodeLifecycleGeneration: 1n,
+        owner: lease.token
+      };
+      const descriptor = await repository.updateMeshNode(
+        aggregateDescriptor(value, 1),
+        ZLinkLocationWriteIntent.NewClaim
+      );
+      assert.equal(descriptor.status, ZLinkLocationWriteStatus.Stored);
+      return value;
+    }
+    const source = await target('source-node');
+    const destination = await target('target-node');
+    const spotId = 'room-lost-reply';
+    const spot = await createReadyUserSpot(repository, spotId, source);
+    const fence = {
+      aggregateId: { value: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      aggregateGeneration: 1n
+    };
+    const request = aggregateRequest(
+      fence.aggregateId,
+      fence.aggregateGeneration,
+      [spot],
+      destination,
+      [spotId]
+    );
+    const rootKey = { value: `zlink:v11:aggregate:${fence.aggregateId.value}:1` };
+    const authorityKey = { value: `authority\0spot\0${spotId}` };
+    const publishing = scenario === 'lost publish reply';
+    const affectedKey = publishing ? rootKey : authorityKey;
+    const unavailable = new Error('applied aggregate write reply lost');
+    const write = store.write.bind(store);
+    let replyLost = false;
+    t.mock.method(store, 'write', async (batch, signal) => {
+      const result = await write(batch, signal);
+      const mutation = batch.mutations.find(
+        (mutation) => mutation.kind === 'put' && mutation.key.value === affectedKey.value
+      );
+      if (!replyLost && mutation !== undefined) {
+        const record = JSON.parse(Buffer.from(mutation.bytes).toString());
+        const matches = publishing ? record.state === 'prepared' : record.aggregate !== undefined;
+        if (matches) {
+          assert.equal(result.kind, 'applied');
+          replyLost = true;
+          throw unavailable;
+        }
       }
       return result;
+    });
+    let reconciliationReadFailed = false;
+    if (scenario === 'failed reconciliation read') {
+      const read = store.read.bind(store);
+      t.mock.method(store, 'read', (key, signal) => {
+        if (replyLost && !reconciliationReadFailed && key.value === rootKey.value) {
+          reconciliationReadFailed = true;
+          throw new Error('aggregate reconciliation read failed');
+        }
+        return read(key, signal);
+      });
     }
+
+    if (publishing) {
+      assert.deepEqual(await repository.prepareAggregate(request), {
+        kind: 'alreadyPrepared',
+        fence
+      });
+      assert.equal((await repository.commitAggregate(fence)).kind, 'committed');
+      const moved = await repository.readAuthority(request.participants[0].authorityKey);
+      assert.equal(moved.ownerId, destination.owner.ownerId);
+      assert.equal(moved.objectGeneration, spot.objectGeneration);
+      assert.equal(moved.authorityOwnerGeneration, spot.authorityOwnerGeneration + 1n);
+    } else {
+      await assert.rejects(
+        repository.prepareAggregate(request),
+        (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable && error.cause === unavailable
+      );
+      if (scenario === 'failed reconciliation read') {
+        assert.equal(reconciliationReadFailed, true);
+        return;
+      }
+      const root = await store.read(rootKey);
+      assert.equal(root.kind, 'found');
+      assert.equal(JSON.parse(Buffer.from(root.value.bytes).toString()).state, 'aborted');
+      const authority = await store.read(authorityKey);
+      assert.equal(authority.kind, 'found');
+      assert.equal(JSON.parse(Buffer.from(authority.value.bytes).toString()).aggregate, undefined);
+    }
+    assert.equal(replyLost, true);
   });
-  async function target(nodeRid) {
-    const lease = await repository.claimOwnerLease(nodeRid, 60_000);
-    assert.equal(lease.kind, 'claimed');
-    const value = {
-      meshName: 'play',
-      nodeRid,
-      nodeLifecycleGeneration: 1n,
-      owner: lease.token
-    };
-    const descriptor = await repository.updateMeshNode(
-      aggregateDescriptor(value, 1),
-      ZLinkLocationWriteIntent.NewClaim
-    );
-    assert.equal(descriptor.status, ZLinkLocationWriteStatus.Stored);
-    return value;
-  }
-  const source = await target('source-node');
-  const destination = await target('target-node');
-  const spot = await createReadyUserSpot(repository, 'room-lost-reply', source);
-  const request = aggregateRequest(
-    { value: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
-    1n,
-    [spot],
-    destination,
-    ['room-lost-reply']
-  );
-  loseMarkerReply = true;
-  await assert.rejects(
-    repository.prepareAggregate(request),
-    (error) =>
-      error.kind === ZLinkFrameworkErrorKind.Unavailable &&
-      error.cause?.message === 'applied participant marker reply lost'
-  );
-  const prepared = await repository.prepareAggregate(request);
-  assert.equal(prepared.kind, 'prepared');
-  assert.equal((await repository.commitAggregate(prepared.fence)).kind, 'committed');
-  const moved = await repository.readAuthority(request.participants[0].authorityKey);
-  assert.equal(moved.ownerId, destination.owner.ownerId);
-  assert.equal(moved.objectGeneration, spot.objectGeneration);
-  assert.equal(moved.authorityOwnerGeneration, spot.authorityOwnerGeneration + 1n);
-  const counter = await store.read({
-    value: 'zlink:v12:authority-owner-counter\0spot\0room-lost-reply'
-  });
-  assert.equal(counter.kind, 'found');
-  assert.equal(Buffer.from(counter.value.bytes).toString(), '3');
-});
+}
 
 test('source Preserve observes NewOwner if target commits before the pending capacity release', async (t) => {
   const provider = new ZLinkInMemoryProviderLocationStore();

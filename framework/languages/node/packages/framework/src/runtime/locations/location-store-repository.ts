@@ -793,16 +793,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     const digest = inventory?.digest ?? request.sealedInventoryDigest!;
     const preparing = aggregateRecord(request, digest);
     const preparingBytes = encodeAggregateRecord(preparing);
-    let aggregateRead = await this.provider.read(rowKey, signal);
+    const aggregateRead = await this.provider.read(rowKey, signal);
     if (aggregateRead.kind === 'found') {
       const existing = decodeAggregateRecord(aggregateRead.value.bytes, fence);
-      const reconciled = reconcileAggregatePrepare(existing, preparingBytes, fence);
-      if (reconciled !== undefined) {
-        if (reconciled.kind === 'alreadyPrepared') {
-          await this.aggregateInventory.read(fence, Buffer.from(digest, 'hex'), signal);
-        }
-        return reconciled;
-      }
+      const reconciled = await this.reconcileAggregatePrepare(
+        existing,
+        preparingBytes,
+        fence,
+        signal
+      );
+      if (reconciled !== undefined) return reconciled;
     } else {
       const claimed = await this.provider.write(
         {
@@ -812,31 +812,17 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         signal
       );
       if (claimed.kind === 'conflict') {
-        aggregateRead = await this.provider.read(rowKey, signal);
-        if (aggregateRead.kind === 'missing') return { kind: 'conflict' };
-        const existing = decodeAggregateRecord(aggregateRead.value.bytes, fence);
-        const reconciled = reconcileAggregatePrepare(existing, preparingBytes, fence);
+        const raced = await this.provider.read(rowKey, signal);
+        if (raced.kind === 'missing') return { kind: 'conflict' };
+        const existing = decodeAggregateRecord(raced.value.bytes, fence);
+        const reconciled = await this.reconcileAggregatePrepare(
+          existing,
+          preparingBytes,
+          fence,
+          signal
+        );
         if (reconciled !== undefined) return reconciled;
-      } else {
-        const version = claimed.putVersions.find(
-          (value) => value.key.value === rowKey.value
-        )?.version;
-        if (version === undefined) {
-          throw new Error('Preparing aggregate did not return a Store version.');
-        }
-        aggregateRead = {
-          kind: 'found',
-          value: {
-            bytes: preparingBytes,
-            version,
-            storeNow: claimed.storeNow
-          }
-        };
       }
-    }
-    const aggregate = decodeAggregateRecord(aggregateRead.value.bytes, fence);
-    if (aggregate.state !== 'preparing' || !sameAggregatePrepare(aggregate, preparingBytes)) {
-      return { kind: 'conflict' };
     }
     try {
       await inventory?.write(signal);
@@ -984,10 +970,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       let capacityConflict = false;
       for (;;) {
         throwIfOperationExpired(signal, deadlineUnixMs);
-        aggregateRead = await this.provider.read(rowKey, signal);
+        const aggregateRead = await this.provider.read(rowKey, signal);
         if (aggregateRead.kind === 'missing') return { kind: 'conflict' };
         const latest = decodeAggregateRecord(aggregateRead.value.bytes, fence);
-        const reconciled = reconcileAggregatePrepare(latest, preparingBytes, fence);
+        const reconciled = await this.reconcileAggregatePrepare(
+          latest,
+          preparingBytes,
+          fence,
+          signal
+        );
         if (reconciled !== undefined) return reconciled;
 
         const capacity = await this.readTargetCapacity(
@@ -1030,16 +1021,46 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         capacityConflict = true;
       }
     } catch (error) {
-      // A transport failure can follow an applied participant marker or prepare.
-      // Leave its durable fence available to a retry of this operation.
-      if (
-        error instanceof ZLinkFrameworkException &&
-        error.kind === ZLinkFrameworkErrorKind.Unavailable
-      )
+      // The provider can lose the response after applying a write.
+      try {
+        const read = await this.provider.read(rowKey, signal);
+        if (read.kind === 'found') {
+          const existing = decodeAggregateRecord(read.value.bytes, fence);
+          const reconciled = await this.reconcileAggregatePrepare(
+            existing,
+            preparingBytes,
+            fence,
+            signal
+          );
+          if (reconciled !== undefined) return reconciled;
+        }
+        await this.abortAggregateStaging(fence, signal);
+      } catch {
+        // A failed recovery does not replace the original prepare failure.
         throw error;
-      await this.abortAggregateStaging(fence, signal);
+      }
       throw error;
     }
+  }
+
+  private async reconcileAggregatePrepare(
+    record: AggregateRecord,
+    preparingBytes: Uint8Array,
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<ZLinkAggregatePrepareResult | undefined> {
+    if (!sameAggregatePrepare(record, preparingBytes)) return { kind: 'conflict' };
+    if (record.state === 'prepared') {
+      await this.aggregateInventory.read(
+        fence,
+        Buffer.from(record.inventoryDigestSha256, 'hex'),
+        signal
+      );
+      return { kind: 'alreadyPrepared', fence };
+    }
+    if (record.state === 'committed') return { kind: 'stale' };
+    if (record.state === 'aborted') return { kind: 'conflict' };
+    return undefined;
   }
 
   private async readTargetCapacity(
@@ -4008,18 +4029,6 @@ function decodeAggregateRecord(bytes: Uint8Array, fence: ZLinkAggregateFence): A
     throw new TypeError('Location Store aggregate record is not canonical.');
   }
   return record;
-}
-
-function reconcileAggregatePrepare(
-  record: AggregateRecord,
-  preparingBytes: Uint8Array,
-  fence: ZLinkAggregateFence
-): ZLinkAggregatePrepareResult | undefined {
-  if (!sameAggregatePrepare(record, preparingBytes)) return { kind: 'conflict' };
-  if (record.state === 'prepared') return { kind: 'alreadyPrepared', fence };
-  if (record.state === 'committed') return { kind: 'stale' };
-  if (record.state === 'aborted') return { kind: 'conflict' };
-  return undefined;
 }
 
 function sameAggregateMarkerEntry(
