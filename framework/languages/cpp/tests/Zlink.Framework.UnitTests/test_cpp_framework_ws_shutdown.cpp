@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>
+#include "../../framework/src/runtime/host/app_test_access.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -26,10 +27,17 @@ struct ws_shutdown_probe_t
     bool destroyed = false;
 };
 
+struct shutdown_log_t
+{
+    std::string state;
+    std::chrono::system_clock::time_point created;
+    std::chrono::system_clock::time_point arrived;
+};
+
 struct shutdown_log_probe_t
 {
-    std::vector<std::string> states;
-    std::promise<std::vector<std::string>> delivered;
+    std::vector<shutdown_log_t> records;
+    std::promise<std::vector<shutdown_log_t>> delivered;
 };
 
 class ws_shutdown_session_t final : public zlink::framework::packet_stream_session_t
@@ -99,39 +107,47 @@ int ws_session_shutdown (bool force)
     }
     auto probe_received = std::make_shared<std::promise<void>> ();
     auto received = probe_received->get_future ();
+    std::promise<void> resume_delivery;
+    auto delivery_gate = resume_delivery.get_future ().share ();
     auto shutdown_log = std::make_shared<shutdown_log_probe_t> ();
     auto shutdown_log_delivered = shutdown_log->delivered.get_future ();
     app->logging ()
       .use_file (force ? "ws-shutdown-force.flow" : "ws-shutdown-drain.flow")
       .set_min_level (log_level_t::debug)
-      .use_callback_sink ([probe_received, shutdown_log, force] (const log_record_t &record) {
-          const auto has = [&record] (std::string_view key, std::string_view value) {
-              return std::any_of (record.fields.begin (), record.fields.end (),
-                                  [key, value] (const auto &field) {
-                                      return field.key == key && field.value == value;
-                                  });
-          };
-          if (has ("event_id", "zlink.message_flow") && has ("phase", "received")
-              && has ("packet", "Probe"))
-              probe_received->set_value ();
-          if (!force || record.message != "zlink.runtime.host.termination_changed")
-              return;
-          for (const auto &field : record.fields) {
-              if (field.key != "state")
-                  continue;
-              shutdown_log->states.push_back (field.value);
-              if (field.value == "force_stopping") {
-                  std::this_thread::sleep_for (900ms);
-                  shutdown_log->delivered.set_value (shutdown_log->states);
-              }
-          }
-      });
+      .use_callback_sink (
+        [probe_received, shutdown_log, delivery_gate, force] (const log_record_t &record) {
+            const auto has = [&record] (std::string_view key, std::string_view value) {
+                return std::any_of (record.fields.begin (), record.fields.end (),
+                                    [key, value] (const auto &field) {
+                                        return field.key == key && field.value == value;
+                                    });
+            };
+            if (has ("event_id", "zlink.message_flow") && has ("phase", "received")
+                && has ("packet", "Probe")) {
+                probe_received->set_value ();
+                if (force)
+                    delivery_gate.wait ();
+            }
+            if (!force || record.message != "zlink.runtime.host.termination_changed")
+                return;
+            for (const auto &field : record.fields) {
+                if (field.key != "state")
+                    continue;
+                shutdown_log->records.push_back (
+                  {field.value, record.timestamp, std::chrono::system_clock::now ()});
+                if (field.value == "force_stopping") {
+                    std::this_thread::sleep_for (900ms);
+                    shutdown_log->delivered.set_value (shutdown_log->records);
+                }
+            }
+        });
 
     auto running = std::async (std::launch::async, [&] { return app->run (0, nullptr); });
     const auto ready_deadline = std::chrono::steady_clock::now () + 5s;
     while (!app->is_ready () && std::chrono::steady_clock::now () < ready_deadline)
         std::this_thread::yield ();
     auto fail_setup = [&] {
+        resume_delivery.set_value ();
         probe->release.complete (result_t<void>::success ());
         app->stop ();
         std::cerr << "WS shutdown fixture failed to connect or send\n";
@@ -160,20 +176,25 @@ int ws_session_shutdown (bool force)
     auto stream = entered.get ();
     client.send (zlink::stream_connector::packet_t{.name = "Probe", .payload = {'{', '}'}})
       .submit ();
-    if (received.wait_for (5s) != std::future_status::ready)
+    if (received.wait_for (5s) != std::future_status::ready
+        || (force && !detail::app_test_access_t::telemetry_registered (*app)))
         return fail_setup ();
 
     auto shutdown = app->shutdown (deadline);
     if (!force)
         probe->release.complete (result_t<void>::success ());
     auto result = shutdown.result_for (deadline + 500ms);
+    const bool lease_released = force && !detail::app_test_access_t::telemetry_registered (*app);
+    const auto retirement_observed = std::chrono::system_clock::now ();
+    const bool sink_waiting = shutdown_log_delivered.wait_for (0ms) == std::future_status::timeout;
+    resume_delivery.set_value ();
     if (!result) {
         std::cerr << "WS shutdown still pending after watchdog (deadline=2000 ms)\n";
         probe->release.complete (result_t<void>::success ());
         return 2;
     }
-    if (force && shutdown_log_delivered.wait_for (0ms) == std::future_status::ready) {
-        std::cerr << "WS shutdown terminal arrived after the delayed sink completed\n";
+    if (force && (!lease_released || !sink_waiting)) {
+        std::cerr << "WS shutdown terminal did not precede sink delivery with the lease retired\n";
         return 4;
     }
     const auto expected_outcome =
@@ -211,11 +232,30 @@ int ws_session_shutdown (bool force)
                   << " source_completed=" << source_completed << '\n';
         return 3;
     }
-    if (force
-        && shutdown_log_delivered.get ()
-             != std::vector<std::string>{"draining", "force_stopping"}) {
-        std::cerr << "WS shutdown sink did not receive draining then force_stopping\n";
-        return 5;
+    if (force) {
+        if (shutdown_log_delivered.wait_for (3s) != std::future_status::ready) {
+            std::cerr << "WS shutdown sink did not receive force_stopping after lease retirement\n";
+            return 5;
+        }
+        const auto records = shutdown_log_delivered.get ();
+        if (records.size () != 2 || records[0].state != "draining"
+            || records[1].state != "force_stopping"
+            || !(records[0].created <= records[1].created
+                 && records[1].created <= retirement_observed
+                 && retirement_observed <= records[0].arrived
+                 && records[0].arrived <= records[1].arrived)) {
+            std::cerr << "WS shutdown expected draining and force_stopping records created "
+                         "before lease retirement and delivered in order afterward\n";
+            return 5;
+        }
+        for (const auto &record : records) {
+            const auto created = std::chrono::duration_cast<std::chrono::microseconds> (
+              record.created - retirement_observed);
+            const auto arrived = std::chrono::duration_cast<std::chrono::microseconds> (
+              record.arrived - retirement_observed);
+            std::cout << record.state << " created_us=" << created.count ()
+                      << " sink_us=" << arrived.count () << " relative to observed lease release\n";
+        }
     }
     std::cout << (force ? "ForceStopped/DeadlineExceeded" : "Stopped/None")
               << " with callback and transport assertions satisfied\n";

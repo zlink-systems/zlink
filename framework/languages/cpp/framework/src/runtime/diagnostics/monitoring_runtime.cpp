@@ -144,8 +144,6 @@ const char *actor_event_name (actor_event_kind_t event) noexcept
 const char *drain_state_name (drain_state_t state) noexcept
 {
     switch (state) {
-        case drain_state_t::serving:
-            return "serving";
         case drain_state_t::draining:
             return "draining";
         case drain_state_t::stopped:
@@ -418,19 +416,21 @@ void monitoring_runtime_t::publish_metric (metric_event_payload_t event) const
     instrument->record (event);
 }
 
-void monitoring_runtime_t::publish_drain (drain_event_t event) const
+void monitoring_runtime_t::publish_drain (std::uint64_t registration,
+                                          drain_state_t state) const noexcept
 {
     if (!_state)
         return;
     try {
-        const auto &logger = _state->diagnostics_logger;
-        submit_process_telemetry_log (logger,
-                                      {log_level_t::info,
-                                       logger.category (),
-                                       "zlink.runtime.host.termination_changed",
-                                       {{monitoring_field::state, drain_state_name (event.state)}},
-                                       std::chrono::system_clock::now (),
-                                       std::this_thread::get_id ()});
+        telemetry_record_t record;
+        record.logger = _state->diagnostics_logger;
+        record.event = log_record_t{log_level_t::info,
+                                    record.logger->category (),
+                                    "zlink.runtime.host.termination_changed",
+                                    {{monitoring_field::state, drain_state_name (state)}},
+                                    std::chrono::system_clock::now (),
+                                    std::this_thread::get_id ()};
+        submit_process_telemetry (registration, std::move (record));
     }
     catch (...) {
         telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);

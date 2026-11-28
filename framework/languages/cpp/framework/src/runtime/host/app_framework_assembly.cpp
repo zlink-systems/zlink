@@ -541,6 +541,9 @@ zlink_framework_options_t &app_t::add_zlink_framework ()
     }
     _state->framework_options = std::make_unique<zlink_framework_options_t> (
       _state->services, _state->handlers, _state->serializers, _state->zlink);
+    // Runtime logs can be captured even when dispatch has no logging provider.
+    detail::dispatch_options_access_t::register_telemetry (
+      _state->framework_options->configure_dispatch ());
     return *_state->framework_options;
 }
 

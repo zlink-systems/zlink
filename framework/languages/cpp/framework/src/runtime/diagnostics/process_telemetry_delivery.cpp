@@ -251,25 +251,23 @@ class process_telemetry_delivery_t
 
     void retire (std::uint64_t registration) noexcept
     {
-        std::list<telemetry_record_t> retired;
-        {
-            std::lock_guard lock (_mutex);
-            _registrations.erase (registration);
-            for (auto at = _pending.begin (); at != _pending.end ();) {
-                auto current = at++;
-                if (current->registration == registration)
-                    retired.splice (retired.end (), _pending, current);
-            }
-        }
-        // Provider closures may run application destructors; release outside the lock.
+        std::lock_guard lock (_mutex);
+        // The lease controls admission. The worker owns records already in the queue.
+        _registrations.erase (registration);
     }
 
-    void submit (telemetry_record_t record) noexcept
+    bool registered (std::uint64_t registration) noexcept
+    {
+        std::lock_guard lock (_mutex);
+        return _registrations.contains (registration);
+    }
+
+    void submit (std::uint64_t registration, telemetry_record_t record) noexcept
     {
         std::list<telemetry_record_t> unscheduled;
         try {
             std::lock_guard lock (_mutex);
-            if (!_registrations.contains (record.registration))
+            if (!_registrations.contains (registration))
                 return;
             if (_pending.size () == pending_capacity) {
                 dropped_count.fetch_add (1, std::memory_order_relaxed);
@@ -293,20 +291,6 @@ class process_telemetry_delivery_t
         catch (...) {
             telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
         }
-    }
-
-    void submit_log (const logger_t<> &logger, log_record_t record)
-    {
-        // Host state logs outlive host retirement and use the process worker's FIFO.
-        if (!_executor.try_submit_internal ([logger, record = std::move (record)] {
-                try {
-                    diagnostic_event_sink_t::log_snapshot (logger, record, logger_failure);
-                }
-                catch (...) {
-                    logger_failure ();
-                }
-            }))
-            telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
     }
 
     void failure (provider_role_t role) noexcept
@@ -364,7 +348,6 @@ class process_telemetry_delivery_t
                     current.splice (current.end (), _pending, _pending.begin ());
             }
             if (current.empty ()) {
-                // Retirement can remove every waiting record before the worker takes one.
                 flush_overflow ();
                 return;
             }
@@ -373,8 +356,11 @@ class process_telemetry_delivery_t
                 try {
                     if (std::holds_alternative<message_flow_event_t> (record.event))
                         log_flow (record);
-                    else
+                    else if (std::holds_alternative<message_dispatch_error_event_t> (record.event))
                         log_error (record);
+                    else
+                        diagnostic_event_sink_t::log_snapshot (
+                          *record.logger, std::get<log_record_t> (record.event), logger_failure);
                 }
                 catch (...) {
                     failure (provider_role_t::logger);
@@ -438,13 +424,13 @@ void retire_process_telemetry (std::uint64_t registration) noexcept
 {
     delivery ().retire (registration);
 }
-void submit_process_telemetry (telemetry_record_t record) noexcept
+void submit_process_telemetry (std::uint64_t registration, telemetry_record_t record) noexcept
 {
-    delivery ().submit (std::move (record));
+    delivery ().submit (registration, std::move (record));
 }
-void submit_process_telemetry_log (const logger_t<> &logger, log_record_t record)
+bool process_telemetry_registered_for_tests (std::uint64_t registration) noexcept
 {
-    delivery ().submit_log (logger, std::move (record));
+    return delivery ().registered (registration);
 }
 std::atomic<std::uint64_t> &telemetry_traced_count () noexcept
 {

@@ -7,6 +7,7 @@
 #include <zlink/http_client.hpp>
 #include <zlink/Contracts/Core/context.hpp>
 
+#include "../support/telemetry_observation.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -1427,8 +1428,12 @@ int verify_telemetry_host_progress ()
     bool frozen_ok, records_ok;
     {
         std::unique_lock lock (provider->mutex);
-        const bool delivered =
-          provider->changed.wait_for (lock, 2s, [&] { return provider->delivered.size () >= 2; });
+        const auto &records = provider->delivered;
+        const std::vector<std::string> expected{"A:inflight-host-A", "A:queued-host-A",
+                                                "B:queued-host-B"};
+        const bool delivered = provider->changed.wait_for (lock, 2s, [&] {
+            return std::find (records.begin (), records.end (), expected.back ()) != records.end ();
+        });
         frozen_ok = provider->finished;
         bool packet = false, corr = false;
         for (const auto &field : provider->frozen) {
@@ -1437,17 +1442,13 @@ int verify_telemetry_host_progress ()
             corr = corr || (field.key == "corr" && field.value == "inflight-host-A");
         }
         frozen_ok = frozen_ok && packet && corr;
-        records_ok = delivered
-                     && std::count (provider->delivered.begin (), provider->delivered.end (),
-                                    "A:inflight-host-A")
-                          == 1
-                     && std::count (provider->delivered.begin (), provider->delivered.end (),
-                                    "B:queued-host-B")
-                          == 1
-                     && std::none_of (provider->delivered.begin (), provider->delivered.end (),
-                                      [] (const auto &id) {
-                                          return id.starts_with ("A:") && id != "A:inflight-host-A";
-                                      });
+        const auto inflight = std::find (records.begin (), records.end (), expected[0]);
+        const auto queued_a = std::find (records.begin (), records.end (), expected[1]);
+        const auto queued_b = std::find (records.begin (), records.end (), expected[2]);
+        records_ok = delivered && inflight < queued_a && queued_a < queued_b
+                     && std::all_of (expected.begin (), expected.end (), [&] (const auto &id) {
+                            return std::count (records.begin (), records.end (), id) == 1;
+                        });
         if (!records_ok)
             for (const auto &id : provider->delivered)
                 std::cout << "delivered=" << id << std::endl;
@@ -1469,6 +1470,61 @@ int verify_telemetry_host_progress ()
               << " surviving_host=" << second_ok << " passed=" << passed << std::endl;
     return passed ? 0 : 85;
 }
+
+int verify_bounded_shutdown_teardown ()
+{
+    using namespace zlink::framework;
+    using namespace std::chrono_literals;
+    constexpr auto shutdown_deadline = 100ms;
+    auto states = std::make_shared<test::telemetry_observations_t<std::string>> ();
+    auto app = app_t::create ();
+    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
+        options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
+    });
+    app.logging ().use_callback_sink ([states] (const log_record_t &record) {
+        if (record.message == "zlink.runtime.host.termination_changed")
+            for (const auto &field : record.fields)
+                if (field.key == "state")
+                    states->record (field.value);
+    });
+    auto blocking_service = std::make_unique<blocking_stop_service_t> ();
+    auto *service = blocking_service.get ();
+    app.add_hosted_service (std::move (blocking_service));
+    int exit_code = -1;
+    std::thread host ([&] { exit_code = app.run (0, nullptr); });
+    if (!service->wait_started (1s)) {
+        service->release_stop ();
+        app.stop ();
+        host.join ();
+        std::cerr << "bounded shutdown host did not start\n";
+        return 70;
+    }
+
+    auto shutdown = app.shutdown (shutdown_deadline);
+    const bool stop_entered = service->wait_stop_entered (1s);
+    const bool pending_until_cleanup = !shutdown.result_for (shutdown_deadline);
+    service->release_stop ();
+    const auto &terminal = shutdown.result ();
+    host.join ();
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + 2s);
+
+    const auto recorded_states = states->snapshot ();
+    const bool deadline_exceeded =
+      terminal && terminal.value ().outcome == termination_outcome_t::force_stopped
+      && terminal.value ().reason == termination_reason_t::deadline_exceeded;
+    const bool passed =
+      stop_entered && pending_until_cleanup && deadline_exceeded && exit_code == 0
+      && recorded_states == std::vector<std::string>{"draining", "force_stopping"};
+    std::cout << "bounded shutdown teardown: stop_entered=" << stop_entered
+              << " pending_until_cleanup=" << pending_until_cleanup
+              << " force_stopped/deadline_exceeded=" << deadline_exceeded
+              << " host_exit=" << exit_code << " states:";
+    for (const auto &state : recorded_states)
+        std::cout << ' ' << state;
+    std::cout << " passed=" << passed << '\n';
+    return passed ? 0 : 71;
+}
+
 } // namespace
 
 int verify_no_provider_host (bool empty_setters)
@@ -1521,6 +1577,8 @@ int verify_no_provider_host (bool empty_setters)
 
 int main (int test_argc, char **test_argv)
 {
+    if (test_argc == 2 && std::string (test_argv[1]) == "--bounded-shutdown-teardown")
+        return verify_bounded_shutdown_teardown ();
     if (test_argc == 2 && std::string (test_argv[1]) == "--no-provider-host")
         return verify_no_provider_host (false);
     if (test_argc == 2 && std::string (test_argv[1]) == "--empty-provider-owner")
@@ -2584,37 +2642,9 @@ int main (int test_argc, char **test_argv)
     }
 #endif
 
-    auto bounded_shutdown_app = zlink::framework::app_t::create ();
-    bounded_shutdown_app.add_zlink_framework (
-      [] (zlink::framework::zlink_framework_options_t &) {});
-    auto blocking_service = std::make_unique<blocking_stop_service_t> ();
-    auto *blocking_service_ptr = blocking_service.get ();
-    bounded_shutdown_app.add_hosted_service (std::move (blocking_service));
-    int bounded_shutdown_exit_code = -1;
-    std::thread bounded_shutdown_thread (
-      [&] { bounded_shutdown_exit_code = bounded_shutdown_app.run (1, argv); });
-    if (!blocking_service_ptr->wait_started (std::chrono::seconds (1))) {
-        blocking_service_ptr->release_stop ();
-        bounded_shutdown_app.stop ();
-        bounded_shutdown_thread.join ();
-        return 70;
-    }
-    auto bounded_shutdown_task = bounded_shutdown_app.shutdown (std::chrono::milliseconds (100));
-    const bool stop_entered = blocking_service_ptr->wait_stop_entered (std::chrono::seconds (1));
-    const bool pending_until_cleanup =
-      !bounded_shutdown_task.result_for (std::chrono::milliseconds (100));
-    blocking_service_ptr->release_stop ();
-    const auto &bounded_shutdown_result = bounded_shutdown_task.result ();
-    bounded_shutdown_thread.join ();
-    const bool bounded_shutdown_terminal =
-      stop_entered && pending_until_cleanup && bounded_shutdown_result
-      && bounded_shutdown_result.value ().outcome
-           == zlink::framework::termination_outcome_t::force_stopped
-      && bounded_shutdown_result.value ().reason
-           == zlink::framework::termination_reason_t::deadline_exceeded;
-    if (!bounded_shutdown_terminal || bounded_shutdown_exit_code != 0) {
-        return 71;
-    }
+    trace.phase = "bounded shutdown teardown";
+    if (const auto result = verify_bounded_shutdown_teardown (); result != 0)
+        return result;
 
     trace.phase = "task completion source host ownership";
     if (!verify_source_waiter_host_ownership () || !verify_source_waiter_host_ownership (true)
