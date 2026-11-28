@@ -514,11 +514,21 @@ jobs:
       - name: Configure and build Framework C++ tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
+        env:
+          # MSBuild reports only "sccache-cl.cmd exited with code 2" (#6031); keep the
+          # sccache server log so the failure artifact shows the compiler's own output.
+          SCCACHE_LOG: debug
+          SCCACHE_ERROR_LOG: ${{ github.workspace }}/.artifacts/windows/logs/sccache-server.log
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-windows-build"
           # A self-hosted runner keeps RUNNER_TEMP between jobs; a cache from another
           # source or vcpkg root makes configure fail. sccache keeps the compile reuse.
           if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $env:SCCACHE_ERROR_LOG) | Out-Null
+          # A server started by an earlier step would not read the log settings above.
+          sccache --stop-server 2>$null | Out-Null
+          sccache --start-server
+          if ($LASTEXITCODE -ne 0) { throw "sccache server start failed: $LASTEXITCODE" }
           .\framework\languages\cpp\build-windows.ps1 `
             -BuildDir $buildDir `
             -LocalPackageRoot $env:ZLINK_LOCAL_PACKAGE_ROOT `
