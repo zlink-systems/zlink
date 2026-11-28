@@ -1342,8 +1342,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             .AsTask()
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (pendingClaim is not null)
-            cancellationToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         if (owner is not ZLinkOwnerLeaseReadResult.Found found)
             return;
 
@@ -1354,8 +1353,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             .AsTask()
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (pendingClaim is not null)
-            cancellationToken.ThrowIfCancellationRequested();
     }
 
     private async Task HeartbeatLoopAsync(

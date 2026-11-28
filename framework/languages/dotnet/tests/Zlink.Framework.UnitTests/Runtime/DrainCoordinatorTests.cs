@@ -492,6 +492,51 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
+    public async Task Startup_Cancellation_Completed_Release_Is_Not_Cleanup_Failure()
+    {
+        var store = new StartupPendingReleaseStore();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
+            store
+        );
+        using var cancellation = new CancellationTokenSource();
+        using var stopDeadline = new CancellationTokenSource();
+        store.OnClaimStarted = cancellation.Cancel;
+        store.OnReleaseCompleted = stopDeadline.Cancel;
+        var start = location
+            .StartAsync(RoutingId.From("completed-release"), cancellation.Token, stopDeadline.Token)
+            .AsTask();
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            store.ReturnCommittedClaim();
+            await store.ReleaseStarted.Task.WaitAsync(StartupTestTimeout);
+            store.ReleaseAllowed.TrySetResult();
+
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.Null(failure.InnerException);
+            Assert.True(stopDeadline.IsCancellationRequested);
+            Assert.DoesNotContain(
+                "cleanup failed",
+                location.LastError ?? string.Empty,
+                StringComparison.OrdinalIgnoreCase
+            );
+            Assert.Equal(1, store.ReadCalls);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.Equal(0, store.RenewCalls);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
+        }
+    }
+
+    [Fact]
     public async Task Startup_Cancellation_Already_Requested_Starts_Host_Deadline_Without_Claim()
     {
         var store = new StartupPendingReleaseStore();
@@ -547,6 +592,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         internal Exception? ReleaseFailure { get; set; }
         internal Action? OnClaimStarted { get; set; }
         internal Action? OnReadCompleted { get; set; }
+        internal Action? OnReleaseCompleted { get; set; }
         private ZLinkOwnerLeaseClaimResult? _committedClaim;
         private TimeSpan _leaseTtl;
 
@@ -589,18 +635,33 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         {
             ReadCalls++;
             ReadBeforeClaimResponse |= !ClaimResponse.Task.IsCompleted;
-            var result = await Inner.ReadOwnerLeaseAsync(ownerId);
+            var result = await Inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
             OnReadCompleted?.Invoke();
             return result;
         }
 
-        public override async ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
+        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
             ZLinkLocationOwnerToken token,
             CancellationToken cancellationToken = default
         )
         {
             ReleaseCalls++;
             ReleaseStarted.TrySetResult();
+            var release = CompleteReleaseAsync(token);
+            if (OnReleaseCompleted is { } completed)
+                _ = release.ContinueWith(
+                    _ => completed(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            return new ValueTask<ZLinkOwnerLeaseReleaseResult>(release);
+        }
+
+        private async Task<ZLinkOwnerLeaseReleaseResult> CompleteReleaseAsync(
+            ZLinkLocationOwnerToken token
+        )
+        {
             await ReleaseAllowed.Task;
             if (ReleaseFailure is not null)
                 throw ReleaseFailure;
