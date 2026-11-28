@@ -7,7 +7,7 @@ const {
 } = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
 const {
   cases: aggregateGolden
-} = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v1.json');
+} = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v2.json');
 const {
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');

@@ -176,7 +176,7 @@ test('authority relocation accepts the maximum RID length and full uint64 fence 
 
 const {
   cases: vectors
-} = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v1.json');
+} = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v2.json');
 for (const vector of vectors) {
   test(`common aggregate golden: ${vector.name} (${vector.expect})`, () => {
     if (vector.expect === 'reject') {
