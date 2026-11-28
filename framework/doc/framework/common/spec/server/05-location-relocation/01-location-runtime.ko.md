@@ -1584,8 +1584,10 @@ authority `payload`가 될 bytes에서 owner 위치 값(§3.4 authority record `
 Commit이 쓰는 participant authority `payload`는 새 authority payload record bytes에서 owner 위치 값만
 `targetOwner`(owner ID·owner lease generation), `targetDescriptor`(mesh 이름·node RID),
 `targetDescriptorLifecycleGeneration`(node generation)으로 바꾼 bytes다. `authorityPayloadSha256`은 바꾸기 전
-record 저장 bytes의 SHA-256이다. 목록을 저장하지 않는 Actor 하나의 이동도 commit은 읽은 source authority
-`payload`의 owner 위치 값만 target 값으로 바꿔 쓴다.
+record 저장 bytes의 SHA-256이다. 목록을 저장하지 않는 Actor 하나의 이동에서 commit은 읽은 source authority
+`payload`의 owner 위치 값과 현재 Spot 값(Spot ID·종류·generation)을 target 시도의 값으로 바꿔 쓰고, 나머지 값은
+source 그대로 둔다. 현재 Spot 값은 Cross-node Actor Join이면 target이 승인한 User Spot, Entry Spot Actor host
+relocation이면 target node의 Entry Spot이다([Relocation flow §8](04-relocation-flow.ko.md#8-actor와-spot별-차이)).
 
 **Membership 변경 bytes는 opaque이며 다른 runtime은 내용을 해석하지 않고 SHA-256만 비교한다.** Membership 변경이
 없는 participant의 본문은 UTF-8 `[]`(2 bytes)다. 빈 본문은 쓰지 않는다. 논리 Spot ID와 generation이 그대로인

@@ -1789,8 +1789,11 @@ The participant authority `payload` that commit writes is the new authority payl
 the owner location values replaced by `targetOwner` (owner ID, owner lease generation), `targetDescriptor`
 (mesh name, node RID), and `targetDescriptorLifecycleGeneration` (node generation). `authorityPayloadSha256`
 is the SHA-256 of the record's stored bytes before that replacement. For a single Actor's move, which stores no
-inventory, commit likewise writes the read source authority `payload` with only the owner location values
-replaced by the target values.
+inventory, commit writes the read source authority `payload` with the owner location values and the current
+Spot values (Spot ID, kind, generation) replaced by the target attempt's values, and keeps every other value
+from the source. The current Spot is the User Spot the target approved for a Cross-node Actor Join, and the
+target node's Entry Spot for an Entry Spot Actor host relocation
+([Relocation flow §8](04-relocation-flow.en.md#8-differences-by-actor-and-spot-kind)).
 
 **Membership change bytes are opaque; other runtimes don't interpret the content and compare only the
 SHA-256.** A participant with no membership change has the UTF-8 body `[]` (2 bytes). An empty body is
