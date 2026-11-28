@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.LocationProvider;
@@ -10,6 +11,148 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class RemoteActorJoinStopDeadlineTests
 {
+    [Fact]
+    public async Task Source_shutdown_cancels_deferred_join_waiting_for_target_admission()
+    {
+        using var flowListener = Environment.GetEnvironmentVariable(
+            RelocationBehaviorHost.FlowPathEnvironmentVariable
+        )
+            is { } flowPath
+            ? new TestHostMessageFlowListener(flowPath)
+            : null;
+        var joinTimeout = TimeSpan.FromSeconds(5);
+        var actorId = $"admission-stop-actor-{Guid.NewGuid():N}";
+        var spotId = $"admission-stop-spot-{Guid.NewGuid():N}";
+        var admissionEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var trace = new RelocationBehaviorTrace
+        {
+            ActorId = actorId,
+            ExpectedJoinAccepted = false,
+            BeforeTargetAdmissionReply = async () =>
+            {
+                admissionEntered.SetResult();
+                await releaseAdmission.Task;
+            },
+        };
+        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var targetStore = new ActorAuthorityCallCounter(
+            store,
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var transport = new CanonicalRelocationTransportProbe(trace);
+        var roots = new SynchronizedRelocationStore();
+        // Keep the configured peer connected when shutdown stops auto-connect.
+        var autoConnectGate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        trace.ReleaseJoinHandler.SetResult();
+        trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            canonicalTransportProbe: transport,
+            autoConnectGate: autoConnectGate.Task
+        );
+        var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Async()
+        );
+        trace.SourceNodeRid = actor.Actor.NodeRid;
+        trace.SourceObjectGeneration = actor.Actor.ObjectGeneration;
+        await store.ObserveActorAuthorityAsync(actorId);
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            targetStore,
+            roots,
+            registerTargetSpot: true,
+            canonicalTransportProbe: transport,
+            autoConnectGate: autoConnectGate.Task,
+            manualPeer: (
+                source.LocalNodeRid,
+                source
+                    .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                    .Node.MeshStatus()
+                    .LocalEndpoint!
+            )
+        );
+        trace.TargetNodeRid = target.LocalNodeRid;
+        var spot = await target
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Async();
+        Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+
+        Task<ZLinkFrameworkTerminationResult>? shutdown = null;
+        try
+        {
+            var joinStarted = Stopwatch.GetTimestamp();
+            var ack = await source
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, joinTimeout))
+                .Async<BehaviorAck>();
+            Assert.Equal("join", ack.Marker);
+            await admissionEntered.Task.WaitAsync(joinTimeout);
+            Assert.Empty(trace.JoinCompletions);
+            var writesBeforeStop = targetStore.Writes;
+
+            shutdown = source
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromMilliseconds(400))
+                .AsTask();
+            var stopped = await shutdown.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
+            Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
+            Assert.True(Stopwatch.GetElapsedTime(joinStarted) < joinTimeout);
+            var completion = Assert.Single(trace.JoinCompletions);
+            Assert.Equal("source", completion.Node);
+            var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion);
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failed.Kind);
+            Assert.NotEqual(default, failed.OperationId);
+            Assert.DoesNotContain("targetAdmissionReplied", trace.Events);
+
+            releaseAdmission.SetResult();
+            await trace.WaitAsync("targetAdmissionReplied").WaitAsync(joinTimeout);
+            await target.StopAsync().WaitAsync(joinTimeout);
+
+            var afterReply = Assert.Single(trace.JoinCompletions);
+            Assert.Equal(
+                failed.OperationId,
+                Assert.IsType<ZLinkActorJoinCompletion.Failed>(afterReply.Completion).OperationId
+            );
+            Assert.Equal(writesBeforeStop, targetStore.Writes);
+            Assert.False(trace.HasTargetAuthorityMutation);
+            Assert.False(transport.PrepareCallStarted.Task.IsCompleted);
+            Assert.DoesNotContain("sourceMembershipLeaveStarted", trace.Events);
+            Assert.DoesNotContain("targetMembershipJoinCallback", trace.Events);
+            Assert.DoesNotContain("targetMembershipLeaveCallback", trace.Events);
+        }
+        finally
+        {
+            releaseAdmission.TrySetResult();
+            transport.ReleasePrepareCall.TrySetResult();
+            transport.ReleaseCutoverSend.TrySetResult();
+            if (shutdown is not null)
+                await shutdown.WaitAsync(joinTimeout);
+        }
+    }
+
     [Fact]
     public async Task Target_shutdown_discards_precommit_join_without_changing_membership()
     {
@@ -84,9 +227,13 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.Equal(1, admission.Active);
             var writesBeforeStop = targetStore.Writes;
 
-            target.Runtime.DrainAdmission.ClaimShutdown();
-            using var stopDeadline = new CancellationTokenSource(timeout);
-            await target.Runtime.DrainAcceptedTargetAttemptsAsync(stopDeadline.Token);
+            var stopped = await target
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(timeout)
+                .AsTask()
+                .WaitAsync(timeout);
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, stopped.Outcome);
+            Assert.Equal(ZLinkFrameworkTerminationReason.None, stopped.Reason);
 
             Assert.False(target.Runtime.TryGetActorState(actorId, out _));
             Assert.Null(staged.LiveActivation);
@@ -106,7 +253,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
     [InlineData(false)]
     [InlineData(true)]
     public async Task Remote_join_reports_unavailable_when_authority_is_unsettled_at_stop_deadline(
-        bool forceStopRuntime
+        bool usePublicShutdown
     )
     {
         using var flowListener = Environment.GetEnvironmentVariable(
@@ -180,7 +327,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             );
         };
         var sourceState = await source.Runtime.EnsureStartedStateAsync(CancellationToken.None);
-        Task? forceStop = null;
+        Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
         {
             trace.ReleaseJoinHandler.SetResult();
@@ -225,14 +372,21 @@ public sealed class RemoteActorJoinStopDeadlineTests
             using var releasePreserve = sourceState.ForceStopTokenSource.Token.Register(() =>
                 store.ReleaseSourceAbortWrite.TrySetResult()
             );
-            if (forceStopRuntime)
-                forceStop = source.Runtime.ForceStopAsync(CancellationToken.None).AsTask();
+            if (usePublicShutdown)
+            {
+                shutdown = source
+                    .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                    .ShutdownAsync(TimeSpan.FromMilliseconds(400))
+                    .AsTask();
+                var stopped = await shutdown.WaitAsync(timeout);
+                Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
+                Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
+                Assert.True(backlogAtCompletion.Task.IsCompletedSuccessfully);
+            }
             else
                 sourceState.ForceStopTokenSource.Cancel();
             await trace.WaitAsync("publicJoinCompleted");
             Assert.Same(queued, Assert.Single(await backlogAtCompletion.Task.WaitAsync(timeout)));
-            if (forceStop is not null)
-                await forceStop.WaitAsync(timeout);
 
             Assert.Empty(trace.DeliveredMarkers);
             Assert.False(backlogReply.Task.IsCompleted);
@@ -256,8 +410,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
             store.ReleaseSourceAbortWrite.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
             trace.ReleaseTargetLifecycle.TrySetResult();
-            if (forceStop is not null)
-                await forceStop.WaitAsync(timeout);
+            if (shutdown is not null)
+                await shutdown.WaitAsync(timeout);
         }
     }
 

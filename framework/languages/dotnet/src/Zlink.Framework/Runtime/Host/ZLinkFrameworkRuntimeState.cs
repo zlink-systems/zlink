@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Timers;
@@ -74,6 +75,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     public ZLinkTimerScheduler TimerScheduler { get; }
 
     public ZLinkRuntimeTaskRunner TaskRunner { get; }
+
+    internal Task WaitForDeferredActorJoinsAsync() =>
+        TaskRunner.WaitForDetachedAsync(ZLinkDeferredActorJoin.TaskTag);
 
     public ZLinkRuntimeErrorSink ErrorSink { get; }
 
@@ -241,6 +245,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         foreach (var bundle in resources.ClientServerServerBundles)
             bundle.SetListenerCloseDeadline(listenerCloseDeadline);
         Capture(StopTokenSource.Cancel);
+        await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);
         foreach (var stream in resources.StreamNodes)
             await CaptureAsync(stream.RequestStopAsync).ConfigureAwait(false);
