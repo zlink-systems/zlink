@@ -5,6 +5,7 @@
 //! - Typed option surfaces exist (no raw option bags)
 //! - Monitor canonical surface exists (recv)
 
+use std::mem::size_of;
 use std::time::Duration;
 
 mod test_support;
@@ -14,6 +15,25 @@ use zlink::{
     RequestSubmission, RidDuplicatePolicy, RoutingId, SendFlags, SendSubmission, SocketMonitor,
     Stopwatch, StreamSocket, SubmitRetryMode, SubscriptionEvent, Thread, TopicMessage, XPubSocket,
 };
+use zlink::{DealerSocket, Empty, PairSocket, Ready, RouterSocket, SendOp, Targeted, Untargeted};
+
+#[test]
+fn send_builder_target_layout_matches_socket_factories() {
+    let _: fn(&PairSocket) -> SendOp<Empty> = PairSocket::send;
+    let _: fn(&DealerSocket) -> SendOp<Empty> = DealerSocket::send;
+    let _: fn(&RouterSocket, &RoutingId) -> SendOp<Empty, Targeted> = RouterSocket::send;
+    let _: fn(&StreamSocket, &RoutingId) -> SendOp<Empty, Targeted> = StreamSocket::send;
+    let _: fn(&Received) -> SendOp<Empty, Targeted> = Received::send;
+    let _: fn(SendOp<Empty>, Message) -> SendOp<Ready> = SendOp::<Empty>::message;
+    let _: fn(SendOp<Empty, Targeted>, Message) -> SendOp<Ready, Targeted> =
+        SendOp::<Empty, Targeted>::message;
+
+    assert_eq!(size_of::<Untargeted>(), 0);
+    assert_eq!(size_of::<Targeted>(), 0);
+    assert!(
+        size_of::<SendOp<Ready, Targeted>>() >= size_of::<SendOp<Ready>>() + size_of::<RoutingId>()
+    );
+}
 
 fn assert_send_submission(_: Result<SendSubmission, zlink::SubmitError>) {}
 
