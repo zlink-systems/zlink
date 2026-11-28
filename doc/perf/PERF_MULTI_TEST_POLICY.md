@@ -1396,7 +1396,8 @@ server/client I/O thread 수는 `1`이며, Effective Options에 실제 값을
 | 카운터/통계 | `std::atomic<int64_t>`, bounded SPSC queue의 경량 event | active 구간마다 heap 할당이 필요한 동적 컨테이너 push |
 
 - active phase 이전(setup/connect)과 active 이후(결과 출력/정리)에서는 할당/복사에 제한이 없다.
-- `zlink_msg_data()` 반환 포인터를 직접 참조하여 불필요한 복사를 피한다.
+- 수신 측은 `zlink_msg_data()` 반환 포인터를 직접 참조해 metric header를 읽고, 수신 payload를 별도 버퍼로 복사하지 않는다.
+  송신 측의 메시지 생성은 [PERF_POLICY.md §1.1.1](PERF_POLICY.md#111-metric-header-wire-format)이 정한다.
 - Multi의 대량 클라이언트(1000~10000) 환경에서는 per-client 버퍼도 setup 시 사전 할당하고, duration 내에서 재사용한다.
 
 ### 13.2 연결 준비 확인: C 기준 start contract 전용

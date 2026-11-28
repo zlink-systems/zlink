@@ -83,7 +83,7 @@ binding ratio (%) = binding throughput / C throughput * 100
 > 개선됐다.
 >
 > 이 historical numbers는 초기 target을 seed하는 참고값으로만 사용한다. 새 contract에서
-> 각 언어의 첫 paired measurement를 기준으로 그 언어의 per-cell exception과 median을 반드시
+> 각 언어의 첫 paired measurement를 기준으로 그 언어의 per-cell exception과 평균 목표를 반드시
 > 다시 도출(MUST re-derive)하며, 기존 ceiling은 한계로 취급하지 않는다. 아래 수치는 기록이므로
 > 삭제하지 않는다.
 
@@ -100,7 +100,7 @@ hot path를 개선하고 같은 C 기준으로 다시 비교하여 목표를 충
 측정 변동, 노트북 환경, 안정성 같은 이유만으로 목표 미달 항목을 보류 또는 완료로 표시하지
 않는다.
 
-C++의 단순 one-way 중앙값 목표는 기본 95%다. 이 목표를 맞추기 위한 개선 작업이 과도하게
+C++의 단순 one-way 평균 목표는 기본 95%다. 이 목표를 맞추기 위한 개선 작업이 과도하게
 길어지는 경우에는 현재 작업에서만 90%를 완화 목표로 선택할 수 있으며, 선택 사실과 근거를
 결과에 기록한다. 완화 목표를 선택해도 size ratio 산술평균 90%를 달성해야 한다.
 
@@ -132,8 +132,8 @@ Python의 과거 full matrix는 이후 공개 계약 복구 전 구현으로 측
 96.3%였고 routed one-way와 multi routed echo도 비슷했다. 다만 현재 core {{CORE_VERSION}}의
 `MULTI_ROUTER_ROUTER_REQREP / ws`를 공개 callback 계약으로 반복 측정한 결과, 제거 가능한
 vector 경유와 routing id 변환을 없앤 뒤에도 대형 셀은 76.4~78.0%였다. 따라서 C++
-socket request/reply는 중앙값 85%를 유지하고 개별 셀 최소 기준만 75%로 둔다. Rust는
-별도 언어 목표를 사용하며, 이후 현재 runtime 측정과 개선 결과로 달성 가능성을 다시 확인한다.
+socket request/reply는 평균 목표 85%를 유지하고 개별 셀 최소 기준만 75%로 둔다. Rust는
+C++와 같은 목표를 사용하며, 이후 현재 runtime 측정과 개선 결과로 달성 가능성을 다시 확인한다.
 
 | Pattern 그룹 | 포함 pattern |
 |--------------|--------------|
@@ -142,7 +142,7 @@ socket request/reply는 중앙값 85%를 유지하고 개별 셀 최소 기준�
 | socket request/reply | `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`, `MULTI_DEALER_ROUTER_REQREP`, `MULTI_ROUTER_ROUTER_REQREP` |
 | multi routed echo | `MULTI_DEALER_ROUTER_SENDSEND`, `MULTI_ROUTER_ROUTER_SENDSEND` |
 
-아래 값은 `최소 기준 / 중앙값 목표`다. 언어 runtime과 binding 경계를 따로 반영하기 위해
+아래 값은 `최소 기준 / 평균 목표`다. 언어 runtime과 binding 경계를 따로 반영하기 위해
 언어를 묶지 않는다.
 
 | 언어 | 단순 one-way | routed one-way | socket request/reply | multi routed echo |
@@ -151,41 +151,45 @@ socket request/reply는 중앙값 85%를 유지하고 개별 셀 최소 기준�
 | .NET | 64% / 85% | 75% / 80% | 50% / 70% | 50% / 70% |
 | Java | 70% / 90% | 75% / 85% | 50% / 70% | 50% / 70% |
 | Node | 35% / 60% | 33% / 60% | 30% / 60% | 30% / 60% |
-| Go | 55% / 65% | 50% / 57% | 40% / 53% | 40% / 53% |
-| Rust | 85% / 95% | 70% / 85% | 70% / 85% | 70% / 85% |
+| Go | 70% / 90% | 75% / 85% | 50% / 70% | 50% / 70% |
+| Rust | 85% / 95% | 80% / 85% | 75% / 85% | 80% / 85% |
 | Python | 35% / 60% | 33% / 60% | 30% / 60% | 30% / 60% |
 
 Node의 과거 size 중앙값은 pattern 그룹에 따라 55.3~91.8%였다. 아직 최적화가 끝난
-결과가 아니므로 가장 낮은 값에 맞춰 목표를 낮추지 않고 모든 pattern 그룹의 중앙값 목표를
+결과가 아니므로 가장 낮은 값에 맞춰 목표를 낮추지 않고 모든 pattern 그룹의 평균 목표를
 60%로 둔다. Python의 과거 full matrix는 공개 계약 복구 전 결과이므로 목표를 낮추는
-근거로 쓰지 않으며 Node와 같은 60% 중앙값 목표에서 시작한다. 이후 현재 core {{CORE_VERSION}}의
+근거로 쓰지 않으며 Node와 같은 60% 평균 목표에서 시작한다. 이후 현재 core {{CORE_VERSION}}의
 paired 측정과 binding 개선으로 달성 가능성을 검증한다.
 
 .NET의 과거 size 중앙값은 multi routed echo 66.1%였고 Java는 69.8%였다. 이 값도
-최적화 한계가 아니므로 request/reply와 multi routed echo의 중앙값 목표를 70%로 둔다.
+최적화 한계가 아니므로 request/reply와 multi routed echo의 평균 목표를 70%로 둔다.
 Java의 단순 one-way와 routed one-way는 과거 중앙값도 각각 98.7%, 112.6%였으므로
-90%, 85%를 달성 가능한 중앙값 목표로 사용한다.
+90%, 85%를 달성 가능한 평균 목표로 사용한다.
+
+Go는 Java와 같은 목표를 사용한다(2026-11-28 결정). Go의 과거 p10과 하위 25% 경계값은
+Java보다 낮지만 최적화가 끝난 결과가 아니므로 목표를 낮추는 근거로 쓰지 않는다. 현재 core
+{{CORE_VERSION}}의 paired 측정과 binding 개선으로 달성 가능성을 검증한다.
 
 .NET `PAIR / tcp / 256B`는 공개 builder 제거 진단에서도 C 대비 65.2%가 상한이었고,
 현재 public 경로의 독립 paired 측정 두 번은 64.9%와 64.7%였다. 크기 중앙값은 약
-86.5%이므로 중앙값 목표 85%는 유지하고, 단순 one-way의 개별 셀 최소 기준만 64%로
+86.5%이므로 평균 목표 85%는 유지하고, 단순 one-way의 개별 셀 최소 기준만 64%로
 둔다. 한 크기의 runtime 경계 비용 때문에 평균 목표를 낮추지는 않는다.
 
 .NET Single `DEALER_ROUTER / ws / 256B`는 public builder와 routed receive 계약을
 유지한 공식 측정과 진단 측정에서 C 대비 69.4~70.7%가 반복됐다. raw native 경로,
 builder 재사용, latency 계측 축소는 각각 공개 경로 우회, 수명 계약 훼손, 측정 의미 변경
-문제가 있거나 처리량을 개선하지 못했다. routed one-way의 중앙값 목표 80%와 다른 셀의
+문제가 있거나 처리량을 개선하지 못했다. routed one-way의 평균 목표 80%와 다른 셀의
 최소 75%는 유지하고 이 셀에만 최소 69%를 적용한다.
 
 .NET Single `DEALER_ROUTER / ipc / 256B`도 같은 public builder와 routed receive
 경로에서 전체 측정 74.0%, 독립 paired 재측정 71.4%였다. 다른 다섯 크기의 비율은
 77.3~104.7%이고 크기 중앙값은 약 90.8%이므로 전역 목표를 낮추지 않는다. 이 셀에만
-최소 71%를 적용하고 routed one-way 중앙값 목표 80%와 다른 셀의 최소 75%는 유지한다.
+최소 71%를 적용하고 routed one-way 평균 목표 80%와 다른 셀의 최소 75%는 유지한다.
 
 .NET Single `ROUTER_ROUTER / ipc / 65536B`도 전체 측정 72.1%, CPU idle 94%에서의
 독립 paired 재측정 71.8%로 반복됐다. 다른 다섯 크기는 79.4~99.1%이고 크기 중앙값은
 약 87.0%다. raw native send, builder 재사용과 snapshot 수명 변경 없이 제거할 수 있는
-비용이 없으므로 이 셀에만 최소 71%를 적용한다. 중앙값 목표 80%와 다른 셀의 최소
+비용이 없으므로 이 셀에만 최소 71%를 적용한다. 평균 목표 80%와 다른 셀의 최소
 75%는 유지한다.
 
 `inproc`은 network와 TLS 비용이 없어 C 기준이 memory copy 상한에 가까워진다. `ipc`도
@@ -194,7 +198,7 @@ network 비용이 없고, 256B의 public builder 경계와 1KiB 이상에서 필
 transition을 제거하면 측정 의미나 안전 계약이 달라지므로, 아래 local transport 예외를
 사용한다. 다른 transport의 언어 목표에는 적용하지 않는다.
 
-| 언어 | Transport | Pattern 그룹 | 최소 기준 / 중앙값 목표 |
+| 언어 | Transport | Pattern 그룹 | 최소 기준 / 평균 목표 |
 |------|-----------|--------------|--------------------------|
 | .NET | `inproc` | 단순 one-way | 24% / 45% |
 | .NET | `ipc` | 단순 one-way | 64% / 82% |
@@ -209,7 +213,7 @@ builder 비용 구조에 기반한다. realignment 이후에는 이 rationale와
 `ROUTER_ROUTER`는 sender도 public routed builder와 routing metadata 경계를 통과하므로
 `DEALER_ROUTER`보다 local memory-copy 상한에서 고정 비용이 더 크게 드러난다. 전체 크기
 paired 측정과 저부하 대형 셀 재측정의 중앙값은 약 54.5%와 50.10%였다. pooled snapshot과
-block copy 후보도 최종 5회에서 악화돼 제거했으므로 `ROUTER_ROUTER / inproc`에만 중앙값
+block copy 후보도 최종 5회에서 악화돼 제거했으므로 `ROUTER_ROUTER / inproc`에만 평균 목표
 55%를 적용한다. 개별 셀 최소 24%와 다른 transport의 목표는 유지한다.
 
 `ROUTER_ROUTER` 계열은 절대 기준과 함께 같은 suite와 mode의
@@ -219,7 +223,7 @@ block copy 후보도 최종 5회에서 악화돼 제거했으므로 `ROUTER_ROUT
 
 ### 2.2 Latency 목표
 
-throughput과 같은 방식으로 size별 평균 latency ratio의 중앙값을 aggregate 값으로 계산한다.
+throughput과 같은 방식으로 size별 평균 latency ratio의 산술평균을 aggregate 값으로 계산한다.
 이 aggregate latency가 아래 상한을 넘으면 `미달`로 판정한다. 개별 size의 latency ratio가
 상한을 넘어도 aggregate latency가 상한 이내이면 그 개별 값만으로 전체를 미달로 바꾸지
 않는다. 해당 값은 latency outlier로 기록한다. p95와 p99는 진단 자료로만 기록하고 목표
@@ -434,13 +438,13 @@ cap의 기본값·`0` 처리·percentile 보정이 C reference와 다르면 해�
 PERF_FAIL_FAST=1 <c-runner> \
   --pattern <pattern> \
   --msg-sizes 64 \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 
 PERF_FAIL_FAST=1 <binding-runner> \
   --pattern <pattern> \
   --msg-sizes 64 \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 ```
 
@@ -451,7 +455,7 @@ PERF_FAIL_FAST=1 <runner> \
   --pattern <pattern> \
   --transports <transport> \
   --msg-sizes <sizes> \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 ```
 
@@ -462,7 +466,7 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 
 | 단계 | 기본 조건 | 용도 |
 |------|-----------|------|
-| smoke | 1초, 1회 | 실행 경로와 종료 상태 확인 |
+| smoke | 3초, 1회 | 실행 경로와 종료 상태 확인 |
 | 기본 판정 | 기본 duration, **1회** | 탐색, before/after, C 대비 비율 판정 — 모든 셀의 기본 |
 | 경계 확인 | 기본 duration, **3회**, CPU pin 없음 | 1회 결과가 목표 경계(aggregate mean이 목표 ±5%p) 안이거나 반복값과 어긋나는 이상치일 때만 |
 
