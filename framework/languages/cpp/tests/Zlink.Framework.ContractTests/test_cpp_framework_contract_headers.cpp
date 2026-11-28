@@ -14,6 +14,7 @@
 #include <zlink/framework/contracts/configuration/lifecycle.hpp>
 #include <zlink/framework/contracts/configuration/detail/framework_options_state.hpp>
 #include <zlink/framework/contracts/configuration/detail/framework_options_validation.hpp>
+#include <zlink/framework/contracts/configuration/detail/host_defaults.hpp>
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
 #include <zlink/framework/contracts/configuration/logging.hpp>
 #include <zlink/framework/contracts/configuration/mesh_node.hpp>
