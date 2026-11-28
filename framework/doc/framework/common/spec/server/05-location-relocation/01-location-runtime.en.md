@@ -2028,6 +2028,9 @@ the boundary. Ordinary requests, sends, events, and timers after the boundary ar
 Location Store batch limit (2,048 keys, 4 MiB encoded) with the authority and membership keys. Past the limit, the target
 doesn't commit and aborts that relocation with `InternalFailure`. This limit is a limit outside relocation, which
 [Relocation flow §5.3](04-relocation-flow.en.md#53-no-relocation-specific-capacity-limit) keeps.
+A relocation aborted before target commit creates no accepted set. The target also releases the reply routes it held for
+the requests it captured, returning them to their state before capture, so the next relocation of those requests can
+capture them again with a different target or a new attempt.
 
 **A result is accepted by one row CAS.** When a request finishes, the writer changes its row from `accepted` to `pending`
 and writes `reply` (with a `Version` condition). If the row is already past `pending`, the result is discarded, so a
@@ -2057,7 +2060,8 @@ earlier relocation's rows. A row whose writer lease ended goes away when the ret
 takes it over.
 
 **Retention.** Rows are kept by Location Store expiry. `accepted` and `pending` rows keep 24 hours, and the writer extends
-them by rewriting the same value before they expire. A terminal-state row is shortened to 5 minutes by that CAS (as for the
+them by rewriting the same value before they expire. If an extending write fails, the writer tries again before expiry;
+the failure doesn't change the owner lease renewal result or owner admission. A terminal-state row is shortened to 5 minutes by that CAS (as for the
 creation terminal). The Store removes expired rows, so there's no separate deleter.
 
 **Relocation end and the next relocation.** When dispatch opens, the relocation publication is released and `Completed` is

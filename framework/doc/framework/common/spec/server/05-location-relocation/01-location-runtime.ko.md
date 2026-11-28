@@ -1800,6 +1800,8 @@ boundary 전 relay request마다 `accepted` row를 하나씩 `Missing` 조건으
 timer는 집합에 넣지 않는다. 이 batch는 Location Store batch 상한(2,048 key, encoded 4 MiB)을 authority·membership key와
 함께 쓴다. 상한을 넘으면 commit하지 않고 그 relocation을 `InternalFailure`로 abort한다. 이 상한은
 [Relocation flow §5.3](04-relocation-flow.ko.md#53-relocation-전용-capacity-제한을-두지-않는다)이 유지하는 relocation 밖의 제한이다.
+Target commit 전에 abort된 relocation은 수락 집합을 만들지 않는다. Target은 capture한 request에 잡아 둔 reply route도 함께
+해제해 capture 전 상태로 되돌리므로, 그 request의 다음 relocation이 다른 target이나 새 attempt로 다시 capture할 수 있다.
 
 **결과는 row CAS 한 번으로 받는다.** Request가 끝나면 writer는 그 row를 `accepted`에서 `pending`으로 바꾸며 `reply`를 쓴다
 (`Version` 조건). 이미 `pending` 이후이면 그 결과를 버린다. 같은 request의 결과는 한 번만 받는다. Reply bytes를 넣은 row가
@@ -1826,7 +1828,8 @@ object owner를 바꿔도 이전 relocation의 row writer는 바뀌지 않는다
 사라지고, 다른 runtime이 그 row를 이어받지 않는다.
 
 **보관 기한.** Row는 Location Store expiry로 보관한다. `accepted`와 `pending` row는 24시간이며 writer가 만료 전에 같은 값으로
-다시 써서 연장한다. Terminal 상태 row는 그 CAS에서 5분으로 줄인다(creation terminal과 같다). Store가 만료한 row를 지우므로
+다시 써서 연장한다. 연장 쓰기가 실패하면 writer는 만료 전에 다시 시도하며, 그 실패는 owner lease 갱신 결과와 owner admission을
+바꾸지 않는다. Terminal 상태 row는 그 CAS에서 5분으로 줄인다(creation terminal과 같다). Store가 만료한 row를 지우므로
 별도 삭제 주체를 두지 않는다.
 
 **Relocation 종료와 다음 relocation.** Dispatch가 열리면 relocation publication을 해제하고 `Completed`를 기록한다. `Completed`는
