@@ -346,6 +346,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             }
                             return terminationDeadline.get();
                         },
+                        telemetryHost,
                         construction);
         if (this.registration.relocationStore() != null) {
             runtimeHandlers.add(
@@ -2365,8 +2366,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     CompletionStage<Void> closeAsync() {
-        telemetryHost.close();
-        return closeGate.close(this::closeCoreAsync);
+        return closeGate.close(
+                () -> {
+                    CompletionStage<Void> settlements =
+                            spotRetire == null
+                                    ? CompletableFuture.completedFuture(null)
+                                    : spotRetire.closeSourceSettlements();
+                    return settlements
+                            .thenCompose(ignored -> closeCoreAsync())
+                            .whenComplete((ignored, failure) -> telemetryHost.close());
+                });
     }
 
     private void closeBackendContext() {
@@ -2559,8 +2568,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         Math.max(
                                 0L,
                                 Duration.between(Instant.now(), terminationDeadline.get())
-                                        .toMillis());
-                CompletableFuture.delayedExecutor(remaining, TimeUnit.MILLISECONDS)
+                                        .toNanos());
+                CompletableFuture.delayedExecutor(remaining, TimeUnit.NANOSECONDS)
                         .execute(() -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);

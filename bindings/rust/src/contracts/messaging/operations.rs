@@ -174,6 +174,7 @@ more_parts!(RequestOp);
 macro_rules! fallible_target_parts {
     ($name:ident) => {
         impl $name<Empty> {
+            #[inline]
             pub fn message(self, message: Message) -> $name<Ready> {
                 $name::<Ready> {
                     inner: self.inner,
@@ -184,6 +185,7 @@ macro_rules! fallible_target_parts {
         }
 
         impl $name<Ready> {
+            #[inline]
             pub fn message(mut self, message: Message) -> Self {
                 if let Ok(inner) = &mut self.inner {
                     inner.parts.push(message);
@@ -211,8 +213,11 @@ impl SendOp<Ready> {
     }
 
     /// Uses Core blocking admission (`NONE`).
-    pub fn submit_sync(self) -> Result<(), SubmitError> {
-        self.inner?.submit_send_blocking()
+    pub fn submit_sync(mut self) -> Result<(), SubmitError> {
+        match self.inner {
+            Ok(ref mut op) => op.submit_send_blocking(),
+            Err(error) => Err(error),
+        }
     }
 }
 

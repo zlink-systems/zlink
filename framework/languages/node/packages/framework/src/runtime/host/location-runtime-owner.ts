@@ -1,6 +1,6 @@
+import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { RoutingId } from '../../contracts';
 import type { ZLinkRuntimeEventPublisher } from '../diagnostics';
-import type { ZLinkActorTransferStore } from '../../contracts/Locations/ActorTransfer';
 import type { ZLinkFrameworkRegistration } from '../configuration';
 import type { ZLinkChannelRuntimeManager } from '../channels';
 import {
@@ -19,6 +19,7 @@ import type { ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 
 export interface ZLinkLocationRuntimeOwnerOptions {
+  readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly registration: ZLinkFrameworkRegistration;
   readonly runtimeEventPublisher: ZLinkRuntimeEventPublisher;
   readonly fallbackNodeRid: RoutingId;
@@ -71,11 +72,6 @@ export class ZLinkLocationRuntimeOwner {
 
   setSpotRouteInvalidator(invalidator?: (spotId: RoutingId) => void): void {
     this.spotRouteInvalidator = invalidator;
-  }
-
-  actorTransferStore(): ZLinkActorTransferStore | undefined {
-    const store = this.stores?.locationStore ?? this.createAndRememberStores()?.locationStore;
-    return isActorTransferStore(store) ? store : undefined;
   }
 
   locationStore(): ZLinkDomainLocationStore | undefined {
@@ -131,6 +127,7 @@ export class ZLinkLocationRuntimeOwner {
       return undefined;
     }
     return new ZLinkStoreLocationResolvers({
+      diagnosticLease: this.options.diagnosticLease?.(),
       stores: { ...stores, authorityStore: stores.locationStore },
       leaseTracker: this.leaseTracker(stores),
       events: this.events,
@@ -153,6 +150,7 @@ export class ZLinkLocationRuntimeOwner {
     }
     return new ZLinkLocationSpotRouteResolver(
       new ZLinkStoreLocationResolvers({
+        diagnosticLease: this.options.diagnosticLease?.(),
         stores: { ...stores, authorityStore: stores.locationStore },
         leaseTracker: this.leaseTracker(stores),
         events: this.events,
@@ -173,6 +171,7 @@ export class ZLinkLocationRuntimeOwner {
       return undefined;
     }
     return new ZLinkStoreLocationResolvers({
+      diagnosticLease: this.options.diagnosticLease?.(),
       stores: { ...stores, authorityStore: stores.locationStore },
       leaseTracker: this.leaseTracker(stores),
       events: this.events,
@@ -323,26 +322,4 @@ export class ZLinkLocationRuntimeOwner {
   private ensureEvents(): ZLinkLocationEventSink | undefined {
     return this.events;
   }
-}
-
-function isActorTransferStore(value: unknown): value is ZLinkActorTransferStore {
-  const store = value as Partial<
-    Record<
-      | 'prepareActorTransfer'
-      | 'commitActorTransfer'
-      | 'activateActorTransfer'
-      | 'abortActorTransfer'
-      | 'takeOverActorTransfer'
-      | 'resolveActorTransfer',
-      unknown
-    >
-  >;
-  return (
-    typeof store.prepareActorTransfer === 'function' &&
-    typeof store.commitActorTransfer === 'function' &&
-    typeof store.activateActorTransfer === 'function' &&
-    typeof store.abortActorTransfer === 'function' &&
-    typeof store.takeOverActorTransfer === 'function' &&
-    typeof store.resolveActorTransfer === 'function'
-  );
 }
