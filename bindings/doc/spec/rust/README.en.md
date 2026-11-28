@@ -596,7 +596,17 @@ pub struct RequestSubmission {
     pub reply: Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>,
 }
 
-impl SendOp<Ready> {
+// Target markers are zero-sized and have no public constructor. SendTarget is sealed, so it
+// cannot be implemented outside the crate. Only this trait decides whether a target exists.
+pub struct Untargeted { /* private */ }
+pub struct Targeted { /* private */ }
+pub trait SendTarget: sealed::Sealed {}
+impl SendTarget for Untargeted {}
+impl SendTarget for Targeted {}
+
+pub struct SendOp<State, Target: SendTarget = Untargeted> { /* private */ }
+
+impl<Target: SendTarget> SendOp<Ready, Target> {
     pub fn submit(self) -> Result<SendSubmission, SubmitError>;
     pub fn submit_sync(self) -> Result<(), SubmitError>;
 }
@@ -658,11 +668,11 @@ impl StreamSocketOptions<'_> {
 
 The operation-start signatures are PAIR `send(&self) -> SendOp<Empty>`, DEALER
 `send(&self) -> SendOp<Empty>` and `request(&self) -> RequestOp<Empty>`, ROUTER
-`send(&self, &RoutingId) -> SendOp<Empty>`,
+`send(&self, &RoutingId) -> SendOp<Empty, Targeted>`,
 `request(&self, &RoutingId) -> RequestOp<Empty>`, and
 `reply(&self, &RoutingId, ReplyToken) -> ReplyOp<Empty>`, and STREAM
-`send(&self, &RoutingId) -> SendOp<Empty>`. A send factory captures the target in the builder.
-`Received::send()` returns a `SendOp<Empty>` that captures the source target, and
+`send(&self, &RoutingId) -> SendOp<Empty, Targeted>`. A send factory captures the target in the builder.
+`Received::send()` returns a `SendOp<Empty, Targeted>` that captures the source target, and
 `Received::reply()` returns a `ReplyOp<Empty>` that captures the source RID and token.
 
 The public Rust surface contains no `RoutedSendOp`, send `.timeout(Duration)`, `RequestCallbackOp` or
@@ -683,7 +693,8 @@ item maps to one contract test.
 
 **Operations and completion**
 
-- Every socket's send factory returns `SendOp<Empty>`, and send/request expose only the flag-free Future
+- An untargeted send factory (PAIR, DEALER) returns `SendOp<Empty>`, a targeted send factory (ROUTER,
+  STREAM, `Received::send()`) returns `SendOp<Empty, Targeted>`, and send/request expose only the flag-free Future
   and synchronous terminals in the Public interface section.
 - Common completion, cancellation, and poller observations follow the
   [execution-model verification requirements](../async-execution-model.en.md#7-implementation-and-contract-test-verification-requirements).
