@@ -19,6 +19,8 @@ METRICS = ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99")
 SCREEN = {"throughput": "처리량", "latency": "평균", "latency_p99": "p99"}
 LANGUAGES = ("C", "Rust", "Go", "Python", "C++", ".NET")
 LIMIT = 0.10
+FAILURES_SECTION = "## Failures"
+CELL_FAILURE = re.compile(r"^- (\S+) current (\S+) (\d+)B: (.+)$")
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class Cell:
 class Sample:
     values: dict = field(default_factory=dict)
     diagnostic: dict = field(default_factory=dict)
+    failure: str | None = None
 
     def number(self, metric):
         return number(self.values.get(metric, ""))
@@ -50,14 +53,22 @@ def number(value):
 
 def load_run(path):
     log = path / "run.log" if path.is_dir() else path
-    for meta in (log.parent / "meta.txt", log.with_suffix(".meta.txt")):
-        if meta.is_file() and "exit=0" not in meta.read_text().splitlines():
-            raise ValueError(f"{meta}: successful run-one exit is required")
     samples = {}
+    failures = {}
     diagnostics = {}
     log_lines = log.read_text(errors="replace").splitlines()
+    section = ""
     for line in log_lines:
-        if line.startswith("RESULT,"):
+        if line.startswith("## "):
+            section = line.rstrip()
+        failed = CELL_FAILURE.match(line) if section == FAILURES_SECTION else None
+        if failed:
+            pattern, transport, size, reason = failed.groups()
+            cell = Cell(ALIASES.get(pattern, pattern), transport.lower(), int(size))
+            if cell in failures:
+                raise ValueError(f"{log}: repeated failure for {cell}")
+            failures[cell] = reason
+        elif line.startswith("RESULT,"):
             fields = line.split(",")
             if len(fields) != 7:
                 print(f"{log}: ignoring malformed RESULT row {line}", file=sys.stderr)
@@ -69,6 +80,21 @@ def load_run(path):
                 print(f"{log}: repeated RESULT for {cell} {metric}; using last value",
                       file=sys.stderr)
             sample.values[metric] = value
+
+    for cell, reason in failures.items():
+        if cell in samples:
+            print(f"{log}: {cell} has RESULT rows but the runner reported failure; "
+                  "using the failure", file=sys.stderr)
+        samples[cell] = Sample(failure=reason)
+
+    # A run-one exit other than 0 is accepted only when the runner named failed cells;
+    # lock, preflight and kill exits leave no failure line and stop the campaign here.
+    for meta in (log.parent / "meta.txt", log.with_suffix(".meta.txt")):
+        if not meta.is_file():
+            continue
+        exits = [line for line in meta.read_text().splitlines() if line.startswith("exit=")]
+        if exits != ["exit=0"] and not (len(exits) == 1 and failures):
+            raise ValueError(f"{meta}: successful run-one exit is required")
 
     console = log.parent / "console.log"
     # Rust emits diagnostics to stdout before writing the report.
@@ -92,10 +118,13 @@ def load_run(path):
             diagnostics.setdefault(key, values)
 
     if not samples:
-        raise ValueError(f"{log}: no RESULT rows")
+        raise ValueError(f"{log}: no RESULT rows or cell failures")
     if diagnostics and len({cell.transport for cell in samples}) > 1:
         raise ValueError(f"{log}: BENCH_DIAG requires one transport per log")
     for cell, sample in samples.items():
+        sample.diagnostic = diagnostics.get((cell.pattern, cell.size), {})
+        if sample.failure is not None:
+            continue
         if set(METRICS).difference(sample.values):
             raise ValueError(f"{log}: missing required metrics for {cell}")
         for metric in METRICS:
@@ -103,7 +132,6 @@ def load_run(path):
             if number(value) is None and not (metric.startswith("latency")
                                               and value.startswith("invalid:")):
                 raise ValueError(f"{log}: invalid {metric} for {cell}: {value}")
-        sample.diagnostic = diagnostics.get((cell.pattern, cell.size), {})
     return samples
 
 
@@ -236,7 +264,8 @@ def compare(records):
                 return " / ".join(s.diagnostic.get(key, "—") for s in samples)
 
             invalid = sorted({v for s in samples for k, v in s.values.items()
-                              if k.startswith("latency") and v.startswith("invalid:")})
+                              if k.startswith("latency") and v.startswith("invalid:")}
+                             | {f"fail:{s.failure}" for s in samples if s.failure})
             rows.append((label, cell.pattern, cell.transport, cell.size, len(samples),
                          *[formatted(v) for v in values],
                          *["—" if v is None else f"{v:.1%}" for v in ratios],
@@ -272,7 +301,12 @@ def main():
     args = parser.parse_args()
     if args.mode == "expect":
         expected = {Cell(args.pattern, args.transport, int(size)) for size in args.sizes.split(",")}
-        actual = load_run(args.run).keys()
+        loaded = load_run(args.run)
+        for cell in sorted(loaded, key=Cell.order):
+            if loaded[cell].failure:
+                print(f"fail {cell.pattern} {cell.transport} {cell.size}: "
+                      f"{loaded[cell].failure}", file=sys.stderr)
+        actual = loaded.keys()
         if actual != expected:
             raise ValueError(f"{args.run}: missing {expected - actual}, extra {actual - expected}")
         return

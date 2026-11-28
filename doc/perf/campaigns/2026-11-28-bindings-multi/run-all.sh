@@ -235,7 +235,8 @@ run_group() {
         --transport-transition-ms 3000 --pattern-transition-ms 3000 --sndtimeo 200 --rcvtimeo 200 \
         "${options[@]}")
     if (( execute )); then
-        step "${measure[@]}" 2>&1 | tee "$out/console.log"
+        # A non-zero runner exit is judged by table.py expect from run.log cell failures and meta.
+        step "${measure[@]}" 2>&1 | tee "$out/console.log" || true
     else
         command_line "${measure[@]}"
         printf '  console capture: %s\n' "$out/console.log"

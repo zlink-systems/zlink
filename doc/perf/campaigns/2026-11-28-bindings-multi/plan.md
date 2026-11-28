@@ -54,7 +54,7 @@ TCP에서 100 clients, active 5초, paced latency 5초, 서버·클라이언트 
 1. 지정 브랜치의 소스를 `/root/cxjobs/measplan/measplan-<UTC>-<PID>/source`에 복제한다. C → Rust → Go → Python → C++ → .NET 순으로 빌드한다. 모든 빌드는 `nice -n 10`, 최대 8개 작업으로 한 번에 하나씩 수행한다.
 2. C 36셀을 한 번 측정한다. 위 표에서 표시한 29셀을 각각 두 번 더 측정하고 셀별 중앙값을 새 C 기준으로 사용한다. 이후 Rust → Go → Python → C++ → .NET 순으로 각 언어의 초기 측정과 추가 회차를 연속으로 완료한다.
 3. 언어별 첫 36셀의 처리량, 평균 지연, p99를 같은 셀의 새 C 기준과 비교한다. 어느 하나라도 C의 90~110% 범위를 벗어나거나 평균 또는 p99가 한쪽에서 무효이면 해당 셀을 두 번 더 측정한다. 이 셀과 역사적 변동 29셀의 합집합을 사용한다. 90%와 110%는 허용 범위에 포함한다. 유효한 지연만 중앙값에 반영하고 유효 회차 수와 무효 사유를 함께 기록한다.
-4. 각 호출은 한 패턴·한 transport·한 회차로 제한하고 해당 크기 목록을 한 번에 전달한다. `run-one.sh`가 호출별 배타 잠금을 얻는다. 잠금을 요청하기 직전과 잠금 안에서 러너를 시작하기 직전에 1분 load < 12와 MemAvailable ≥ 10 GiB를 확인한다. 조건 위반이나 러너 또는 결과 검증 실패 시 중단한다. 후속 실행은 새 이름을 사용하고 각 결과는 `/root/perf-runs/measplan-<UTC>-<PID>-<언어>-r<회차>-<패턴>/`에 보존한다. `/root/perf-runs/run-one.sh:5` · `/root/cxjobs/measplan/run-all.sh:23`
+4. 각 호출은 한 패턴·한 transport·한 회차로 제한하고 해당 크기 목록을 한 번에 전달한다. `run-one.sh`가 호출별 배타 잠금을 얻는다. 잠금을 요청하기 직전과 잠금 안에서 러너를 시작하기 직전에 1분 load < 12와 MemAvailable ≥ 10 GiB를 확인한다. 조건 위반, 빌드 실패, `run-one.sh` 잠금 안의 주파수 검사 실패 시 중단한다. 러너가 run.log의 `## Failures` 절에 `- <패턴> current <transport> <크기>B: <사유>`로 보고한 셀은 결과 표에 `fail:<사유>`로 남기고 다음 셀로 진행하며, 3번 비교에서 무효로 보아 두 번 더 측정한다. 그 밖의 결과 검증 실패(결과 줄 누락, 실패 셀 없는 비정상 종료)는 중단한다. 판정은 `table.py expect`가 한다. 후속 실행은 새 이름을 사용하고 각 결과는 `/root/perf-runs/measplan-<UTC>-<PID>-<언어>-r<회차>-<패턴>/`에 보존한다. `/root/perf-runs/run-one.sh:5` · `/root/cxjobs/measplan/run-all.sh:23`
 
 기본 `run-all.sh` 또는 `run-all.sh --dry-run`은 계획된 명령과 파일 검사 결과를 출력한다. 최초 반복 대상의 호출까지 출력하며 언어 결과가 있어야 정해지는 추가 셀은 `table.py repeat` 명령으로 표시한다. 향후 실제 수행은 별도 `--execute` 모드로 호출한다.
 
