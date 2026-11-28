@@ -10,8 +10,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use zlink::{
-    Context, DealerSocket, Message, PairSocket, PubSocket, RequestResult, RouterSocket,
-    SocketMonitor, SubSocket, SubmitError, SubmitResult, ZlinkError,
+    Context, DealerSocket, Message, Monitorable, PairSocket, PubSocket, RequestResult,
+    RouterSocket, SocketMonitor, SocketMonitorEventMask, SocketMonitorOpenOptions, SubSocket,
+    SubmitError, SubmitResult, ZlinkError,
 };
 
 // -- Metric header (29 bytes) ------------------------------------------------
@@ -324,6 +325,16 @@ where
         return true;
     }
     false
+}
+
+pub fn open_ready_monitor(socket: &dyn Monitorable) -> Result<SocketMonitor, zlink::ConfigError> {
+    SocketMonitor::open_with_options(
+        socket,
+        SocketMonitorOpenOptions {
+            events: SocketMonitorEventMask::CONNECTION_READY,
+            ..Default::default()
+        },
+    )
 }
 
 pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
