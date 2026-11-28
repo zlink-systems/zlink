@@ -8,6 +8,7 @@
 #include "runtime/streams/stream_startup_test_probe.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/transport/listener_identity.hpp"
+#include "runtime/utils/listener_socket_options.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
 #include <boost/asio/post.hpp>
 #include <algorithm>
@@ -329,7 +330,7 @@ void stream_host_service_t::listener_t::run ()
     for (const auto &candidate : endpoints) {
         _acceptor.open (candidate.endpoint ().protocol (), error);
         if (!error) {
-            _acceptor.set_option (tcp::acceptor::reuse_address (true), error);
+            apply_listener_address_reuse (_acceptor, error);
         }
         if (!error) {
             _acceptor.bind (candidate.endpoint (), error);
