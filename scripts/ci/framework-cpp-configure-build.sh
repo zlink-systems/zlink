@@ -17,6 +17,16 @@ else
   echo "::warning::C++ compile RSS recording requires GNU time."
 fi
 
+# The one place that picks the optimization level. Builds of main and of release tags
+# keep the Release default (-O3); every other build, local pre-pr included, only has to
+# prove the change compiles and passes, so it uses -O1 to cut compile time. The build type
+# stays Release (NDEBUG, test configuration name); only the Release flags change.
+optimization_flags=()
+case "${GITHUB_REF:-}" in
+  refs/heads/main|refs/tags/*) ;;
+  *) optimization_flags=(-DCMAKE_C_FLAGS_RELEASE="-O1 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG") ;;
+esac
+
 cmake --preset linux-ninja-release \
   -DVCPKG_MANIFEST_FEATURES=etcd \
   -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
@@ -29,7 +39,8 @@ cmake --preset linux-ninja-release \
   -DCMAKE_CXX_COMPILER_LAUNCHER="${cxx_launcher}" \
   -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
   -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
-  -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF
+  -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF \
+  ${optimization_flags[@]+"${optimization_flags[@]}"}
 cmake --build --preset linux-ninja-release --parallel "${BUILD_PARALLEL:-2}"
 case "${launcher}" in
   sccache) sccache --show-stats ;;
