@@ -641,7 +641,17 @@ pub struct RequestSubmission {
     pub reply: Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>,
 }
 
-impl SendOp<Ready> {
+// target marker는 크기 0이고 공개 생성자가 없다. SendTarget은 sealed trait이라 외부에서
+// 구현할 수 없다. target 유무는 이 trait 하나로만 판정한다.
+pub struct Untargeted { /* private */ }
+pub struct Targeted { /* private */ }
+pub trait SendTarget: sealed::Sealed {}
+impl SendTarget for Untargeted {}
+impl SendTarget for Targeted {}
+
+pub struct SendOp<State, Target: SendTarget = Untargeted> { /* private */ }
+
+impl<Target: SendTarget> SendOp<Ready, Target> {
     pub fn submit(self) -> Result<SendSubmission, SubmitError>;
     pub fn submit_sync(self) -> Result<(), SubmitError>;
 }
@@ -703,11 +713,11 @@ impl StreamSocketOptions<'_> {
 
 Operation 시작 signature는 PAIR `send(&self) -> SendOp<Empty>`, DEALER
 `send(&self) -> SendOp<Empty>`·`request(&self) -> RequestOp<Empty>`, ROUTER
-`send(&self, &RoutingId) -> SendOp<Empty>`·
+`send(&self, &RoutingId) -> SendOp<Empty, Targeted>`·
 `request(&self, &RoutingId) -> RequestOp<Empty>`·
 `reply(&self, &RoutingId, ReplyToken) -> ReplyOp<Empty>`, STREAM
-`send(&self, &RoutingId) -> SendOp<Empty>`다. Send factory는 target을 builder에 capture한다.
-`Received::send()`는 source target을 capture한 `SendOp<Empty>`, `Received::reply()`는 source RID와
+`send(&self, &RoutingId) -> SendOp<Empty, Targeted>`다. Send factory는 target을 builder에 capture한다.
+`Received::send()`는 source target을 capture한 `SendOp<Empty, Targeted>`, `Received::reply()`는 source RID와
 token을 capture한 `ReplyOp<Empty>`를 반환한다.
 
 Public Rust surface에는 `RoutedSendOp`, send `.timeout(Duration)`, `RequestCallbackOp`·
@@ -729,7 +739,8 @@ test 하나로 이어진다.
 
 **Operation과 완료**
 
-- 모든 socket의 send factory가 `SendOp<Empty>`를 반환하고 send/request는 §Public interface의
+- target 없는 send factory(PAIR·DEALER)는 `SendOp<Empty>`를, target을 받는 send factory(ROUTER·STREAM·
+  `Received::send()`)는 `SendOp<Empty, Targeted>`를 반환하고 send/request는 §Public interface의
   flag 없는 Future·sync terminal만 제공한다.
 - 완료·cancellation·poller의 공통 관측은
   [실행 모델 검증 요구](../async-execution-model.ko.md#7-구현-및-contract-test-검증-요구)를 따른다.
