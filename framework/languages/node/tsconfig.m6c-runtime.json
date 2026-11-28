@@ -9,6 +9,8 @@
     "types": ["node"]
   },
   "include": [
+    "packages/framework/src/runtime/diagnostics/message-flow-bootstrap.ts",
+    "packages/framework/src/runtime/diagnostics/message-flow-worker.ts",
     "packages/framework/src/runtime/foundation/**/*.ts",
     "packages/framework/src/runtime/host/user-spot-creation-coordinator.ts",
     "packages/framework/src/runtime/spots/spot-manager-public.ts",
