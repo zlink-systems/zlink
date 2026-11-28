@@ -331,6 +331,7 @@ public sealed class StreamFlowEndToEndTests
         private readonly string? _targetNodeName;
         private readonly List<string> _messages = [];
         private readonly List<(string Message, Exception? Exception)> _errors = [];
+
         public FlowLoggerProvider(string? targetNodeName = null) =>
             _targetNodeName = targetNodeName;
 
