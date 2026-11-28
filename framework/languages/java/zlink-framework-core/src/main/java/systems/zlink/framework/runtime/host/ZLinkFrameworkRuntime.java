@@ -346,6 +346,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             }
                             return terminationDeadline.get();
                         },
+                        telemetryHost,
                         construction);
         if (this.registration.relocationStore() != null) {
             runtimeHandlers.add(
@@ -2371,11 +2372,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             spotRetire == null
                                     ? CompletableFuture.completedFuture(null)
                                     : spotRetire.closeSourceSettlements();
-                    return settlements.thenCompose(
-                            ignored -> {
-                                telemetryHost.close();
-                                return closeCoreAsync();
-                            });
+                    return settlements
+                            .thenCompose(ignored -> closeCoreAsync())
+                            .whenComplete((ignored, failure) -> telemetryHost.close());
                 });
     }
 
