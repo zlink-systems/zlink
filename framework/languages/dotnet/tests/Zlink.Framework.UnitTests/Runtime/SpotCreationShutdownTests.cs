@@ -12,6 +12,65 @@ public sealed partial class EntrySpotActorDispatchTests
         private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
 
         [Fact]
+        public async Task StopAsync_ClosesUserSpotWithTheHostDeadline()
+        {
+            var (runtime, _) = await CreateStartedRuntimeAsync(
+                new CapturingSpotNode(),
+                userSpotType: typeof(ShutdownDeadlineSpot),
+                includeActorFactory: false,
+                defaultRequestTimeout: TimeSpan.FromTicks(1),
+                includeEntrySpotActivation: false
+            );
+            Exception? stopError;
+            ShutdownDeadlineSpot spot;
+            DateTimeOffset deadline;
+            try
+            {
+                var created = await runtime.CreateAsync<ShutdownDeadlineSpot>();
+                Assert.Equal(ZLinkSpotCreateState.Created, created.State);
+                var activation = Assert.Single(runtime.GetSpotNodeRuntime("entry").Catalog.Spots);
+                spot = Assert.IsType<ShutdownDeadlineSpot>(activation.Spot);
+                Assert.Equal(TimeSpan.FromTicks(1), activation.DefaultRequestTimeout);
+            }
+            finally
+            {
+                deadline = DateTimeOffset.UtcNow + TestTimeout;
+                stopError = await Record.ExceptionAsync(() =>
+                    runtime
+                        .StopAsync(deadline, CancellationToken.None)
+                        .AsTask()
+                        .WaitAsync(TestTimeout)
+                );
+            }
+
+            Assert.True(
+                spot.ClosingCalls.Count == 1,
+                $"Expected one closing callback, observed {spot.ClosingCalls.Count}. Stop error: {stopError}"
+            );
+            var (closing, cleanupCancelled) = Assert.Single(spot.ClosingCalls);
+            Assert.Equal(ZLinkSpotCloseReason.HostShutdown, closing.Reason);
+            Assert.Equal(deadline, closing.Deadline);
+            Assert.False(cleanupCancelled);
+            Assert.Null(stopError);
+        }
+
+        private sealed class ShutdownDeadlineSpot(IZLinkSpotContext context) : IZLinkSpot
+        {
+            public IZLinkSpotContext Context { get; } = context;
+
+            internal List<(ZLinkSpotClosingContext, bool)> ClosingCalls { get; } = [];
+
+            public ValueTask OnClosingAsync(
+                ZLinkSpotClosingContext closing,
+                CancellationToken cleanupCancellationToken
+            )
+            {
+                ClosingCalls.Add((closing, cleanupCancellationToken.IsCancellationRequested));
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        [Fact]
         public async Task StopAsync_ClosesPublishedSpotWhenItsPreparationEndsDuringShutdown()
         {
             var preparation = new BlockingSpotCreateProbe();

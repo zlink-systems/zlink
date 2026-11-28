@@ -342,19 +342,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal async ValueTask<ZLinkSpotDrainResult> TryDrainSpotsAsync(
         bool relocate,
         bool hostShutdown,
-        CancellationToken cancellationToken
-    ) =>
-        await TryDrainSpotsAsync(
-                relocate,
-                hostShutdown,
-                DateTimeOffset.UtcNow + Registration.DefaultRequestTimeout,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-    internal async ValueTask<ZLinkSpotDrainResult> TryDrainSpotsAsync(
-        bool relocate,
-        bool hostShutdown,
         DateTimeOffset absoluteDeadline,
         CancellationToken cancellationToken
     ) =>
@@ -1647,7 +1634,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private async ValueTask<List<Exception>> CleanupRuntimeGenerationAsync(
         ZLinkFrameworkComponentState? state,
-        DateTimeOffset listenerCloseDeadline,
+        DateTimeOffset deadline,
         CancellationToken forceStopToken = default
     )
     {
@@ -1698,8 +1685,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (state is not null)
             await CaptureAsync(
                     forceStopToken.CanBeCanceled
-                        ? () => state.ForceStopAsync(forceStopToken, listenerCloseDeadline)
-                        : () => state.DisposeAsync(listenerCloseDeadline)
+                        ? () => state.ForceStopAsync(forceStopToken, deadline)
+                        : () => state.DisposeAsync(deadline)
                 )
                 .ConfigureAwait(false);
         if (forceStopToken.CanBeCanceled)

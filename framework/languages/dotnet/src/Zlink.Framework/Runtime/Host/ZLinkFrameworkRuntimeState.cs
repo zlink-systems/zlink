@@ -194,28 +194,35 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     public ValueTask DisposeAsync() =>
         DisposeAsync(DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline);
 
-    internal ValueTask DisposeAsync(DateTimeOffset listenerCloseDeadline) =>
-        BeginDispose(CancellationToken.None, listenerCloseDeadline);
+    internal ValueTask DisposeAsync(DateTimeOffset deadline) =>
+        BeginDispose(CancellationToken.None, deadline, deadline);
 
     internal ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
         DateTimeOffset listenerCloseDeadline
-    ) => BeginDispose(cancellationToken, listenerCloseDeadline);
+    ) =>
+        BeginDispose(
+            cancellationToken,
+            listenerCloseDeadline,
+            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+        );
 
     private ValueTask BeginDispose(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline
+        DateTimeOffset listenerCloseDeadline,
+        DateTimeOffset spotCloseDeadline
     ) =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
-                () => DisposeCoreAsync(forceStopToken, listenerCloseDeadline)
+                () => DisposeCoreAsync(forceStopToken, listenerCloseDeadline, spotCloseDeadline)
             )
         );
 
     private async Task DisposeCoreAsync(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline
+        DateTimeOffset listenerCloseDeadline,
+        DateTimeOffset spotCloseDeadline
     )
     {
         // Leave the dispose gate before any disposal step runs.
@@ -266,7 +273,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         // destroying the MeshNode that owns their routing plane.
         foreach (var node in resources.SpotNodes)
             await CaptureAsync(() =>
-                    DisposeSafelyAsync(() => DisposeSpotNodeAsync(node, forceStopToken))
+                    DisposeSafelyAsync(() => node.DisposeAsync(spotCloseDeadline, forceStopToken))
                 )
                 .ConfigureAwait(false);
 
@@ -350,9 +357,4 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         }
         catch (ObjectDisposedException) { }
     }
-
-    private static ValueTask DisposeSpotNodeAsync(
-        ZLinkSpotNodeRuntime node,
-        CancellationToken forceStopToken
-    ) => forceStopToken.CanBeCanceled ? node.ForceStopAsync(forceStopToken) : node.DisposeAsync();
 }
