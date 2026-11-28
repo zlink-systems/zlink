@@ -17,8 +17,8 @@ fn main() {
     };
 
     let ctx = common::perf_context();
-    let router = ctx.router_socket().expect("router");
-    let dealer = ctx.dealer_socket().expect("dealer");
+    let router = ctx.create_router_socket().expect("router");
+    let dealer = ctx.create_dealer_socket().expect("dealer");
     let rid = RoutingId::from(b"perf-dealer");
     dealer.set_routing_id(&rid).expect("set rid");
     // Match C perf: numeric socket HWM remains behind the manual-override gate.
@@ -86,7 +86,6 @@ fn main() {
     let active = Duration::from_secs(config.duration_seconds);
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&dealer);
         common::send_loop(
             active_deadline,
             config.size,
@@ -98,9 +97,7 @@ fn main() {
                 Err(err) => panic!("active send: {err}"),
             },
         );
-        common::send_stop_token(|msg| {
-            common::submit_now(dealer.send().message(msg).submit()).map(|()| true)
-        });
+        common::send_stop_token(|msg| dealer.send().message(msg).submit_sync().map(|()| true));
         dealer
     });
 

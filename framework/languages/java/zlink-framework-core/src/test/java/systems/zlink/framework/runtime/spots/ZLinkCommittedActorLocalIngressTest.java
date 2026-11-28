@@ -419,6 +419,9 @@ final class ZLinkCommittedActorLocalIngressTest {
                                                 var snapshot =
                                                         assertInstanceOf(
                                                                 ZLinkAuthoritySnapshot.class, read);
+                                                assertEquals(
+                                                        move.prepared().relocationId(),
+                                                        snapshot.relocation().relocationId());
                                                 return repository.compareExchange(
                                                         key,
                                                         expected,
@@ -580,7 +583,7 @@ final class ZLinkCommittedActorLocalIngressTest {
                         .relocationStagingIngressHandler(node);
         Object coordinator = ZLinkSpotRuntimeTestAccess.aggregateCoordinator(endpoint);
         systems.zlink.framework.runtime.internal.locations
-                .ZLinkAggregateRelocationCoordinatorTestAccess.interceptCommit(
+                .ZLinkAggregateRelocationCoordinatorTestAccess.interceptStandaloneCommit(
                 (systems.zlink.framework.runtime.internal.locations
                                 .ZLinkAggregateRelocationCoordinator)
                         coordinator,

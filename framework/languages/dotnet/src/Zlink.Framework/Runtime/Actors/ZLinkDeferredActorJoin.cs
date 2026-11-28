@@ -107,6 +107,8 @@ internal sealed class ZLinkDeferredActorJoin(
     TimeSpan timeout
 )
 {
+    internal static readonly object TaskTag = new();
+
     private readonly long _registeredTimestamp = runtime.Registration.TimeProvider.GetTimestamp();
     private readonly DateTimeOffset _absoluteDeadline =
         runtime.Registration.TimeProvider.GetUtcNow() + timeout;
@@ -156,7 +158,7 @@ internal sealed class ZLinkDeferredActorJoin(
         // RunAsync claims the reserved Actor lifecycle barrier. Posting it as
         // application work would place its activation behind its own barrier.
         using var suppressed = ExecutionContext.SuppressFlow();
-        if (!runtime.TryRunDetached("actor-deferred-join", RunAsync))
+        if (!runtime.TryRunDetached("actor-deferred-join", RunAsync, TaskTag))
             Discard();
     }
 
@@ -317,7 +319,33 @@ internal sealed class ZLinkDeferredActorJoin(
             // Source cleanup failures belong to the infrastructure task owner,
             // outside the public completion conversion above.
             if (relayed is not null)
-                await relayed.SourceCleanup().ConfigureAwait(false);
+                try
+                {
+                    await relayed.SourceCleanup().ConfigureAwait(false);
+                }
+                catch (Locations.ZLinkAuthorityUnsettledAtStopException exception)
+                    when (completion is null)
+                {
+                    //  Host relocation §14: the stop deadline passed with the authority
+                    //  undecided. The stopping node does not settle it, so the waiting
+                    //  Join caller is told to retry.
+                    completion = new ZLinkActorJoinCompletion.Failed(
+                        _operationId,
+                        ZLinkFrameworkErrorKind.Unavailable
+                    );
+                    if (runtime.Flow.DispatchErrorsEnabled)
+                        runtime.Flow.TraceDispatchError(
+                            new ZLinkDispatchFailure(
+                                ZLinkDispatchErrorSurface.ActorRelocation,
+                                ZLinkDispatchMessageKind.Control,
+                                ZLinkDispatchErrorReporter.ReasonFrom(exception),
+                                ZLinkDispatchErrorAction.FailCaller,
+                                "JoinSpot",
+                                ActorId: actor.Context.ActorId,
+                                Exception: exception
+                            )
+                        );
+                }
             if (completion is not null)
                 await runtime
                     .DeliverActorJoinCompletionAsync(

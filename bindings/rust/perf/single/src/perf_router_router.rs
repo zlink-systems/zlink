@@ -17,8 +17,8 @@ fn main() {
     };
 
     let ctx = common::perf_context();
-    let receiver = ctx.router_socket().expect("receiver");
-    let sender = ctx.router_socket().expect("sender");
+    let receiver = ctx.create_router_socket().expect("receiver");
+    let sender = ctx.create_router_socket().expect("sender");
     // Match C perf: numeric socket HWM remains behind the manual-override gate.
     common::apply_single_hwm(&receiver);
     common::apply_single_hwm(&sender);
@@ -104,7 +104,6 @@ fn main() {
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_target = target.clone();
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&sender);
         common::send_loop(
             active_deadline,
             config.size,
@@ -117,7 +116,11 @@ fn main() {
             },
         );
         common::send_stop_token(|msg| {
-            common::submit_now(sender.send(&send_target).message(msg).submit()).map(|()| true)
+            sender
+                .send(&send_target)
+                .message(msg)
+                .submit_sync()
+                .map(|()| true)
         });
         sender
     });

@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.IntConsumer;
 
 public final class ZLinkAggregateRelocationCoordinatorTestAccess {
@@ -116,11 +117,25 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
                 && put.relocation().aborted();
     }
 
-    public static void interceptCommit(
+    public static void interceptStandaloneCommit(
             ZLinkAggregateRelocationCoordinator coordinator, CommitInterceptor interceptor) {
-        InvocationHandler handler = Proxy.getInvocationHandler(coordinator.authorityStore);
-        ((InterceptingHandler) handler).interceptor =
-                Objects.requireNonNull(interceptor, "interceptor");
+        handler(coordinator).standaloneCommit = Objects.requireNonNull(interceptor, "interceptor");
+    }
+
+    public static void interceptCommit(
+            ZLinkAggregateRelocationCoordinator coordinator,
+            BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> interceptor) {
+        handler(coordinator).commit = Objects.requireNonNull(interceptor, "interceptor");
+    }
+
+    public static void interceptRead(
+            ZLinkAggregateRelocationCoordinator coordinator,
+            BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> interceptor) {
+        handler(coordinator).read = Objects.requireNonNull(interceptor, "interceptor");
+    }
+
+    private static InterceptingHandler handler(ZLinkAggregateRelocationCoordinator coordinator) {
+        return (InterceptingHandler) Proxy.getInvocationHandler(coordinator.authorityStore);
     }
 
     @FunctionalInterface
@@ -135,7 +150,10 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
 
     private static final class InterceptingHandler implements InvocationHandler {
         private final ZLinkLocationRepository delegate;
-        private volatile CommitInterceptor interceptor;
+        private volatile CommitInterceptor standaloneCommit;
+        private volatile BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> commit;
+
+        private volatile BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> read;
 
         private InterceptingHandler(ZLinkLocationRepository delegate) {
             this.delegate = Objects.requireNonNull(delegate, "delegate");
@@ -143,14 +161,22 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
 
         @Override
         public Object invoke(Object proxy, Method method, Object[] arguments) throws Throwable {
-            var current = interceptor;
-            if (current != null && isStandaloneCommit(method, arguments)) {
-                return current.apply(
+            var standalone = standaloneCommit;
+            if (standalone != null && isStandaloneCommit(method, arguments)) {
+                return standalone.apply(
                         delegate,
                         (String) arguments[0],
                         (ZLinkAuthorityExpectation) arguments[1],
                         (ZLinkAuthorityNewOwner) arguments[2],
                         (ZLinkStoreCancellation) arguments[3]);
+            }
+            var current = commit;
+            if (current != null && method.getName().equals("commitAggregate")) {
+                return current.apply(delegate, arguments);
+            }
+            var readInterceptor = read;
+            if (readInterceptor != null && method.getName().equals("read")) {
+                return readInterceptor.apply(delegate, arguments);
             }
             try {
                 return method.invoke(delegate, arguments);

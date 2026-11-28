@@ -145,6 +145,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, blocker)
             );
 
+        var sourceNode = runtime.GetSpotNodeRuntime(sourceRef.Value.NodeRid);
         var relocationId = Guid.NewGuid();
         var handoffId = relocationId.ToString("N");
         //  Drain이 끄는 per-actor relocation도 remote-join 경로와 같은 terminal
@@ -243,7 +244,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             // journal is built. Accepted records keep the source owner values
             // recorded at acceptance; relocation does not read them again
             // (Location runtime §9.3).
-            var sourceNode = runtime.GetSpotNodeRuntime(sourceRef.Value.NodeRid);
             //  Spec 30 §11: the SafeToShutdown obligation starts at
             //  seal, not at cutover — waiting until cutover
             //  would let a shutdown query race the seal-to-cutover
@@ -381,7 +381,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ),
                     registration.Locations.Options.PollingInterval,
                     cancellationToken,
-                    () => sourceNode.Node.ObservePeerRoute(target.Rid)
+                    () => sourceNode.Node.ObservePeerRoute(target.Rid),
+                    runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
             if (settlement.Outcome != ZLinkSourceSettlement.TargetCommitted)
@@ -432,6 +433,17 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 .ConfigureAwait(false);
             sourceTerminalized = true;
             return ZLinkStandaloneActorRelocationResult.Committed;
+        }
+        catch (ZLinkAuthorityUnsettledAtStopException unsettled)
+        {
+            //  Host relocation §14: no Store call and no authority change after the
+            //  stop deadline; the source keeps every copy and the next owner lookup decides.
+            throw new ZLinkActorRelocationFailureException(
+                ZLinkFrameworkRelocationReason.RelocationFailed,
+                ZLinkRelocationCommitKnowledge.Unknown,
+                false,
+                unsettled
+            );
         }
         catch (Exception error) when (settled is null)
         {
@@ -514,7 +526,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         finally
         {
             relocationMetric.CompleteSource(null);
-            runtime.CompleteSessionRelocation(actor.Context.MeshName, relocationId);
+            ZLinkFrameworkRuntime.CompleteSessionRelocation(sourceNode.Node, relocationId);
         }
     }
 
@@ -541,13 +553,19 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         Func<CancellationToken, ValueTask> submitBoundary,
         TimeSpan pollingInterval,
         CancellationToken cancellationToken,
-        Func<ZLinkPeerRouteObservation> observeRoute
+        Func<ZLinkPeerRouteObservation> observeRoute,
+        CancellationToken stopDeadline = default
     )
     {
         var precommit = new ZLinkStandaloneActorRelocationPrecommitCoordinator(authorityStore);
         ulong submittedGeneration = 0;
         while (true)
         {
+            //  Host relocation §14: at the stop deadline an undecided unit stays as it
+            //  is. The source neither reads nor writes the Store for it again; the
+            //  next owner lookup decides from the Store authority.
+            if (stopDeadline.IsCancellationRequested)
+                throw new ZLinkAuthorityUnsettledAtStopException();
             //  The Restore deadline is reached by time or by the caller's
             //  cancellation; from then on the Store calls that settle the
             //  attempt are no longer cancelled, and the source lease bounds
@@ -555,13 +573,19 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             var settleNow =
                 cancellationToken.IsCancellationRequested
                 || Stopwatch.GetElapsedTime(0) >= restoreDeadline;
-            var token = settleNow ? CancellationToken.None : cancellationToken;
+            var token = settleNow ? stopDeadline : cancellationToken;
             ZLinkAuthorityReadResult? read = null;
             try
             {
                 read = await authorityStore
                     .ReadAuthorityAsync(authorityKey, token)
                     .ConfigureAwait(false);
+            }
+            catch (Exception) when (stopDeadline.IsCancellationRequested)
+            {
+                //  Host relocation §14: a read that fails or is cancelled after the
+                //  stop deadline ends the settlement without another Store call.
+                throw new ZLinkAuthorityUnsettledAtStopException();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -627,6 +651,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             )
                             .ConfigureAwait(false);
                     }
+                    catch (Exception) when (stopDeadline.IsCancellationRequested)
+                    {
+                        //  A Preserve failure after the stop deadline is not retried.
+                        throw new ZLinkAuthorityUnsettledAtStopException();
+                    }
                     catch (Exception error)
                         when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
                     {
@@ -635,7 +664,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     if (preserved is not null)
                         return new(ZLinkSourceSettlement.SourcePreserved, preserved);
                 }
-                await Task.Delay(pollingInterval, CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(pollingInterval, stopDeadline).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
+                {
+                    throw new ZLinkAuthorityUnsettledAtStopException();
+                }
                 continue;
             }
             var route = observeRoute();
@@ -2122,22 +2158,31 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         }
         catch
         {
-            if (remoteJoinRequest is not null && preparedTransfer)
-                await runtime
-                    .AbortCanonicalRoutedActorJoinTargetAsync(
-                        remoteJoinRecovery!.TargetSpotId,
-                        actorState,
-                        remoteJoinRequest,
-                        created
-                    )
-                    .ConfigureAwait(false);
-            if (attached && actorState.Actor is { } attachedActor)
-                targetActivation!.AbortStagedRelocatedPerActorMember(attachedActor, actorState);
-            if (remoteJoinRequest is null && created)
-                await actorSessions
-                    .RollbackTransferredActorAsync(targetAuthority.ActorId, CancellationToken.None)
-                    .ConfigureAwait(false);
-            admission.Release();
+            try
+            {
+                if (remoteJoinRequest is not null && preparedTransfer)
+                    await runtime
+                        .AbortCanonicalRoutedActorJoinTargetAsync(
+                            remoteJoinRecovery!.TargetSpotId,
+                            actorState,
+                            remoteJoinRequest,
+                            created
+                        )
+                        .ConfigureAwait(false);
+                if (attached && actorState.Actor is { } attachedActor)
+                    targetActivation!.AbortStagedRelocatedPerActorMember(attachedActor, actorState);
+                if (remoteJoinRequest is null && created)
+                    await actorSessions
+                        .RollbackTransferredActorAsync(
+                            targetAuthority.ActorId,
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+            }
+            finally
+            {
+                admission.Release();
+            }
             throw;
         }
     }
@@ -2767,52 +2812,54 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         CancellationToken cancellationToken
     )
     {
-        var completed = false;
+        var stage = abort.Stage;
         try
         {
-            var stage = abort.Stage;
-            if (
-                stage.RemoteJoinRequest is { } remoteJoinRequest
-                && stage.RemoteJoinRecovery is { } remoteJoinRecovery
-            )
+            try
             {
-                if (!stage.CreatedTransferredActor)
+                if (
+                    stage.RemoteJoinRequest is { } remoteJoinRequest
+                    && stage.RemoteJoinRecovery is { } remoteJoinRecovery
+                )
+                {
+                    if (!stage.CreatedTransferredActor)
+                        DetachTargetMembership(stage);
+                    await runtime
+                        .RollbackCanonicalRoutedActorJoinPreparationAsync(
+                            remoteJoinRecovery.TargetSpotId,
+                            stage.ActorState,
+                            remoteJoinRequest,
+                            stage.CreatedTransferredActor,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                else
+                {
                     DetachTargetMembership(stage);
-                await runtime
-                    .RollbackCanonicalRoutedActorJoinPreparationAsync(
-                        remoteJoinRecovery.TargetSpotId,
-                        stage.ActorState,
-                        remoteJoinRequest,
-                        stage.CreatedTransferredActor,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+                    stage.ActorState.AbortRelocationSessionRoute(
+                        stage.Envelope.AggregateId.ToString("N")
+                    );
+                    await actorSessions
+                        .RollbackTransferredActorAsync(stage.ActorState.ActorId, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
-            else
+            finally
             {
-                DetachTargetMembership(stage);
-                stage.ActorState.AbortRelocationSessionRoute(
-                    stage.Envelope.AggregateId.ToString("N")
-                );
-                await actorSessions
-                    .RollbackTransferredActorAsync(stage.ActorState.ActorId, cancellationToken)
-                    .ConfigureAwait(false);
+                stage.Admission.Release();
             }
-            stage.Admission.Release();
             abort.Complete();
-            completed = true;
         }
-        finally
+        catch
         {
-            if (!completed)
-            {
-                if (TryAcquireTargetAttempt(key, out var lease))
-                    using (lease)
-                    {
-                        lease.Slot.TryRemoveAbort(abort);
-                        CloseTargetAttemptIfEmpty(key, lease.Slot);
-                    }
-            }
+            if (TryAcquireTargetAttempt(key, out var lease))
+                using (lease)
+                {
+                    lease.Slot.TryRemoveAbort(abort);
+                    CloseTargetAttemptIfEmpty(key, lease.Slot);
+                }
+            throw;
         }
     }
 
