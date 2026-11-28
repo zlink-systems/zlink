@@ -190,8 +190,7 @@ class dispatch_options_access_t
     }
 
   private:
-    static void ensure_registration (dispatch_options_t &options,
-                                     bool runtime_diagnostics = false)
+    static void ensure_registration (dispatch_options_t &options, bool runtime_diagnostics = false)
     {
         if (!options._telemetry_registration
             && (runtime_diagnostics

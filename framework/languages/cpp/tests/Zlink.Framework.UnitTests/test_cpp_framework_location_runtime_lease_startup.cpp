@@ -72,6 +72,11 @@ class startup_owner_lease_repository_t final : public in_memory_location_reposit
 
     void after_next_claim (std::function<void ()> callback) { _after_claim = std::move (callback); }
 
+    void after_next_release (std::function<void ()> callback)
+    {
+        _after_release = std::move (callback);
+    }
+
     void cancel_after_next_claim (std::stop_source &cancellation)
     {
         after_next_claim ([&] { cancellation.request_stop (); });
@@ -191,7 +196,10 @@ class startup_owner_lease_repository_t final : public in_memory_location_reposit
                 zlink::framework::framework_error_kind_t::unavailable,
                 "injected owner lease release failure"));
         }
-        return in_memory_location_repository_t::release_owner_lease (std::move (token));
+        auto result = in_memory_location_repository_t::release_owner_lease (std::move (token));
+        if (auto callback = std::exchange (_after_release, {}))
+            callback ();
+        return result;
     }
 
   private:
@@ -203,6 +211,7 @@ class startup_owner_lease_repository_t final : public in_memory_location_reposit
 
     claim_mode_t _claim_mode = claim_mode_t::fail_first;
     std::function<void ()> _after_claim;
+    std::function<void ()> _after_release;
     std::promise<std::chrono::steady_clock::time_point> _first_claim_submitted;
     std::shared_ptr<
       zlink::framework::task_completion_source_t<zlink::framework::owner_lease_claim_result_t>>
@@ -285,6 +294,35 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeOwnerCleanup)
     EXPECT_FALSE (cleanup.get ());
     ASSERT_TRUE (runtime.last_error ().has_value ());
     EXPECT_NE (std::string::npos, runtime.last_error ()->find ("timed out"));
+}
+
+TEST (ZLinkFrameworkLocationRuntime, DefaultOwnerCleanupUsesRenewTimeout)
+{
+    using namespace zlink::framework;
+    using namespace std::chrono_literals;
+    using steady_clock_t = std::chrono::steady_clock;
+    class cleanup_deadline_repository_t final : public in_memory_location_repository_t
+    {
+      public:
+        steady_clock_t::time_point cleanup_deadline;
+
+        task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner,
+                                                  steady_clock_t::time_point deadline) override
+        {
+            cleanup_deadline = deadline;
+            return in_memory_location_repository_t::remove_all_by_owner (std::move (owner));
+        }
+    } store;
+    const auto renew_timeout = 2s;
+    location_runtime_t runtime (
+      store, location_options_t{.owner_lease_renew_timeout = renew_timeout}, "owner-a");
+    runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (runtime.current_owner_token ());
+
+    const auto before_cleanup = steady_clock_t::now ();
+    ASSERT_TRUE (runtime.cleanup_owner ());
+    EXPECT_GE (store.cleanup_deadline, before_cleanup + renew_timeout);
+    EXPECT_LE (store.cleanup_deadline, steady_clock_t::now () + renew_timeout);
 }
 
 TEST (ZLinkFrameworkLocationRuntime, HostCleanupUsesShutdownDeadline)
@@ -461,9 +499,8 @@ TEST (ZLinkFrameworkLocationRuntime, ReleasesCommittedClaimWhenStartupIsCancelle
                          .owner_lease_ttl = std::chrono::seconds (15)},
       "owner-a");
 
-    expect_startup_cancelled ([&] {
-        runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ());
-    });
+    expect_startup_cancelled (
+      [&] { runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ()); });
     EXPECT_EQ (1, store.read_calls ());
     EXPECT_EQ (1, store.release_calls ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());
@@ -481,9 +518,7 @@ TEST (ZLinkFrameworkLocationRuntime, CancelledStartupWaitsForClaimPastRenewDeadl
     std::stop_source cancellation;
     const auto renew_timeout = 1s;
     location_runtime_t runtime (
-      store,
-      location_options_t{.owner_lease_renew_timeout = renew_timeout},
-      "owner-a");
+      store, location_options_t{.owner_lease_renew_timeout = renew_timeout}, "owner-a");
 
     auto startup = std::async (std::launch::async, [&] {
         runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ());
@@ -517,7 +552,11 @@ TEST (ZLinkFrameworkLocationRuntime, CancelledStartupWaitsForClaimPastRenewDeadl
     EXPECT_TRUE (std::holds_alternative<owner_lease_missing_t> (lease.result ().value ()));
 }
 
-enum class startup_stop_owner_t { runtime, host };
+enum class startup_stop_owner_t
+{
+    runtime,
+    host
+};
 
 class LocationRuntimeStartupStop : public testing::TestWithParam<startup_stop_owner_t>
 {
@@ -536,6 +575,7 @@ TEST_P (LocationRuntimeStartupStop, ExpiredStopAbandonsPendingStartupClaimOnce)
     {
         std::atomic_int abandoned{0};
         std::thread::id abandoned_thread;
+        bool unregistered_delivered = false;
         std::promise<std::thread::id> drained;
     };
     auto capture = std::make_shared<diagnostic_capture_t> ();
@@ -548,6 +588,8 @@ TEST_P (LocationRuntimeStartupStop, ExpiredStopAbandonsPendingStartupClaimOnce)
                 ++capture->abandoned;
             }
         }
+        if (record.message == "unregistered startup claim diagnostic")
+            capture->unregistered_delivered = true;
         if (record.message == "startup claim diagnostics drained")
             capture->drained.set_value (record.thread_id);
     });
@@ -557,9 +599,8 @@ TEST_P (LocationRuntimeStartupStop, ExpiredStopAbandonsPendingStartupClaimOnce)
     location_runtime_t runtime (store, location_options_t{}, "owner-a");
     runtime.bind_monitoring (monitoring);
     const auto host_owns_stop = GetParam () == startup_stop_owner_t::host;
-    const auto registration = host_owns_stop ? detail::register_process_telemetry () : nullptr;
-    const auto registration_id = registration ? registration->id : 0;
-    runtime.bind_diagnostics_registration (registration_id);
+    const auto registration = detail::register_process_telemetry ();
+    runtime.bind_diagnostics_registration (registration->id);
 
     auto startup = std::async (std::launch::async, [&] {
         runtime.start (zlink::routing_id_t::from ("node-a"), {},
@@ -584,13 +625,17 @@ TEST_P (LocationRuntimeStartupStop, ExpiredStopAbandonsPendingStartupClaimOnce)
     const auto lease = store.in_memory_location_repository_t::read_owner_lease ("owner-a");
     EXPECT_TRUE (std::holds_alternative<owner_lease_found_t> (lease.result ().value ()));
     detail::submit_runtime_diagnostic (monitoring->diagnostics_logger, log_level_t::warn,
-                                       "startup claim diagnostics drained", {}, registration_id);
+                                       "unregistered startup claim diagnostic", {}, 0);
+    detail::submit_runtime_diagnostic (monitoring->diagnostics_logger, log_level_t::warn,
+                                       "startup claim diagnostics drained", {}, registration->id);
     ASSERT_EQ (std::future_status::ready, drained.wait_for (5s));
+    EXPECT_FALSE (capture->unregistered_delivered);
     EXPECT_EQ (1, capture->abandoned.load ());
     EXPECT_EQ (drained.get (), capture->abandoned_thread);
 }
 
-INSTANTIATE_TEST_SUITE_P (StartupStopOwner, LocationRuntimeStartupStop,
+INSTANTIATE_TEST_SUITE_P (StartupStopOwner,
+                          LocationRuntimeStartupStop,
                           testing::Values (startup_stop_owner_t::runtime,
                                            startup_stop_owner_t::host));
 
@@ -608,9 +653,8 @@ TEST (ZLinkFrameworkLocationRuntime, RecordsCleanupFailureAndPreservesCancellati
                          .owner_lease_renew_timeout = std::chrono::milliseconds (20)},
       "owner-a");
 
-    expect_startup_cancelled ([&] {
-        runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ());
-    });
+    expect_startup_cancelled (
+      [&] { runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ()); });
     ASSERT_TRUE (runtime.last_error ().has_value ());
     EXPECT_EQ ("injected owner lease release failure", *runtime.last_error ());
     EXPECT_EQ (1, store.release_calls ());
@@ -628,9 +672,8 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeCancellationRelease)
     store.block_owner_lease_releases ();
     std::mutex stop_mutex;
     detail::delay_owner_t host_stop (stop_mutex);
-    store.after_next_claim ([&] {
-        host_stop.request_stop (std::chrono::steady_clock::now () + 1s);
-    });
+    store.after_next_claim (
+      [&] { host_stop.request_stop (std::chrono::steady_clock::now () + 1s); });
     location_runtime_t runtime (store, location_options_t{}, "owner-a");
 
     auto release_started = store.release_started ();
@@ -649,6 +692,32 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeCancellationRelease)
     EXPECT_EQ (1, store.claim_calls ());
 }
 
+TEST (ZLinkFrameworkLocationRuntime, KeepsCompletedStartupReleaseAfterStopDeadline)
+{
+    using namespace zlink::framework;
+    using namespace std::chrono_literals;
+    using steady_clock_t = std::chrono::steady_clock;
+    startup_owner_lease_repository_t store;
+    store.set_claim_mode (startup_owner_lease_repository_t::claim_mode_t::succeed);
+    std::mutex stop_mutex;
+    detail::delay_owner_t host_stop (stop_mutex);
+    store.after_next_claim ([&] { host_stop.request_stop (steady_clock_t::now () + 250ms); });
+    store.after_next_release ([&] {
+        const auto deadline = *host_stop.stop_deadline ();
+        EXPECT_LT (steady_clock_t::now (), deadline);
+        // The Store has already released the lease. Delay observing its completed task.
+        std::this_thread::sleep_until (deadline);
+    });
+    location_runtime_t runtime (store, location_options_t{}, "owner-a");
+
+    expect_startup_cancelled (
+      [&] { runtime.start (zlink::routing_id_t::from ("node-a"), {}, &host_stop); });
+    EXPECT_EQ (1, store.release_calls ());
+    EXPECT_EQ (std::nullopt, runtime.last_error ());
+    const auto lease = store.in_memory_location_repository_t::read_owner_lease ("owner-a");
+    EXPECT_TRUE (std::holds_alternative<owner_lease_missing_t> (lease.result ().value ()));
+}
+
 TEST (ZLinkFrameworkLocationRuntime, ReleasesLateCommitWithoutInstalledTokenOnCancellation)
 {
     startup_owner_lease_repository_t store;
@@ -662,9 +731,8 @@ TEST (ZLinkFrameworkLocationRuntime, ReleasesLateCommitWithoutInstalledTokenOnCa
                          .owner_lease_renew_timeout = std::chrono::milliseconds (20)},
       "owner-a");
 
-    expect_startup_cancelled ([&] {
-        runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ());
-    });
+    expect_startup_cancelled (
+      [&] { runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ()); });
     EXPECT_EQ (1, store.read_calls ());
     EXPECT_EQ (1, store.release_calls ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());

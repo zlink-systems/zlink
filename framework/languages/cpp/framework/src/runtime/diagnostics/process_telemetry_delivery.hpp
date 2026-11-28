@@ -59,7 +59,7 @@ void submit_runtime_diagnostic (logger_t<> logger,
                                 log_level_t level,
                                 std::string message,
                                 std::vector<log_field_t> fields,
-                                std::uint64_t registration = 0) noexcept;
+                                std::uint64_t registration) noexcept;
 std::atomic<std::uint64_t> &telemetry_traced_count () noexcept;
 std::atomic<std::uint64_t> &telemetry_reported_count () noexcept;
 std::atomic<std::uint64_t> &telemetry_failure_count () noexcept;

@@ -269,7 +269,7 @@ class process_telemetry_delivery_t
         std::list<telemetry_record_t> unscheduled;
         try {
             std::lock_guard lock (_mutex);
-            if (record.registration != 0 && !_registrations.contains (record.registration))
+            if (!_registrations.contains (record.registration))
                 return;
             if (_pending.size () == pending_capacity) {
                 dropped_count.fetch_add (1, std::memory_order_relaxed);

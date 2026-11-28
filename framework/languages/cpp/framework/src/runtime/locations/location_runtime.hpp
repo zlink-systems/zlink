@@ -834,8 +834,8 @@ class location_runtime_t
                 std::lock_guard lock (_startup_mutex);
                 if (cancellation.stop_requested () || startup->stop_deadline)
                     throw_cancelled ();
-                _heartbeat = std::thread (
-                  [this, heartbeat = std::move (heartbeat), operation_started_at] {
+                _heartbeat =
+                  std::thread ([this, heartbeat = std::move (heartbeat), operation_started_at] {
 #ifndef NDEBUG
                       runtime::infrastructure_wait_guard::infrastructure_scope_t scope (this);
 #endif
@@ -851,7 +851,8 @@ class location_runtime_t
                 std::lock_guard lock (_startup_mutex);
                 if (!cancellation.stop_requested () && !startup->stop_deadline)
                     return std::optional<std::chrono::steady_clock::time_point>{};
-                if (const auto host_deadline = host_stop ? host_stop->stop_deadline () : std::nullopt)
+                if (const auto host_deadline =
+                      host_stop ? host_stop->stop_deadline () : std::nullopt)
                     return host_deadline;
                 if (!startup->stop_deadline)
                     startup->stop_deadline =
@@ -897,7 +898,7 @@ class location_runtime_t
                           std::nullopt) noexcept
     {
         const auto deadline_at = requested_deadline_at.value_or (
-          std::chrono::steady_clock::now () + detail::default_stop_timeout);
+          std::chrono::steady_clock::now () + _options.owner_lease_renew_timeout);
         auto lock = await_startup_stop (deadline_at);
         auto started = lifecycle_t::started;
         _lifecycle.compare_exchange_strong (started, lifecycle_t::needs_drain);
@@ -2176,19 +2177,22 @@ class location_runtime_t
         auto token = current_owner_token_unchecked ();
         if (!startup.claim && !token)
             return;
-        struct stop_deadline_exceeded_t {};
+        struct stop_deadline_exceeded_t
+        {
+        };
         const auto await_cleanup = [deadline_at] (auto submit) {
             if (std::chrono::steady_clock::now () >= deadline_at)
                 throw stop_deadline_exceeded_t{};
             const auto &pending = submit ();
             auto completed = pending.result_for (remaining_until (deadline_at));
-            if (!completed || std::chrono::steady_clock::now () >= deadline_at)
+            if (!completed)
                 throw stop_deadline_exceeded_t{};
             return std::move (*completed);
         };
         try {
             if (startup.claim) {
-                const auto claim = await_cleanup ([&] () -> const auto & { return *startup.claim; });
+                const auto claim =
+                  await_cleanup ([&] () -> const auto & { return *startup.claim; });
                 if (claim) {
                     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim.value ());
                     if (!claimed)
@@ -2198,13 +2202,10 @@ class location_runtime_t
                     record_failure (error->what ());
                 }
                 // Reuse a §10 read already submitted after the claim's terminal response.
-                const auto read = startup.confirmation
-                                    ? await_cleanup ([&] () -> const auto & {
-                                          return *startup.confirmation;
-                                      })
-                                    : await_cleanup ([&] {
-                                          return _store->read_owner_lease (_owner_id);
-                                      });
+                const auto read =
+                  startup.confirmation
+                    ? await_cleanup ([&] () -> const auto & { return *startup.confirmation; })
+                    : await_cleanup ([&] { return _store->read_owner_lease (_owner_id); });
                 const auto *found = std::get_if<owner_lease_found_t> (&read.value ());
                 if (found && found->token.owner_id == _owner_id
                     && (!token || found->token.lease_generation == token->lease_generation)) {
@@ -2214,8 +2215,9 @@ class location_runtime_t
                 }
             }
             if (token)
-                await_cleanup ([&] { return _store->release_owner_lease (*token, deadline_at); })
-                  .value ();
+                await_cleanup ([&] {
+                    return _store->release_owner_lease (*token, deadline_at);
+                }).value ();
         }
         catch (const stop_deadline_exceeded_t &) {
             constexpr auto message = "Stop deadline expired during startup claim cleanup";
