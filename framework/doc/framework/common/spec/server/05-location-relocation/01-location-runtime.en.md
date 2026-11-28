@@ -172,7 +172,10 @@ restates, in §8–§9, the records and conditions the Location Store records am
 
 1. The Framework confirms the currently running node's information, the owner's expiry,
    and the location record.
-2. It secures the capacity the target node will use in the Location Store.
+2. When a `SpotWide` User Spot moves as a whole, it secures the capacity the target node will use in
+   the Location Store ([§8.1](#81-values-distinguishing-the-same-move-and-target-request)). When one
+   object moves, nothing is secured in advance; the CAS in step 6 checks and deducts the target's
+   remaining capacity.
 3. After finishing the current application turn, the source captures application state
    and not-yet-executed work and keeps them in memory. It records capture completion in
    the Location Store as `Captured`.
@@ -1630,7 +1633,7 @@ sequenceDiagram
 |---|---|
 | `RelocationId` | A non-zero 128-bit random number identifying one move. Used only by the runtime. |
 | `TargetAttemptGeneration` | A non-zero value distinguishing a duplicate or previous Restore request sent to the same target. Not used to select a different target. Always compared only for equality, never ordered numerically ([51 §9](../02-channel-transport/06-wire-protocol.en.md#9-maintenance-capture-and-relocation-envelope)). Must not be derived from the target node's lifecycle generation — that value cannot distinguish a second attempt sent to the same target node from the first. |
-| [Reservation ID](../00-foundation/02-glossary.en.md#reservation-id) | A non-zero 128-bit value identifying the request that secured target capacity. Separate from the creation ID. |
+| [Reservation ID](../00-foundation/02-glossary.en.md#reservation-id) | A non-zero 128-bit value identifying the request that secured target capacity for a whole `SpotWide` User Spot move. Separate from the creation ID. A one-object move doesn't secure capacity in advance and doesn't use this value. |
 
 The Location Store's per-object location record is at most 1 MiB. Large lists are split
 into multiple records, and completion-record payloads are stored in the Relocation Store.
@@ -1647,8 +1650,10 @@ The application state, queue, and timers to restore exist only in source memory 
 aren't stored in either Store. Which Actor belongs to which User Spot is judged by the
 Location Store's total entry count and list content checksum.
 
-Securing target space fixes together the object ID, `StoreVersion`, kind and stable type,
-source's and target's host run generation, owner information, and needed capacity.
+A whole `SpotWide` User Spot move secures target space first. That step fixes together the object ID,
+`StoreVersion`, kind and stable type, source's and target's host run generation, owner information,
+and needed capacity. A one-object move skips this step; the §6.1 `NewOwner` CAS checks and deducts
+the target's remaining capacity.
 
 | Check result | Handling |
 |---|---|
@@ -1700,7 +1705,7 @@ selection or a timeout.
 | Stage | Recognized owner and target condition |
 |---|---|
 | `Preparing`, `Captured` | Source is owner. The first `Captured` has no target information. After capture finishes, target information that passed normal host admission can be linked to the same move. |
-| `Prepared` | Source is owner. Target attempt number, target owner lease, and target node must all be present. No relocation-specific capacity reservation is recorded. |
+| `Prepared` | Source is owner. Target attempt number, target owner lease, and target node must all be present. A one-object move records no capacity; the owner-change CAS checks and deducts it. For a whole `SpotWide` User Spot move, the `capacity` of the §8.3 prepare record is the secured space. |
 | `Committed` through `Completed` | The exactly recorded target is owner. Keeps the same target attempt number. |
 
 A record that participates in an aggregate is read as the `Committed` row when the aggregate record ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)) is `committed`, even if its `aggregate.relocation.phase` is still `prepared`. When an authority read ([§6.1](#61-read-and-cas)) returns this record as `Found(currentRecord)`, its `aggregate.relocation` carries phase `committed` and keeps every other recorded value, including `target`. The field is not omitted.
@@ -1919,7 +1924,7 @@ Location Store doesn't point at the payload's location or checksum.
 | `Preparing` | Source owner information and the relocation target list's content checksum | Must match the current source exactly. |
 | `Captured` | Capture completion and the list content checksum. No payload location is recorded. | The source must be keeping the whole payload in memory. |
 | `Prepared` | Target attempt number and target owner information | Target's payload assembly and checksum verification, Restore, and relocation temporary queue registration must finish. |
-| Owner change | Target owner and membership | Restore must finish and the CAS for one object or the whole User Spot must succeed. The same authority CAS owns normal host-capacity accounting, but there is no relocation-specific reservation handshake. |
+| Owner change | Target owner and membership | Restore must finish and the CAS for one object or the whole User Spot must succeed. For one object, the same authority CAS checks target capacity and moves usage from source to target. For a whole `SpotWide` User Spot, the same CAS turns the space secured in §8.1 into space in use. |
 | `Completed` | Target dispatch and required lifecycle are open, and required Session route updates were sent | There is no separate target completion reply, and it doesn't wait for all relay through the previous address to end. Message Follow handles late relay (§7.3). The recording condition also includes [§9.3](#93-handling-a-request-that-finished-after-the-source-changed): stored completion results for accepted requests and zero pending deliveries. |
 
 The target puts into assembly only chunks whose binding values match the Restore
@@ -1934,7 +1939,7 @@ same binding values, the existing assembly state is neither reused nor overwritt
 ends as an explicit conflict failure.
 
 **The authority commit (the CAS in the "Owner change" row above) only validates the
-authority row's own identity — the reservation id and the generations
+authority row's own identity — the reservation id for a whole `SpotWide` User Spot move, and the generations
 (`AuthorityOwnerGeneration`, target attempt) that identify which move this CAS belongs
 to — and the `NewOwner` condition in §6.1 (`StoreVersion`, target owner lease, remaining
 capacity).** It doesn't validate target-node liveness or the descriptor
