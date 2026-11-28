@@ -35,13 +35,9 @@ async function progress() {
     false,
     'console diagnostics do not require an OpenTelemetry provider'
   );
-  const before = process.env.ZLINK_TEST_DIAGNOSTIC_BASELINE === '1';
-  const suffix = before ? '.before-5996.cjs' : '.js';
-  const { ZLinkRouteMeshRuntimeCoordinator } = require(
-    join(runtime, `host/route-mesh-runtime${suffix}`)
-  );
+  const { ZLinkRouteMeshRuntimeCoordinator } = require(join(runtime, 'host/route-mesh-runtime.js'));
   const { ZLinkHostServiceRelocationRuntime } = require(
-    join(runtime, `host/service-relocation-host-runtime${suffix}`)
+    join(runtime, 'host/service-relocation-host-runtime.js')
   );
   const lease = delivery.openTelemetryLease();
   const markers = [
@@ -191,9 +187,20 @@ async function overflow() {
   console.log(JSON.stringify(rows.filter(({ kind }) => kind === 'metric')));
 }
 
+async function failure() {
+  const lease = delivery.openTelemetryLease();
+  owner.worker.emit('error', new Error('diagnostic worker\nfailure'));
+  for (let i = 0; i < 3; i++) logDiagnostic(lease, 'warn', 'test', '[diagnostic.after-failure]');
+  assert.equal(Atomics.load(owner.counters, TelemetryCounter.DiagnosticOverflow), 3n);
+  // The exit that follows is a second failure signal; it must not count or write again.
+  await owner.worker.terminate();
+  assert.equal(Atomics.load(owner.counters, TelemetryCounter.WorkerFailures), 1n);
+}
+
 (async () => {
   await owner.ready;
   if (mode === 'diagnostic-progress') await progress();
+  else if (mode === 'diagnostic-failure') await failure();
   else await overflow();
 })()
   .catch((error) => {

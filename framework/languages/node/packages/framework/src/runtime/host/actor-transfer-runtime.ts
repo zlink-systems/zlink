@@ -644,15 +644,13 @@ export class ZLinkActorTransferRuntime {
       throw error;
     }
     if (bound) this.options.actorHandoff.sealConnectionBoundIngress(actor.context.actorId);
-    if (isRelocationDebugEnabled()) {
-      relocationDebug(
-        'maintenance_session.source_move_complete',
-        {
-          actorId: actor.context.actorId
-        },
-        this.options.diagnosticLease?.()
-      );
-    }
+    relocationDebug(
+      'maintenance_session.source_move_complete',
+      {
+        actorId: actor.context.actorId
+      },
+      this.options.diagnosticLease?.()
+    );
     try {
       const handoffBacklog = this.options.actorHandoff.snapshot(actor.context.actorId);
       let terminal: 'prepared' | 'committed' | 'rolledBack' = 'prepared';

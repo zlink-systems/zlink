@@ -2240,13 +2240,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     advertisedReceiveChunkLimitBytes?: number,
     deadlineAtMs?: number
   ): Promise<void> {
-    if (isRelocationDebugEnabled()) {
-      relocationDebug(
-        'standalone_actor.begin',
-        { actorId: state.actorId },
-        this.options.diagnosticLease?.()
-      );
-    }
+    relocationDebug(
+      'standalone_actor.begin',
+      { actorId: state.actorId },
+      this.options.diagnosticLease?.()
+    );
     const key = encodeAuthorityKey('actor', state.actorId);
     const current = await requireAuthority(this.requireLocationStore(), key, signal);
     const authority = retainSourceForActorJoin
@@ -2322,26 +2320,22 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       }
       await this.waitForRelocationBudgetHeadroom(String(target.rid), signal);
-      if (isRelocationDebugEnabled()) {
-        relocationDebug(
-          'standalone_actor.capture_begin',
-          { actorId: state.actorId },
-          this.options.diagnosticLease?.()
-        );
-      }
+      relocationDebug(
+        'standalone_actor.capture_begin',
+        { actorId: state.actorId },
+        this.options.diagnosticLease?.()
+      );
       const captured = await this.sourceCaptureOwner(
         meshName,
         target,
         aggregateId,
         authority
       ).captureStandaloneActor(aggregateId, 1n, measuredUnit, membership, signal);
-      if (isRelocationDebugEnabled()) {
-        relocationDebug(
-          'standalone_actor.capture_complete',
-          { actorId: state.actorId },
-          this.options.diagnosticLease?.()
-        );
-      }
+      relocationDebug(
+        'standalone_actor.capture_complete',
+        { actorId: state.actorId },
+        this.options.diagnosticLease?.()
+      );
       await this.runCoordinator(
         meshName,
         target,
@@ -3013,14 +3007,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           controlDeadlineAtMs,
           async (attemptSignal) => {
             settlement = undefined;
-            if (isRelocationDebugEnabled())
-              relocationDebug(
-                'coordinator.state_transfer_begin',
-                {
-                  aggregateId: captured.envelope.aggregateId
-                },
-                this.options.diagnosticLease?.()
-              );
+            relocationDebug(
+              'coordinator.state_transfer_begin',
+              {
+                aggregateId: captured.envelope.aggregateId
+              },
+              this.options.diagnosticLease?.()
+            );
             await this.sendRelocationStateChunks(
               meshName,
               target,
@@ -3029,14 +3022,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               plan,
               attemptSignal
             );
-            if (isRelocationDebugEnabled())
-              relocationDebug(
-                'coordinator.await_ready',
-                {
-                  aggregateId: captured.envelope.aggregateId
-                },
-                this.options.diagnosticLease?.()
-              );
+            relocationDebug(
+              'coordinator.await_ready',
+              {
+                aggregateId: captured.envelope.aggregateId
+              },
+              this.options.diagnosticLease?.()
+            );
           }
         );
         if (ready.kind === 'failed') {
@@ -3044,15 +3036,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           throw relocationFailureException(ready);
         }
         validateControlResponse(prepare, ready);
-        if (isRelocationDebugEnabled()) {
-          relocationDebug(
-            'coordinator.ready_received',
-            {
-              aggregateId: captured.envelope.aggregateId
-            },
-            this.options.diagnosticLease?.()
-          );
-        }
+        relocationDebug(
+          'coordinator.ready_received',
+          {
+            aggregateId: captured.envelope.aggregateId
+          },
+          this.options.diagnosticLease?.()
+        );
         actorJoinProfile?.relayReady();
 
         const boundaryBatch: Array<{
@@ -3183,16 +3173,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           throw failure === undefined ? error : failure.error;
         }
       }
-      if (isRelocationDebugEnabled()) {
-        relocationDebug(
-          'coordinator.authority_settled',
-          {
-            aggregateId: captured.envelope.aggregateId,
-            settlement
-          },
-          this.options.diagnosticLease?.()
-        );
-      }
+      relocationDebug(
+        'coordinator.authority_settled',
+        {
+          aggregateId: captured.envelope.aggregateId,
+          settlement
+        },
+        this.options.diagnosticLease?.()
+      );
       if (settlement === 'source') {
         if (failure !== undefined) throw failure.error;
         throw new Error(

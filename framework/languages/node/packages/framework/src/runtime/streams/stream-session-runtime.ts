@@ -1070,12 +1070,11 @@ export class ZLinkStreamSessionRuntime {
         if (this.stream.isShutdownForced()) return;
       }
 
-      if (isRelocationDebugEnabled())
-        relocationDebug(
-          'complete.onDisconnected.enter',
-          { sessionId: this.stream.sessionId },
-          this.options.diagnosticLease
-        );
+      relocationDebug(
+        'complete.onDisconnected.enter',
+        { sessionId: this.stream.sessionId },
+        this.options.diagnosticLease
+      );
       let failure: { error: unknown } | undefined;
       try {
         await session.onDisconnected?.(this.context);

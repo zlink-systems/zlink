@@ -108,10 +108,9 @@ export class ZLinkMessageFlowDelivery {
         }
       });
       this.worker.once('error', (error) => this.workerFailed(error));
-      this.worker.once('exit', (code) => {
-        if (this.failure === undefined)
-          this.workerFailed(new Error(`Telemetry worker exited with code ${code}.`));
-      });
+      this.worker.once('exit', (code) =>
+        this.workerFailed(new Error(`Telemetry worker exited with code ${code}.`))
+      );
       this.worker.on('message', (message: unknown) => {
         if (message !== TELEMETRY_WORKER_AVAILABLE || this.failure !== undefined) return;
         this.workerReady = true;
@@ -128,6 +127,12 @@ export class ZLinkMessageFlowDelivery {
   private workerFailed(error: Error): void {
     if (this.failure !== undefined) return;
     this.failure = error;
+    const detail = `${error.name}: ${error.message}`.replace(/\r\n|\r|\n/g, '\\n');
+    try {
+      process.stderr.write(`ZLink telemetry delivery worker failed: ${detail}\n`);
+    } catch {
+      Atomics.add(this.counters, TelemetryCounter.FallbackFailures, 1n);
+    }
     this.rejectReady(error);
     Atomics.add(this.counters, TelemetryCounter.WorkerFailures, 1n);
     Atomics.store(this.state, TelemetryState.Enabled, 0);
@@ -143,12 +148,20 @@ export class ZLinkMessageFlowDelivery {
   }
 
   admits(lease: ZLinkTelemetryLease, diagnostic = false): boolean {
-    return !lease.retired && this.failure === undefined && (diagnostic || this.enabled());
+    return !lease.retired && (diagnostic || this.enabled());
   }
 
   submit(lease: ZLinkTelemetryLease, record: TelemetryRecord): void {
     const diagnostic = 'marker' in record;
     if (!this.admits(lease, diagnostic)) return;
+    if (this.failure !== undefined) {
+      Atomics.add(
+        this.counters,
+        diagnostic ? TelemetryCounter.DiagnosticOverflow : TelemetryCounter.Overflow,
+        1n
+      );
+      return;
+    }
     if (Atomics.load(this.state, TelemetryState.Pending) === MESSAGE_FLOW_PENDING_LIMIT) {
       Atomics.add(
         this.counters,

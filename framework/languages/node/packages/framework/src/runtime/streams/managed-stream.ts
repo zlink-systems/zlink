@@ -177,12 +177,11 @@ export class ZLinkManagedStream implements ZLinkStream {
     if (this.isShutdownForced()) return;
     this.markTransportClosed();
 
-    if (isRelocationDebugEnabled())
-      relocationDebug(
-        'closeForDrain.disconnectPeer.start',
-        { sessionId: this.sessionId },
-        this.diagnosticLease
-      );
+    relocationDebug(
+      'closeForDrain.disconnectPeer.start',
+      { sessionId: this.sessionId },
+      this.diagnosticLease
+    );
     let failure: { error: unknown } | undefined;
     try {
       this.socket.disconnectPeer(this.backendRoutingId());
@@ -219,12 +218,11 @@ export class ZLinkManagedStream implements ZLinkStream {
     diagnostic: string,
     signal?: AbortSignal
   ): Promise<void> {
-    if (isRelocationDebugEnabled())
-      relocationDebug(
-        'closeForDrain.enter',
-        { sessionId: this.sessionId, reason, diagnostic },
-        this.diagnosticLease
-      );
+    relocationDebug(
+      'closeForDrain.enter',
+      { sessionId: this.sessionId, reason, diagnostic },
+      this.diagnosticLease
+    );
     let failure: { error: unknown } | undefined;
     try {
       throwIfAborted(signal);
@@ -232,12 +230,11 @@ export class ZLinkManagedStream implements ZLinkStream {
       this.markTransportClosed();
       const closing = NativeMessage.from(encodeSessionClosingFrame(diagnostic, reason));
       try {
-        if (isRelocationDebugEnabled())
-          relocationDebug(
-            'closeForDrain.submit.start',
-            { sessionId: this.sessionId },
-            this.diagnosticLease
-          );
+        relocationDebug(
+          'closeForDrain.submit.start',
+          { sessionId: this.sessionId },
+          this.diagnosticLease
+        );
         let failure: { error: unknown } | undefined;
         try {
           await this.socket.submit(this.backendRoutingId(), closing);

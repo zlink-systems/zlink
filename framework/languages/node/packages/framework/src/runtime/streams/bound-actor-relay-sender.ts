@@ -302,28 +302,26 @@ export class ZLinkBoundActorRelaySender {
       const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
       await Promise.allSettled(
         snapshot.map(async (actor) => {
-          if (isRelocationDebugEnabled())
-            relocationDebug(
-              'relay.lifecycle.submit',
-              {
-                sessionId: context.stream.sessionId,
-                actorId: actor.actorId
-              },
-              this.options.diagnosticLease?.()
-            );
+          relocationDebug(
+            'relay.lifecycle.submit',
+            {
+              sessionId: context.stream.sessionId,
+              actorId: actor.actorId
+            },
+            this.options.diagnosticLease?.()
+          );
           let detached;
           let failure: { error: unknown } | undefined;
           try {
             detached = await this.lifecycle.run(actor.actorId, async () => {
-              if (isRelocationDebugEnabled())
-                relocationDebug(
-                  'relay.lifecycle.enter',
-                  {
-                    sessionId: context.stream.sessionId,
-                    actorId: actor.actorId
-                  },
-                  this.options.diagnosticLease?.()
-                );
+              relocationDebug(
+                'relay.lifecycle.enter',
+                {
+                  sessionId: context.stream.sessionId,
+                  actorId: actor.actorId
+                },
+                this.options.diagnosticLease?.()
+              );
               let failure: { error: unknown } | undefined;
               try {
                 const route = await this.routes.route(actor.actorId);
@@ -378,16 +376,15 @@ export class ZLinkBoundActorRelaySender {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), timeoutMs);
           try {
-            if (isRelocationDebugEnabled())
-              relocationDebug(
-                'relay.remoteDisconnect.start',
-                {
-                  sessionId: context.stream.sessionId,
-                  actorId: actor.actorId,
-                  timeoutMs
-                },
-                this.options.diagnosticLease?.()
-              );
+            relocationDebug(
+              'relay.remoteDisconnect.start',
+              {
+                sessionId: context.stream.sessionId,
+                actorId: actor.actorId,
+                timeoutMs
+              },
+              this.options.diagnosticLease?.()
+            );
             let failure: { error: unknown } | undefined;
             try {
               await Promise.race([

@@ -178,12 +178,11 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   }
 
   async cleanupBindings(): Promise<void> {
-    if (isRelocationDebugEnabled())
-      relocationDebug(
-        'cleanupBindings.enter',
-        { sessionId: this.stream.sessionId },
-        this.diagnosticLease
-      );
+    relocationDebug(
+      'cleanupBindings.enter',
+      { sessionId: this.stream.sessionId },
+      this.diagnosticLease
+    );
     let failure: { error: unknown } | undefined;
     try {
       await this.runtime.cleanup(this);

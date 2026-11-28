@@ -73,6 +73,7 @@ export function isRelocationDebugEnabled(): boolean {
   return process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION === '1';
 }
 
+// Guard calls when constructing detail requires work such as spreading or function calls.
 export function relocationDebug(
   marker: string,
   detail: Record<string, unknown>,
@@ -254,7 +255,8 @@ export function emitActorOwnerLeaseObservation(
   observation: ZLinkActorOwnerLeaseObservation,
   lease?: ZLinkTelemetryLease
 ): void {
-  relocationDebug('actor_route.owner_lease_observed', { ...observation }, lease);
+  if (isRelocationDebugEnabled())
+    relocationDebug('actor_route.owner_lease_observed', { ...observation }, lease);
 }
 
 /** Runtime composition port. It is intentionally absent from the public contract barrel. */
