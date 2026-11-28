@@ -534,7 +534,7 @@ number precision).
 | Field | Meaning |
 |---|---|
 | `recordVersion` | Same as above. The current value is `1`. |
-| `payload` | Application-defined opaque bytes whose meaning the Framework doesn't interpret. Encoded in JSON as base64 in all four languages. |
+| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope, and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/protocol/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
 | `objectGeneration` | The object's (§3.2) current generation. Issued from the Store-wide monotonic sequence defined above. |
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
@@ -1773,7 +1773,8 @@ target attempt (`target.attemptGeneration`) changes.
 
 **Participant change bytes.** A participant's new authority payload record and membership change
 record store bytes as they are, not JSON. The new authority payload record is the
-application-defined opaque bytes that become the participant authority's `payload` at commit, and
+bytes that become the participant authority's `payload` at commit, with only the owner location values
+(§3.4 authority record `payload`) left at the source authority's values, and
 the membership change record is the body bytes of the normative schema's
 `aggregate-participant-mutation-bytes`. The type's u32 length prefix is used only on the wire and isn't
 stored in the record. The size limits and SHA-256 apply to the body bytes. The common body rules below
@@ -1784,6 +1785,12 @@ seal before a target is chosen and are reused when the target attempt changes. V
 decides, such as the target node, route, and target-side membership, are owned by the aggregate record's
 target fields (`targetDescriptor`, `targetDescriptorLifecycleGeneration`, `targetOwner`) and the Restore
 request (command 40), and commit builds the target-side change from those values.
+The participant authority `payload` that commit writes is the new authority payload record's bytes with only
+the owner location values replaced by `targetOwner` (owner ID, owner lease generation), `targetDescriptor`
+(mesh name, node RID), and `targetDescriptorLifecycleGeneration` (node generation). `authorityPayloadSha256`
+is the SHA-256 of the record's stored bytes before that replacement. A single Actor's move, which writes no
+inventory, works the same way: the one-entry inventory is built from the source authority `payload`, and
+commit writes those bytes with only the owner location values replaced by the target values.
 
 **Membership change bytes are opaque; other runtimes don't interpret the content and compare only the
 SHA-256.** A participant with no membership change has the UTF-8 body `[]` (2 bytes). An empty body is

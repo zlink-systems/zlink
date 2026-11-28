@@ -488,7 +488,7 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | Field | 의미 |
 |---|---|
 | `recordVersion` | 위와 같다. 현재 값은 `1`이다. |
-| `payload` | Framework가 의미를 해석하지 않는 application 정의 opaque bytes다. 네 언어 모두 JSON 안에서 base64로 인코딩한다. |
+| `payload` | Actor·Spot authority 상태를 담은 Framework authority payload bytes다. 형식은 `ZLAU` envelope이고 바이트 배치는 공용 golden(`framework/runtime/protocol/golden/aggregate-storage-v1.json`의 `*AuthorityPayloadHex`)과 같다. 안에 든 owner ID·owner lease generation·mesh 이름·node RID·node generation(이하 **owner 위치 값**)은 이 record의 owner와 같은 변경에서 함께 쓴다. Location Store는 이 bytes를 해석하지 않는다. 네 언어 모두 JSON 안에서 base64로 인코딩한다. |
 | `objectGeneration` | 이 object(§3.2)의 현재 generation이다. 위에서 정한 Store 전역 단조 sequence에서 발급한다. |
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
@@ -1573,7 +1573,7 @@ lowercase canonical UUID(8-4-4-4-12)이고 `aggregateGeneration`과 `index`·`le
 
 **Participant 변경 bytes.** Participant의 새 authority payload record와 membership 변경 record는
 JSON이 아니라 bytes를 그대로 저장한다. 새 authority payload record는 commit 때 그 participant의
-authority `payload`가 될 application 정의 opaque bytes이고, membership 변경 record는 규범 schema의
+authority `payload`가 될 bytes에서 owner 위치 값(§3.4 authority record `payload`)만 source authority의 값으로 둔 bytes이고, membership 변경 record는 규범 schema의
 `aggregate-participant-mutation-bytes` 본문 bytes다. 이 type의 u32 길이 prefix는 wire에서만 쓰며 record에는
 저장하지 않는다. 크기 제한과 SHA-256은 본문 bytes에 적용한다. 아래 본문 공통 규칙은 이 두 record에 적용하지 않는다.
 
@@ -1581,6 +1581,11 @@ authority `payload`가 될 application 정의 opaque bytes이고, membership 변
 쓰고 target 시도가 바뀌어도 그대로 쓰기 때문이다. Target node·route·target 쪽 membership처럼 target 선택에
 따라 정해지는 값은 aggregate 기록의 target field(`targetDescriptor`, `targetDescriptorLifecycleGeneration`,
 `targetOwner`)와 Restore 요청(command 40)이 소유하고, commit은 그 값으로 target 쪽 변경을 만든다.
+Commit이 쓰는 participant authority `payload`는 새 authority payload record bytes에서 owner 위치 값만
+`targetOwner`(owner ID·owner lease generation), `targetDescriptor`(mesh 이름·node RID),
+`targetDescriptorLifecycleGeneration`(node generation)으로 바꾼 bytes다. `authorityPayloadSha256`은 바꾸기 전
+record 저장 bytes의 SHA-256이다. 목록을 쓰지 않는 Actor 하나의 이동도 같다: 한 항목 목록은 source authority
+`payload`로 만들고, commit은 그 bytes의 owner 위치 값만 target 값으로 바꿔 쓴다.
 
 **Membership 변경 bytes는 opaque이며 다른 runtime은 내용을 해석하지 않고 SHA-256만 비교한다.** Membership 변경이
 없는 participant의 본문은 UTF-8 `[]`(2 bytes)다. 빈 본문은 쓰지 않는다. 논리 Spot ID와 generation이 그대로인
