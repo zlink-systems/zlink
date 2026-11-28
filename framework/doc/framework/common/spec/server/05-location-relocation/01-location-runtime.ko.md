@@ -1715,8 +1715,8 @@ target attempt가 다르면 이전 attempt의 temporary queue와 조립 상태�
 
 **Authority commit(위 "Owner 변경" 행의 CAS)은 authority row 자신의 identity — reservation
 id와 이 CAS가 어느 이동에 속하는지 식별하는 generation(`AuthorityOwnerGeneration`, target
-attempt) — 만 fence한다.** Target owner lease는 token identity fence이므로 §6.1의 `NewOwner` 조건대로
-이 commit이 함께 검증한다. Target node의 liveness와 descriptor lifecycle generation 검증은
+attempt) — 와 §6.1 `NewOwner` 조건(`StoreVersion`·target owner lease·수용 공간)만 검증한다.**
+Target node의 liveness와 descriptor lifecycle generation 검증은
 여기서 하지 않으며, 그 검증은 Restore 이전에 실행된 admission/join 경로(§7)의 책임이지 Store
 commit 자체의 책임이 아니다. 일치하는 identity fence 아래 성공한 Store commit은 그 순간
 가리키는 target node가 실제로 살아 있는지와 무관하게 authoritative하다.
