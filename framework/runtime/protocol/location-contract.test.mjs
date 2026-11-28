@@ -101,7 +101,7 @@ test("aggregate storage has a separate closed JSON contract", () => {
 
 test("participant records retain raw bytes and inventory partition is deterministic", () => {
   assert.deepEqual(schema.jsonStorageFormats.rawBytesRecords, {
-    authorityPayload: "application-defined-opaque-bytes",
+    authorityPayload: "framework-authority-payload-zlau",
     membershipMutation: "aggregate-participant-mutation-bytes",
   });
   assert.deepEqual(schema.jsonStorageFormats.pagePartition, {

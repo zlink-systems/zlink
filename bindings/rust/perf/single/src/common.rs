@@ -10,8 +10,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use zlink::{
-    Context, DealerSocket, Message, PairSocket, PubSocket, RequestResult, RouterSocket,
-    SocketMonitor, SubSocket, SubmitError, SubmitResult, ZlinkError,
+    Context, DealerSocket, Message, Monitorable, PairSocket, PubSocket, RequestResult,
+    RouterSocket, SocketMonitor, SocketMonitorEventMask, SocketMonitorOpenOptions, SubSocket,
+    SubmitError, SubmitResult, ZlinkError,
 };
 
 // -- Metric header (29 bytes) ------------------------------------------------
@@ -326,6 +327,16 @@ where
     false
 }
 
+pub fn open_ready_monitor(socket: &dyn Monitorable) -> Result<SocketMonitor, zlink::ConfigError> {
+    SocketMonitor::open_with_options(
+        socket,
+        SocketMonitorOpenOptions {
+            events: SocketMonitorEventMask::CONNECTION_READY,
+            ..Default::default()
+        },
+    )
+}
+
 pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
     let deadline = Instant::now() + timeout;
     loop {
@@ -349,15 +360,15 @@ pub fn poll_idle(timeout: Duration) {
 pub fn perf_context() -> Context {
     let ctx = Context::new().expect("context");
     ctx.options().set_blocky(false).expect("set blocky");
-    if let Ok(value) = std::env::var("PERF_IO_THREADS") {
-        if let Ok(io_threads) = value.parse::<i32>() {
-            if io_threads > 0 {
-                ctx.options()
-                    .set_io_threads(io_threads)
-                    .expect("set io threads");
-            }
-        }
-    }
+    // PERF_SINGLE_TEST_POLICY.md section 7: single default I/O threads is 1.
+    let io_threads = std::env::var("PERF_IO_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1);
+    ctx.options()
+        .set_io_threads(io_threads)
+        .expect("set io threads");
     ctx
 }
 
@@ -768,6 +779,7 @@ where
         (request_timeout.as_millis().saturating_mul(4).max(1_000)) as u64,
     ));
     let payload_size = config.size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; payload_size];
     let active_ns = config.duration_seconds.max(1).saturating_mul(1_000_000_000);
     let active_deadline_ns = now_ns().saturating_add(active_ns);
     let mut stats = LatencyStats::new();
@@ -787,17 +799,17 @@ where
         let mut progressed = false;
         if admission.is_none() {
             while now_ns() < active_deadline_ns {
-                let mut payload =
-                    Message::with_size(payload_size).map_err(|error| error.to_string())?;
                 encode_header(
-                    payload.data_mut(),
+                    &mut payload,
                     PHASE_ACTIVE,
                     config.size as u32,
                     sequence,
                 );
+                let message =
+                    Message::try_from(payload.as_slice()).map_err(|error| error.to_string())?;
                 sequence = sequence.wrapping_add(1);
                 let submission =
-                    submit(payload, request_timeout).map_err(|error| error.to_string())?;
+                    submit(message, request_timeout).map_err(|error| error.to_string())?;
                 progressed = true;
                 if submission.result == SubmitResult::Backpressured {
                     admission = Some(submission);
