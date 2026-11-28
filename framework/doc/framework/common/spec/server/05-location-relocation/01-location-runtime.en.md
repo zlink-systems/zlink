@@ -1520,9 +1520,9 @@ protocol error.
 - **The previous owner doesn't send the location-cache invalidation notice (command 50) after forwarding
   command 55.** Command 50 identifies a notice by the non-zero original operation ID. The sender's cache
   expires within `RouteCacheMaxAge`, and sends in the meantime are forwarded on the same route.
-- **When the route is absent, expired, or loops, the previous owner discards the message and records one
-  diagnostic.** A one-way completes at outbound admission, so no result can be returned to the sender. A
-  generation mismatch is handled the same way.
+- **When the route is absent, expired, or forms a loop, or forwarding would exceed eight hops, the
+  previous owner discards the message and records one diagnostic.** A one-way completes at outbound
+  admission, so no result can be returned to the sender. A generation mismatch has the same result.
 - The target processes command 55 on the same Instance Spot path as a Ready one-way command 39 and treats
   the original source node RID and lifecycle generation as the sender (not the forwarding previous owner).
 
