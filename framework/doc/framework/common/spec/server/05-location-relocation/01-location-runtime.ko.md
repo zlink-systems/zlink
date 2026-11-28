@@ -1510,7 +1510,7 @@ Source와 Session owner는 target 선택 결과나 timeout을 근거로 Location
 | `Prepared` | Source가 owner다. Target 시도 번호, target owner lease와 target node가 모두 있어야 한다. 별도 relocation capacity reservation은 기록하지 않는다. |
 | `Committed`부터 `Completed`까지 | 정확히 기록된 target이 owner다. 같은 target 시도 번호를 유지한다. |
 
-Aggregate에 참여한 record는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))이 `committed`이면 `aggregate.relocation.phase`가 아직 `prepared`여도 `Committed` 행으로 읽는다.
+Aggregate에 참여한 record는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))이 `committed`이면 `aggregate.relocation.phase`가 아직 `prepared`여도 `Committed` 행으로 읽는다. 이 record를 공개 snapshot으로 내놓을 때 `aggregate.relocation`은 기록된 `target`을 그대로 두고 phase `committed`로 내놓는다. 이 field를 생략하지 않는다.
 
 User Spot membership을 바꾸지 않는 Actor 이동은 `NewOwner` CAS 한 번으로 owner를 바꾼다.
 같은 target process에서 준비를 다시 하면 target 시도 번호와 준비 정보만 교체한다. 다른
