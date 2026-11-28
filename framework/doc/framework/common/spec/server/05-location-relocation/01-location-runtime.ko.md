@@ -1493,9 +1493,10 @@ type, source와 target의 host 실행 세대, owner 정보와 필요한 공간�
 확보한 공간만 반환한다.
 
 `PerActor` User Spot은 Spot authority와 Actor owner를 분리해 바꾼다. Target에
-runtime-private Spot shell과 수용 공간을 준비한 뒤 Spot queue의 current turn과 진행 중인
+runtime-private Spot shell을 준비한 뒤 Spot queue의 current turn과 진행 중인
 Create·Join을 끝낸다. 그다음 같은 public SpotId와 ObjectGeneration을 유지한 채 Spot
-authority만 target으로 CAS한다. 이 CAS 뒤 새 `ToSpot`, Create와 Join은 target이 처리한다.
+authority만 target으로 CAS한다. 이 CAS가 target의 남은 수용 공간을 확인하고 차감한다.
+이 CAS 뒤 새 `ToSpot`, Create와 Join은 target이 처리한다.
 
 Member Actor는 각자 현재 owner를 유지한다. Framework는 source에 남은 Actor를 독립된
 relocation unit으로 준비하고 Actor별 owner CAS를 실행한다. Location Store는 relocation

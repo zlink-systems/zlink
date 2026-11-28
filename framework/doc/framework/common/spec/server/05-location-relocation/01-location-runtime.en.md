@@ -1686,9 +1686,10 @@ the new owner. On cancellation, only the space secured for the whole User Spot i
 returned.
 
 A `PerActor` User Spot changes Spot authority and Actor owner separately. It prepares a
-runtime-private Spot shell and capacity on the target, then finishes the Spot queue's
+runtime-private Spot shell on the target, then finishes the Spot queue's
 current turn and any in-progress Create/Join. Then, keeping the same public SpotId and
-ObjectGeneration, it CASes only the Spot authority to the target. After this CAS, new
+ObjectGeneration, it CASes only the Spot authority to the target. This CAS checks and
+deducts the target's remaining capacity. After this CAS, new
 `ToSpot`, Create, and Join are handled by the target.
 
 Member Actors each keep their current owner. The Framework prepares Actors left on the
