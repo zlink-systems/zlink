@@ -70,7 +70,11 @@ import {
   projectCapacity,
   readCapacity
 } from './capacity-counters';
-import { readStoreCounter, validateStoreWriteRequest } from './provider-write-request';
+import {
+  readStoreCounter,
+  StoreBatchBoundError,
+  validateStoreWriteRequest
+} from './provider-write-request';
 import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryError,
@@ -79,6 +83,10 @@ import {
 import { GENERATION_FLOOR_KEY, ZLinkLocationStoreFormat } from './location-store-format';
 import {
   AGGREGATE_PREFIX,
+  legacyDotnetFenceMatches,
+  legacyDotnetParticipantKey,
+  legacyDotnetOwnerTransition,
+  legacyJavaParticipantPayloadKey,
   generation,
   jsonObject,
   readLegacyJson,
@@ -287,8 +295,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     try {
       validateStoreWriteRequest(request);
     } catch (error) {
-      if (!(error instanceof RangeError) || error.message !== 'Store batch exceeds its bound.')
-        throw error;
+      if (!(error instanceof StoreBatchBoundError)) throw error;
       throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, failure);
     }
     return this.provider.write(request, signal);
@@ -3542,11 +3549,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             const envelope = readLegacyJson(authority.value.bytes);
             if (envelope.aggregateFence == null) continue;
             const foreignFence = jsonObject(envelope.aggregateFence);
-            if (
-              String(foreignFence.aggregateId).replaceAll('-', '').toLowerCase() !== aggregate.id ||
-              generation(String(foreignFence.aggregateGeneration)) !== aggregate.generation
-            )
-              continue;
+            if (!legacyDotnetFenceMatches(foreignFence, aggregate)) continue;
             if (aggregate.phase === 'committed') {
               const index = Number(envelope.aggregateParticipantIndex);
               if (
@@ -3556,13 +3559,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               ) {
                 throw new TypeError('Invalid .NET participant index.');
               }
-              const child = `${root.key.value}:participant:${index}:`;
               const metadata = readLegacyJson(
-                await requireProviderBytes(this.provider, storeKey(child + 'meta'), signal)
+                await requireProviderBytes(
+                  this.provider,
+                  legacyDotnetParticipantKey(root.key, index, 'meta'),
+                  signal
+                )
               );
               const payload = await requireProviderBytes(
                 this.provider,
-                storeKey(child + 'payload'),
+                legacyDotnetParticipantKey(root.key, index, 'payload'),
                 signal
               );
               const authorityId = String(metadata.key);
@@ -3573,14 +3579,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
                   sha256Hex(payload)
               )
                 throw new TypeError('Invalid .NET participant metadata.');
-              const transition = metadata.ownerTransition;
-              if (transition !== '1' && transition !== '2') {
-                throw new TypeError('Invalid .NET participant owner transition.');
-              }
               snapshot = committedParticipantSnapshot(
                 record,
                 {
-                  ownerTransition: transition === '2' ? 'newOwner' : 'preserve',
+                  ownerTransition: legacyDotnetOwnerTransition(metadata.ownerTransition),
                   targetAuthorityOwnerGeneration: generation(
                     metadata.targetAuthorityOwnerGeneration
                   )
@@ -3619,9 +3621,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               } else {
                 const key =
                   aggregate.layout === 'java'
-                    ? storeKey(
-                        `${PREFIX}aggregate-inventory:${aggregate.id}:${aggregate.generation}:participant:${marker.index}:payload`
-                      )
+                    ? legacyJavaParticipantPayloadKey(aggregate, marker.index)
                     : aggregateParticipantPayloadKey(fence, marker.index);
                 payload = await requireProviderBytes(this.provider, key, signal);
                 if (sha256Hex(payload) !== marker.authorityPayloadSha256) {

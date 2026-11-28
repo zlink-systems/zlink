@@ -1,7 +1,7 @@
 import { RoutingId } from '@zlink-systems/zlink';
 import type { ZLinkStoreKey } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
-import { PROVIDER_STORAGE_NAMESPACE_PREFIX } from './in-memory-provider-location-store';
+import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import type { ZLinkCapacityVector } from './internal-location-contracts';
 
 export const AGGREGATE_PREFIX = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate:';
@@ -20,6 +20,39 @@ export interface LegacyAggregate {
   readonly capacity: ZLinkCapacityVector;
   readonly commitPageCount?: number;
   readonly canonicalInventory?: boolean;
+}
+
+export function legacyDotnetFenceMatches(
+  fence: Record<string, unknown>,
+  aggregate: LegacyAggregate
+): boolean {
+  return (
+    String(fence.aggregateId).replaceAll('-', '').toLowerCase() === aggregate.id &&
+    generation(String(fence.aggregateGeneration)) === aggregate.generation
+  );
+}
+
+export function legacyDotnetParticipantKey(
+  root: ZLinkStoreKey,
+  index: number,
+  kind: 'meta' | 'payload'
+): ZLinkStoreKey {
+  return storeKey(`${root.value}:participant:${index}:${kind}`);
+}
+
+export function legacyJavaParticipantPayloadKey(
+  aggregate: LegacyAggregate,
+  index: number
+): ZLinkStoreKey {
+  return storeKey(
+    `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate-inventory:${aggregate.id}:${aggregate.generation}:participant:${index}:payload`
+  );
+}
+
+export function legacyDotnetOwnerTransition(value: unknown): 'newOwner' | 'preserve' {
+  if (value !== '1' && value !== '2')
+    throw new TypeError('Invalid .NET participant owner transition.');
+  return value === '2' ? 'newOwner' : 'preserve';
 }
 
 // Match strings separately so a decimal inside a string is never rewritten.

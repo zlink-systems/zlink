@@ -8,6 +8,12 @@ import {
   type ZLinkStoreWriteRequest
 } from '../../contracts/Locations/Stores';
 
+export class StoreBatchBoundError extends RangeError {
+  constructor() {
+    super('Store batch exceeds its bound.');
+  }
+}
+
 export const STORE_COUNTER_MAX = (1n << 63n) - 1n;
 export const STORE_COUNTER_MAX_BYTES = STORE_COUNTER_MAX.toString().length;
 
@@ -118,6 +124,6 @@ export function validateStoreWriteRequest(
   }
   const keys = new Set([...conditionKeys, ...mutationKeys]);
   if (keys.size > ZLINK_PROVIDER_MAX_WRITE_KEYS || size > ZLINK_PROVIDER_MAX_WRITE_BYTES)
-    throw new RangeError('Store batch exceeds its bound.');
+    throw new StoreBatchBoundError();
   return keys;
 }
