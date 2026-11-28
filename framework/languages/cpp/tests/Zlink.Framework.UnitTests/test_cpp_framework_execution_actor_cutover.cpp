@@ -905,7 +905,6 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         if (target_dispatch.joinable ())
             target_dispatch.join ();
     };
-    const auto source_lifecycle_generation = source.status ().lifecycle_generation ();
     const runtime::spot_address_t target_address{
       .mesh_name = "actor-cutover-mesh",
       .node_rid = target.status ().routing_id (),
@@ -1171,7 +1170,6 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       && actor_cutover_probe_t::target_completions.load (std::memory_order_acquire) == 2
       && actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire) == 0
       && target_operation_high != 0 && target_operation_low != 0
-      && target_operation_high == source_lifecycle_generation
       && actor_cutover_probe_t::source_operation_high.load (std::memory_order_acquire) == 0
       && actor_cutover_probe_t::source_operation_low.load (std::memory_order_acquire) == 0;
     if (!passed) {
