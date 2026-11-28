@@ -216,9 +216,7 @@ final class ZLinkSpotTimerRegistryTest {
         var pausedOn = new AtomicReference<Thread>();
         var calls = new ArrayList<ZLinkTimerTick>();
         var lane = new ZLinkStateLane();
-        var registry =
-                laneProbeRegistry(
-                        executor, lane, pausedOn, calls, new CountDownLatch(1));
+        var registry = laneProbeRegistry(executor, lane, pausedOn, calls, new CountDownLatch(1));
         try {
             registry.setSpot(new TestSpot());
             registry.add(
