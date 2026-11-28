@@ -534,7 +534,7 @@ number precision).
 | Field | Meaning |
 |---|---|
 | `recordVersion` | Same as above. The current value is `1`. |
-| `payload` | Application-defined opaque bytes whose meaning the Framework doesn't interpret. Encoded in JSON as base64 in all four languages. |
+| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope, and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/protocol/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
 | `objectGeneration` | The object's (§3.2) current generation. Issued from the Store-wide monotonic sequence defined above. |
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
@@ -564,7 +564,7 @@ separate lock record; whether one is in progress and the pre-commit values are d
 
 The `aggregate` field holds the aggregate marker fields and an optional `relocation` field. In a relocation whose aggregate marker has not been materialized yet, `aggregate` may hold only `relocation`; that shape does not mean an aggregate transaction marker is prepared. When `aggregate` is present, the marker fields are either all present or all absent, and an empty object is invalid. An authority change that materializes or updates the aggregate marker preserves the existing `aggregate.relocation`, and meanwhile `visibleStoreVersion` keeps the public StoreVersion from before aggregate preparation. Relocation progress is removed by the existing terminal cleanup's conditional authority change; if no marker remains after removal, the `aggregate` field is omitted.
 
-`aggregate.relocation` owns this record's durable relocation phase and the source, target, and coordinator fences. The same facts are not also recorded in `payload` or `visibleStoreVersion`; `payload` stays application-defined opaque bytes. The aggregate generation is owned only by the same record's aggregate marker (`aggregate.aggregateGeneration`), with no copy in `aggregate.relocation`. A Direct Join whose marker doesn't exist yet receives the aggregate generation from the fence of the move request its caller holds. Source cleanup progress is represented by the single phase `cleaning`, with no separate cleanup-state field. Earlier language-specific relocation encodings are read only as compatibility input, and new writers write this one representation. The field is an optional extension of `recordVersion` 1. Existing records without it are read as is, but its absence is not taken to mean there is no relocation. Finish in-flight relocations before upgrading to a runtime that writes this field, and do not roll back to an earlier version while records still carry it.
+`aggregate.relocation` owns this record's durable relocation phase and the source, target, and coordinator fences. The same facts are not also recorded in `payload` or `visibleStoreVersion`; `payload` stays the §3.4 authority record `payload` (the `ZLAU` envelope). The aggregate generation is owned only by the same record's aggregate marker (`aggregate.aggregateGeneration`), with no copy in `aggregate.relocation`. A Direct Join whose marker doesn't exist yet receives the aggregate generation from the fence of the move request its caller holds. Source cleanup progress is represented by the single phase `cleaning`, with no separate cleanup-state field. Earlier language-specific relocation encodings are read only as compatibility input, and new writers write this one representation. The field is an optional extension of `recordVersion` 1. Existing records without it are read as is, but its absence is not taken to mean there is no relocation. Finish in-flight relocations before upgrading to a runtime that writes this field, and do not roll back to an earlier version while records still carry it.
 
 Payloads the Relocation Store holds (the cold-activation envelope, completion records)
 don't use this opaque record. A separately versioned key space and raw-bytes storage
@@ -1773,7 +1773,8 @@ target attempt (`target.attemptGeneration`) changes.
 
 **Participant change bytes.** A participant's new authority payload record and membership change
 record store bytes as they are, not JSON. The new authority payload record is the
-application-defined opaque bytes that become the participant authority's `payload` at commit, and
+bytes that become the participant authority's `payload` at commit, with only the owner location values
+(§3.4 authority record `payload`) left at the source authority's values, and
 the membership change record is the body bytes of the normative schema's
 `aggregate-participant-mutation-bytes`. The type's u32 length prefix is used only on the wire and isn't
 stored in the record. The size limits and SHA-256 apply to the body bytes. The common body rules below
@@ -1784,6 +1785,15 @@ seal before a target is chosen and are reused when the target attempt changes. V
 decides, such as the target node, route, and target-side membership, are owned by the aggregate record's
 target fields (`targetDescriptor`, `targetDescriptorLifecycleGeneration`, `targetOwner`) and the Restore
 request (command 40), and commit builds the target-side change from those values.
+The participant authority `payload` that commit writes is the new authority payload record's bytes with only
+the owner location values replaced by `targetOwner` (owner ID, owner lease generation), `targetDescriptor`
+(mesh name, node RID), and `targetDescriptorLifecycleGeneration` (node generation). `authorityPayloadSha256`
+is the SHA-256 of the record's stored bytes before that replacement. For a single Actor's move, which stores no
+inventory, commit writes the read source authority `payload` with the owner location values and the current
+Spot values (Spot ID, kind, generation) replaced by the target attempt's values, and keeps every other value
+from the source. The current Spot is the User Spot the target approved for a Cross-node Actor Join, and the
+target node's Entry Spot for an Entry Spot Actor host relocation
+([Relocation flow §8](04-relocation-flow.en.md#8-differences-by-actor-and-spot-kind)).
 
 **Membership change bytes are opaque; other runtimes don't interpret the content and compare only the
 SHA-256.** A participant with no membership change has the UTF-8 body `[]` (2 bytes). An empty body is
