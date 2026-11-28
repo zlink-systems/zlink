@@ -639,7 +639,10 @@ fn submit_result_backpressure_admits_after_writable_then_completes_reply() {
         .common_options()
         .set_receive_high_water_mark(RECORD_HWM)
         .unwrap();
-    router.common_options().set_receive_timeout(5000).unwrap();
+    router
+        .common_options()
+        .set_receive_timeout(Some(Duration::from_millis(5000)))
+        .unwrap();
     router
         .bind("inproc://rust-submit-result-backpressured")
         .unwrap();
@@ -755,7 +758,10 @@ fn ordinary_router_message_has_no_reply_token() {
     let mut received = Received::empty();
     router_socket.recv(&mut received, RecvFlags::NONE).unwrap();
     let reply_token = received.reply_token();
-    assert_eq!(received.single_part().unwrap().as_bytes(), b"plain-data");
+    assert_eq!(
+        received.single_part_or_throw().unwrap().as_bytes(),
+        b"plain-data"
+    );
     assert_eq!(reply_token, None);
 }
 
@@ -857,16 +863,4 @@ fn reply_token_from_closed_router_is_rejected_by_recreated_router() {
         .submit()
         .unwrap_err();
     assert_eq!(error.code(), SubmitResult::InvalidArgument);
-}
-
-#[test]
-#[allow(deprecated)]
-fn internal_errno_and_deprecated_native_errno_return_the_same_value() {
-    use zlink::{ConfigError, ConfigResult, ZlinkError};
-    let error = ConfigError::new(ConfigResult::InvalidArgument, libc::EINVAL);
-    assert_eq!(error.internal_errno(), libc::EINVAL);
-    assert_eq!(error.native_errno(), error.internal_errno());
-    let wrapped = ZlinkError::from(error);
-    assert_eq!(wrapped.internal_errno(), libc::EINVAL);
-    assert_eq!(wrapped.native_errno(), wrapped.internal_errno());
 }

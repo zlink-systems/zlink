@@ -6,6 +6,7 @@ import asyncio
 import ctypes
 import errno
 import threading
+from itertools import count
 
 from ..._native.ffi import (
     ZLINK_COMPLETION_REQUEST,
@@ -38,6 +39,9 @@ from ..handles.native_support import (
 )
 from .message_materializer import Message
 from .native_parts import _consume_submitted_messages, _materialize_native_parts
+
+
+_completion_contexts = count(1)
 
 
 def _close_messages(messages):
@@ -76,6 +80,7 @@ class _CompletionEntry:
         "future",
         "admitted",
         "condition",
+        "context",
         "_published",
         "_captured",
         "_settled",
@@ -87,6 +92,12 @@ class _CompletionEntry:
         "_captured_context",
         "completion_id",
     )
+
+    def __new__(cls, *args, **kwargs):
+        entry = super().__new__(cls)
+        # Core may still echo a retired context after this entry is released.
+        entry.context = next(_completion_contexts)
+        return entry
 
     def __init__(self, kind, loop=None, *, condition=None):
         self.kind = kind
@@ -108,10 +119,6 @@ class _CompletionEntry:
         self._captured_completion_id = 0
         self._captured_context = 0
         self.completion_id = 0
-
-    @property
-    def context(self):
-        return id(self)
 
     def publish(self, completion_id):
         discarded = None
@@ -652,13 +659,29 @@ class CompletionOwner:
         if self._public_owner is None:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
 
-    @staticmethod
-    def _submit_error(result, internal_errno):
+    def _finish_rejected_submit_locked(
+        self, entry, result, internal_errno, completion_id, initial_send=False
+    ):
+        if completion_id != 0:
+            if result == SubmitResult.BACKPRESSURED and internal_errno != errno.EAGAIN:
+                result, internal_errno = SubmitResult.INTERNAL_ERROR, errno.EPROTO
+            else:
+                resubmit = self._publish_writable_locked(entry, completion_id)
+                if result == SubmitResult.BACKPRESSURED:
+                    if not initial_send or self._public_owner is not None:
+                        return result, resubmit
+                    result, internal_errno = SubmitResult.INVALID_STATE, 0
         try:
             typed_result = SubmitResult(int(result))
         except ValueError:
             typed_result = int(result)
-        return SubmitError(typed_result, int(internal_errno))
+        error = SubmitError(typed_result, int(internal_errno))
+        entry.fail(error)
+        return error, False
+
+    def _abort_rejected_submit(self, entry):
+        self._unregister(entry)
+        entry._release_payload()
 
     def _capture_writable(self, entry, completion):
         record = (
@@ -752,9 +775,7 @@ class CompletionOwner:
         completion_id = int(completion.completion_id)
         context = int(completion.user_context or 0)
         with self._lock:
-            entry = self._entries_by_id.get(completion_id)
-            if entry is None:
-                entry = self._entries.get(context)
+            entry = self._entries.get(context)
         if entry is None:
             lib().zlink_completion_close(ctypes.byref(completion))
         elif entry.settled and entry.waiting_native:
@@ -897,48 +918,29 @@ class CompletionOwner:
             return None
         resubmit = False
         with self._lock:
-            writable_wait = (
-                rc == int(SubmitResult.BACKPRESSURED)
-                and internal_errno == errno.EAGAIN
-                and completion_id != 0
-            )
-            ownerless_wait = (
-                initial_attempt
-                and self._public_owner is None
-                and writable_wait
-            )
             # A successful SEND never enters either completion registry.
             if rc == int(SubmitResult.OK):
+                outcome = rc
                 if completion_id != 0:
                     self._publish_writable_locked(entry, completion_id)
                     entry.fail(SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO))
                 else:
                     entry.succeed_send()
-            elif rc == int(SubmitResult.BACKPRESSURED):
-                if completion_id != 0:
-                    resubmit = self._publish_writable_locked(entry, completion_id)
-                if ownerless_wait:
-                    entry.fail(SubmitError(SubmitResult.INVALID_STATE, 0))
-                    rc = int(SubmitResult.INVALID_STATE)
-                elif not writable_wait:
-                    error = (
-                        self._submit_error(rc, internal_errno)
-                        if completion_id == 0
-                        else SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
-                    )
-                    entry.fail(error)
-                    rc = int(SubmitResult.INTERNAL_ERROR)
             else:
-                if completion_id != 0:
-                    self._publish_writable_locked(entry, completion_id)
-                entry.fail(self._submit_error(rc, internal_errno))
+                try:
+                    outcome, resubmit = self._finish_rejected_submit_locked(
+                        entry, rc, internal_errno, completion_id, initial_attempt
+                    )
+                except BaseException:
+                    self._abort_rejected_submit(entry)
+                    raise
 
             if entry.releasable:
                 if self._entries.get(entry.context) is entry:
                     self._unregister(entry)
         if resubmit:
             self._defer_retry(entry)
-        return rc
+        return outcome
 
     def _attempt_request(self, entry):
         with self._lock:
@@ -979,33 +981,43 @@ class CompletionOwner:
         with self._lock:
             if rc == int(SubmitResult.OK):
                 if completion_id == 0:
-                    entry.fail(SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO))
-                    rc = int(SubmitResult.INTERNAL_ERROR)
+                    outcome = SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
+                    entry.fail(outcome)
                 else:
                     self._finish_request_submit(entry, completion_id)
-            elif (
-                rc == int(SubmitResult.BACKPRESSURED)
-                and internal_errno == errno.EAGAIN
-                and completion_id != 0
-            ):
-                resubmit = self._publish_writable_locked(entry, completion_id)
+                    outcome = rc
             else:
-                if completion_id != 0:
-                    self._publish_writable_locked(entry, completion_id)
-                entry.fail(self._submit_error(rc, internal_errno))
-                if rc == int(SubmitResult.BACKPRESSURED):
-                    rc = int(SubmitResult.INTERNAL_ERROR)
+                try:
+                    outcome, resubmit = self._finish_rejected_submit_locked(
+                        entry, rc, internal_errno, completion_id
+                    )
+                except BaseException:
+                    self._abort_rejected_submit(entry)
+                    raise
 
             if entry.releasable:
                 self._unregister(entry)
         if resubmit:
             self._defer_retry(entry)
-        return rc
+        return outcome
+
+    @staticmethod
+    def _finish_initial_submit(entry, payload, outcome):
+        if outcome is None or isinstance(outcome, SubmitError):
+            error = entry._error if outcome is None else outcome
+            entry.detach()
+            if error is not None:
+                raise error
+            raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EIO)
+        _consume_submitted_messages(
+            payload, outcome, retry_retained=(outcome == SubmitResult.BACKPRESSURED)
+        )
+        return SubmitResult(outcome)
 
     def submit_send(self, target, payload):
         loop = asyncio.get_running_loop()
         if _native_extension is not None:
-            rc, entry = _native_extension.start_send(
+            outcome, entry = _native_extension.start_send(
                 self, target, payload, loop
             )
         else:
@@ -1023,20 +1035,8 @@ class CompletionOwner:
                         SubmitResult.INVALID_STATE,
                         getattr(errno, "ESHUTDOWN", errno.ECANCELED),
                     )
-            rc = self._attempt_send(entry)
-        if rc not in (
-            int(SubmitResult.OK),
-            int(SubmitResult.BACKPRESSURED),
-        ):
-            error = entry._error
-            entry.detach()
-            if error is not None:
-                raise error
-            raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EIO)
-        _consume_submitted_messages(
-            payload, rc, retry_retained=(rc == SubmitResult.BACKPRESSURED)
-        )
-        return SubmitResult(rc), entry.admitted
+            outcome = self._attempt_send(entry)
+        return self._finish_initial_submit(entry, payload, outcome), entry.admitted
 
     def submit_send_sync(self, target, payload):
         native_parts = _materialize_native_parts(payload)
@@ -1073,20 +1073,9 @@ class CompletionOwner:
         except BaseException:
             entry._release_payload()
             raise
-        rc = self._attempt_request(entry)
-        if rc not in (
-            int(SubmitResult.OK),
-            int(SubmitResult.BACKPRESSURED),
-        ):
-            error = entry._error
-            entry.detach()
-            if error is not None:
-                raise error
-            raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EIO)
-        _consume_submitted_messages(
-            payload, rc, retry_retained=(rc == SubmitResult.BACKPRESSURED)
-        )
-        return SubmitResult(rc), entry.admitted, entry.future
+        outcome = self._attempt_request(entry)
+        result = self._finish_initial_submit(entry, payload, outcome)
+        return result, entry.admitted, entry.future
 
     def submit_request_sync(self, target, payload, timeout_ms):
         entry = _CompletionEntry(ZLINK_COMPLETION_REQUEST)
