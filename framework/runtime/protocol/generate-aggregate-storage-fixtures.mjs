@@ -217,7 +217,7 @@ export function generateAggregateStorageFixtures(schema) {
     "notes": "§8.1, §8.2, §8.3: aggregate commit determines owner and payload; storeVersion and phase are not asserted.",
     "authorityKey": `zla1:a:${Buffer.byteLength(authorityId)}:${encodeURIComponent(authorityId)}`,
     "participantRow": {
-      "originalKey": `authority\\u0000actor\\u0000${authorityId}`,
+      "originalKey": `authority\u0000actor\u0000${authorityId}`,
       "record": {
         "recordVersion": 1,
         "payload": "3q2+78r+8A0=",

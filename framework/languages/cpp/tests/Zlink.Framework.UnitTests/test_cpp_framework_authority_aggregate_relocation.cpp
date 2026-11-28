@@ -25,13 +25,18 @@ nlohmann::ordered_json golden_records ()
     return nlohmann::ordered_json::parse (fixture);
 }
 
-TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
+nlohmann::json aggregate_storage_golden_records ()
 {
     const auto fixture_path =
       std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
       / "aggregate-storage-v1.json";
     std::ifstream fixture (fixture_path);
-    const auto golden = nlohmann::json::parse (fixture);
+    return nlohmann::json::parse (fixture);
+}
+
+TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
+{
+    const auto golden = aggregate_storage_golden_records ();
     for (const auto &item : golden.at ("cases")) {
         SCOPED_TRACE (item.at ("name").get<std::string> ());
         in_memory_location_store_t provider;
@@ -80,6 +85,61 @@ TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
         EXPECT_EQ (read->size (), participants.size ());
         EXPECT_FALSE (
           repository.read_relocation_inventory (fence, std::string (64, '0')).result ().value ());
+    }
+}
+
+TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAuthority)
+{
+    const auto golden = aggregate_storage_golden_records ();
+    const auto &cases = golden.at ("authorityReadCases");
+    ASSERT_FALSE (cases.empty ()) << "authorityReadCases must exercise the repository reader";
+
+    for (const auto &item : cases) {
+        SCOPED_TRACE (item.at ("name").get<std::string> ());
+        in_memory_location_store_t provider;
+        provider_location_repository_t repository (provider);
+
+        const authority_key_t authority_key{item.at ("authorityKey").get<std::string> ()};
+        const auto &participant_row = item.at ("participantRow");
+        const auto original_key = participant_row.at ("originalKey").get<std::string> ();
+
+        store_write_request_t seed;
+        seed.mutations = {
+          store_put_t{{original_key}, bytes (participant_row.at ("record").dump ()), {}},
+          store_put_t{{item.at ("aggregateRow").at ("key").get<std::string> ()},
+                      zlink::framework::tests::from_hex (
+                        item.at ("aggregateRow").at ("jcsHex").get<std::string> ()),
+                      {}},
+          store_put_t{{item.at ("participantPayloadRow").at ("key").get<std::string> ()},
+                      zlink::framework::tests::from_hex (
+                        item.at ("participantPayloadRow").at ("hex").get<std::string> ()),
+                      {}}};
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.write (std::move (seed)).result ().value ()))
+          << "could not seed the authority read case";
+
+        const auto read = repository.read_authority (authority_key).result ().value ();
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
+        ASSERT_NE (snapshot, nullptr) << "authority read returned a missing row";
+
+        const auto &expected = item.at ("expected");
+        EXPECT_EQ (snapshot->owner.owner_id, expected.at ("ownerId").get<std::string> ());
+        EXPECT_EQ (snapshot->owner.lease_generation,
+                   std::stoll (expected.at ("ownerLeaseGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->authority_owner_generation,
+                   std::stoull (expected.at ("authorityOwnerGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->allocation.target.mesh_name,
+                   expected.at ("descriptor").at ("meshName").get<std::string> ());
+        EXPECT_EQ (
+          zlink::routing_id_t::from (std::string (snapshot->allocation.target.node_rid.value ()))
+            .to_hex (),
+          expected.at ("descriptor").at ("routingIdHex").get<std::string> ());
+        EXPECT_EQ (snapshot->allocation.target.node_lifecycle_generation,
+                   std::stoull (expected.at ("descriptorLifecycleGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->object_generation,
+                   std::stoull (expected.at ("objectGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->payload,
+                   zlink::framework::tests::from_hex (expected.at ("payload").get<std::string> ()));
     }
 }
 
