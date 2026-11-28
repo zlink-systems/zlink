@@ -1525,12 +1525,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         try
         {
             ThrowIfStopRequestedFromOwnedWork();
-            TelemetrySubmission.Dispose();
             if (
                 (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase)
                 == ZLinkRuntimeLifecyclePhase.Stopped
             )
+            {
+                TelemetrySubmission.Dispose();
                 return;
+            }
             var stateToDispose = _state;
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
@@ -1545,6 +1547,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             finally
             {
+                TelemetrySubmission.Dispose();
                 _state = null;
                 Interlocked.Exchange(ref _executionScope, null);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopped);
@@ -1577,7 +1580,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase)
                 == ZLinkRuntimeLifecyclePhase.Stopped
             )
+            {
+                TelemetrySubmission.Dispose();
                 return;
+            }
 
             var stateToDispose = _state;
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
@@ -1615,7 +1621,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             finally
             {
-                TelemetrySubmission.Dispose();
+                // The force budget bounds resource cleanup. The existing task
+                // supervisor still owns accepted work whose terminal trace has
+                // not reached the process worker.
+                if (stateToDispose is null)
+                    TelemetrySubmission.Dispose();
+                else
+                    TelemetrySubmission.RetireAfter(stateToDispose.DrainTasksAsync());
                 _state = null;
                 Interlocked.Exchange(ref _executionScope, null);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopped);

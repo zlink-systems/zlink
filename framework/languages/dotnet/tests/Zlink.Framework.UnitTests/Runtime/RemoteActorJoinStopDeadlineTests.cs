@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
+using FlowLoggerProvider = Zlink.Framework.UnitTests.StreamFlowEndToEndTests.FlowLoggerProvider;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -262,6 +265,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             is { } flowPath
             ? new TestHostMessageFlowListener(flowPath)
             : null;
+        using var logs = new FlowLoggerProvider();
         var timeout = TimeSpan.FromSeconds(5);
         var actorId = $"stop-deadline-actor-{Guid.NewGuid():N}";
         var spotId = $"stop-deadline-spot-{Guid.NewGuid():N}";
@@ -286,7 +290,11 @@ public sealed class RemoteActorJoinStopDeadlineTests
             sourceStore,
             roots,
             registerTargetSpot: false,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            configureServices: services => services.AddLogging(builder => builder.AddProvider(logs))
+        );
+        source.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(
+            ZLinkDiagnosticsLevel.Normal
         );
         var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
             await source
@@ -401,6 +409,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(key)
             );
             Assert.Equal(store.CapturedSourceAbort!.StoreVersion, unsettled.Snapshot.StoreVersion);
+            await AssertStopDeadlineDiagnosticAsync(logs, actorId, transport.RelocationId, timeout);
         }
         finally
         {
@@ -424,6 +433,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             is { } flowPath
             ? new TestHostMessageFlowListener(flowPath)
             : null;
+        using var logs = new FlowLoggerProvider();
         var timeout = TimeSpan.FromSeconds(5);
         var actorId = $"committed-stop-actor-{Guid.NewGuid():N}";
         var spotId = $"committed-stop-spot-{Guid.NewGuid():N}";
@@ -452,7 +462,11 @@ public sealed class RemoteActorJoinStopDeadlineTests
             sourceStore,
             roots,
             registerTargetSpot: false,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            configureServices: services => services.AddLogging(builder => builder.AddProvider(logs))
+        );
+        source.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(
+            ZLinkDiagnosticsLevel.Normal
         );
         var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
             await source
@@ -518,6 +532,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failed.Kind);
             Assert.Equal(accepted.OperationId, failed.OperationId);
+            await AssertStopDeadlineDiagnosticAsync(logs, actorId, transport.RelocationId, timeout);
         }
         finally
         {
@@ -556,6 +571,38 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, result.Reason);
         }
+    }
+
+    private static async Task AssertStopDeadlineDiagnosticAsync(
+        FlowLoggerProvider logs,
+        string actorId,
+        Guid relocationId,
+        TimeSpan timeout
+    )
+    {
+        // A reply trace on an independent lease marks the end of the process worker's queue.
+        using var fence = new FlowLoggerProvider();
+        var options = new ZLinkDispatchOptionsModel();
+        options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        new ZLinkMessageFlowTracer(
+            options,
+            fence.CreateLogger(ZLinkMessageFlowTracer.LoggerCategory)
+        ).Trace(
+            new ZLinkMessageFlowEvent(
+                ZLinkMessageFlowOutcome.Replied,
+                ZLinkDispatchErrorSurface.Node,
+                ZLinkDispatchMessageKind.Request
+            )
+        );
+        await fence.Replied.Task.WaitAsync(timeout);
+        var record = Assert.Single(
+            logs.Errors.Select(error => error.Message),
+            line =>
+                line.Contains("packet=JoinSpot", StringComparison.Ordinal)
+                && line.Contains($"actor={actorId}", StringComparison.Ordinal)
+        );
+        Assert.Contains($"relocation_id={relocationId:D}", record);
+        Assert.Contains("authority was unsettled at the stop deadline", record);
     }
 
     private sealed class SourceSettlementReadGate(IZLinkLocationStore inner, string actorId)

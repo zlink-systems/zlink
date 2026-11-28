@@ -12,6 +12,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     private readonly ZLinkStateLane _stateLane = new();
     private readonly IDisposable _pressureMetricRegistration;
     private Task? _disposeTask;
+    private Task? _taskRunnerDrain;
     private readonly Func<CancellationToken, ValueTask>? _drainRelocationTargets;
     private int _operationFenced;
 
@@ -197,6 +198,12 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     internal ValueTask DisposeAsync(DateTimeOffset listenerCloseDeadline) =>
         BeginDispose(CancellationToken.None, listenerCloseDeadline);
 
+    internal Task DrainTasksAsync() =>
+        ZLinkRuntimeTaskRunner.RunDisposal(
+            ref _taskRunnerDrain,
+            () => TaskRunner.StopAsync().AsTask()
+        );
+
     internal ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
         DateTimeOffset listenerCloseDeadline
@@ -270,7 +277,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 )
                 .ConfigureAwait(false);
 
-        await CaptureAsync(() => TaskRunner.StopAsync(forceStopToken)).ConfigureAwait(false);
+        await CaptureAsync(() => new ValueTask(DrainTasksAsync().WaitAsync(forceStopToken)))
+            .ConfigureAwait(false);
 
         foreach (var bundle in resources.PublisherBundles)
             await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);

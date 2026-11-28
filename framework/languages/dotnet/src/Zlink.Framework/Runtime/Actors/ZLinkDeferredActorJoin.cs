@@ -119,6 +119,7 @@ internal sealed class ZLinkDeferredActorJoin(
     // The deferred Join runs after the submitting callback, so the causal flow of
     // that callback is captured here and re-entered in RunAsync.
     private readonly ZLinkFlowValue? _flow = ZLinkFlowContext.Current;
+    private readonly ZLinkTelemetryLease _telemetryLease = runtime.TelemetrySubmission.Current;
 
     internal ZLinkActorSerialExecutor.BarrierReservation? _barrier;
     private Task? _targetCompletion;
@@ -311,7 +312,8 @@ internal sealed class ZLinkDeferredActorJoin(
                                 Exception: exception,
                                 FlowId: _flow?.FlowId,
                                 FlowOrigin: _flow?.Origin
-                            )
+                            ),
+                            _telemetryLease
                         );
                     completion = new ZLinkActorJoinCompletion.Failed(_operationId, kind);
                 }
@@ -343,7 +345,8 @@ internal sealed class ZLinkDeferredActorJoin(
                                 "JoinSpot",
                                 ActorId: actor.Context.ActorId,
                                 Exception: exception
-                            )
+                            ),
+                            _telemetryLease
                         );
                 }
             if (completion is not null)

@@ -324,7 +324,7 @@ public sealed class StreamFlowEndToEndTests
 
     private sealed record FlowReply(string Value, string SessionId);
 
-    private sealed class FlowLoggerProvider : ILoggerProvider
+    internal sealed class FlowLoggerProvider : ILoggerProvider
     {
         private readonly object _gate = new();
         private readonly List<string> _messages = [];

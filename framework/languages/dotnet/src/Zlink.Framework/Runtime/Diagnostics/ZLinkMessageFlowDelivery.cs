@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Zlink.Framework.Runtime.Diagnostics;
 
-// Host-owned facade; queued records retain the generation lease, never this facade or runtime.
+// Host-owned facade; the lease gates submissions to the process worker.
 internal sealed class ZLinkTelemetrySubmission : IDisposable
 {
     private ZLinkTelemetryLease _current = new();
@@ -16,7 +16,32 @@ internal sealed class ZLinkTelemetrySubmission : IDisposable
             Volatile.Write(ref _current, new ZLinkTelemetryLease());
     }
 
-    public void Dispose() => ZLinkMessageFlowDelivery.RetireSubmission(Current);
+    internal void RetireAfter(Task drain)
+    {
+        if (drain.IsCompletedSuccessfully)
+        {
+            Dispose();
+            return;
+        }
+
+        // Close the facade immediately. The stopping generation still owns its
+        // lease until its accepted work has handed off its terminal diagnostics.
+        var lease = Current;
+        Volatile.Write(ref _current, new ZLinkTelemetryLease { Retired = true });
+        _ = drain.ContinueWith(
+            static (completed, state) =>
+            {
+                ((ZLinkTelemetryLease)state!).Retired = true;
+                _ = completed.Exception;
+            },
+            lease,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
+    public void Dispose() => Current.Retired = true;
 }
 
 internal sealed class ZLinkTelemetryLease
@@ -36,15 +61,6 @@ internal sealed class ZLinkMessageFlowDelivery
     private static readonly Lazy<ZLinkMessageFlowDelivery> ProcessOwner = new(() => new());
     internal static ZLinkMessageFlowDelivery Shared => ProcessOwner.Value;
     internal static bool IsCreated => ProcessOwner.IsValueCreated;
-
-    internal static void RetireSubmission(ZLinkTelemetryLease lease)
-    {
-        // Closing acceptance precedes checking the lazy owner: concurrent initialization
-        // may finish, but its first submission must observe this retired lease.
-        lease.Retired = true;
-        if (ProcessOwner.IsValueCreated)
-            ProcessOwner.Value.DiscardRetired(lease);
-    }
 
     private readonly object _gate = new();
     private readonly Queue<ZLinkTelemetryRecord> _pending = new(Capacity);
@@ -95,20 +111,6 @@ internal sealed class ZLinkMessageFlowDelivery
             {
                 ++_wakeCount;
                 Monitor.Pulse(_gate);
-            }
-        }
-    }
-
-    private void DiscardRetired(ZLinkTelemetryLease lease)
-    {
-        lock (_gate)
-        {
-            var count = _pending.Count;
-            while (count-- != 0)
-            {
-                var record = _pending.Dequeue();
-                if (!ReferenceEquals(record.Lease, lease))
-                    _pending.Enqueue(record);
             }
         }
     }

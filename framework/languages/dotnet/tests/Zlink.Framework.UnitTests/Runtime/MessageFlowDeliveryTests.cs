@@ -371,7 +371,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
-    public void HostRetirementDiscardsPendingAndRenewalNeverRevivesOldLease()
+    public void HostRetirementKeepsAdmittedRecordsAndRenewalNeverRevivesOldLease()
     {
         WaitForDelivery();
         using var entered = new ManualResetEventSlim();
@@ -388,20 +388,20 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         {
             active.Trace(Event("active"));
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
-            a.Trace(Event("retired"));
-            a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "retired-diagnostic");
+            a.Trace(Event("admitted"));
+            a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "admitted-diagnostic");
             b.Trace(Event("other-host"));
             var old = hostA.Current;
             hostA.Dispose();
             Assert.True(old.Retired);
-            Assert.Equal(1, ZLinkMessageFlowDelivery.Shared.State.Pending);
+            Assert.Equal(3, ZLinkMessageFlowDelivery.Shared.State.Pending);
             a.Trace(Event("closed"));
             a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "closed-diagnostic");
             hostA.Renew();
             Assert.NotSame(old, hostA.Current);
             a.Trace(Event("new-generation"));
             Assert.True(old.Retired);
-            Assert.Equal(2, ZLinkMessageFlowDelivery.Shared.State.Pending);
+            Assert.Equal(4, ZLinkMessageFlowDelivery.Shared.State.Pending);
         }
         finally
         {
@@ -410,7 +410,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         }
         Assert.Equal(before, ZLinkMessageFlowDelivery.Shared.State.Overflow);
         Assert.Equal(
-            new[] { "other-host", "new-generation" },
+            new[] { "admitted", "admitted-diagnostic", "other-host", "new-generation" },
             captured.Records.Select(record =>
                 (string)record.Fields.Single(field => field.Key == "packet").Value!
             )
@@ -550,8 +550,12 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             Assert.Same(cachedFlow, runtime.Flow);
             Assert.NotSame(originalLease, runtime.TelemetrySubmission.Current);
             Assert.True(originalLease.Retired);
+            var pendingBeforeRestartTrace = ZLinkMessageFlowDelivery.Shared.State.Pending;
             cachedFlow.Trace(Event("restarted-generation"));
-            Assert.Equal(1, ZLinkMessageFlowDelivery.Shared.State.Pending);
+            Assert.Equal(
+                pendingBeforeRestartTrace + 1,
+                ZLinkMessageFlowDelivery.Shared.State.Pending
+            );
             await runtime.StopAsync(CancellationToken.None);
         }
         finally
@@ -676,10 +680,12 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                 Assert.True(meterEntered.Wait(TimeSpan.FromSeconds(5)));
                 Assert.NotEqual(Environment.CurrentManagedThreadId, metricThread);
                 // Retiring a host and submitting another host's record do not wait for Counter.Add.
+                var overflow = owner.State.Overflow;
                 submission.Dispose();
                 var otherHost = new ZLinkMessageFlowTracer(Options(), accepted);
-                otherHost.Trace(Event("accepted-while-meter-blocked"));
-                Assert.Equal(1, owner.State.Pending);
+                otherHost.Trace(Event("overflow-while-meter-blocked"));
+                Assert.Equal(ZLinkMessageFlowDelivery.Capacity, owner.State.Pending);
+                Assert.Equal(overflow + 1, owner.State.Overflow);
                 Assert.Equal(2, fallback.Attempts);
             }
             finally
@@ -696,7 +702,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                         meter.DisableMeasurementEvents(overflowInstrument);
                 }
             }
-            Assert.Equal(traceBefore + 4, owner.FailureCount(ZLinkTelemetryProviderRole.Trace));
+            Assert.Equal(ZLinkMessageFlowDelivery.Capacity, accepted.Records.Count);
+            Assert.Equal(traceBefore + 5, owner.FailureCount(ZLinkTelemetryProviderRole.Trace));
             Assert.Equal(
                 fallbackBefore + 1,
                 owner.FailureCount(ZLinkTelemetryProviderRole.Fallback)

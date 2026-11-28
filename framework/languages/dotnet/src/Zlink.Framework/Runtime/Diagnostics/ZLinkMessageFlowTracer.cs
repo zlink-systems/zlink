@@ -149,7 +149,7 @@ internal sealed class ZLinkMessageFlowTracer
         SubmitFlow(flow, null);
     }
 
-    public void TraceDispatchError(ZLinkDispatchFailure error)
+    public void TraceDispatchError(ZLinkDispatchFailure error, ZLinkTelemetryLease? lease = null)
     {
         var level = _options.Diagnostics.EffectiveLevel;
         if (!DispatchErrorsEnabledAt(level) || !ZLinkMessageFlowDelivery.HasProvider(_logger))
@@ -194,16 +194,20 @@ internal sealed class ZLinkMessageFlowTracer
         {
             Details = ZLinkTraceFormat.DispatchErrorDetails(error.Exception),
         };
-        SubmitFlow(null, snapshot);
+        SubmitFlow(null, snapshot, lease);
     }
 
-    private void SubmitFlow(ZLinkMessageFlowEvent? flow, ZLinkDispatchErrorSnapshot? error)
+    private void SubmitFlow(
+        ZLinkMessageFlowEvent? flow,
+        ZLinkDispatchErrorSnapshot? error,
+        ZLinkTelemetryLease? lease = null
+    )
     {
         var delivery = ZLinkMessageFlowDelivery.Shared;
         var source = ZLinkTelemetry.ActivitySource;
         delivery.Submit(
             new ZLinkMessageFlowRecord(
-                _submission.Current,
+                lease ?? _submission.Current,
                 _logger,
                 source.HasListeners() ? source : null,
                 Activity.Current?.Context ?? default,

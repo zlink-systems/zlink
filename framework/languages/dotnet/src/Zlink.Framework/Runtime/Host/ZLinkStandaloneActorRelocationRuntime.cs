@@ -565,7 +565,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             //  is. The source neither reads nor writes the Store for it again; the
             //  next owner lookup decides from the Store authority.
             if (stopDeadline.IsCancellationRequested)
-                throw new ZLinkAuthorityUnsettledAtStopException();
+                throw new ZLinkAuthorityUnsettledAtStopException(relocationId);
             //  The Restore deadline is reached by time or by the caller's
             //  cancellation; from then on the Store calls that settle the
             //  attempt are no longer cancelled, and the source lease bounds
@@ -585,7 +585,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             {
                 //  Host relocation §14: a read that fails or is cancelled after the
                 //  stop deadline ends the settlement without another Store call.
-                throw new ZLinkAuthorityUnsettledAtStopException();
+                throw new ZLinkAuthorityUnsettledAtStopException(relocationId);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -654,7 +654,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     catch (Exception) when (stopDeadline.IsCancellationRequested)
                     {
                         //  A Preserve failure after the stop deadline is not retried.
-                        throw new ZLinkAuthorityUnsettledAtStopException();
+                        throw new ZLinkAuthorityUnsettledAtStopException(relocationId);
                     }
                     catch (Exception error)
                         when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
@@ -670,7 +670,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 }
                 catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
                 {
-                    throw new ZLinkAuthorityUnsettledAtStopException();
+                    throw new ZLinkAuthorityUnsettledAtStopException(relocationId);
                 }
                 continue;
             }
