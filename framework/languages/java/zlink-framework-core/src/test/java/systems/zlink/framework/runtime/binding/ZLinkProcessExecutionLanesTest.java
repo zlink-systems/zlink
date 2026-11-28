@@ -49,7 +49,8 @@ final class ZLinkProcessExecutionLanesTest {
             var next = new CompletableFuture<Void>();
             lane.execute(() -> next.complete(null));
             next.get(5, TimeUnit.SECONDS);
-            assertFalse(delivered.isDone(), "the provider is still blocked when the next task runs");
+            assertFalse(
+                    delivered.isDone(), "the provider is still blocked when the next task runs");
             releaseProvider.complete(null);
             var record = delivered.get(5, TimeUnit.SECONDS);
             assertEquals(Level.SEVERE, record.getLevel());
