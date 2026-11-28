@@ -772,7 +772,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         });
         if (matches == null) {
             ZLinkTelemetryOwner.log(
-                    ZLinkTelemetryOwner.hostOf(flow),
+                    flow.telemetryHost(),
                     LOGGER,
                     Level.WARNING,
                     () ->
@@ -1318,7 +1318,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             state.stream().disconnectPeer(state.routingId());
         } catch (RuntimeException failure) {
             ZLinkTelemetryOwner.log(
-                    ZLinkTelemetryOwner.hostOf(flow),
+                    flow.telemetryHost(),
                     LOGGER,
                     Level.FINE,
                     () ->
@@ -1399,7 +1399,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 } catch (RuntimeException | Error failure) {
                     if (!isClosed()) {
                         ZLinkTelemetryOwner.log(
-                                ZLinkTelemetryOwner.hostOf(flow),
+                                flow.telemetryHost(),
                                 LOGGER,
                                 Level.WARNING,
                                 () -> "STREAM receive loop failed: " + streamNode.name(),
@@ -1544,7 +1544,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             RoutingId routingId = received.routingId().orElse(null);
             if (routingId == null) {
                 ZLinkTelemetryOwner.log(
-                        ZLinkTelemetryOwner.hostOf(flow),
+                        flow.telemetryHost(),
                         LOGGER,
                         Level.WARNING,
                         () ->
@@ -1588,7 +1588,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         stream, routingId, ZLinkSessionClosingControl.PROTOCOL_ERROR, reason);
             } catch (RuntimeException sendFailure) {
                 ZLinkTelemetryOwner.log(
-                        ZLinkTelemetryOwner.hostOf(flow),
+                        flow.telemetryHost(),
                         LOGGER,
                         Level.FINE,
                         () ->
@@ -1602,7 +1602,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 stream.disconnectPeer(routingId);
             } catch (RuntimeException disconnectFailure) {
                 ZLinkTelemetryOwner.log(
-                        ZLinkTelemetryOwner.hostOf(flow),
+                        flow.telemetryHost(),
                         LOGGER,
                         Level.FINE,
                         () ->
@@ -1625,7 +1625,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                     reason)));
                 } catch (RuntimeException enqueueFailure) {
                     ZLinkTelemetryOwner.log(
-                            ZLinkTelemetryOwner.hostOf(flow),
+                            flow.telemetryHost(),
                             LOGGER,
                             Level.FINE,
                             () ->
@@ -1637,7 +1637,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 }
             }
             ZLinkTelemetryOwner.log(
-                    ZLinkTelemetryOwner.hostOf(flow),
+                    flow.telemetryHost(),
                     LOGGER,
                     Level.WARNING,
                     () ->
@@ -2092,7 +2092,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     private void logIgnoredControl(String name, int payloadLength, RoutingId routingId) {
         ZLinkTelemetryOwner.log(
-                ZLinkTelemetryOwner.hostOf(flow),
+                flow.telemetryHost(),
                 LOGGER,
                 Level.FINE,
                 () ->
@@ -2333,7 +2333,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         (ignored, reportFailure) -> {
                             if (reportFailure != null) {
                                 ZLinkTelemetryOwner.log(
-                                        ZLinkTelemetryOwner.hostOf(flow),
+                                        flow.telemetryHost(),
                                         LOGGER,
                                         Level.FINE,
                                         () -> "STREAM session creation reporting failed",
@@ -2354,7 +2354,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 stream.disconnectPeer(routingId);
                             } catch (RuntimeException disconnectFailure) {
                                 ZLinkTelemetryOwner.log(
-                                        ZLinkTelemetryOwner.hostOf(flow),
+                                        flow.telemetryHost(),
                                         LOGGER,
                                         Level.FINE,
                                         () ->
@@ -2383,7 +2383,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             Throwable failure) {
         Throwable applicationFailure = ZLinkHandlerActivator.constructionCause(failure);
         ZLinkTelemetryOwner.log(
-                ZLinkTelemetryOwner.hostOf(flow),
+                flow.telemetryHost(),
                 LOGGER,
                 Level.SEVERE,
                 () ->
@@ -2825,7 +2825,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         } catch (RuntimeException failure) {
             payload.close();
             ZLinkTelemetryOwner.log(
-                    ZLinkTelemetryOwner.hostOf(flow),
+                    flow.telemetryHost(),
                     LOGGER,
                     Level.FINE,
                     () -> failureMessage + routingId,
@@ -2837,7 +2837,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     payload.close();
                     if (failure != null) {
                         ZLinkTelemetryOwner.log(
-                                ZLinkTelemetryOwner.hostOf(flow),
+                                flow.telemetryHost(),
                                 LOGGER,
                                 Level.FINE,
                                 () -> failureMessage + routingId,

@@ -54,10 +54,6 @@ public final class ZLinkTelemetryOwner {
         }
     }
 
-    public static Host hostOf(ZLinkMessageFlowTracer flow) {
-        return flow.telemetryHost();
-    }
-
     public static Host openHost() {
         return new Host();
     }
