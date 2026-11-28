@@ -248,15 +248,14 @@ run_group() {
 for lang in "${!languages[@]}"; do
     for pattern in "${patterns[@]}"; do run_group "$lang" 1 "$pattern" "$sizes"; done
     selection=$unstable
-    if (( lang > 0 )); then
-        repeat_cmd=("$table" repeat --index "$index" --language "${languages[lang]}")
-        command_line "${repeat_cmd[@]}"
-        if (( execute )); then
-            additional=$("${repeat_cmd[@]}")
-            selection+=$'\n'"$additional"
-        else
-            printf '# Extend the following size lists with out-of-range cells from the repeat command.\n'
-        fi
+    # For C the reference is its own round 1, so only failed or invalid cells are added.
+    repeat_cmd=("$table" repeat --index "$index" --language "${languages[lang]}")
+    command_line "${repeat_cmd[@]}"
+    if (( execute )); then
+        additional=$("${repeat_cmd[@]}")
+        selection+=$'\n'"$additional"
+    else
+        printf '# Extend the following size lists with out-of-range cells from the repeat command.\n'
     fi
     for round in 2 3; do
         for pattern in "${patterns[@]}"; do

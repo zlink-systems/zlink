@@ -143,6 +143,11 @@ class TableTest(unittest.TestCase):
         cells = list(table.repeat_cells(self.records(self.go_lines()), "Go"))
         self.assertEqual([table.Cell("PUBSUB", "tcp", 64)], cells)
 
+    def test_repeat_cells_for_c_adds_only_failed_cell(self):
+        c = table.load_run(self.run_dir(self.go_lines(), "exit=1", name="c"))
+        records = {"C": {cell: [sample] for cell, sample in c.items()}}
+        self.assertEqual([table.Cell("PUBSUB", "tcp", 64)], list(table.repeat_cells(records, "C")))
+
     def test_expect_cli_reports_failed_cells(self):
         path = self.run_dir(self.go_lines(), "exit=1")
         done = subprocess.run([sys.executable, str(HERE / "table.py"), "expect", str(path),

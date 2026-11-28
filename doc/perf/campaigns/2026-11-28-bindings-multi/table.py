@@ -290,7 +290,7 @@ def main():
         sub = subs.add_parser(mode)
         sub.add_argument("--index", type=Path, help="TSV rows of language and run directory")
         if mode == "repeat":
-            sub.add_argument("--language", required=True, choices=LANGUAGES[1:])
+            sub.add_argument("--language", required=True, choices=LANGUAGES)
         sub.add_argument("runs", nargs="*", metavar="LANG=DIR")
     sub = subs.add_parser("expect")
     sub.add_argument("run", type=Path)
