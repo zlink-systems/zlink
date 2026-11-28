@@ -4,14 +4,15 @@ use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::Path;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use zlink::{
-    Context, DealerSocket, Message, PairSocket, PubSocket, RequestResult, RouterSocket,
-    SocketMonitor, SubSocket, SubmitError, SubmitResult, ZlinkError,
+    Context, DealerSocket, Message, Monitorable, PairSocket, PubSocket, RequestResult,
+    RouterSocket, SocketMonitor, SocketMonitorEventMask, SocketMonitorOpenOptions, SubSocket,
+    SubmitError, SubmitResult, ZlinkError,
 };
 
 // -- Metric header (29 bytes) ------------------------------------------------
@@ -127,15 +128,11 @@ macro_rules! perf_submit_measurement {
     ($operation:expr, $payload:expr) => {{
         let operation = $operation.message($payload);
         if $crate::common::measurement_part_count() == 2 {
-            $crate::common::submit_now(
-                operation
-                    .message(
-                        zlink::Message::try_from(&[] as &[u8]).expect("empty measurement tail"),
-                    )
-                    .submit(),
-            )
+            operation
+                .message(zlink::Message::try_from(&[] as &[u8]).expect("empty measurement tail"))
+                .submit_sync()
         } else {
-            $crate::common::submit_now(operation.submit())
+            operation.submit_sync()
         }
     }};
 }
@@ -150,62 +147,6 @@ impl std::task::Wake for ThreadWake {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.unpark();
     }
-}
-
-thread_local! {
-    static SENDER_WAKER: Waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
-    static SENDER_POLLER: std::cell::RefCell<Option<zlink::Poller>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Registers the sender socket with a public `Poller` owned by this thread so
-/// `submit_now` drives parked SEND admission stages from that poller's `wait()`.
-pub fn drive_sends_with_poller(socket: &dyn zlink::Pollable) {
-    let poller = zlink::Poller::new().expect("sender poller");
-    poller
-        .add_socket(socket, zlink::POLLCOMPLETION, 0)
-        .expect("sender poller registration");
-    SENDER_POLLER.with(|slot| *slot.borrow_mut() = Some(poller));
-}
-
-fn wait_for_send_progress() {
-    let waited = SENDER_POLLER.with(|slot| {
-        let slot = slot.borrow();
-        let Some(poller) = slot.as_ref() else {
-            return false;
-        };
-        let mut events = [zlink::PollEvent::default()];
-        match poller.wait(&mut events, -1) {
-            Ok(_) => true,
-            Err(error) if error.internal_errno() == libc::EINTR => true,
-            Err(error) => panic!("sender poller wait: {error}"),
-        }
-    });
-    if !waited {
-        std::thread::park();
-    }
-}
-
-pub fn submit_now(
-    submission: Result<zlink::SendSubmission, SubmitError>,
-) -> Result<(), SubmitError> {
-    let submission = submission?;
-    if submission.result == zlink::SubmitResult::Ok {
-        return Ok(());
-    }
-    let mut future = pin!(submission.admitted);
-    SENDER_WAKER.with(|waker| {
-        let mut context = TaskContext::from_waker(waker);
-        loop {
-            match future.as_mut().poll(&mut context) {
-                Poll::Ready(result) => return result,
-                // Preserve this exact packet and token until WRITABLE drives
-                // its retry: this thread's public poller pulls the completion
-                // and wakes the Future.
-                Poll::Pending => wait_for_send_progress(),
-            }
-        }
-    })
 }
 
 pub fn now_ns() -> u64 {
@@ -384,6 +325,16 @@ where
         return true;
     }
     false
+}
+
+pub fn open_ready_monitor(socket: &dyn Monitorable) -> Result<SocketMonitor, zlink::ConfigError> {
+    SocketMonitor::open_with_options(
+        socket,
+        SocketMonitorOpenOptions {
+            events: SocketMonitorEventMask::CONNECTION_READY,
+            ..Default::default()
+        },
+    )
 }
 
 pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
@@ -695,21 +646,19 @@ where
 }
 
 // -- Send loop ---------------------------------------------------------------
-// One-way sends use the managed Future in the sender thread. Each packet stays
-// owned by that Future across WRITABLE and is retried before the next sequence.
 
 /// One-way send loop: active only.
-/// `send_fn` returns false when nonblocking send cannot accept a message yet.
+/// `send_fn` returns false when a transient error prevents admission.
 pub fn send_loop<S>(active_deadline_ns: u64, msg_size: usize, phase: u8, mut send_fn: S)
 where
     S: FnMut(Message) -> bool,
 {
     let mut seq: u64 = 0;
-    let payload_size = msg_size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; msg_size.max(HEADER_SIZE)];
 
     while now_ns() < active_deadline_ns {
-        let mut msg = Message::with_size(payload_size).expect("msg");
-        encode_header(msg.data_mut(), phase, msg_size as u32, seq);
+        encode_header(&mut payload, phase, msg_size as u32, seq);
+        let msg = Message::try_from(payload.as_slice()).expect("msg");
         if send_fn(msg) {
             seq += 1;
             // Read once because this branch is on every admitted-message path.
@@ -830,6 +779,7 @@ where
         (request_timeout.as_millis().saturating_mul(4).max(1_000)) as u64,
     ));
     let payload_size = config.size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; payload_size];
     let active_ns = config.duration_seconds.max(1).saturating_mul(1_000_000_000);
     let active_deadline_ns = now_ns().saturating_add(active_ns);
     let mut stats = LatencyStats::new();
@@ -849,17 +799,17 @@ where
         let mut progressed = false;
         if admission.is_none() {
             while now_ns() < active_deadline_ns {
-                let mut payload =
-                    Message::with_size(payload_size).map_err(|error| error.to_string())?;
                 encode_header(
-                    payload.data_mut(),
+                    &mut payload,
                     PHASE_ACTIVE,
                     config.size as u32,
                     sequence,
                 );
+                let message =
+                    Message::try_from(payload.as_slice()).map_err(|error| error.to_string())?;
                 sequence = sequence.wrapping_add(1);
                 let submission =
-                    submit(payload, request_timeout).map_err(|error| error.to_string())?;
+                    submit(message, request_timeout).map_err(|error| error.to_string())?;
                 progressed = true;
                 if submission.result == SubmitResult::Backpressured {
                     admission = Some(submission);
