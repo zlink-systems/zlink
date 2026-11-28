@@ -1936,7 +1936,9 @@ ends as an explicit conflict failure.
 **The authority commit (the CAS in the "Owner change" row above) only fences the
 authority row's own identity — the reservation id and the generations
 (`AuthorityOwnerGeneration`, target attempt) that identify which move this CAS belongs
-to.** It doesn't validate target-node liveness or the target's lifecycle generation; that
+to.** The target owner lease is a token identity fence, so this commit also validates it under
+the `NewOwner` condition in §6.1. It doesn't validate target-node liveness or the descriptor
+lifecycle generation; that
 validation belongs to the admission/join path (§7) that ran before Restore, not to the
 Store commit itself. A Store commit that succeeds under matching identity fences is
 authoritative regardless of whether the target node it points to is still live at that
