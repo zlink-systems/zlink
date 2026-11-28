@@ -76,6 +76,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private final boolean nativeSessionRelayAttached;
     private final ZLinkStreamCodec defaultCodec;
     private final ZLinkMessageFlowTracer flow;
+    private final ZLinkTelemetryOwner.Host telemetryHost;
     final Duration sessionRelocationSealTimeout;
     // This runtime is one Session owner's C2 state boundary.  Keep the concurrent
     // binding views below for the synchronous ZLinkSessionActors query surface;
@@ -314,6 +315,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         this.nativeSessionRelayAttached = nativeSessionRelayAttached;
         this.defaultCodec = defaultCodec == null ? ZLinkStreamCodec.JSON : defaultCodec;
         this.flow = flow;
+        this.telemetryHost = flow == null ? null : flow.telemetryHost();
         this.sessionRelocationSealTimeout =
                 validateSessionRelocationSealTimeout(sessionRelocationSealTimeout);
     }
@@ -855,7 +857,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         (ignored, failure) -> {
                             if (failure != null) {
                                 ZLinkTelemetryOwner.log(
-                                        ZLinkTelemetryOwner.hostOf(flow),
+                                        telemetryHost,
                                         LOGGER,
                                         Level.WARNING,
                                         () -> "Actor unbound submission failed",
@@ -1001,7 +1003,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             // Callers may discard the stage, so report failures here.
                             if (failure != null) {
                                 ZLinkTelemetryOwner.log(
-                                        ZLinkTelemetryOwner.hostOf(flow),
+                                        telemetryHost,
                                         LOGGER,
                                         Level.WARNING,
                                         () -> "Actor binding cleanup failed",
@@ -1207,7 +1209,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             }
             if (recorded.consumed()) {
                 ZLinkTelemetryOwner.log(
-                        ZLinkTelemetryOwner.hostOf(flow),
+                        telemetryHost,
                         LOGGER,
                         java.util.logging.Level.WARNING,
                         () ->
@@ -1594,7 +1596,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         if (relocationStopped) {
             if (relocationFailed) {
                 ZLinkTelemetryOwner.log(
-                        ZLinkTelemetryOwner.hostOf(flow),
+                        telemetryHost,
                         LOGGER,
                         java.util.logging.Level.WARNING,
                         () -> "late_session_route_update session=" + command.session().sessionRid(),
