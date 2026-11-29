@@ -18,6 +18,19 @@
 #include <unistd.h>
 #endif
 
+namespace zlink::framework::runtime
+{
+struct in_memory_location_repository_test_access_t
+{
+    static void clear_actor_pending_capacity (in_memory_location_repository_t &store,
+                                              const object_creation_target_t &target)
+    {
+        store._pending_by_placement.erase (
+          in_memory_location_repository_t::actor_capacity_key (target));
+    }
+};
+} // namespace zlink::framework::runtime
+
 namespace
 {
 
@@ -453,6 +466,159 @@ TEST (ZLinkFrameworkInMemoryLocationStore, DescriptorFencesCapabilityProfileAndP
     const auto listed = store.list_mesh_nodes ("play").result ().value ();
     ASSERT_EQ (1u, listed.items.size ());
     EXPECT_EQ (1, listed.items.front ().capacity.actors.limit);
+}
+
+TEST (ZLinkFrameworkInMemoryLocationStore, CapacityReservationSurvivesMeshNodeLifecycle)
+{
+    using namespace zlink::framework;
+    in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    const auto owner_a = claim_owner (store, "capacity-owner-a");
+    auto descriptor = make_mesh_node ("capacity-lifecycle", owner_a, 2);
+    ASSERT_EQ (location_write_status_t::stored,
+               store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    object_reserve_request_t request{
+      .key = {placement_object_kind_t::actor, "capacity-lifecycle-reservation"},
+      .intent = {.stable_type = "player"},
+      .target = {.mesh_name = "play",
+                 .node_rid = node_rid_t::from_string ("capacity-lifecycle"),
+                 .node_lifecycle_generation = 1,
+                 .owner = owner_a},
+      .capacity_bundle = {.actor_slots = 1}};
+    const auto reserved = store.reserve (request).result ().value ();
+    const auto *reservation = std::get_if<object_reserved_t> (&reserved);
+    ASSERT_NE (nullptr, reservation);
+
+    store.release_owner_lease (owner_a).result ().value ();
+    const auto owner_b = claim_owner (store, "capacity-owner-b");
+    descriptor.lifecycle_generation = 2;
+    descriptor.descriptor_revision = 2;
+    descriptor.owner_id = owner_b.owner_id;
+    descriptor.lease_generation = owner_b.lease_generation;
+    ASSERT_EQ (location_write_status_t::stored,
+               store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    auto listed = store.list_mesh_nodes ("play").result ().value ();
+    ASSERT_EQ (1u, listed.items.size ());
+    EXPECT_EQ (1u, listed.items.front ().capacity.actors.reserved);
+
+    const auto aborted = store.abort ({request.key, reservation->fence}).result ().value ();
+    ASSERT_NE (nullptr, std::get_if<object_aborted_t> (&aborted));
+    listed = store.list_mesh_nodes ("play").result ().value ();
+    ASSERT_EQ (1u, listed.items.size ());
+    EXPECT_EQ (0u, listed.items.front ().capacity.actors.reserved);
+}
+
+TEST (ZLinkFrameworkInMemoryLocationStore, CapacityUnderflowReportsCorruptionWithoutMutation)
+{
+    using namespace zlink::framework;
+    in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    const auto owner = claim_owner (store, "capacity-corruption-owner");
+    publish_mesh_node (store, "capacity-corruption-node", owner);
+    object_reserve_request_t request{
+      .key = {placement_object_kind_t::actor, "capacity-corruption-reservation"},
+      .intent = {.stable_type = "player"},
+      .target = {.mesh_name = "play",
+                 .node_rid = node_rid_t::from_string ("capacity-corruption-node"),
+                 .node_lifecycle_generation = 1,
+                 .owner = owner},
+      .capacity_bundle = {.actor_slots = 1}};
+    const auto reserved = store.reserve (request).result ().value ();
+    const auto *reservation = std::get_if<object_reserved_t> (&reserved);
+    ASSERT_NE (nullptr, reservation);
+
+    runtime::in_memory_location_repository_test_access_t::clear_actor_pending_capacity (
+      store, request.target);
+    EXPECT_THROW (store.abort ({request.key, reservation->fence}).result ().value (),
+                  framework_exception_t);
+    const auto authority = std::get<authority_snapshot_t> (
+      store.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
+    EXPECT_EQ (reservation->creating.store_version, authority.store_version);
+    EXPECT_EQ (placement_allocation_state_t::reserved, authority.allocation.state);
+}
+
+TEST (ZLinkFrameworkInMemoryLocationStore, CreationRejectionUnderflowPreservesAuthority)
+{
+    using namespace zlink::framework;
+    in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    const auto owner = claim_owner (store, "capacity-rejection-owner");
+    publish_mesh_node (store, "capacity-rejection-node", owner);
+    object_reserve_request_t request{
+      .key = {placement_object_kind_t::actor, "capacity-rejection-reservation"},
+      .intent = {.stable_type = "player"},
+      .target = {.mesh_name = "play",
+                 .node_rid = node_rid_t::from_string ("capacity-rejection-node"),
+                 .node_lifecycle_generation = 1,
+                 .owner = owner},
+      .capacity_bundle = {.actor_slots = 1}};
+    const auto reserved = std::get<object_reserved_t> (store.reserve (request).result ().value ());
+    const creation_operation_identity_t operation{
+      node_rid_t::from_string ("source-node"), 7, {11, 14}};
+    creation_terminal_publication_t publication{
+      operation, {std::byte{'n'}}, std::chrono::system_clock::now () + std::chrono::seconds (30)};
+    runtime::in_memory_location_repository_test_access_t::clear_actor_pending_capacity (
+      store, request.target);
+
+    EXPECT_THROW (
+      store
+        .complete_creation ({request.key, reserved.fence, object_creation_rejected_t{publication}})
+        .result ()
+        .value (),
+      framework_exception_t);
+    const auto authority = std::get<authority_snapshot_t> (
+      store.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
+    EXPECT_EQ (reserved.creating.store_version, authority.store_version);
+    EXPECT_EQ (placement_allocation_state_t::reserved, authority.allocation.state);
+    EXPECT_FALSE (store.read_creation_terminal (operation).result ().value ());
+}
+
+TEST (ZLinkFrameworkInMemoryLocationStore, EndedReservationUnderflowPreservesAuthority)
+{
+    using namespace zlink::framework;
+    in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    const auto owner_a = claim_owner (store, "capacity-ended-owner-a");
+    auto descriptor = make_mesh_node ("capacity-ended-node", owner_a, 2);
+    ASSERT_EQ (location_write_status_t::stored,
+               store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    object_reserve_request_t request{
+      .key = {placement_object_kind_t::actor, "capacity-ended-reservation"},
+      .intent = {.stable_type = "player"},
+      .target = {.mesh_name = "play",
+                 .node_rid = node_rid_t::from_string ("capacity-ended-node"),
+                 .node_lifecycle_generation = 1,
+                 .owner = owner_a},
+      .capacity_bundle = {.actor_slots = 1}};
+    const auto reserved = std::get<object_reserved_t> (store.reserve (request).result ().value ());
+    store.release_owner_lease (owner_a).result ().value ();
+    const auto owner_b = claim_owner (store, "capacity-ended-owner-b");
+    descriptor.lifecycle_generation = 2;
+    descriptor.descriptor_revision = 2;
+    descriptor.owner_id = owner_b.owner_id;
+    descriptor.lease_generation = owner_b.lease_generation;
+    ASSERT_EQ (location_write_status_t::stored,
+               store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    runtime::in_memory_location_repository_test_access_t::clear_actor_pending_capacity (
+      store, request.target);
+
+    EXPECT_THROW (store.reserve (request).result ().value (), framework_exception_t);
+    const auto authority = std::get<authority_snapshot_t> (
+      store.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
+    EXPECT_EQ (reserved.creating.store_version, authority.store_version);
+    EXPECT_EQ (placement_allocation_state_t::reserved, authority.allocation.state);
 }
 
 TEST (ZLinkFrameworkInMemoryLocationStore, AuthorityRestorePreservesIdentityWithoutLiveOwnerLease)
