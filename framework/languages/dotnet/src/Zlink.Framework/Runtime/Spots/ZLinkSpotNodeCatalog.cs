@@ -49,6 +49,9 @@ internal sealed class ZLinkSpotNodeCatalog(
         nameof(spotChannelName)
     );
     private Task? _disposeTask;
+    internal Func<ValueTask> CloseRegistrationReleasedBeforeTerminal { get; set; } =
+        static () => ValueTask.CompletedTask;
+    internal Action? CloseTransactionJoined { get; set; }
     private Task? _idleEvictionTask;
     private ZLinkSpotId? _idleEvictionCursor;
     private int _idleEvictionStopped;
@@ -1720,6 +1723,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             if (ReferenceEquals(pending, transaction))
                 return new CloseRegistration((activation, transaction), null);
         }
+        CloseTransactionJoined?.Invoke();
         return new CloseRegistration(null, pending.Task.WaitAsync(cancellationToken));
     }
 
@@ -1727,6 +1731,20 @@ internal sealed class ZLinkSpotNodeCatalog(
         ZLinkSpotActivation activation,
         TaskCompletionSource<bool> transaction
     ) => _closes.TryRemove(new((activation.SpotId, activation.ObjectGeneration), transaction));
+
+    private void CompleteClose(
+        ZLinkSpotActivation activation,
+        TaskCompletionSource<bool> transaction,
+        bool? result = null,
+        Exception? exception = null
+    )
+    {
+        if (exception is null)
+            transaction.TrySetResult(result ?? true);
+        else
+            transaction.TrySetException(exception);
+        ReleaseClose(activation, transaction);
+    }
 
     internal ValueTask<int> CloseTransactionCountAsync() => _lane.RunAsync(() => _closes.Count);
 
@@ -1908,8 +1926,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             }
             if (!closed)
             {
-                ReleaseClose(activation, transaction);
-                transaction.TrySetResult(false);
+                CompleteClose(activation, transaction, result: false);
                 return false;
             }
 
@@ -1922,15 +1939,12 @@ internal sealed class ZLinkSpotNodeCatalog(
         catch (Exception exception)
         {
             await RemoveActivationAsync(activation).ConfigureAwait(false);
-            ReleaseClose(activation, transaction);
-            transaction.TrySetException(exception);
+            CompleteClose(activation, transaction, exception: exception);
             throw;
         }
 
-        ReleaseClose(activation, transaction);
         ZLinkRuntimeMetrics.RecordSpotClosed(registration.SpotNodeName, activation.KindName);
-
-        transaction.TrySetResult(true);
+        CompleteClose(activation, transaction);
         return true;
     }
 
@@ -2074,12 +2088,11 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         if (attempt is null)
         {
-            ReleaseClose(activation, transaction);
             var closedLane = new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 $"Spot '{activation.SpotId}' no longer admits lifecycle work."
             );
-            transaction.TrySetException(closedLane);
+            CompleteClose(activation, transaction, exception: closedLane);
             _ = transaction.Task.Exception;
             throw closedLane;
         }
@@ -2174,16 +2187,14 @@ internal sealed class ZLinkSpotNodeCatalog(
                     )
                     .ConfigureAwait(false);
             }
-            ReleaseClose(activation, transaction);
-            transaction.TrySetException(failures.BuildException()!);
+            CompleteClose(activation, transaction, exception: failures.BuildException()!);
             _ = transaction.Task.Exception;
             failures.ThrowIfAny();
             throw;
         }
         if (!outcome.Closed)
         {
-            ReleaseClose(activation, transaction);
-            transaction.TrySetResult(false);
+            CompleteClose(activation, transaction, result: false);
             return false;
         }
 
@@ -2198,8 +2209,8 @@ internal sealed class ZLinkSpotNodeCatalog(
             runtime.ErrorSink.ReportRuntimeTaskException("spot-close-finalization", exception);
         }
         ZLinkRuntimeMetrics.RecordSpotClosed(registration.SpotNodeName, activation.KindName);
-        ReleaseClose(activation, transaction);
-        transaction.TrySetResult(true);
+        await CloseRegistrationReleasedBeforeTerminal().ConfigureAwait(false);
+        CompleteClose(activation, transaction);
         return true;
     }
 

@@ -4097,13 +4097,13 @@ internal sealed class RelocationBehaviorTrace
         );
     }
 
+    internal Task ObserveAsync(string name) => _signals.GetOrAdd(name, static _ => Signal()).Task;
+
     internal async Task WaitAsync(string name)
     {
         try
         {
-            await _signals
-                .GetOrAdd(name, static _ => Signal())
-                .Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await ObserveAsync(name).WaitAsync(TimeSpan.FromSeconds(15));
         }
         catch (TimeoutException failure)
         {

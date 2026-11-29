@@ -1521,9 +1521,9 @@ protocol error.
 - **The previous owner doesn't send the location-cache invalidation notice (command 50) after forwarding
   command 55.** Command 50 identifies a notice by the non-zero original operation ID. The sender's cache
   expires within `RouteCacheMaxAge`, and sends in the meantime are forwarded on the same route.
-- **When the route is absent, expired, or loops, the previous owner discards the message and records one
-  diagnostic.** A one-way completes at outbound admission, so no result can be returned to the sender. A
-  generation mismatch is handled the same way.
+- **When the route is absent, expired, or forms a loop, or forwarding would exceed eight hops, the
+  previous owner discards the message and records one diagnostic.** A one-way completes at outbound
+  admission, so no result can be returned to the sender. A generation mismatch has the same result.
 - The target processes command 55 on the same Instance Spot path as a Ready one-way command 39 and treats
   the original source node RID and lifecycle generation as the sender (not the forwarding previous owner).
 
@@ -2032,11 +2032,11 @@ fields on the authority (completion count, delivery-pending count, payload refer
 Everything up to `<relocationId>/` is one relocation's prefix, and the prefix snapshot scan uses it including the trailing `/`.
 Integers are decimal with no sign and no leading zeros, `nodeRid` is the RoutingId raw bytes in lowercase hex, and `operationId`
 is the 32-character lowercase hex used by the §3.4 creation terminal key. The value is an [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)
-canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store Redis](02-location-store-redis.en.md)).
+canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store Redis](02-location-store-redis.en.md)). Integers in the value (`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`) are JSON strings in the same decimal form as the key; an integer value not in this form is `DataLost`.
 
 | Field | Meaning |
 |---|---|
-| `formatVersion` | The current value is `1`. Any other value isn't read and is treated as `DataLost`. |
+| `formatVersion` | The current value is the string `"1"`. Any other value isn't read and is treated as `DataLost`. |
 | `relocationId`, `objectKey`, `source`, `operationId`, `replyRouteId` | The key's values and the values in the table above. A mismatch with the key is `DataLost`. |
 | `writer` | The target owner lease (`ownerId`, `leaseGeneration`) that may change this row. |
 | `state` | One of `accepted`, `pending`, `terminalReceived`, `alreadyTerminal`, `sourceLeaseExpired`. |

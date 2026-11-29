@@ -5449,7 +5449,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
             () =>
                 ReportReadyInstanceSpotRejection(
-                    follow,
+                    follow.TargetSpotId,
                     sourceRid,
                     request: false,
                     ServiceWireConstants.FrameworkErrorCode.SpotMoving
@@ -9082,7 +9082,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             else if (instanceReadyRoute)
                 ReportReadyInstanceSpotRejection(
-                    stateful,
+                    stateful.TargetSpotId,
                     sourceRid,
                     request,
                     ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
@@ -9142,7 +9142,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             {
                 if (
                     lookup(stateful) is { } route
-                    && TryForwardInstanceSpot(stateful, sourceRid, received.Parts, route)
+                    && TryForwardInstanceSpot(
+                        sourceRid,
+                        sourceGeneration,
+                        stateful.SourceSpotId,
+                        stateful.TargetSpotId,
+                        stateful.MessageFollowHopCount,
+                        stateful.HasMetadata ? received.Parts[1].AsReadOnlySpan() : default,
+                        received.Parts[payloadOffset].AsReadOnlySpan(),
+                        route
+                    )
                 )
                     return false;
                 accepted = false;
@@ -9203,7 +9212,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
                             ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
                             : ServiceWireConstants.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(stateful, sourceRid, request, failureCode);
+                    ReportReadyInstanceSpotRejection(
+                        stateful.TargetSpotId,
+                        sourceRid,
+                        request,
+                        failureCode
+                    );
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
                     return false;
@@ -9400,10 +9414,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return EnqueueOwned(owner, record, parts, true, ownership.TakeApplicationOwner());
     }
 
-    private bool TryForwardInstanceSpot(
-        ZLinkServiceWireCodec.StatefulRecord stateful,
+    internal bool TryForwardInstanceSpot(
         RoutingId sourceRid,
-        IReadOnlyList<Message> receivedParts,
+        ulong sourceGeneration,
+        string? sourceSpotId,
+        string targetSpotId,
+        byte previousHop,
+        ReadOnlySpan<byte> metadata,
+        ReadOnlySpan<byte> payload,
         ZLinkSpotMessageFollow route
     )
     {
@@ -9417,20 +9435,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             return false;
         }
-        var head = ZLinkServiceWireCodec.EncodeInstanceSpotFollow(stateful, sourceRid, route);
-        var bytes = head.LongLength;
-        for (var i = 1; i < receivedParts.Count; i++)
-            bytes = checked(bytes + (long)receivedParts[i].Size);
+        var head = ZLinkServiceWireCodec.EncodeInstanceSpotFollow(
+            sourceRid,
+            sourceGeneration,
+            sourceSpotId,
+            targetSpotId,
+            previousHop,
+            !metadata.IsEmpty,
+            route
+        );
+        var bytes = head.LongLength + metadata.Length + payload.Length;
         if (!route.TryAcquire(bytes, out var admission))
             return false;
 
         var scheduled = false;
         try
         {
-            var wire = new ReadOnlyMemory<byte>[receivedParts.Count];
-            wire[0] = head;
-            for (var i = 1; i < wire.Length; i++)
-                wire[i] = receivedParts[i].ToArray();
+            ReadOnlyMemory<byte>[] wire = metadata.IsEmpty
+                ? [head, payload.ToArray()]
+                : [head, metadata.ToArray(), payload.ToArray()];
             scheduled = RunRoutedOperation(async () =>
             {
                 using (admission!)
@@ -9440,7 +9463,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             _stop?.Token ?? CancellationToken.None,
                             _ =>
                                 ReportReadyInstanceSpotRejection(
-                                    stateful,
+                                    targetSpotId,
                                     sourceRid,
                                     request: false,
                                     ServiceWireConstants.FrameworkErrorCode.SpotMoving
@@ -9458,7 +9481,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     private void ReportReadyInstanceSpotRejection(
-        ZLinkServiceWireCodec.StatefulRecord stateful,
+        string targetSpotId,
         RoutingId sourceRid,
         bool request,
         ServiceWireConstants.FrameworkErrorCode failureCode
@@ -9472,7 +9495,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     ZLinkDispatchErrorReason.StaleTarget,
                     request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
                     PacketName: null,
-                    SpotId: stateful.TargetSpotId,
+                    SpotId: targetSpotId,
                     SourceRid: sourceRid.ToString(),
                     Exception: ZLinkRequestFailureMapper.CreateCompletionException(
                         RequestResult.Conflict,
