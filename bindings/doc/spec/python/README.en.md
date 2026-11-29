@@ -434,8 +434,9 @@ item maps to one contract test.
 - `ReceivedMessage.read_into()` raises `TypeError` for a read-only buffer and for an object without the
   buffer protocol.
 - `offset < 0` and `offset > size` raise `ValueError`.
-- The copy count is `min(len(buffer), size - offset)`: the first `len(buffer)` bytes of a payload longer
-  than `buffer`, `size - offset` bytes of a shorter one, and 0 when `offset == size`.
+- The copy count is `min(len(buffer), size - offset)`: `len(buffer)` bytes from `offset` when
+  `size - offset` is larger than `len(buffer)`, `size - offset` bytes when it is smaller, and 0 when
+  `offset == size`.
 - The copied contents stay intact after `Received.close()`, and a call on a closed part raises the same
   error as `to_bytes()`.
 - Repeated calls do not increase the number of Python allocated blocks.

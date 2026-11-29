@@ -420,8 +420,8 @@ test 하나로 이어진다.
 
 - `ReceivedMessage.read_into()`는 읽기 전용 buffer와 buffer protocol이 아닌 객체에 `TypeError`를 낸다.
 - `offset < 0`과 `offset > size`는 `ValueError`다.
-- 복사 수는 `min(len(buffer), size - offset)`이다: `buffer`보다 긴 payload는 앞 `len(buffer)` 바이트,
-  짧은 payload는 `size - offset` 바이트이고 `offset == size`면 0이다.
+- 복사 수는 `min(len(buffer), size - offset)`이다: `size - offset`이 `len(buffer)`보다 크면 `offset`부터
+  `len(buffer)` 바이트, 작으면 `size - offset` 바이트이고 `offset == size`면 0이다.
 - 복사한 내용은 `Received.close()` 뒤에도 그대로이고, 닫힌 part의 호출은 `to_bytes()`와 같은 오류를 낸다.
 - 반복 호출 중 Python 할당 블록 수가 늘지 않는다.
 
