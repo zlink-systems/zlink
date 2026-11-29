@@ -162,7 +162,7 @@ class monitoring_runtime_t
                                 spot_id_t spot_id,
                                 timer_failure_event_t failure) const;
     void publish_metric (metric_event_payload_t event) const;
-    void publish_drain (std::uint64_t registration, drain_state_t state) const noexcept;
+    void publish_drain (drain_state_t state) const noexcept;
     void publish_unfinished_join_deliveries (std::size_t count, std::string deliveries) const;
 
   private:

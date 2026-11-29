@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/relocation_unit_fixture.hpp"
 #include <zlink.h>
@@ -144,10 +145,12 @@ class failing_stop_service_t final : public zlink::framework::hosted_service_t,
     }
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &) override
     {
-        if (_runtime_report)
+        if (_runtime_report) {
             _runtime_failures->report (
               std::make_exception_ptr (std::runtime_error ("runtime-only failure")));
-        else if (!_timer)
+            zlink::framework::test::acknowledge_delivery (std::chrono::steady_clock::now ()
+                                                          + std::chrono::seconds (5));
+        } else if (!_timer)
             fail_socket = true;
         _app.stop ();
         return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
