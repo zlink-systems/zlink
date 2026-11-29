@@ -41,6 +41,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelay;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RequestSourceFence;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1;
@@ -498,10 +499,22 @@ final class ZLinkJavaRequesterReplyRelayTest {
             // The sender authenticates command 46 from the pending row's requester fence.
             observe(second, first);
             first.connectPeer(second.status().localEndpoint(), second.routingId());
-            long deadline = System.nanoTime() + WAIT.toNanos();
+            // A node resends HELLO only at each liveness interval until ADMIT arrives
+            // (spec 03-mesh-node.en.md:323-327), so a lost first HELLO costs one interval.
+            // Wait up to the peer timeout, which spans more than one resend.
+            long deadline =
+                    System.nanoTime() + ZLinkServiceLivenessRegistry.DEFAULT_PEER_TIMEOUT.toNanos();
             while (!admitted(first, second) || !admitted(second, first)) {
                 if (System.nanoTime() - deadline >= 0) {
-                    throw new AssertionError("peer admission did not complete");
+                    throw new AssertionError(
+                            "peer admission did not complete: "
+                                    + first.routingId()
+                                    + " peers="
+                                    + first.peers()
+                                    + ", "
+                                    + second.routingId()
+                                    + " peers="
+                                    + second.peers());
                 }
                 Thread.sleep(1);
             }
