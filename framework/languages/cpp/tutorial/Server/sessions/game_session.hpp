@@ -63,8 +63,9 @@ class game_session_t final : public fw::packet_stream_session_t
             auto located = actors.get_or_create (
               "player", request.player_id, create_player_t{request.player_id});
             if (!located)
-                throw fw::framework_exception_t (located.error_kind (),
-                                                 "Player creation was rejected.");
+                throw fw::framework_exception_t (
+                  located.error_kind (),
+                  std::string ("Player creation failed: ") + located.error ()->what ());
 
             auto bound = co_await actors.bind_or_get (located.value ().ref ()).async ();
             stream
