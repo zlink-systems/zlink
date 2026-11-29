@@ -1641,56 +1641,75 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             String securityIdentity,
             ZLinkMeshNodeObjectRole objectRole) {
         return runDescriptorTurn(
-                () -> {
-                    port.inStateLane(
-                            () -> {
-                                peerAdmissionExpectations.put(
-                                        Objects.requireNonNull(peerRid, "peerRid"),
-                                        new PeerAdmissionExpectation(
-                                                endpoint,
-                                                lifecycleGeneration,
-                                                securityIdentity,
-                                                objectRole));
-                                discardEndedAdmissionFromPreviousLifecycle(
-                                        peerRid, lifecycleGeneration);
-                                publishPeerObservation();
-                                return null;
-                            });
-                    signalStateChanged(peerRid);
-                });
+                () ->
+                        port.stateLane()
+                                .runNowOrQueue(
+                                        () -> {
+                                            peerAdmissionExpectations.put(
+                                                    Objects.requireNonNull(peerRid, "peerRid"),
+                                                    new PeerAdmissionExpectation(
+                                                            endpoint,
+                                                            lifecycleGeneration,
+                                                            securityIdentity,
+                                                            objectRole));
+                                            discardEndedAdmissionFromPreviousLifecycle(
+                                                    peerRid, lifecycleGeneration);
+                                            publishPeerObservation();
+                                            return null;
+                                        })
+                                .thenCompose(
+                                        ignored ->
+                                                runDescriptorTurn(
+                                                        () -> {
+                                                            signalStateChanged(peerRid);
+                                                            return CompletableFuture.completedStage(
+                                                                    null);
+                                                        })));
     }
 
     @Override
     public CompletionStage<Void> refreshSessionFences(
             List<ZLinkAutoConnectPeer> descriptors, ZLinkLocationRepository repository) {
         return runDescriptorTurn(
-                        () -> {
-                            port.inStateLane(
-                                    () -> {
-                                        for (var row : descriptors) {
-                                            if (row.nodeRid().equals(routingId())) continue;
-                                            peerAdmissionExpectations.computeIfPresent(
-                                                    row.nodeRid(),
-                                                    (rid, old) -> {
-                                                        discardEndedAdmissionFromPreviousLifecycle(
-                                                                rid, row.generation());
-                                                        return new PeerAdmissionExpectation(
-                                                                old.endpoint(),
-                                                                row.generation(),
-                                                                old.securityIdentity(),
-                                                                old.objectRole(),
-                                                                row.ownerId(),
-                                                                row.ownerLeaseGeneration());
-                                                    });
-                                        }
-                                        publishPeerObservation();
-                                        return null;
-                                    });
-                            for (var row : descriptors) {
-                                if (!row.nodeRid().equals(routingId()))
-                                    signalStateChanged(row.nodeRid());
-                            }
-                        })
+                        () ->
+                                port.stateLane()
+                                        .runNowOrQueue(
+                                                () -> {
+                                                    for (var row : descriptors) {
+                                                        if (row.nodeRid().equals(routingId()))
+                                                            continue;
+                                                        peerAdmissionExpectations.computeIfPresent(
+                                                                row.nodeRid(),
+                                                                (rid, old) -> {
+                                                                    discardEndedAdmissionFromPreviousLifecycle(
+                                                                            rid, row.generation());
+                                                                    return new PeerAdmissionExpectation(
+                                                                            old.endpoint(),
+                                                                            row.generation(),
+                                                                            old.securityIdentity(),
+                                                                            old.objectRole(),
+                                                                            row.ownerId(),
+                                                                            row
+                                                                                    .ownerLeaseGeneration());
+                                                                });
+                                                    }
+                                                    publishPeerObservation();
+                                                    return null;
+                                                })
+                                        .thenCompose(
+                                                ignored ->
+                                                        runDescriptorTurn(
+                                                                () -> {
+                                                                    for (var row : descriptors) {
+                                                                        if (!row.nodeRid()
+                                                                                .equals(
+                                                                                        routingId()))
+                                                                            signalStateChanged(
+                                                                                    row.nodeRid());
+                                                                    }
+                                                                    return CompletableFuture
+                                                                            .completedStage(null);
+                                                                })))
                 .thenCompose(
                         ignored ->
                                 ((ZLinkJavaRawSpotNode) spotNode())
@@ -1723,25 +1742,32 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 () -> {
                     if (peerAdmissionExpectations.remove(peerRid) != null) {
                         publishPeerObservation();
-                        retireUnownedPeer(peerRid);
+                        return retireUnownedPeer(peerRid);
                     }
+                    return CompletableFuture.completedStage(null);
                 });
     }
 
-    private void retireUnownedPeer(RoutingId target) {
+    private CompletionStage<Void> retireUnownedPeer(RoutingId target) {
         if (target == null || hasPeerExpectation(target)) {
             signalStateChanged(target);
-            return;
+            return CompletableFuture.completedStage(null);
         }
-        boolean absent =
-                port.inStateLane(
+        knownPeerChannels.remove(target);
+        return port.stateLane()
+                .runNowOrQueue(
                         () -> {
                             endedAdmissions.remove(target);
                             disconnectAdmitted(target, admittedConnectionId(target));
                             return topology == null || topology.peer(target).isEmpty();
-                        });
-        knownPeerChannels.remove(target);
-        if (absent) signalLifecycleEnded(target);
+                        })
+                .thenCompose(
+                        absent ->
+                                runDescriptorTurn(
+                                        () -> {
+                                            if (absent) signalLifecycleEnded(target);
+                                            return CompletableFuture.completedStage(null);
+                                        }));
     }
 
     private record StateObserver(
@@ -9791,16 +9817,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return String.join(",", fields);
     }
 
-    CompletionStage<Void> runDescriptorTurn(Runnable command) {
+    CompletionStage<Void> runDescriptorTurn(Supplier<? extends CompletionStage<Void>> command) {
         if (!descriptorStateLane.isOnLane())
-            return descriptorStateLane.runNowOrQueue(
-                    () -> {
-                        command.run();
-                        return null;
-                    });
+            return descriptorStateLane.runNowOrQueue(command::get).thenCompose(stage -> stage);
         try {
-            command.run();
-            return CompletableFuture.completedStage(null);
+            return command.get();
         } catch (RuntimeException failure) {
             return CompletableFuture.failedStage(failure);
         }
