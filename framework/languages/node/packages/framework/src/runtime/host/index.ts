@@ -2274,6 +2274,7 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private async cleanupOwnerForDrain(signal: AbortSignal): Promise<void> {
+    this.serviceRelocation.discardUnclaimedTargetAdmissions();
     const runtime = this.locationOwner.currentRuntime;
     if (runtime === undefined) return;
     try {

@@ -31,7 +31,7 @@ final class ZLinkAggregateInventoryStoreTest {
     private static final HexFormat HEX = HexFormat.of();
     private static final JsonNode GOLDEN = golden();
 
-    private static JsonNode golden() {
+    static JsonNode golden() {
         Path directory = Path.of("").toAbsolutePath();
         while (directory != null) {
             Path path =

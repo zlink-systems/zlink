@@ -5,6 +5,9 @@ const { performance } = require('node:perf_hooks');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
+const {
   createFrameworkRegistrationWithBuilder,
   ZLinkFrameworkRuntimeHost,
   ZLinkFrameworkTerminationOutcome,
@@ -205,6 +208,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       let preserveWrites = 0;
       // Fixture assertions run outside the Store's failure and retry handling.
       const storeSignals = [];
+      const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
       const runtimeOptions = {
         metrics,
         sourceQuiescenceChanged: () => {
@@ -238,6 +242,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
           }
         }),
         spotManager: () => ({
+          formalRemoteActorAdmissions: admissions,
           isSpotClosing: () => false,
           pendingSpotCloseDecision: () => undefined,
           completeRelocationSource: async () => {}

@@ -16,6 +16,7 @@ import java.util.Objects;
 public final class ZLinkServiceM6AWireCodec {
     public static final int IDENTITY_MISMATCH_REJECT_REASON =
             (int) ServiceWireCodec.RejectReason.IDENTITY_MISMATCH.wire;
+    public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int MAX_ENDPOINT_BYTES = 4096;
     private static final int FIELD_STATE = 1;
     private static final int FIELD_APPLICATION_VERSION = 2;

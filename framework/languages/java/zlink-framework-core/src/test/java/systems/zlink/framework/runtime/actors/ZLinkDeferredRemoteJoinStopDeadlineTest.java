@@ -26,7 +26,6 @@ import systems.zlink.framework.spots.*;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -271,12 +270,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, ZLinkLocationStore store, InMemoryRelocationStore relocations)
-            throws Exception {
-        final int port;
-        try (var socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
+            RoutingId rid, ZLinkLocationStore store, InMemoryRelocationStore relocations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRelocationStore(relocations);
@@ -285,7 +279,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(rid)
-                        .listen("tcp://127.0.0.1:" + port)
+                        .listen("tcp://127.0.0.1:0")
                         .setPlacementWeight(SOURCE.equals(rid) ? 100 : 1);
         mesh.channelName(MESH).server();
         var objects = mesh.objects().server();

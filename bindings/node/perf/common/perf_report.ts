@@ -80,11 +80,11 @@ function formatTimestamp(date) {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
 
-function retainLatestFiles(dir, maxFiles) {
+function retainLatestFiles(dir, maxFiles, reportPrefix) {
   if (!fs.existsSync(dir)) {
     return;
   }
-  const files = fs.readdirSync(dir).sort();
+  const files = fs.readdirSync(dir).filter((name) => name.startsWith(reportPrefix)).sort();
   while (files.length > maxFiles) {
     const oldest = files.shift();
     fs.rmSync(path.join(dir, oldest), { force: true });
@@ -130,7 +130,7 @@ function writeReport(reportDir, lang, suite, options, renderedSections, completi
   if (options.output) {
     fs.writeFileSync(options.output, `${content}\n`, 'utf8');
   }
-  retainLatestFiles(reportDir, keepCount);
+  retainLatestFiles(reportDir, keepCount, `perf_${lang}_`);
   return file;
 }
 

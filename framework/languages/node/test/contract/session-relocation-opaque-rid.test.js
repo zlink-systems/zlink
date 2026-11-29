@@ -3,6 +3,9 @@ const { relocationAuthorityStore } = require('./fixtures/relocation-authority-st
 const { createRelayHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
 const framework = require('../../packages/framework/dist/internal');
 const { RoutingId } = require('@zlink-systems/zlink');
 const { ZLinkActorTransferRuntime } = require('../../packages/framework/dist/internal');
@@ -173,12 +176,14 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
     return SubmitResult.Ok;
   };
   sourceRuntime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     meshNode: () => ({
       status: () => ({ routingId: ids.source, lifecycleGeneration: 2n }),
       sendToNode: (_target, bytes) => submit(sessionRuntime, ids.source, bytes)
     })
   });
   sessionRuntime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     currentOwner: () => ({ ownerId: 'session-owner-id', leaseGeneration: 8n }),
     meshNode: () => ({
       status: () => ({ routingId: ids.owner, lifecycleGeneration: 4n }),
@@ -557,6 +562,7 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
         return true;
       }
     };
+    const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
     const runtime = new ZLinkHostServiceRelocationRuntime({
       registration: {
         spotNodes: new Map([
@@ -581,6 +587,7 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
         storeNow: new Date()
       })),
       spotManager: () => ({
+        formalRemoteActorAdmissions: admissions,
         pendingSpotCloseDecision: () => undefined,
         isSpotClosing: () => false
       }),
@@ -1080,6 +1087,7 @@ test('aggregate reaches coordinator with both Actors and membership but only the
     { actorId: 'live-participant' }
   );
   let envelope;
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     registration: {
       spotNodes: new Map([
@@ -1103,7 +1111,11 @@ test('aggregate reaches coordinator with both Actors and membership but only the
       allocation: { state: 'active', objectKind: 'user_spot', stableType: 'Unit' },
       storeNow: new Date()
     })),
-    spotManager: () => ({ pendingSpotCloseDecision: () => undefined, isSpotClosing: () => false }),
+    spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
+      pendingSpotCloseDecision: () => undefined,
+      isSpotClosing: () => false
+    }),
     meshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
       sealSpotMessageFollowIngress: () => ({ spotId: 'spot' }),
