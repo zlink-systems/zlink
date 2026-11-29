@@ -43,8 +43,7 @@ public final class ZLinkActorRuntimeTestAccess {
         return runtime.dispatches.stateLane;
     }
 
-    public static ZLinkActorJoinRelocationPort actorJoinRelocationPort(
-            ZLinkActorRuntime runtime) {
+    public static ZLinkActorJoinRelocationPort actorJoinRelocationPort(ZLinkActorRuntime runtime) {
         return runtime.actorJoinRelocationPort;
     }
 }
