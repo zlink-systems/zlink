@@ -195,7 +195,10 @@ single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-repl
 +--------------------------------------+
 ```
 - sender flow: synchronous blocking send를 연속 수행한다. HWM 도달 시 Core가
-  sender thread를 대기시킨다.
+  sender thread를 대기시킨다. Go sender는 public blocking terminal이 없으므로 `Submit(ctx)` 뒤
+  같은 sender goroutine에서 `Admitted(ctx)`로 admission을 기다린다
+  ([비동기 완료 표면 정책](../../bindings/doc/spec/async-coroutine-policy.ko.md) §1). 다른
+  goroutine·poller에 admission 대기를 넘기지 않는다.
 - recv/progress flow: recv 루프 안에서 throughput/latency 집계를 수행한다.
   recv loop 구조와 active 집계 anchor는 모든 raw one-way 패턴과 바인딩에서
   동일 의미로 유지해야 한다.
