@@ -729,8 +729,8 @@ public sealed class StandaloneActorRelocationRuntimeTests
         );
 
         Assert.Equal(0, batch.Count);
-        Assert.True(IsDisposed(header));
-        Assert.True(IsDisposed(body));
+        Assert.True(MessageTestAssertions.IsDisposed(header));
+        Assert.True(MessageTestAssertions.IsDisposed(body));
         Assert.Equal(0, payloadOwner.DisposeCount);
         Assert.Equal(
             "retained",
@@ -781,8 +781,8 @@ public sealed class StandaloneActorRelocationRuntimeTests
                 rejectedPayloadOwner
             )
         );
-        Assert.True(IsDisposed(rejectedHeader));
-        Assert.True(IsDisposed(rejectedBody));
+        Assert.True(MessageTestAssertions.IsDisposed(rejectedHeader));
+        Assert.True(MessageTestAssertions.IsDisposed(rejectedBody));
         Assert.Equal(1, rejectedPayloadOwner.DisposeCount);
         state.Handoff.Reset();
     }
@@ -1700,19 +1700,6 @@ public sealed class StandaloneActorRelocationRuntimeTests
             source,
             replyRouteId
         );
-    }
-
-    private static bool IsDisposed(Message message)
-    {
-        try
-        {
-            _ = message.Size;
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
     }
 
     private sealed class DisposeProbe : IDisposable

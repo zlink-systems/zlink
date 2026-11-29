@@ -448,10 +448,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     ]),
                 ];
                 mesh.CompleteNativeApplicationRequest(pending, RequestResult.Ok, wire, physical);
-                Assert.All(
-                    wire,
-                    part => Assert.Throws<ObjectDisposedException>(() => _ = part.Size)
-                );
+                Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
             }
             else
                 Assert.Equal(SubmitResult.Ok, record.Reply([response]));
@@ -2777,7 +2774,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(0, Volatile.Read(ref directReplyCount));
             Assert.All(
                 requestMessages.Concat(sendMessages),
-                message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
+                message => Assert.True(MessageTestAssertions.IsDisposed(message))
             );
 
             var restored = state.Handoff.AbortCapture();
@@ -7097,18 +7094,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = actorBody.AsReadOnlySpan();
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(actorBody),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -7151,7 +7137,12 @@ public sealed partial class EntrySpotActorDispatchTests
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.True(SpinWait.SpinUntil(() => IsDisposed(body), TimeSpan.FromSeconds(5)));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => MessageTestAssertions.IsDisposed(body),
+                TimeSpan.FromSeconds(5)
+            )
+        );
         Assert.True(
             SpinWait.SpinUntil(() => node.NoBindReplies.Count == 1, TimeSpan.FromSeconds(5))
         );
@@ -7221,7 +7212,7 @@ public sealed partial class EntrySpotActorDispatchTests
             )
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(IsDisposed(overflowBody));
+        Assert.False(MessageTestAssertions.IsDisposed(overflowBody));
         Assert.False(probe.ActorASecondStarted.Task.IsCompleted);
 
         await spot.RaiseDispatch(
@@ -7244,7 +7235,12 @@ public sealed partial class EntrySpotActorDispatchTests
 
         probe.ReleaseActorAFirst.TrySetResult();
         await probe.ActorASecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(SpinWait.SpinUntil(() => IsDisposed(overflowBody), TimeSpan.FromSeconds(5)));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => MessageTestAssertions.IsDisposed(overflowBody),
+                TimeSpan.FromSeconds(5)
+            )
+        );
         await runner.StopAsync();
         await runtime.StopAsync(CancellationToken.None);
     }
@@ -7313,7 +7309,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await probe.ActorASecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(
                 SpinWait.SpinUntil(
-                    () => IsDisposed(secondBatch[1].Message),
+                    () => MessageTestAssertions.IsDisposed(secondBatch[1].Message),
                     TimeSpan.FromSeconds(5)
                 )
             );
@@ -7371,7 +7367,12 @@ public sealed partial class EntrySpotActorDispatchTests
             await Submit(secondBatch);
             Assert.Equal(new[] { "actor-a:first:start" }, probe.Events.ToArray());
             probe.ReleaseActorAFirst.TrySetResult();
-            Assert.True(SpinWait.SpinUntil(() => bodies.All(IsDisposed), TimeSpan.FromSeconds(5)));
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () => bodies.All(MessageTestAssertions.IsDisposed),
+                    TimeSpan.FromSeconds(5)
+                )
+            );
             Assert.Equal(
                 new[]
                 {
@@ -7570,7 +7571,7 @@ public sealed partial class EntrySpotActorDispatchTests
         await dispatched.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         await drain.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new[] { "route:start", "route:end" }, probe.Events.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => first.Parts[0].Size);
+        Assert.True(MessageTestAssertions.IsDisposed(first.Parts[0]));
         await runner.StopAsync();
     }
 
@@ -7613,8 +7614,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         Assert.False(probe.RouteStarted.Task.IsCompleted);
         Assert.Empty(runner.ActiveOnSupervisorLane);
-        Assert.Throws<ObjectDisposedException>(() => first.Parts[0].Size);
-        Assert.Throws<ObjectDisposedException>(() => second.Parts[0].Size);
+        Assert.True(MessageTestAssertions.IsDisposed(first.Parts[0]));
+        Assert.True(MessageTestAssertions.IsDisposed(second.Parts[0]));
         await runner.StopAsync();
     }
 
@@ -10235,7 +10236,7 @@ public sealed partial class EntrySpotActorDispatchTests
             node.DeliverLateActorReply();
 
             Assert.True(delivered is not null);
-            Assert.Throws<ObjectDisposedException>(() => delivered!.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(delivered!));
             Assert.False(rows.HasCachedActorRoute(key));
         }
         finally
@@ -10384,7 +10385,7 @@ public sealed partial class EntrySpotActorDispatchTests
             node.DeliverLateActorReply();
 
             Assert.True(delivered is not null);
-            Assert.Throws<ObjectDisposedException>(() => delivered!.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(delivered!));
             Assert.True(rows.HasCachedActorRoute(key));
             Assert.Equal(
                 oldRoute.ActorRef.ObjectGeneration + 1,
@@ -11026,8 +11027,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
             await DispatchEntryActorPartsAsync(runtime, parts, CancellationToken.None);
 
-            Assert.Throws<ObjectDisposedException>(() => badHeader.AsReadOnlySpan());
-            Assert.Throws<ObjectDisposedException>(() => badBody.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(badHeader));
+            Assert.True(MessageTestAssertions.IsDisposed(badBody));
             var reply = Assert.Single(node.NoBindReplies);
             var decoded = DecodeReplyFrame<ProbeReply>(Assert.Single(reply.Parts));
             Assert.Equal("ok:actor-a", decoded.Payload.Value);
@@ -11072,7 +11073,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
 
             Assert.Equal(ZLinkFrameworkErrorKind.NotFound, exception.Kind);
-            Assert.Throws<ObjectDisposedException>(() => leakedPart.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(leakedPart));
         }
         finally
         {
@@ -11605,7 +11606,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ),
                 [lateReply]
             );
-            Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(lateReply));
         }
         finally
         {
@@ -11663,7 +11664,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ),
                 [lateReply]
             );
-            Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(lateReply));
         }
         finally
         {
@@ -12046,10 +12047,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 node.ActorJoinSubmittedParts
             );
             Assert.NotEmpty(submitted);
-            Assert.All(
-                submitted,
-                part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-            );
+            Assert.All(submitted, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
         finally
         {
@@ -12091,10 +12089,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 node.ActorJoinSubmittedParts
             );
             Assert.NotEmpty(submitted);
-            Assert.All(
-                submitted,
-                part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-            );
+            Assert.All(submitted, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
         finally
         {
@@ -14429,19 +14424,6 @@ public sealed partial class EntrySpotActorDispatchTests
     private static ZLinkServiceWireCodec.RequestSourceFence AcceptedRequestSource(
         RoutingId sourceNode
     ) => new("accepted-source-owner", 1, sourceNode, 1);
-
-    private static bool IsDisposed(Message message)
-    {
-        try
-        {
-            _ = message.Size;
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
-    }
 
     private static (ZlinkStreamHeader Header, T Payload) DecodeReplyFrame<T>(byte[] frame)
     {
