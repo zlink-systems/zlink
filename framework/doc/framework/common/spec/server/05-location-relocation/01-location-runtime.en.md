@@ -2032,7 +2032,7 @@ fields on the authority (completion count, delivery-pending count, payload refer
 Everything up to `<relocationId>/` is one relocation's prefix, and the prefix snapshot scan uses it including the trailing `/`.
 Integers are decimal with no sign and no leading zeros, `nodeRid` is the RoutingId raw bytes in lowercase hex, and `operationId`
 is the 32-character lowercase hex used by the §3.4 creation terminal key. The value is an [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)
-canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store Redis](02-location-store-redis.en.md)). Integers in the value (`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`) are JSON strings in the same decimal form as the key.
+canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store Redis](02-location-store-redis.en.md)). Integers in the value (`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`) are JSON strings in the same decimal form as the key; an integer value not in this form is `DataLost`.
 
 | Field | Meaning |
 |---|---|

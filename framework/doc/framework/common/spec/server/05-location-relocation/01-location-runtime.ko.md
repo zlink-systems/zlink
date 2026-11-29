@@ -1799,7 +1799,7 @@ Store를 다시 읽지 않는다. Peer admission은 Store에서 이 descriptor�
 `<relocationId>/`까지가 한 relocation의 prefix이고, 끝의 `/`까지 포함해 prefix snapshot scan에 쓴다. 정수는 부호와 선행 0이 없는
 10진수, `nodeRid`는 RoutingId raw bytes의 소문자 16진수, `operationId`는 §3.4 creation terminal key와 같은 32자 소문자 16진수다.
 값은 [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonical JSON object이며 Location Store value 상한(1 MiB,
-[Location Store Redis](02-location-store-redis.ko.md))을 따른다. 값의 정수(`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`)는 key와 같은 10진수 JSON 문자열이다.
+[Location Store Redis](02-location-store-redis.ko.md))을 따른다. 값의 정수(`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`)는 key와 같은 10진수 JSON 문자열이며, 이 형식이 아닌 정수 값은 `DataLost`다.
 
 | Field | 의미 |
 |---|---|
