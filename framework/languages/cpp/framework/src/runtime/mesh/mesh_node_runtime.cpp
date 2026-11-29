@@ -894,6 +894,9 @@ task_t<void> mesh_node_runtime_t::start (
           return spot_node_runtime_t (spot_state)
             .adopt_committed_actor_relocation_authority (target, target_node_generation,
                                                          target_owner_lease_generation);
+      },
+      [spot_state] {
+          return spot_node_runtime_t (spot_state).discard_unclaimed_actor_admissions_async ();
       });
     if (_instance_spot_materializer) {
         node->configure_instance_spot_operations (_user_spot_store, _instance_spot_relocations,
@@ -1909,10 +1912,25 @@ task_t<bool> mesh_node_runtime_t::send_instance_spot_activation_remote (
       target_node, std::move (request), std::move (metadata), std::move (application_payload));
 }
 
-void mesh_node_runtime_t::request_stop () noexcept
+void mesh_node_runtime_t::request_stop (const std::shared_ptr<mesh_node_runtime_t> &node)
 {
-    if (_node)
-        (void) _node->seal_relocation_targets ();
+    if (!node->_node)
+        return;
+    // Target terminals can still own parked application requests.
+    const auto failures = node->_state->spot_state->runtime_failures ();
+    node->_active_application_callbacks.fetch_add (1, std::memory_order_relaxed);
+    try {
+        auto sealed = node->_node->seal_relocation_targets ();
+        detail::observe_task_terminal (sealed, [node, failures] (const result_t<void> &result) {
+            if (!result)
+                failures->report (result.exception ());
+            node->application_work_finished ();
+        });
+    }
+    catch (...) {
+        node->application_work_finished ();
+        throw;
+    }
 }
 
 void mesh_node_runtime_t::cancel_pending_dispatch_waits () noexcept
