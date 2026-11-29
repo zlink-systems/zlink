@@ -46,6 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRelease
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
@@ -258,8 +259,10 @@ class ZLinkLocationStoreResolverTest {
 
         @Override
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-                ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
-            return authority.commitAggregate(fence, cancellation);
+                ZLinkAggregateFence fence,
+                java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
+                ZLinkStoreCancellation cancellation) {
+            return authority.commitAggregate(fence, acceptedReplies, cancellation);
         }
 
         @Override

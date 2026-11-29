@@ -8,6 +8,7 @@ using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -3858,14 +3859,16 @@ internal sealed partial class ZLinkFrameworkRuntime
         string actorId,
         ZlinkStreamHeader header,
         Message payload,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken,
+        Action? releaseIngress
     )
     {
         return _actorSessionManager.SubmitActorByIdAsync(
             actorId,
             header,
             payload,
-            cancellationToken
+            cancellationToken,
+            releaseIngress
         );
     }
 
@@ -4983,7 +4986,8 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal async ValueTask ResetActorRuntimeGenerationAsync(
         CancellationToken cancellationToken = default,
-        Action<Exception>? detachedCleanupFailure = null
+        Action<Exception>? detachedCleanupFailure = null,
+        Func<Task, ValueTask>? join = null
     )
     {
         var failures = new List<Exception>();
@@ -4997,7 +5001,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             return;
         }
         await CaptureAsync(() =>
-                _actorSessionManager.ResetGenerationAsync(cancellationToken, detachedCleanupFailure)
+                _actorSessionManager.ResetGenerationAsync(
+                    cancellationToken,
+                    detachedCleanupFailure,
+                    join
+                )
             )
             .ConfigureAwait(false);
         _standaloneActorRelocationRuntime.CompleteTargetGenerationReset();

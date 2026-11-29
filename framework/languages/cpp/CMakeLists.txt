@@ -1029,6 +1029,9 @@ function(zlink_framework_cpp_add_test)
   endif()
   add_test(NAME "${ZLINK_TEST_NAME}" COMMAND ${ZLINK_TEST_COMMAND})
   set(test_environment ${ZLINK_TEST_ENVIRONMENT})
+  # Tests locate source fixtures through ZLINK_CPP_SOURCE_ROOT, never through __FILE__
+  # (ccache CCACHE_BASEDIR rewrites __FILE__ to a relative path).
+  list(APPEND test_environment "ZLINK_CPP_SOURCE_ROOT=${ZLINK_FRAMEWORK_CPP_DIR}")
   if(WIN32)
     set(test_path
       "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin;${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX}/bin")
@@ -1914,6 +1917,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME zlink_cpp_framework_mesh_management_async_test
     COMMAND zlink_cpp_framework_mesh_node_vertical_test --management-async
     LABELS "framework-unit;framework-zlink;framework-zlink-spot"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_join_shutdown
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --unclaimed-actor-join-shutdown
+    LABELS "framework-unit;framework-regression;actor-join;relocation"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
     NAME zlink_cpp_framework_connect_intent_test
@@ -3616,7 +3624,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${CMAKE_CURRENT_LIST_DIR}/connector/core/src
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   target_link_libraries(test_cpp_stream_control_contract PRIVATE zlink::stream_connector)
-  foreach(_control_case server server-core connector debug)
+  set(_control_cases server server-core connector debug slow-callback)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND _control_cases slow-file)
+  endif()
+  foreach(_control_case IN LISTS _control_cases)
     zlink_framework_cpp_add_test(
       NAME test_cpp_stream_control_${_control_case}
       COMMAND test_cpp_stream_control_contract ${_control_case}

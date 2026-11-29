@@ -2,6 +2,9 @@ package systems.zlink.stream.connector;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.stream.connector.ConnectorTestAwait.awaitCompletion;
+
+import java.io.EOFException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Map;
@@ -10,13 +13,13 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 final class ScriptedStreamTransport implements ZLinkStreamTransportConnection {
-    private final EndingGate closeGate;
+    private final Gate closeGate;
     private final CompletableFuture<ZLinkStreamWireProtocol.Header> written =
             new CompletableFuture<>();
     private CompletableFuture<ZLinkStreamWireProtocol.Frame> inbound = new CompletableFuture<>();
     private volatile boolean open = true;
 
-    ScriptedStreamTransport(EndingGate closeGate) {
+    ScriptedStreamTransport(Gate closeGate) {
         this.closeGate = closeGate;
     }
 
@@ -56,6 +59,11 @@ final class ScriptedStreamTransport implements ZLinkStreamTransportConnection {
 
     void deliverInvalidHeader() {
         deliver(new ZLinkStreamWireProtocol.Frame(new byte[] {-1, -1, -1, -1}, new byte[0]));
+    }
+
+    void failRead() {
+        assertTrue(
+                inbound.completeExceptionally(new EOFException("scripted transport disconnected")));
     }
 
     void deliverServerDrain() {
@@ -105,9 +113,13 @@ final class ScriptedStreamTransport implements ZLinkStreamTransportConnection {
         open = false;
     }
 
-    static final class EndingGate {
+    static final class Gate {
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> release = new CompletableFuture<>();
+
+        void awaitEntered() throws Exception {
+            awaitCompletion(entered);
+        }
 
         void awaitEntered(long timeoutSeconds) throws Exception {
             entered.get(timeoutSeconds, TimeUnit.SECONDS);
@@ -118,8 +130,12 @@ final class ScriptedStreamTransport implements ZLinkStreamTransportConnection {
         }
 
         void hold() {
+            pause().toCompletableFuture().join();
+        }
+
+        CompletionStage<Void> pause() {
             entered.complete(null);
-            release.join();
+            return release;
         }
     }
 }

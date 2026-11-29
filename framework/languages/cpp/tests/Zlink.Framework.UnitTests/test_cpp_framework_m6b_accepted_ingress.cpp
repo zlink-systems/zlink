@@ -17,6 +17,7 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <nlohmann/json.hpp>
 #include <atomic>
@@ -46,8 +47,8 @@ namespace zlink::framework::test::m6b
 void verify_discovery_owner_metadata_preserved ()
 {
     using namespace zlink::framework;
-    const auto path = std::filesystem::path (__FILE__).parent_path ().parent_path ()
-                      / "fixtures/source-request-owner.json";
+    const auto path =
+      zlink::framework::test::cpp_source_root () / "tests/fixtures/source-request-owner.json";
     std::ifstream input (path);
     assert (input);
     const auto fixture = nlohmann::json::parse (input);

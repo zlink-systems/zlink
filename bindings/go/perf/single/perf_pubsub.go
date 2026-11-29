@@ -80,10 +80,11 @@ func runPubSub(cfg benchmarkConfig) perfcommon.Result {
 		}
 	}()
 
+	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	sequence := perfcommon.NextMetricSequence()
 	for time.Now().Before(window.StopAt) {
 		sent, err := perfcommon.SubmitMeasurement(publisher.Publish(singlePubSubTopic),
-			perfcommon.NewActiveMessageWithSequence(cfg.msgSize, sequence), zlink.SendFlagsNone)
+			perfcommon.NewActiveMessageFromBuffer(payload, sequence), zlink.SendFlagsNone)
 		if err != nil {
 			if perfcommon.IsTransient(err) {
 				perfcommon.PollIdle(time.Millisecond)
