@@ -23,9 +23,14 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateParticipant;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregatePrepareRequest;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMutation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -734,6 +739,67 @@ final class ZLinkRelocationObservationPublicTest {
     }
 
     @Test
+    void relocatedStandaloneActorAnswersAfterCommitReplyAndReadAreLost() throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var relocations = new InMemoryRelocationStore();
+        var targetRid = RoutingId.from("lost-commit-target");
+        var verificationReadFailed = new CompletableFuture<Void>();
+        var actorId = "retiring-actor";
+        try (var source =
+                ZLinkFrameworkRuntimeTestAccess.start(
+                        options("lost-commit-source", locations, relocations, null, false))) {
+            awaitReady(source);
+            var actor =
+                    assertInstanceOf(
+                                    ZLinkActorCreateResult.Created.class,
+                                    await(source.actorManager().create(actorId, "player").submit()))
+                            .actor();
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var target =
+                            ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                                    options(
+                                            "lost-commit-target",
+                                            locations,
+                                            relocations,
+                                            endpoint,
+                                            false),
+                                    new ZLinkJavaBackendAdapterFactory(),
+                                    ZLinkHandlerActivator.reflection(),
+                                    null,
+                                    new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                            .aggregateRelocationAuthorityStoreDecorator(
+                                                    store ->
+                                                            ZLinkAggregateRelocationCoordinatorTestAccess
+                                                                    .loseStandaloneCommitReplyAndRead(
+                                                                            store,
+                                                                            verificationReadFailed)));
+                    var ready =
+                            observe(
+                                    source.routeMeshRuntime().observe(MESH, 8),
+                                    status -> status.isReady() && status.readyPeerCount() > 0)) {
+                awaitReady(target);
+                await(ready.result);
+                var result = await(source.relocate(relocationOptions()));
+                assertEquals(
+                        ZLinkFrameworkRelocationOutcome.RELOCATED,
+                        result.outcome(),
+                        result.toString());
+                assertTrue(verificationReadFailed.isDone());
+                assertEquals(
+                        targetRid,
+                        await(target.actorManager().find(actorId)).orElseThrow().nodeRid());
+                assertEquals(
+                        Long.valueOf(actor.objectGeneration()),
+                        await(
+                                target.actorClient()
+                                        .requestToActor(actorId, new ReadGeneration())
+                                        .timeout(WAIT)
+                                        .submit(Long.class)));
+            }
+        }
+    }
+
+    @Test
     void disabledStandaloneActorBlocksMixedHostBeforeAnyUnitStarts() throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var relocations = new InMemoryRelocationStore();
@@ -1020,6 +1086,35 @@ final class ZLinkRelocationObservationPublicTest {
                                 }
                                 if (method.getName().equals("abortAggregate")) beforeAbort.run();
                                 try {
+                                    if (method.getName().equals("compareExchange")) {
+                                        var mutation = (ZLinkAuthorityMutation) arguments[2];
+                                        String phase = null;
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandaloneCommit(method, arguments)) {
+                                            phase = "commit";
+                                        } else if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandalonePrepare(method, arguments)) {
+                                            phase = "prepare";
+                                        }
+                                        if (phase != null) {
+                                            var key = (String) arguments[0];
+                                            var event = new UnitEvent(phase, Set.of(key));
+                                            return delegate.compareExchange(
+                                                            key,
+                                                            (ZLinkAuthorityExpectation)
+                                                                    arguments[1],
+                                                            mutation,
+                                                            (ZLinkStoreCancellation) arguments[3])
+                                                    .thenApply(
+                                                            result -> {
+                                                                if (result
+                                                                        instanceof
+                                                                        ZLinkAuthorityStored)
+                                                                    events.add(event);
+                                                                return result;
+                                                            });
+                                        }
+                                    }
                                     if (method.getName().equals("commitAggregate")) {
                                         var fence = (ZLinkAggregateFence) arguments[0];
                                         return beforeCommit
