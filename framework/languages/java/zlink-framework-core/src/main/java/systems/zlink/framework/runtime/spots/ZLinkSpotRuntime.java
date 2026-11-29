@@ -84,6 +84,7 @@ import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDisp
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.UserSpotCloseFence;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
@@ -201,7 +202,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     record ClosingFence(String spotId, long objectGeneration, long ownerGeneration) {}
 
-    record RetainedClose(ZLinkSpotCloseCoordinator coordinator, Object commandFence) {}
+    record RetainedClose(
+            ZLinkSpotCloseCoordinator coordinator,
+            UserSpotCloseFence commandFence,
+            Supplier<String> closingVersion,
+            CompletableFuture<Boolean> registration) {
+        boolean matches(UserSpotCloseFence requested) {
+            return commandFence != null
+                    && commandFence.targetNodeRid().equals(requested.targetNodeRid())
+                    && commandFence.targetNodeGeneration() == requested.targetNodeGeneration()
+                    && (commandFence.storeVersion().equals(requested.storeVersion())
+                            || requested.storeVersion().equals(closingVersion.get()));
+        }
+    }
 
     final Map<ClosingFence, RetainedClose> closingCoordinators = new ConcurrentHashMap<>();
     final Map<String, ZLinkUserSpotOperationHandler> userSpotOperationHandlers =
@@ -1359,6 +1372,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 : userSpotOperationHandlers
                                                         .get(intent.orElseThrow().meshName())
                                                         .closeOnLifecycle(
+                                                                activation,
                                                                 intent.orElseThrow()
                                                                         .intent()
                                                                         .target(),
@@ -5827,6 +5841,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         if (activation != null && activation.context.objectGeneration() == objectGeneration) {
             return activation.closeExplicit();
         }
+        var registration = retainedInstanceClose(spotId, objectGeneration);
+        if (registration != null) {
+            var joined = registration.getValue().coordinator().joinRunningClose();
+            if (joined != null) return joined;
+        }
         return requireUserSpotLocationStore()
                 .read(
                         systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
@@ -5892,29 +5911,52 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 snapshot.authorityOwnerGeneration());
                                 return retained == null
                                         ? CompletableFuture.completedFuture(false)
-                                        : retained.close();
+                                        : resumeInstanceClose(
+                                                new ClosingFence(
+                                                        spotId,
+                                                        objectGeneration,
+                                                        snapshot.authorityOwnerGeneration()),
+                                                retained);
                             }
                             if (read instanceof ZLinkAuthorityMissing) {
-                                var matching =
-                                        closingCoordinators.entrySet().stream()
-                                                .filter(
-                                                        entry ->
-                                                                entry.getKey()
-                                                                                .spotId()
-                                                                                .equals(spotId)
-                                                                        && entry.getKey()
-                                                                                        .objectGeneration()
-                                                                                == objectGeneration
-                                                                        && entry.getValue()
-                                                                                        .commandFence()
-                                                                                == null)
-                                                .map(entry -> entry.getValue().coordinator())
-                                                .toList();
-                                return matching.size() == 1
-                                        ? matching.getFirst().close()
+                                return registration != null
+                                        ? resumeInstanceClose(
+                                                registration.getKey(),
+                                                registration.getValue().coordinator())
                                         : CompletableFuture.completedFuture(false);
                             }
                             return CompletableFuture.completedFuture(false);
+                        });
+    }
+
+    private Map.Entry<ClosingFence, RetainedClose> retainedInstanceClose(
+            String spotId, long objectGeneration) {
+        var matching =
+                closingCoordinators.entrySet().stream()
+                        .filter(
+                                entry ->
+                                        entry.getValue().commandFence() == null
+                                                && entry.getKey().spotId().equals(spotId)
+                                                && entry.getKey().objectGeneration()
+                                                        == objectGeneration)
+                        .limit(2)
+                        .toList();
+        return matching.size() == 1 ? matching.getFirst() : null;
+    }
+
+    private CompletionStage<Boolean> resumeInstanceClose(
+            ClosingFence fence, ZLinkSpotCloseCoordinator coordinator) {
+        return coordinator
+                .close()
+                .whenComplete(
+                        (closed, failure) -> {
+                            if (coordinator.finished()) {
+                                releaseClosingCoordinator(
+                                        fence.spotId(),
+                                        fence.objectGeneration(),
+                                        fence.ownerGeneration(),
+                                        coordinator);
+                            }
                         });
     }
 
@@ -5923,54 +5965,56 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         if (resolver != null) resolver.invalidateSpotRoute(spotId);
     }
 
+    @Override
     void retainClosingCoordinator(
             String spotId,
             long objectGeneration,
             long ownerGeneration,
             ZLinkSpotCloseCoordinator coordinator) {
-        retainClosingCoordinator(spotId, objectGeneration, ownerGeneration, coordinator, null);
+        retainClose(
+                new ClosingFence(spotId, objectGeneration, ownerGeneration),
+                new RetainedClose(coordinator, null, null, null));
     }
 
-    void retainClosingCoordinator(
-            String spotId,
-            long objectGeneration,
-            long ownerGeneration,
-            ZLinkSpotCloseCoordinator coordinator,
-            Object commandFence) {
-        RetainedClose prior =
-                closingCoordinators.putIfAbsent(
-                        new ClosingFence(spotId, objectGeneration, ownerGeneration),
-                        new RetainedClose(coordinator, commandFence));
-        if (prior != null
-                && (prior.coordinator() != coordinator
-                        || !java.util.Objects.equals(prior.commandFence(), commandFence))) {
-            throw new IllegalStateException("Close coordinator already owns this authority fence");
-        }
+    RetainedClose retainUserClose(RetainedClose close, CompletableFuture<Boolean> registration) {
+        var fence = close.commandFence();
+        return retainClose(
+                new ClosingFence(
+                        fence.spotId(), fence.objectGeneration(), fence.authorityOwnerGeneration()),
+                new RetainedClose(
+                        close.coordinator(), fence, close.closingVersion(), registration));
+    }
+
+    private RetainedClose retainClose(ClosingFence fence, RetainedClose close) {
+        return closingCoordinators.compute(
+                fence,
+                (key, previous) -> {
+                    if (previous == null) return close;
+                    boolean pending =
+                            previous.registration() != null && !previous.registration().isDone();
+                    if (!java.util.Objects.equals(previous.commandFence(), close.commandFence())
+                            || (previous.coordinator() != close.coordinator()
+                                    && (pending
+                                            || previous.registration() == null
+                                            || previous.coordinator().committed()))) {
+                        throw new IllegalStateException(
+                                "Close coordinator already owns this authority fence");
+                    }
+                    return pending || previous.equals(close) ? previous : close;
+                });
     }
 
     ZLinkSpotCloseCoordinator closingCoordinator(
             String spotId, long objectGeneration, long ownerGeneration) {
-        return closingCoordinator(spotId, objectGeneration, ownerGeneration, null);
+        RetainedClose retained = retainedClose(spotId, objectGeneration, ownerGeneration);
+        return retained != null && retained.commandFence() == null ? retained.coordinator() : null;
     }
 
-    ZLinkSpotCloseCoordinator retainedClosingCoordinator(
-            String spotId, long objectGeneration, long ownerGeneration) {
-        RetainedClose retained =
-                closingCoordinators.get(
-                        new ClosingFence(spotId, objectGeneration, ownerGeneration));
-        return retained == null ? null : retained.coordinator();
+    RetainedClose retainedClose(String spotId, long objectGeneration, long ownerGeneration) {
+        return closingCoordinators.get(new ClosingFence(spotId, objectGeneration, ownerGeneration));
     }
 
-    ZLinkSpotCloseCoordinator closingCoordinator(
-            String spotId, long objectGeneration, long ownerGeneration, Object commandFence) {
-        RetainedClose retained =
-                closingCoordinators.get(
-                        new ClosingFence(spotId, objectGeneration, ownerGeneration));
-        return retained != null && java.util.Objects.equals(retained.commandFence(), commandFence)
-                ? retained.coordinator()
-                : null;
-    }
-
+    @Override
     void releaseClosingCoordinator(
             String spotId,
             long objectGeneration,
@@ -5979,6 +6023,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         closingCoordinators.computeIfPresent(
                 new ClosingFence(spotId, objectGeneration, ownerGeneration),
                 (ignored, retained) -> retained.coordinator() == coordinator ? null : retained);
+    }
+
+    void releaseClosingCoordinator(RetainedClose close) {
+        var fence = close.commandFence();
+        closingCoordinators.remove(
+                new ClosingFence(
+                        fence.spotId(), fence.objectGeneration(), fence.authorityOwnerGeneration()),
+                close);
     }
 
     CompletionStage<Boolean> sealInstanceSpotAuthority(
