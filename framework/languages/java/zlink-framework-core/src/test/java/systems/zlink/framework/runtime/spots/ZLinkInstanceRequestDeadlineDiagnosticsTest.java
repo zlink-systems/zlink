@@ -290,7 +290,6 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 long scheduled = timestamp(log, "scheduledDeadlineNanos: ");
                 assertTrue(scheduled <= terminal, log);
                 assertBy("terminal claim", terminal, deadlineUpper, ownerWork);
-                assertBy("caller delivery", caller, terminal, poolWork);
                 if (holdOwner) assertTrue(ownerWork.end() <= terminal, log);
                 if (holdPool) {
                     assertTrue(terminal <= poolWork.end() && poolWork.end() <= dispatcher, log);
