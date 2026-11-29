@@ -2190,6 +2190,11 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private static final int DISCONNECT_SHUTDOWN_STRESS_ITERATIONS = 100;
+    // Session creation and first dispatch are set-up, not the asserted race; they only need to
+    // finish.
+    private static final long SETUP_WAIT_SECONDS = 30;
+    // A shorter idle timeout lets this connection's close reach the next test's closed-metric sink.
+    private static final long LIVENESS_IDLE_SECONDS = 30;
 
     @org.junit.jupiter.api.RepeatedTest(DISCONNECT_SHUTDOWN_STRESS_ITERATIONS)
     void clientDisposeImmediatelyFollowedByDrainDoesNotSubmitActorUnbound() throws Exception {
@@ -2197,7 +2202,7 @@ final class ZLinkStreamRuntimeIngressTest {
         ReplacementFixture fixture = startReplacement(stream);
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
-        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
         ZLinkActor actor =
                 fixture.actors()
                         .getOrCreateLocalActor(REPLACEMENT_ACTOR, ZLinkActor.class)
@@ -3700,13 +3705,15 @@ final class ZLinkStreamRuntimeIngressTest {
                             registration -> {
                                 if (expectedReason.equals("idle_timeout"))
                                     StreamBuilders.streamNode(registration.streamNodes().getFirst())
-                                            .idleTimeout(Duration.ofSeconds(30));
+                                            .idleTimeout(Duration.ofSeconds(LIVENESS_IDLE_SECONDS));
                             });
             runtimes.add(runtime);
 
             TestSession session = awaitSession();
-            assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
-            assertTrue(stream.sessionClosingSendsLatch.await(35, TimeUnit.SECONDS));
+            assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(
+                    stream.sessionClosingSendsLatch.await(
+                            LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
             runtime.closeAsync().toCompletableFuture().join();
 
             assertEquals(List.of(expectedReason), closeReasons);
@@ -3732,7 +3739,7 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private static TestSession awaitSession() throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SETUP_WAIT_SECONDS);
         while (System.nanoTime() < deadline) {
             TestSession session = TestSession.lastSession.get();
             if (session != null) {

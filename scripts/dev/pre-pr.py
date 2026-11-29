@@ -265,13 +265,20 @@ def cpp(temp):
     redis_required()
     env = os.environ
     parallel = env.get("BUILD_PARALLEL") or "2"
+    # The one place that picks the local compiler cache: an explicit sccache launcher
+    # wins (CI semantics); otherwise ccache when installed. CCACHE_BASEDIR makes the
+    # cache key independent of the worktree path, so worktrees share one cache.
+    sccache = env.get("ZLINK_SCCACHE_LAUNCHER", "")
+    ccache = "" if sccache or not shutil.which("ccache") else "ccache"
     job = Job(ROOT, temp, "framework-cpp", "framework-cpp", env={
         "BUILD_PARALLEL": parallel,
         # The workflow reads the self-hosted parallelism from a repository variable,
         # which a local run has no access to; the local gate uses BUILD_PARALLEL.
         "BUILD_PARALLEL_SELF_HOSTED": parallel,
         "VCPKG_MAX_CONCURRENCY": env.get("VCPKG_MAX_CONCURRENCY") or parallel,
-        "ZLINK_SCCACHE_LAUNCHER": env.get("ZLINK_SCCACHE_LAUNCHER", ""),
+        "ZLINK_SCCACHE_LAUNCHER": sccache,
+        "ZLINK_COMPILER_LAUNCHER": ccache,
+        **({"CCACHE_BASEDIR": env.get("CCACHE_BASEDIR") or str(ROOT)} if ccache else {}),
         "RUNNER_ARCH": "X64",
         "RUNNER_NAME": f"pre-pr-{ROOT.name}",
         "VCPKG_INSTALLATION_ROOT": env.get("VCPKG_INSTALLATION_ROOT") or env.get("VCPKG_ROOT", ""),

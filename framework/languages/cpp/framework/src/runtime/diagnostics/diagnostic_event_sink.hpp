@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <optional>
 #include <regex>
@@ -16,6 +17,8 @@
 
 namespace zlink::framework::detail
 {
+
+struct logging_configuration_t;
 
 class diagnostic_event_sink_t
 {
@@ -89,29 +92,26 @@ class diagnostic_event_sink_t
         fields.push_back (log_field_t{key, std::move (value)});
     }
 
-    static void log_snapshot (const logger_t<> &logger,
-                              const log_record_t &record,
-                              void (*failure) () noexcept);
+    static void bind_log_registration (logger_t<> &logger, std::uint64_t registration);
 
-    static bool log_if_configured (const std::optional<logger_t<>> &logger,
+    static void log_host_termination (const logger_t<> &logger,
+                                      std::string message,
+                                      std::vector<log_field_t> fields);
+
+    static void write_log_record (logging_configuration_t &configuration,
+                                  const log_record_t &record,
+                                  void (*failure) () noexcept);
+
+    static void write_event_log (const logger_t<> &logger,
+                                 log_level_t level,
+                                 std::string message,
+                                 std::vector<log_field_t> fields,
+                                 void (*failure) () noexcept);
+
+    static void log_if_configured (const std::optional<logger_t<>> &logger,
                                    log_level_t level,
                                    std::string_view message,
-                                   std::vector<log_field_t> fields,
-                                   void (*failure) () noexcept = nullptr) noexcept
-    {
-        if (!logger)
-            return true;
-        try {
-            emit_log (logger->_state, static_cast<int> (level), logger->_category,
-                      std::string (message), std::move (fields), failure);
-            return true;
-        }
-        catch (...) {
-            if (failure)
-                failure ();
-            return false;
-        }
-    }
+                                   std::vector<log_field_t> fields) noexcept;
 };
 
 } // namespace zlink::framework::detail

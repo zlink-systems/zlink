@@ -9,6 +9,7 @@
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -811,7 +812,8 @@ void verify_absent_session_seal ()
     unblock_workers.join ();
     occupying_logger_lane.join ();
     assert (closed_record.first && !closed_record.second);
-    const auto &records = logging.captured_records ();
+    zlink::framework::test::acknowledge_delivery (std::chrono::steady_clock::now () + 5s);
+    const auto records = logging.captured_records ();
     assert (records.size () == 2);
     assert (records.back ().level == zlink::framework::log_level_t::warn);
     assert (records.back ().category == "session-native");

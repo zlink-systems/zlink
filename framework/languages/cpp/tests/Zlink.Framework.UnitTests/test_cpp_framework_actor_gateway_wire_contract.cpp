@@ -6,6 +6,7 @@
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <nlohmann/json.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <cstddef>
@@ -153,14 +154,8 @@ int actor_typed_wire_header_contract ()
 
 int actor_reply_framing_vectors ()
 {
-    auto root = std::filesystem::path (__FILE__).parent_path ();
+    const auto root = zlink::framework::test::repository_root ();
     const auto relative = "framework/runtime/conformance/actor-reply-framing-v1.json";
-    while (!root.empty () && !std::filesystem::is_regular_file (root / relative)) {
-        const auto parent = root.parent_path ();
-        if (parent == root)
-            return 1;
-        root = parent;
-    }
     std::ifstream input (root / relative);
     if (!input)
         return 1;
@@ -191,14 +186,8 @@ int actor_reply_framing_vectors ()
 int actor_error_payload_vectors ()
 {
     using namespace zlink::framework;
-    auto root = std::filesystem::path (__FILE__).parent_path ();
+    const auto root = zlink::framework::test::repository_root ();
     const auto relative = "framework/runtime/conformance/actor-error-payload-v1.json";
-    while (!root.empty () && !std::filesystem::is_regular_file (root / relative)) {
-        const auto parent = root.parent_path ();
-        if (parent == root)
-            return 1;
-        root = parent;
-    }
     std::ifstream input (root / relative);
     if (!input)
         return 1;

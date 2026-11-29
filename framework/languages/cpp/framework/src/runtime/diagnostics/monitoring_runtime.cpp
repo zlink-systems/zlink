@@ -256,9 +256,8 @@ void monitoring_runtime_t::log (log_level_t level,
                                 std::string identifier,
                                 std::vector<log_field_t> fields) const noexcept
 {
-    if (!_state || !_state->diagnostics_logger.is_enabled (level)) {
+    if (!_state)
         return;
-    }
     try {
         _state->diagnostics_logger.log_with_fields (level, std::move (identifier),
                                                     std::move (fields));
@@ -423,21 +422,15 @@ void monitoring_runtime_t::publish_unfinished_join_deliveries (std::size_t count
          {{"pending_count", std::to_string (count)}, {"deliveries", std::move (deliveries)}});
 }
 
-void monitoring_runtime_t::publish_drain (std::uint64_t registration,
-                                          drain_state_t state) const noexcept
+void monitoring_runtime_t::publish_drain (drain_state_t state) const noexcept
 {
     if (!_state)
         return;
+    constexpr auto identifier = "zlink.runtime.host.termination_changed";
     try {
-        telemetry_record_t record;
-        record.logger = _state->diagnostics_logger;
-        record.event = log_record_t{log_level_t::info,
-                                    record.logger->category (),
-                                    "zlink.runtime.host.termination_changed",
-                                    {{monitoring_field::state, drain_state_name (state)}},
-                                    std::chrono::system_clock::now (),
-                                    std::this_thread::get_id ()};
-        submit_process_telemetry (registration, std::move (record));
+        diagnostic_event_sink_t::log_host_termination (
+          _state->diagnostics_logger, identifier,
+          {{monitoring_field::state, drain_state_name (state)}});
     }
     catch (...) {
         telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);

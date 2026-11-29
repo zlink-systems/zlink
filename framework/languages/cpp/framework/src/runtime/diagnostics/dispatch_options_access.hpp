@@ -49,6 +49,9 @@ class dispatch_options_access_t
     {
         options._diagnostics_logger = std::move (logger);
         ensure_registration (options);
+        if (options._diagnostics_logger)
+            diagnostic_event_sink_t::bind_log_registration (*options._diagnostics_logger,
+                                                            options._telemetry_registration->id);
     }
 
     static void set_live_mode (dispatch_options_t &options,
