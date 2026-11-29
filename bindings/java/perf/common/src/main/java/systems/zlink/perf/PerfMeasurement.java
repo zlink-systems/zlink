@@ -5,7 +5,6 @@ package systems.zlink.perf;
 import systems.zlink.contracts.messaging.Message;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
@@ -99,7 +98,7 @@ final class PerfMeasurement {
 
     static String endpoint(String transport, String token) {
         return switch (transport) {
-            case "tcp", "tls", "ws", "wss" -> transport + "://127.0.0.1:" + freePort();
+            case "tcp", "tls", "ws", "wss" -> transport + "://127.0.0.1:0";
             case "inproc" -> "inproc://perf-" + token + "-" + UUID.randomUUID();
             case "ipc" -> "ipc://" + ipcFile(token).toAbsolutePath();
             default -> throw new IllegalArgumentException("unsupported transport: " + transport);
@@ -135,14 +134,6 @@ final class PerfMeasurement {
 
     static double bytesToMb(long bytes) {
         return bytes / 1_000_000.0d;
-    }
-
-    private static int freePort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (java.io.IOException ex) {
-            throw new IllegalStateException("failed to allocate port", ex);
-        }
     }
 
     private static Path ipcFile(String token) {
