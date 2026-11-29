@@ -35,12 +35,17 @@ class RelocationMetricReader extends MetricReader {
   async onShutdown() {}
 }
 
-for (const [name, holdPreserve] of [
+for (const [name, holdPreserve, holdInitialRead = false] of [
   [
     'remote Deferred Join reports Unavailable to an unsettled source Actor at the stop deadline',
     false
   ],
-  ['public shutdown completes remote Deferred Join while its Preserve write is pending', true]
+  ['public shutdown completes remote Deferred Join while its Preserve write is pending', true],
+  [
+    'public shutdown cancels a source authority read submitted before the stop deadline',
+    false,
+    true
+  ]
 ]) {
   test(name, { timeout: 15_000 }, async (t) => {
     await telemetry.observed();
@@ -59,6 +64,8 @@ for (const [name, holdPreserve] of [
     const settlementFinished = deferred();
     const preserveSubmitted = deferred();
     const releasePreserve = deferred();
+    const initialReadSubmitted = deferred();
+    const releaseInitialRead = deferred();
     const targetJoined = deferred();
     const sourceJoined = deferred();
     const completions = [];
@@ -66,6 +73,7 @@ for (const [name, holdPreserve] of [
     t.after(async () => {
       releaseSettlement.resolve();
       releasePreserve.resolve();
+      releaseInitialRead.resolve();
       try {
         for (const app of apps.reverse()) await app.close();
       } finally {
@@ -209,7 +217,24 @@ for (const [name, holdPreserve] of [
     let preserveSettled = false;
     let preserveSettledAtReturn;
     const readFailure = new Error('Source settlement Store read failed');
-    t.mock.method(store, 'readAuthority', async (authorityKey, ...args) => {
+    let initialReadSignal;
+    let initialReadSettled = false;
+    let holdNextSourceRead = false;
+    t.mock.method(store, 'readAuthority', async (authorityKey, signal) => {
+      if (holdNextSourceRead && authorityKey.value === key.value) {
+        holdNextSourceRead = false;
+        initialReadSignal = signal;
+        initialReadSubmitted.resolve();
+        try {
+          await new Promise((resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+            releaseInitialRead.promise.then(resolve);
+          });
+          return sourceAuthority;
+        } finally {
+          initialReadSettled = true;
+        }
+      }
       if (authorityKey.value === key.value && stopDeadline !== undefined) {
         if (stopDeadline.aborted) postDeadlineStoreCalls.push('read');
         assert.equal(runtime.options.shutdownRequested().aborted, true);
@@ -217,7 +242,7 @@ for (const [name, holdPreserve] of [
         sourceReadFailures += 1;
         throw readFailure;
       }
-      return read(authorityKey, ...args);
+      return read(authorityKey, signal);
     });
     const compareExchange = store.compareExchangeAuthority.bind(store);
     t.mock.method(
@@ -372,11 +397,21 @@ for (const [name, holdPreserve] of [
     let completionsAtReturn;
     let preserveSignal;
     try {
+      if (holdInitialRead) {
+        holdNextSourceRead = true;
+        releaseSettlement.resolve();
+        await initialReadSubmitted.promise;
+        assert.equal(
+          runtime.options.shutdownDeadline(),
+          undefined,
+          'read must start before shutdown creates a deadline'
+        );
+      }
       const stopping = source.host.shutdown({ deadlineMs: 400 });
       stopDeadline = runtime.options.shutdownDeadline();
       assert.ok(stopDeadline);
       assert.equal(stopDeadline.aborted, false);
-      releaseSettlement.resolve();
+      if (!holdInitialRead) releaseSettlement.resolve();
       if (holdPreserve) {
         const submission = await Promise.race([
           preserveSubmitted.promise,
@@ -404,7 +439,11 @@ for (const [name, holdPreserve] of [
     assert.equal(stopped.outcome, framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
     assert.equal(stopped.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
     assert.equal(stopDeadline.aborted, true);
-    if (!holdPreserve) {
+    if (holdInitialRead) {
+      assert.equal(initialReadSignal?.aborted, true, 'submitted read signal must be aborted');
+      assert.equal(initialReadSettled, true, 'public shutdown must wait for the submitted read');
+    }
+    if (!holdPreserve && !holdInitialRead) {
       assert.ok(
         sourceReadFailures > 0,
         'source settlement must encounter Store failures during shutdown'
@@ -430,7 +469,12 @@ for (const [name, holdPreserve] of [
     ]);
     assert.deepEqual(completions, completionsAtReturn);
     if (holdPreserve) {
-      assert.equal(preserveSignal, stopDeadline, 'Preserve must receive the stop deadline signal');
+      assert.notEqual(
+        preserveSignal,
+        stopDeadline,
+        'Preserve must receive the settlement-owned signal'
+      );
+      assert.equal(preserveSignal.aborted, true, 'Preserve signal must abort at the stop deadline');
       assert.equal(
         preserveSettledAtReturn,
         true,

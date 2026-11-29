@@ -3482,13 +3482,28 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     window: SourceCutoverWindow | undefined,
     relocationMetric?: ZLinkRelocationMetricOperation
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
-    let stopDeadline: AbortSignal | undefined;
-    // The host creates the stop deadline when shutdown starts; each Store call
-    // submitted from then on carries it (host relocation §14).
+    let stopDeadline: AbortSignal | undefined = this.options.shutdownDeadline?.();
+    const settlementController = new AbortController();
+    const abortSettlementAtDeadline = () => {
+      stopDeadline ??= this.options.shutdownDeadline?.();
+      if (stopDeadline === undefined) return;
+      if (stopDeadline.aborted) settlementController.abort(stopDeadline.reason);
+      else stopDeadline.addEventListener('abort', onStopDeadlineAborted, { once: true });
+    };
+    const onStopDeadlineAborted = () => {
+      settlementController.abort(stopDeadline?.reason);
+    };
+    const shutdownRequested = this.options.shutdownRequested?.();
+    if (stopDeadline !== undefined || shutdownRequested?.aborted === true)
+      abortSettlementAtDeadline();
+    else if (shutdownRequested !== undefined)
+      shutdownRequested.addEventListener('abort', abortSettlementAtDeadline, { once: true });
+    // Store work submitted before shutdown also carries the settlement signal;
+    // the host's single stop deadline is linked to it for host relocation §14.
     const activeStopDeadline = () => {
       stopDeadline ??= this.options.shutdownDeadline?.();
       stopDeadline?.throwIfAborted();
-      return stopDeadline;
+      return settlementController.signal;
     };
     try {
       return await this.runSourceSettlement(
@@ -3505,6 +3520,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       if (stopDeadline?.aborted === true)
         throw new ServiceRelocationAuthorityUnsettledAtStopError(stopDeadline.reason);
       throw error;
+    } finally {
+      shutdownRequested?.removeEventListener('abort', abortSettlementAtDeadline);
+      stopDeadline?.removeEventListener('abort', onStopDeadlineAborted);
     }
   }
 

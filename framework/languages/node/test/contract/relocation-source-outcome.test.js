@@ -500,7 +500,22 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         }
       }
       for (const [operation, actual, expected] of storeSignals) {
-        assert.equal(actual, expected, `${operation} must receive its expected shutdown signal`);
+        if (expected !== undefined) {
+          assert.ok(actual instanceof AbortSignal, `${operation} must receive a settlement signal`);
+          assert.notEqual(
+            actual,
+            expected,
+            `${operation} must receive the settlement-owned signal`
+          );
+          assert.ok(
+            !actual.aborted || expected.aborted,
+            `${operation} settlement signal must abort only with the stop deadline`
+          );
+        } else
+          assert.ok(
+            actual === undefined || (actual instanceof AbortSignal && !actual.aborted),
+            `${operation} must not be cancelled without a stop deadline`
+          );
       }
       const expected =
         scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup' || sourceStops
