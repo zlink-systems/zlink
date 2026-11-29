@@ -169,7 +169,7 @@ oversize·blocked·aggregate flag, `budget_generation`과 `measurement_epoch`을
 - `ReceivedMessage.read_into(buffer, offset=0) -> int`는 part payload의 `offset`부터
   `min(len(buffer), size - offset)` 바이트를 caller의 쓰기 가능한 `buffer`에 복사하고 그 수를 반환한다.
   쓰기 가능한 buffer protocol 객체가 아니면 `TypeError`, `offset < 0` 또는 `offset > size`면
-  `ValueError`다. 새 Python 객체나 payload 저장 공간을 할당하지 않는다. 복사한 바이트는 caller 버퍼에
+  `ValueError`다. payload 저장 공간을 새로 할당하지 않고, C 확장 경로는 Python 객체도 만들지 않는다. 복사한 바이트는 caller 버퍼에
   있으므로 `to_bytes()`와 같은 snapshot 의미를 가지며 뒤의 `close()`와 무관하다. part가 닫힌 뒤의
   호출은 `to_bytes()`와 같은 오류를 낸다.
 
@@ -423,7 +423,7 @@ test 하나로 이어진다.
 - 복사 수는 `min(len(buffer), size - offset)`이다: `size - offset`이 `len(buffer)`보다 크면 `offset`부터
   `len(buffer)` 바이트, 작으면 `size - offset` 바이트이고 `offset == size`면 0이다.
 - 복사한 내용은 `Received.close()` 뒤에도 그대로이고, 닫힌 part의 호출은 `to_bytes()`와 같은 오류를 낸다.
-- 반복 호출 중 Python 할당 블록 수가 늘지 않는다.
+- 반복 호출 중 Python 할당 블록 수가 늘지 않는다(C 확장 경로).
 
 **Pull eventing**
 

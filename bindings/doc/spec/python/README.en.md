@@ -176,7 +176,7 @@ gauges, rebases both peaks to current, clears epoch counters, and increments
 - `Message.copy()` returns a message that can be closed independently of the source.
 - `Received` is a receive storage the caller creates. On a successful `recv_into(received)`, the parts and routing metadata are recorded into `Received`; native parts are released on `close()` or context-manager exit.
 - For each part of `Received`, `data` returns a Python-owned snapshot `memoryview` and `to_bytes()`/`to_bytes_list()` return `bytes` copies. These values stay valid after `Received` is closed or reused for the next receive.
-- `ReceivedMessage.read_into(buffer, offset=0) -> int` copies `min(len(buffer), size - offset)` bytes of the part payload, starting at `offset`, into the caller's writable `buffer` and returns that count. A non-writable or non-buffer-protocol object raises `TypeError`; `offset < 0` or `offset > size` raises `ValueError`. It allocates no new Python object or payload storage. The copied bytes live in the caller's buffer, so they have the same snapshot meaning as `to_bytes()` and are unaffected by a later `close()`. A call after the part is closed raises the same error as `to_bytes()`.
+- `ReceivedMessage.read_into(buffer, offset=0) -> int` copies `min(len(buffer), size - offset)` bytes of the part payload, starting at `offset`, into the caller's writable `buffer` and returns that count. A non-writable or non-buffer-protocol object raises `TypeError`; `offset < 0` or `offset > size` raises `ValueError`. It allocates no new payload storage, and the C extension path creates no Python object either. The copied bytes live in the caller's buffer, so they have the same snapshot meaning as `to_bytes()` and are unaffected by a later `close()`. A call after the part is closed raises the same error as `to_bytes()`.
 
 
 `Received` and `TopicMessage` preserve native parts, routing ID, reply token, topic, and
@@ -439,7 +439,7 @@ item maps to one contract test.
   `offset == size`.
 - The copied contents stay intact after `Received.close()`, and a call on a closed part raises the same
   error as `to_bytes()`.
-- Repeated calls do not increase the number of Python allocated blocks.
+- Repeated calls do not increase the number of Python allocated blocks (C extension path).
 
 **Pull eventing**
 
