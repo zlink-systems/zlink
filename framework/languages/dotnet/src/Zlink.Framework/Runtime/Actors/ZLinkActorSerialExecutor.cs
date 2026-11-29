@@ -92,7 +92,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
     public ValueTask<Turn> EnterLifecycleAsync(CancellationToken cancellationToken) =>
         EnterAsync(cancellationToken, false, ZLinkSerialWorkLane.Lifecycle);
 
-    internal ValueTask<Turn> EnterAsync(
+    private ValueTask<Turn> EnterAsync(
         CancellationToken cancellationToken,
         bool countAsPendingRequest,
         ZLinkSerialWorkLane lane

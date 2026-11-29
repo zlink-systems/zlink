@@ -793,10 +793,12 @@ public sealed partial class EntrySpotActorDispatchTests
         using var captureFactory = LoggerFactory.Create(builder => builder.AddProvider(logs));
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
+            entrySpotType: typeof(OwnedDisconnectEntrySpot),
             loggerFactory: captureFactory
         );
         try
         {
+            var actor = RegisterProbeActor(runtime, actorRef);
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
             if (scenario != "absent")
                 state.BindSession(
@@ -810,7 +812,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     bindingGeneration: scenario == "other-binding-generation" ? 8UL : 7UL,
                     sessionOwnerNodeGeneration: scenario == "other-owner-generation" ? 3UL : 2UL
                 );
-            var endpoint = new DisconnectEndpoint(new ProbeActor(actorRef.ActorId));
+            var endpoint = new DisconnectEndpoint(actor);
             var replies = new List<byte[]>();
             var frame = new ZLinkSpotActorFrame(
                 ZLinkApplicationJobOrigin.Remote,
@@ -847,15 +849,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     return SubmitResult.Ok;
                 }
             );
-            await state.ExecuteDispatchAsync(
-                ct =>
-                    new ZLinkActorInboundPipeline(runtime, endpoint, "entry").DispatchAsync(
-                        new ZLinkSpotActorFrameBatch([frame]),
-                        ct
-                    ),
+            await new ZLinkActorInboundPipeline(runtime, endpoint, "entry").DispatchAsync(
+                new ZLinkSpotActorFrameBatch([frame]),
                 CancellationToken.None
             );
-            Assert.Equal(callbacks, endpoint.Calls);
+            Assert.Equal(callbacks, actor.OwnedDisconnectCalls);
             if (request)
             {
                 Assert.Collection(
@@ -897,18 +895,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class DisconnectEndpoint(IZLinkActor actor) : IZLinkActorInboundEndpoint
     {
-        public int Calls { get; private set; }
-
         public IZLinkActor? ResolveActor(ZLinkActorRuntimeState state) => actor;
-
-        public ValueTask NotifyDisconnectedAsync(
-            string actorId,
-            CancellationToken cancellationToken
-        )
-        {
-            Calls++;
-            return ValueTask.CompletedTask;
-        }
 
         public ValueTask DispatchAsync(
             IZLinkActor actor,

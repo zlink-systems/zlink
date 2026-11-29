@@ -45,12 +45,14 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
                     );
             }
             catch (Exception ex)
-                when (ex is not OperationCanceledException
-                    || !cancellationToken.IsCancellationRequested
+                when (header.Kind == ZlinkStreamMessageKind.Send
+                    && (
+                        ex is not OperationCanceledException
+                        || !cancellationToken.IsCancellationRequested
+                    )
                 )
             {
-                //  Handler turn §15: an accepted SEND's handler failure is recorded, not
-                //  returned to the caller, which completed at mailbox admission.
+                // A SEND reports its handler failure after relay admission or seal hold.
                 if (_dispatchErrors.Enabled)
                     CreateActorFlow(
                             actor,

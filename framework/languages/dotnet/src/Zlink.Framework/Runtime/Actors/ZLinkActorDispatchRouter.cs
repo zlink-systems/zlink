@@ -43,10 +43,11 @@ internal sealed class ZLinkActorDispatchRouter(
         }
 
         ensureActorContext(actor, state);
-        // The Actor FIFO needs the payload after the session relay returns.
-        var retained = payload.Copy();
+        // The Actor FIFO owns the payload after the session relay returns.
+        var ownedPayload = new Message();
         try
         {
+            payload.Move(ownedPayload);
             await state
                 .AdmitDispatchAsync(
                     async _ =>
@@ -56,7 +57,7 @@ internal sealed class ZLinkActorDispatchRouter(
                                 actor,
                                 state,
                                 header,
-                                retained,
+                                ownedPayload,
                                 relocationReplay: false,
                                 replayAdmission: null,
                                 runtime.ShutdownToken,
@@ -71,7 +72,7 @@ internal sealed class ZLinkActorDispatchRouter(
                     {
                         try
                         {
-                            retained.Dispose();
+                            ownedPayload.Dispose();
                             releaseIngress();
                         }
                         finally
@@ -86,7 +87,7 @@ internal sealed class ZLinkActorDispatchRouter(
         }
         catch
         {
-            retained.Dispose();
+            ownedPayload.Dispose();
             throw;
         }
 
@@ -217,8 +218,7 @@ internal sealed class ZLinkActorDispatchRouter(
     public async ValueTask NotifyDisconnectedByIdAsync(
         string actorId,
         CancellationToken cancellationToken = default,
-        bool callerOwnsDispatchTurn = false,
-        ZLinkSerialWorkLane lane = ZLinkSerialWorkLane.Lifecycle
+        bool callerOwnsDispatchTurn = false
     )
     {
         using var flow = ZLinkFlowContext.Enter(
@@ -249,10 +249,9 @@ internal sealed class ZLinkActorDispatchRouter(
             return;
         }
         await state
-            .ExecuteLifecycleAsync(
+            .ExecuteSessionDisconnectAsync(
                 ct => NotifyDisconnectedByCurrentLocationAsync(actor, state, ct),
-                cancellationToken,
-                lane
+                cancellationToken
             )
             .ConfigureAwait(false);
     }

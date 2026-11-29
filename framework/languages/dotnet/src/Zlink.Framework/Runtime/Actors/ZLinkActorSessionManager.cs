@@ -1,4 +1,3 @@
-using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -482,12 +481,11 @@ internal sealed partial class ZLinkActorSessionManager(
     public async ValueTask NotifyDisconnectedByIdAsync(
         string actorId,
         CancellationToken cancellationToken = default,
-        bool callerOwnsDispatchTurn = false,
-        ZLinkSerialWorkLane lane = ZLinkSerialWorkLane.Lifecycle
+        bool callerOwnsDispatchTurn = false
     )
     {
         await DispatchRouter
-            .NotifyDisconnectedByIdAsync(actorId, cancellationToken, callerOwnsDispatchTurn, lane)
+            .NotifyDisconnectedByIdAsync(actorId, cancellationToken, callerOwnsDispatchTurn)
             .ConfigureAwait(false);
     }
 

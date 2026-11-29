@@ -3914,15 +3914,13 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal ValueTask NotifyActorDisconnectedByIdAsync(
         string actorId,
         CancellationToken cancellationToken = default,
-        bool callerOwnsDispatchTurn = false,
-        ZLinkSerialWorkLane lane = ZLinkSerialWorkLane.Lifecycle
+        bool callerOwnsDispatchTurn = false
     )
     {
         return _actorSessionManager.NotifyDisconnectedByIdAsync(
             actorId,
             cancellationToken,
-            callerOwnsDispatchTurn,
-            lane
+            callerOwnsDispatchTurn
         );
     }
 

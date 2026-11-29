@@ -1977,14 +1977,24 @@ internal sealed class ZLinkActorRuntimeState(
         return await operation(cancellationToken).ConfigureAwait(false);
     }
 
+    internal async ValueTask ExecuteSessionDisconnectAsync(
+        Func<CancellationToken, ValueTask> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        // Session–Actor binding §7 orders the notification after accepted Actor work.
+        using var turn = await _dispatchMailbox.EnterAsync(cancellationToken).ConfigureAwait(false);
+        EnsureDispatchAvailable();
+        await operation(cancellationToken).ConfigureAwait(false);
+    }
+
     public async ValueTask ExecuteLifecycleAsync(
         Func<CancellationToken, ValueTask> operation,
-        CancellationToken cancellationToken,
-        ZLinkSerialWorkLane lane = ZLinkSerialWorkLane.Lifecycle
+        CancellationToken cancellationToken
     )
     {
         using var turn = await _dispatchMailbox
-            .EnterAsync(cancellationToken, countAsPendingRequest: false, lane)
+            .EnterLifecycleAsync(cancellationToken)
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
         await operation(cancellationToken).ConfigureAwait(false);

@@ -6,8 +6,6 @@ internal interface IZLinkActorInboundEndpoint
 {
     IZLinkActor? ResolveActor(ZLinkActorRuntimeState state);
 
-    ValueTask NotifyDisconnectedAsync(string actorId, CancellationToken cancellationToken);
-
     ValueTask DispatchAsync(
         IZLinkActor actor,
         ZLinkActorRuntimeState state,
@@ -744,18 +742,13 @@ internal sealed class ZLinkActorInboundPipeline(
         {
             try
             {
-                if (callerOwnsDispatchTurn)
-                    await runtime
-                        .NotifyActorDisconnectedByIdAsync(
-                            actor.Context.ActorId,
-                            cancellationToken,
-                            callerOwnsDispatchTurn: true
-                        )
-                        .ConfigureAwait(false);
-                else
-                    await endpoint
-                        .NotifyDisconnectedAsync(actor.Context.ActorId, cancellationToken)
-                        .ConfigureAwait(false);
+                await runtime
+                    .NotifyActorDisconnectedByIdAsync(
+                        actor.Context.ActorId,
+                        cancellationToken,
+                        callerOwnsDispatchTurn
+                    )
+                    .ConfigureAwait(false);
             }
             catch (Exception exception) when (frame.Header.Kind == ZlinkStreamMessageKind.Request)
             {
@@ -1046,14 +1039,6 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime r
 {
     public IZLinkActor? ResolveActor(ZLinkActorRuntimeState state) => state.Actor;
 
-    public ValueTask NotifyDisconnectedAsync(string actorId, CancellationToken cancellationToken) =>
-        // The session notification follows accepted SENDs in the Actor FIFO.
-        runtime.NotifyActorDisconnectedByIdAsync(
-            actorId,
-            cancellationToken,
-            lane: ZLinkSerialWorkLane.Application
-        );
-
     public ValueTask DispatchAsync(
         IZLinkActor actor,
         ZLinkActorRuntimeState state,
@@ -1224,11 +1209,6 @@ internal sealed class ZLinkUserSpotActorInboundEndpoint(
             ) && actor is not null
             ? actor
             : state.Actor;
-    }
-
-    public ValueTask NotifyDisconnectedAsync(string actorId, CancellationToken cancellationToken)
-    {
-        return runtime.NotifyActorDisconnectedByIdAsync(actorId, cancellationToken);
     }
 
     public ValueTask DispatchAsync(
