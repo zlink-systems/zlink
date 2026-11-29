@@ -1916,6 +1916,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-zlink;framework-zlink-spot"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_join_shutdown
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --unclaimed-actor-join-shutdown
+    LABELS "framework-unit;framework-regression;actor-transfer;relocation"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME zlink_cpp_framework_connect_intent_test
     COMMAND zlink_cpp_framework_mesh_node_vertical_test --connect-intent
     LABELS "framework-contract"
