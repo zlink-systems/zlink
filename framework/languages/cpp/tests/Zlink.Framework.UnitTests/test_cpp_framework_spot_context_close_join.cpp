@@ -8,7 +8,7 @@ TEST (ZLinkFrameworkSpotContextCloseJoin, AfterAuthorityRelease)
 {
     zlink::framework::test::spot_close::run_and_check (
       nlohmann::json{{"name", "context-close-join-after-authority-release"},
-                     {"given", {{"authority", "Missing"}}},
+                     {"given", nlohmann::json::object ()},
                      {"act", "contextCloseJoinsAfterAuthorityRelease"},
                      {"expect",
                       {{"authorityBeforeJoin", "Missing"},
