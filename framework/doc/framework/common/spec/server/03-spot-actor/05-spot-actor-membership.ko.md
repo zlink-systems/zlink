@@ -512,6 +512,12 @@ temporary queue가 등록되어 있어도 Location Store CAS 전에는 applicati
 abort·정리한 뒤 새 identity의 준비를 만든다 — 나중 attempt가 유효하며, 이전 identity의
 늦은 chunk와 Restore는 조립에 연결하지 않고 폐기한다.
 
+승인 뒤 Restore를 기다리는 동안 target Spot이 Close되면, target은 Restore를 받을 때 위 2단계의
+수락 규칙으로 결과 종류를 정한다 — `Closing`이면 [Spot 주소 메시징 §9](06-spot-address-messaging.ko.md#9-실패와-관측)의
+`Closing` 행, 항목이 없거나 활성화되지 않았으면 `Unavailable`이다. Target은 그 종류를
+`relocationFailed`(53)의 `failureCode`로 보내고, source는 그 값으로 Join을 정산하며 다른 종류로
+바꾸지 않는다.
+
 Relay-ready 뒤 target staging 폐기와 source 재개는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 authority 판정을 따른다. Target
 commit(Location Store CAS)이 성공한 뒤부터는 이동이 확정된 것으로 보고, 실패해도 이미 이동한
 상태를 되돌리지 않기 때문이다. 이 불변조건은 Actor Join, User Spot aggregate relocation(§6)과 §7 실패 처리

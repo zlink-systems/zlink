@@ -620,6 +620,13 @@ existing preparation state, then builds the preparation for the new
 identity — the later attempt wins, and late chunks and Restores of the
 previous identity are discarded without being linked to assembly.
 
+If the target Spot is closed while it waits for the Restore after approval, the target
+classifies the result when the Restore arrives with the same acceptance rule as step 2
+above — the `Closing` row of [Spot address messaging §9](06-spot-address-messaging.en.md#9-failure-and-observability)
+when the Spot is `Closing`, and `Unavailable` when the entry is absent or not active. The
+target sends that kind as the `failureCode` of `relocationFailed` (53), and the source settles
+the Join with that value without reclassifying it.
+
 After relay-ready, target staging cleanup and source resumption follow authority
 settlement in [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). This is
 because, once target commit (the Location Store CAS) succeeds, the move is
