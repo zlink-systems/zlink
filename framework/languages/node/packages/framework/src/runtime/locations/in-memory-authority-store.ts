@@ -1123,11 +1123,13 @@ export class ZLinkInMemoryAuthorityStore {
     allocation: ZLinkPlacementAllocation,
     multiplier: 1 | -1
   ): void {
-    for (const entry of capacityEntries(
-      allocation.descriptor,
-      allocation.descriptorLifecycleGeneration,
-      allocation.capacity
-    )) {
+    const entries = capacityEntries(allocation.descriptor, allocation.capacity);
+    for (const entry of entries) {
+      if ((values.get(entry.key) ?? 0) + entry.count * multiplier < 0) {
+        throw new Error('In-memory placement capacity counter underflow.');
+      }
+    }
+    for (const entry of entries) {
       this.adjust(values, entry.key, entry.count * multiplier);
     }
   }
@@ -1137,20 +1139,17 @@ export class ZLinkInMemoryAuthorityStore {
     allocation: ZLinkPlacementAllocation
   ): ZLinkCapacityVector {
     const descriptor = allocation.descriptor;
-    const lifecycle = allocation.descriptorLifecycleGeneration;
     const spotType = allocation.capacity.spotType;
     return {
-      actors: values.get(capacityKey(descriptor, lifecycle, 'actor', '')) ?? 0,
-      spots: values.get(capacityKey(descriptor, lifecycle, 'spot', '')) ?? 0,
+      actors: values.get(capacityKey(descriptor, 'actor', '')) ?? 0,
+      spots: values.get(capacityKey(descriptor, 'spot', '')) ?? 0,
       ...(spotType === undefined
         ? {}
         : {
             spotType: {
               ...spotType,
               count:
-                values.get(
-                  capacityKey(descriptor, lifecycle, spotType.objectKind, spotType.stableType)
-                ) ?? 0
+                values.get(capacityKey(descriptor, spotType.objectKind, spotType.stableType)) ?? 0
             }
           })
     };
@@ -1158,23 +1157,21 @@ export class ZLinkInMemoryAuthorityStore {
 
   private adjust(values: Map<string, number>, key: string, delta: number): void {
     const next = (values.get(key) ?? 0) + delta;
-    if (next < 0) throw new Error('In-memory placement capacity counter underflow.');
     if (next === 0) values.delete(key);
     else values.set(key, next);
   }
 
   capacityUsage(
     descriptor: ZLinkMeshNodeDescriptorKey,
-    lifecycleGeneration: bigint,
     objectKind: string,
     stableType: string
   ): { readonly active: number; readonly reserved: number } {
     const key =
       objectKind === 'actor'
-        ? capacityKey(descriptor, lifecycleGeneration, 'actor', '')
+        ? capacityKey(descriptor, 'actor', '')
         : objectKind === 'user_spot' || objectKind === 'instance_spot'
-          ? capacityKey(descriptor, lifecycleGeneration, objectKind, stableType)
-          : capacityKey(descriptor, lifecycleGeneration, 'spot', '');
+          ? capacityKey(descriptor, objectKind, stableType)
+          : capacityKey(descriptor, 'spot', '');
     return {
       active: this.activeCapacity.get(key) ?? 0,
       reserved: this.pendingCapacity.get(key) ?? 0
@@ -1418,7 +1415,6 @@ function sameDescriptor(
 
 function capacityEntries(
   descriptor: ZLinkMeshNodeDescriptorKey,
-  lifecycle: bigint,
   capacity: ZLinkCapacityVector
 ): readonly { readonly key: string; readonly count: number }[] {
   return [
@@ -1426,7 +1422,7 @@ function capacityEntries(
       ? []
       : [
           {
-            key: capacityKey(descriptor, lifecycle, 'actor', ''),
+            key: capacityKey(descriptor, 'actor', ''),
             count: capacity.actors
           }
         ]),
@@ -1434,7 +1430,7 @@ function capacityEntries(
       ? []
       : [
           {
-            key: capacityKey(descriptor, lifecycle, 'spot', ''),
+            key: capacityKey(descriptor, 'spot', ''),
             count: capacity.spots
           }
         ]),
@@ -1444,7 +1440,6 @@ function capacityEntries(
           {
             key: capacityKey(
               descriptor,
-              lifecycle,
               capacity.spotType.objectKind,
               capacity.spotType.stableType
             ),
@@ -1474,11 +1469,10 @@ function sameCapacity(left: ZLinkCapacityVector, right: ZLinkCapacityVector): bo
 
 function capacityKey(
   descriptor: ZLinkMeshNodeDescriptorKey,
-  lifecycle: bigint,
   kind: string,
   stableType: string
 ): string {
-  return `${descriptor.meshName}\0${String(descriptor.rid)}\0${lifecycle}\0${kind}\0${stableType}`;
+  return `${descriptor.meshName}\0${String(descriptor.rid)}\0${kind}\0${stableType}`;
 }
 
 function creationKey(key: ZLinkObjectReserveRequest['key']): string {
