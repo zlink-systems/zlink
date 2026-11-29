@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
+
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -135,14 +137,6 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
     return false;
 }
 
-protocol::relocation_object_t
-canonical_relocation_object_identity (protocol::relocation_object_t value)
-{
-    if (value.kind != protocol::relocation_object_kind_t::instance_spot)
-        value.stable_type.clear ();
-    return value;
-}
-
 std::array<std::byte, 32> digest_bytes (const std::vector<std::uint8_t> &bytes)
 {
     std::vector<std::byte> public_bytes;
@@ -162,20 +156,19 @@ std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t 
     return total;
 }
 
-bool frozen_matches_registration (const protocol::frozen_record_t &frozen,
-                                  const raw_relocation_target_registration_t &registration)
+}
+
+bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+                                            const protocol::relocation_object_t &participant)
 {
     if (!frozen.target)
         return false;
     const auto &target = *frozen.target;
-    return target.kind == registration.object.kind
-           && target.object_id == registration.object.object_id
-           && target.object_generation == registration.object.object_generation
-           && target.authority_owner_generation
-                == registration.object.expected_authority_owner_generation;
+    return target.kind == participant.kind && target.object_id == participant.object_id
+           && target.object_generation == participant.object_generation
+           && target.authority_owner_generation == participant.expected_authority_owner_generation;
 }
 
-}
 
 namespace
 {
@@ -367,7 +360,7 @@ raw_stateful_dispatch_t::register_accepted_ingress (const object_ref_t &owner,
     }
     if (admission.trace_admitted)
         admission.admitted_application = std::move (pending.frozen.application);
-    admission.admitted_kind = pending.frozen.kind;
+    admission.admitted_request = pending.request;
     admission.admitted_operation = pending.frozen.operation;
     // Pending owns terminal identity and reply routing; the native turn owns body bytes.
     pending.frozen.application.reset ();
@@ -427,9 +420,7 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
                 message_flow_event_t event{};
                 event.outcome = message_flow_outcome_t::admitted;
                 const bool actor = owner.kind == object_kind_t::actor;
-                const bool request =
-                  admission.admitted_kind == protocol::frozen_record_kind_t::actor_request
-                  || admission.admitted_kind == protocol::frozen_record_kind_t::spot_request;
+                const auto request = admission.admitted_request;
                 event.surface = actor ? dispatch_error_surface_t::spot_actor
                                       : dispatch_error_surface_t::spot_route;
                 event.message_kind = actor ? (request ? dispatch_message_kind_t::actor_request
@@ -1546,7 +1537,8 @@ raw_relocation_replay_coordinator_t::key (const protocol::relocation_id_t &reloc
                                           std::uint64_t target_attempt_generation,
                                           const protocol::relocation_object_t &object)
 {
-    return {relocation, target_attempt_generation, canonical_relocation_object_identity (object)};
+    return {relocation, target_attempt_generation,
+            protocol::relocation_wire_object::canonical_identity (object)};
 }
 
 raw_relocation_replay_coordinator_t::target_activity_guard_t::target_activity_guard_t (
@@ -1602,7 +1594,10 @@ bool raw_relocation_replay_coordinator_t::register_target (
         || !valid_coordinator (registration.coordinator)
         || registration.relocation_source_node_routing_id.empty ()
         || registration.relocation_source_node_generation == 0
-        || !valid_relocation_object (registration.object) || !registration.stage)
+        || registration.object.expected_authority_owner_generation == 0
+        || !valid_relocation_object (
+          protocol::relocation_wire_object::canonical_identity (registration.object))
+        || !registration.stage)
         return false;
     try {
         return _lane
@@ -1707,7 +1702,7 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
     if (record.parts ().size () != 1 || !nonzero (data.relocation)
         || data.target_attempt_generation == 0 || !valid_coordinator (data.coordinator)
         || data.sender_role != protocol::relocation_role_t::source
-        || !valid_relocation_object (data.object) || !nonzero (data.record.operation))
+        || !valid_relocation_object (data.object))
         return raw_relocation_replay_result_t::invalid;
 
     const auto state_key = key (data.relocation, data.target_attempt_generation, data.object);
@@ -1729,13 +1724,10 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
             }
             auto &state = found->second;
             const auto &registration = state.registration;
-            if (registration.relocation != data.relocation
-                || registration.target_attempt_generation != data.target_attempt_generation
-                || registration.coordinator != data.coordinator
-                || registration.object != data.object
+            if (registration.coordinator != data.coordinator
                 || record.source_routing_id != registration.relocation_source_node_routing_id
                 || record.source_node_generation != registration.relocation_source_node_generation
-                || !frozen_matches_registration (data.record, registration)) {
+                || !frozen_matches_relocation_participant (data.record, registration.object)) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }

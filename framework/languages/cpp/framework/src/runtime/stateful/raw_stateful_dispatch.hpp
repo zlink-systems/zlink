@@ -29,6 +29,9 @@
 namespace zlink::framework::runtime::stateful
 {
 
+bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+                                            const protocol::relocation_object_t &participant);
+
 struct accepted_record_authority_query_t
 {
     object_ref_t target;
@@ -255,7 +258,7 @@ class raw_stateful_dispatch_t
         bool inserted_sequence = false;
         bool trace_admitted = false;
         std::optional<protocol::application_payload_t> admitted_application;
-        protocol::frozen_record_kind_t admitted_kind{};
+        bool admitted_request = false;
         protocol::wire_operation_id_t admitted_operation{};
         // The pending entry of a taken original this admission did not accept.
         std::optional<pending_delivery_t> rejected;

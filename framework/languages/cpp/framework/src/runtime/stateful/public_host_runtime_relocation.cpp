@@ -11,6 +11,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include <algorithm>
@@ -1626,9 +1627,15 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>
           saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
-            if (staging->targets[index].kind != stateful::object_kind_t::actor)
+            const auto &target = staging->targets[index];
+            if (target.kind == stateful::object_kind_t::user_spot)
                 continue;
-            for (auto &turn : restored_state[index].pending_application)
+            for (auto &turn : restored_state[index].pending_application) {
+                if (target.kind == stateful::object_kind_t::instance_spot
+                    && !stateful::frozen_matches_relocation_participant (
+                      *turn.frozen_record, staging->wire_objects[index]))
+                    throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                                 "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
                   staging->targets[index],
                   protocol::relocation_data_t{
@@ -1636,6 +1643,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                     pending->prepare.coordinator, protocol::relocation_role_t::source,
                     staging->wire_objects[index], std::move (turn.frozen_record.value ())},
                   index + 1);
+            }
             restored_state[index].pending_application.clear ();
         }
         restored = co_await (
@@ -1646,13 +1654,12 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
             : _objects.restore_relocation_aggregate (restored_state, staging->targets,
                                                      staging->restore_identity,
                                                      pending->cancellation->get_token ()));
-        // The Kernel restores Actor state; canonical raw intake installs each
-        // saved payload together with its original terminal, before Ready.
+        // Raw intake restores each application payload and its original terminal before Ready.
         if (restored == stateful::stateful_error_t::none)
             for (const auto &[target, data, participant_id] : saved_application)
                 if (!co_await stage_relocation_record (target, data, participant_id))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                                 "Restored Actor application intake failed");
+                                                 "Restored application intake failed");
         if (restored == stateful::stateful_error_t::none
             || restored == stateful::stateful_error_t::already_exists) {
             // Restore owns the retirement of a previous moving source record.
@@ -2095,13 +2102,9 @@ void public_host_runtime_t::complete_relocation_assembly (
             reply_failure ();
             return;
         }
-        if (envelope->object.kind != pending.prepare.object.kind
-            || envelope->object.object_id != pending.prepare.object.object_id
-            || envelope->object.object_generation != pending.prepare.object.object_generation
-            || envelope->application_version != pending.prepare.application_version
-            || (envelope->object.kind != protocol::relocation_object_kind_t::instance_spot
-                && envelope->object.expected_authority_owner_generation
-                     != pending.prepare.object.expected_authority_owner_generation)) {
+        if (protocol::relocation_wire_object::canonical_identity (envelope->object)
+              != protocol::relocation_wire_object::canonical_identity (pending.prepare.object)
+            || envelope->application_version != pending.prepare.application_version) {
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");
             reply_failure ();
@@ -2129,9 +2132,7 @@ void public_host_runtime_t::complete_relocation_assembly (
         principal_identity.owner.key = envelope->object.object_id;
         principal_identity.owner.object_generation = envelope->object.object_generation;
         principal_identity.owner.authority_owner_generation =
-          pending.prepare.object.expected_authority_owner_generation != 0
-            ? pending.prepare.object.expected_authority_owner_generation
-            : envelope->object.expected_authority_owner_generation;
+          pending.prepare.object.expected_authority_owner_generation;
         principal_identity.owner.mesh_name = _options.mesh.descriptor.mesh_name;
         principal_identity.owner.node_id =
           std::string (pending.prepare.source_node_routing_id.begin (),
@@ -2152,72 +2153,62 @@ void public_host_runtime_t::complete_relocation_assembly (
         catch (...) {
             rows = std::nullopt;
         }
-        if (envelope->application_states.size () == 1) {
-            /* Even a single-participant unit takes its stable type (which the
-         * wire object deliberately omits for Actors and User Spots) from
-         * the principal's authority row when the store can serve it. */
-            if (rows) {
-                for (const auto &row : *rows) {
-                    if (row.owner.kind != principal_kind
-                        || row.owner.key != principal_identity.owner.key)
-                        continue;
-                    if (!row.stable_type.empty ())
-                        principal_identity.stable_type = row.stable_type;
-                    if (!row.owner.mesh_name.empty ())
-                        principal_identity.owner.mesh_name = row.owner.mesh_name;
-                    if (!row.owner.node_id.empty ())
-                        principal_identity.owner.node_id = row.owner.node_id;
-                    break;
+        const auto aggregate = envelope->application_states.size () > 1;
+        if (rows) {
+            const auto principal = std::ranges::find_if (*rows, [&] (const auto &row) {
+                return row.owner.kind == principal_kind
+                       && row.owner.key == principal_identity.owner.key;
+            });
+            if (principal != rows->end ()) {
+                auto &owner = principal_identity.owner;
+                const auto wire_generation = owner.authority_owner_generation;
+                // Instance Spot's wire identity omits the authority generation.
+                if ((aggregate || wire_generation == 0)
+                    && (principal->owner.object_generation != owner.object_generation
+                        || (wire_generation != 0
+                            && principal->owner.authority_owner_generation != wire_generation))) {
+                    trace_mesh_host ("relocation-assembly-failed", "stage=principal-row-fence");
+                    reply_failure ();
+                    return;
                 }
-            }
-            inventory.push_back (principal_identity);
-        } else {
-            if (!rows) {
-                // Inventory enumeration unavailable — a staging failure, not a
-                // verified payload integrity failure.
+                if (wire_generation == 0)
+                    owner.authority_owner_generation = principal->owner.authority_owner_generation;
+                if (!principal->stable_type.empty ())
+                    principal_identity.stable_type = principal->stable_type;
+                if (!principal->owner.mesh_name.empty ())
+                    owner.mesh_name = principal->owner.mesh_name;
+                if (!principal->owner.node_id.empty ())
+                    owner.node_id = principal->owner.node_id;
+            } else if (aggregate) {
                 reply_failure (protocol::framework_error_code::requestFailed);
                 return;
             }
+        }
+        if ((!rows && aggregate) || principal_identity.owner.authority_owner_generation == 0) {
+            reply_failure (protocol::framework_error_code::requestFailed);
+            return;
+        }
+        inventory.push_back (principal_identity);
+        if (aggregate && principal_kind != stateful::object_kind_t::actor) {
             for (auto &row : *rows) {
-                if (row.owner.kind == principal_kind
-                    && row.owner.key == principal_identity.owner.key) {
-                    if (row.owner.object_generation != principal_identity.owner.object_generation
-                        || row.owner.authority_owner_generation
-                             != principal_identity.owner.authority_owner_generation) {
-                        trace_mesh_host ("relocation-assembly-failed", "stage=principal-row-fence");
-                        reply_failure ();
-                        return;
-                    }
-                    auto principal_row = principal_identity;
-                    if (!row.stable_type.empty ())
-                        principal_row.stable_type = row.stable_type;
-                    if (!row.owner.mesh_name.empty ())
-                        principal_row.owner.mesh_name = row.owner.mesh_name;
-                    if (!row.owner.node_id.empty ())
-                        principal_row.owner.node_id = row.owner.node_id;
-                    inventory.push_back (std::move (principal_row));
-                } else if ((principal_kind == stateful::object_kind_t::user_spot
-                            || principal_kind == stateful::object_kind_t::instance_spot)
-                           && row.owner.kind == stateful::object_kind_t::actor
-                           && row.spot_membership
-                           && row.spot_membership->first == principal_identity.owner.key
-                           && row.spot_membership->second
-                                == principal_identity.owner.object_generation) {
-                    if (row.owner.mesh_name.empty ())
-                        row.owner.mesh_name = principal_identity.owner.mesh_name;
-                    if (row.owner.node_id.empty ())
-                        row.owner.node_id = principal_identity.owner.node_id;
-                    inventory.push_back (std::move (row));
-                }
+                if (row.owner.kind != stateful::object_kind_t::actor || !row.spot_membership
+                    || row.spot_membership->first != principal_identity.owner.key
+                    || row.spot_membership->second != principal_identity.owner.object_generation)
+                    continue;
+                if (row.owner.mesh_name.empty ())
+                    row.owner.mesh_name = principal_identity.owner.mesh_name;
+                if (row.owner.node_id.empty ())
+                    row.owner.node_id = principal_identity.owner.node_id;
+                inventory.push_back (std::move (row));
             }
-            if (inventory.size () != envelope->application_states.size ()) {
-                trace_mesh_host (
-                  "relocation-assembly-failed",
-                  "stage=inventory-count derived=" + std::to_string (inventory.size ())
-                    + " declared=" + std::to_string (envelope->application_states.size ()));
-                reply_failure ();
-                return;
-            }
+        }
+        if (inventory.size () != envelope->application_states.size ()) {
+            trace_mesh_host ("relocation-assembly-failed",
+                             "stage=inventory-count derived=" + std::to_string (inventory.size ())
+                               + " declared="
+                               + std::to_string (envelope->application_states.size ()));
+            reply_failure ();
+            return;
         }
 
         auto materialized =
@@ -2259,7 +2250,10 @@ void public_host_runtime_t::complete_relocation_assembly (
             protocol::relocation_object_t wire_object{kind, saved.stable_type, saved.owner.key,
                                                       saved.owner.object_generation,
                                                       saved.owner.authority_owner_generation};
-            principal_found = principal_found || wire_object == pending.prepare.object;
+            principal_found =
+              principal_found
+              || protocol::relocation_wire_object::canonical_identity (wire_object)
+                   == protocol::relocation_wire_object::canonical_identity (pending.prepare.object);
             auto target = saved.owner;
             target.node_id = local.routing_id ().to_string ();
             // Hidden staging has no target-issued generation until Store CAS.

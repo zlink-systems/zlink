@@ -1746,6 +1746,22 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;maintenance;relocation;recovery;resource"
     TIMEOUT 30)
 
+  add_executable(test_cpp_framework_instance_spot_relocation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp
+    tests/support/m6c_memory_authority_fixture.cpp
+    tests/support/m6c_relocation_store_fixture.cpp)
+  target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_instance_spot_relocation PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  target_link_libraries(test_cpp_framework_instance_spot_relocation PRIVATE
+    zlink_framework Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_instance_spot_relocation
+    COMMAND test_cpp_framework_instance_spot_relocation
+    LABELS "framework-unit;framework-m6-runtime;relocation"
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_route_mesh_placement_conformance
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_mesh_placement_conformance.cpp)
   target_compile_features(test_cpp_framework_route_mesh_placement_conformance PRIVATE cxx_std_20)

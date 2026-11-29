@@ -1676,8 +1676,6 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     }
                     continue;
                 }
-                if (target.kind != runtime::stateful::object_kind_t::user_spot)
-                    continue;
                 const auto context = _state->spot_contexts_by_id.find (target.key);
                 if (context != _state->spot_contexts_by_id.end () && context->second._state) {
                     ready.push_back (context->second._state);
