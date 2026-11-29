@@ -255,6 +255,19 @@ func (s *requestRetryState) attempt(userContext uintptr) (uint64, error) {
 	return uint64(completionID), err
 }
 
+// abandonSendWait ends the caller's wait while Core still owns the wait token.
+// The entry stays registered until that token's completion is drained.
+func (e *completionEntry) abandonSendWait(err error) {
+	e.mu.Lock()
+	if !e.publicDone {
+		e.err = err
+		e.finishAdmittedLocked(err)
+		e.publicDone = true
+		close(e.done)
+	}
+	e.mu.Unlock()
+}
+
 func (e *completionEntry) attemptSend() bool {
 	if e == nil {
 		return true
@@ -280,14 +293,7 @@ func (e *completionEntry) attemptSend() bool {
 		if activateErr := e.setWritableWaiting(true); activateErr != nil {
 			// Core already owns the token. Preserve the entry as a tombstone so
 			// its cgo context cannot be reused before socket shutdown.
-			e.mu.Lock()
-			if !e.publicDone {
-				e.err = activateErr
-				e.finishAdmittedLocked(activateErr)
-				e.publicDone = true
-				close(e.done)
-			}
-			e.mu.Unlock()
+			e.abandonSendWait(activateErr)
 			e.send.payload.close()
 		}
 		return false
@@ -374,6 +380,23 @@ func attemptInitialSend(
 	return id, err
 }
 
+// stageSendRetry builds the retry staging after a wait token. Tests replace it
+// to reach the staging-failure path.
+var stageSendRetry = newSendRetryState
+
+// publishUnstagedSendWait keeps a wait token whose staging could not be built.
+// Core still owns the token, so the entry is published without a retry state:
+// its WRITABLE settles it through attemptSend's nil-send branch, which never
+// resubmits.
+func publishUnstagedSendWait(owner *completionOwner, key uintptr, waitID uint64, err error) error {
+	entry := newSendCompletionEntry(nil, key)
+	entry.attemptMu.Lock()
+	_ = owner.publishInitialSendWait(entry, waitID)
+	entry.abandonSendWait(err)
+	entry.attemptMu.Unlock()
+	return err
+}
+
 func submitManagedSend(
 	ctx context.Context,
 	core *socketCore,
@@ -430,26 +453,19 @@ func submitManagedSend(
 		return &sendSubmission{result: SubmitOK}, nil
 	}
 	// Only a native wait token needs a completion entry. Publication joins any
-	// WRITABLE that the public drain received while this call was in flight.
-	send, err := newSendRetryState(core, target, parts)
+	// WRITABLE that the public drain received while this call was in flight, so
+	// staging is built before the wait is published.
+	send, err := stageSendRetry(core, target, parts)
 	if err != nil {
 		closeSendSources(parts, true)
+		return nil, publishUnstagedSendWait(owner, key, waitID, err)
 	}
 	retry := new(sendRetryState)
 	*retry = send
 	entry := newSendCompletionEntry(retry, key)
 	entry.attemptMu.Lock()
-	if activateErr := owner.publishInitialSendWait(entry, waitID); err == nil {
-		err = activateErr
-	}
-	if err != nil {
-		// Core owns the token. Keep the entry until its completion is drained.
-		entry.mu.Lock()
-		entry.err = err
-		entry.finishAdmittedLocked(err)
-		entry.publicDone = true
-		close(entry.done)
-		entry.mu.Unlock()
+	if err := owner.publishInitialSendWait(entry, waitID); err != nil {
+		entry.abandonSendWait(err)
 		send.payload.close()
 		entry.attemptMu.Unlock()
 		return nil, err
