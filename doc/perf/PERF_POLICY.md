@@ -299,7 +299,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     따른다.
 - **binding이 위 async admission 경로를 표현해야 한다**: C 이외의 multi 측정에서
   HWM-managed send/request는 binding 공개 async terminal을 사용한다. Go처럼 별도 async terminal이 없는
-  binding은 `Submit(ctx)`, 그 소켓의 `PollCompletion` poller `Wait()` 구동, 결과 객체의 `Admitted(ctx)`·`Reply(ctx)` 확인을 goroutine 하나가 소유하고, Go runtime이
+  binding은 각 `Submit(ctx)`와 그 결과(`Admitted(ctx)`·`Reply(ctx)`) 확인을 goroutine 하나가 소유하고, 그 소켓의 `PollCompletion` poller `Wait()`는 owner 하나가 구동하며([async-execution-model](../../bindings/doc/spec/async-execution-model.ko.md)), Go runtime이
   여러 goroutine을 concurrent하게 진행하는 방식을 동등한 비동기 실행 모델로
   사용한다. sync `DONTWAIT`와 binding-local `POLLOUT` 재제출로 C 구현을 복제하면
   정책 위반이다. 어떤 이유로든 한 소켓 송신이 admission
