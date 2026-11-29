@@ -256,7 +256,8 @@ belongs to the provider implementation.
 
 The official Redis extension package provides a `RedisRelocationStore` implementation matching
 each language's naming convention. Its public options are limited to the connection, key
-namespace, and operation timeout needed to create an instance.
+namespace, and operation timeout needed to create an instance. The operation timeout defaults to
+5 seconds in every language.
 
 **The Redis key and data type this section describes are the MUST-level public contract §2
 previewed** — official Redis providers in different languages must use the same key format and
