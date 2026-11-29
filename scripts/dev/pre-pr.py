@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -343,9 +344,13 @@ def dotnet(temp, selected, results):
         return
     nuget = temp / "zlink-local-packages" / "nuget"
     shutil.copytree(temp / "zlink-dotnet-binding", nuget, dirs_exist_ok=True)
+    binding_packages = list((temp / "zlink-dotnet-binding").glob("Zlink.*.nupkg"))
+    if len(binding_packages) != 1:
+        raise ValueError(f"Expected one packed .NET binding package, found {len(binding_packages)}")
+    package_hash = hashlib.sha256(binding_packages[0].read_bytes()).hexdigest()
     job = Job(ROOT, temp, workflow_name, "framework-dotnet", **{
         "needs.prepare-dotnet-binding.outputs.artifact_name": pack.outputs["versions"]["artifact_name"]
-    })
+    }, env={"NUGET_PACKAGES": str(temp / "nuget-packages" / package_hash[:16])})
     if not job.run("Reject private reflection in .NET tests", "Prepare local dependency packages",
                    "Prepare the Core release runtime for this platform"):
         results["dotnet" if "dotnet" in selected else "dotnet-contract"] = "fail"
