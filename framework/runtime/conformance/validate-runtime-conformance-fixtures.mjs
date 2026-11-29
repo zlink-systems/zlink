@@ -4229,8 +4229,8 @@ async function validateActorDestroy(fixture) {
   assert.equal(fixture.version, 1);
   assert.equal(fixture.crossLanguageExpectedFailureReason, 'Node v11 generation 카운터 혼합(#4522)');
   assert.deepEqual(Object.keys(fixture.crossLanguageCells).sort(), [
-    'dotnet:java', 'dotnet:node', 'java:dotnet',
-    'java:node', 'node:dotnet', 'node:java'
+    'cpp:dotnet', 'cpp:java', 'cpp:node', 'dotnet:cpp', 'dotnet:java', 'dotnet:node',
+    'java:cpp', 'java:dotnet', 'java:node', 'node:cpp', 'node:dotnet', 'node:java'
   ]);
   for (const [cell, status] of Object.entries(fixture.crossLanguageCells)) {
     assert.ok(['enabled', 'expected-failure-before-4522'].includes(status), `${cell}: ${status}`);
