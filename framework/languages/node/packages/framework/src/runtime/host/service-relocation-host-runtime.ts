@@ -3482,17 +3482,66 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     window: SourceCutoverWindow | undefined,
     relocationMetric?: ZLinkRelocationMetricOperation
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
+    const shutdown = this.options.shutdownRequested?.();
+    let stopDeadline: AbortSignal | undefined;
+    const activeStopDeadline = () => {
+      stopDeadline?.throwIfAborted();
+      return stopDeadline;
+    };
+    let stop!: () => void;
+    const observeStopDeadline = () => {
+      stopDeadline = this.options.shutdownDeadline?.();
+      if (stopDeadline?.aborted === true) stop();
+      else stopDeadline?.addEventListener('abort', stop, { once: true });
+    };
+    try {
+      return await new Promise<SourceAuthorityCommit | 'source' | 'lost'>((resolve, reject) => {
+        stop = () =>
+          reject(new ServiceRelocationAuthorityUnsettledAtStopError(stopDeadline?.reason));
+        // A settlement can be waiting in the Store before the host creates the deadline.
+        observeStopDeadline();
+        if (stopDeadline === undefined) {
+          shutdown?.addEventListener('abort', observeStopDeadline, { once: true });
+        }
+        this.runSourceSettlement(
+          envelope,
+          primary,
+          target,
+          restoreDeadlineReached,
+          window,
+          activeStopDeadline,
+          relocationMetric
+        ).then(resolve, reject);
+      });
+    } finally {
+      shutdown?.removeEventListener('abort', observeStopDeadline);
+      stopDeadline?.removeEventListener('abort', stop);
+    }
+  }
+
+  private async runSourceSettlement(
+    envelope: ServiceRelocationEnvelope,
+    primary: ZLinkAuthoritySnapshot,
+    target: ServiceWireRelocationTarget,
+    restoreDeadlineReached: () => boolean,
+    window: SourceCutoverWindow | undefined,
+    activeStopDeadline: () => AbortSignal | undefined,
+    relocationMetric: ZLinkRelocationMetricOperation | undefined
+  ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     const owner = { ownerId: primary.ownerId, leaseGeneration: primary.ownerLeaseGeneration };
     const store = this.requireLocationStore();
     for (;;) {
-      // The stop deadline prevents new Store calls without cancelling a submitted call.
-      const observed = await this.readSourceSettlement(store, envelope, primary, target).catch(
-        (error: unknown) => {
-          requireSourceSettlementBeforeStop(this.options.shutdownDeadline?.());
-          if (!isIndeterminateLocationStoreFailure(error)) throw error;
-          return undefined;
-        }
-      );
+      const observed = await this.readSourceSettlement(
+        store,
+        envelope,
+        primary,
+        target,
+        activeStopDeadline
+      ).catch((error: unknown) => {
+        if (!isIndeterminateLocationStoreFailure(error)) throw error;
+        return undefined;
+      });
+      activeStopDeadline();
       if (observed?.kind === 'target') return observed;
       if (observed?.kind === 'other') return 'lost';
       // Host shutdown requested (host relocation §14) or the Restore deadline authorizes the
@@ -3504,17 +3553,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         (this.disposed && window !== undefined);
       if (preserve && observed?.kind === 'source') {
         // An unreadable lease is an uncertain result, not an expiry.
-        requireSourceSettlementBeforeStop(this.options.shutdownDeadline?.());
-        if (
-          await this.exactSourceLeaseExpired(owner, undefined, store).catch((error: unknown) => {
-            if (!isIndeterminateLocationStoreFailure(error)) throw error;
-            return false;
-          })
-        )
-          return 'lost';
+        const leaseExpired = await this.exactSourceLeaseExpired(
+          owner,
+          activeStopDeadline(),
+          store
+        ).catch((error: unknown) => {
+          if (!isIndeterminateLocationStoreFailure(error)) throw error;
+          return false;
+        });
+        if (leaseExpired) return 'lost';
         const { payload } = observed.current;
         const publication = this.codec.read(payload);
-        requireSourceSettlementBeforeStop(this.options.shutdownDeadline?.());
         const preserved = await store
           .compareExchangeAuthority(
             { value: primaryKey(envelope) } as ZLinkAuthorityKey,
@@ -3526,12 +3575,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 publication === undefined
                   ? payload
                   : this.codec.clear(payload, publication.reference)
-            }
+            },
+            activeStopDeadline()
           )
           .catch((error: unknown) => {
             if (!isIndeterminateLocationStoreFailure(error)) throw error;
             return undefined;
           });
+        activeStopDeadline();
         if (preserved?.kind === 'stored') {
           const key = decodeAuthorityKey({ value: primaryKey(envelope) } as ZLinkAuthorityKey);
           if (preserved.allocation.objectKind !== 'actor') {
@@ -3547,13 +3598,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       if (!preserve && window !== undefined) await this.resendSourceCutover(window);
       // The caller awaits this settlement, so the retry timer keeps the loop alive.
-      const stopDeadline = this.options.shutdownDeadline?.();
-      try {
-        await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, { signal: stopDeadline });
-      } catch (error) {
-        requireSourceSettlementBeforeStop(stopDeadline);
-        throw error;
-      }
+      await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, {
+        signal: activeStopDeadline()
+      });
     }
   }
 
@@ -3561,7 +3608,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     store: ZLinkLocationStore,
     envelope: ServiceRelocationEnvelope,
     primary: ZLinkAuthoritySnapshot,
-    target: ServiceWireRelocationTarget
+    target: ServiceWireRelocationTarget,
+    activeStopDeadline: () => AbortSignal | undefined
   ): Promise<
     | SourceAuthorityCommit
     | { readonly kind: 'source'; readonly current: ZLinkAuthoritySnapshot }
@@ -3572,10 +3620,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const followAuthorities = new Map<string, ZLinkAuthoritySnapshot>();
     let primaryCurrent: ZLinkAuthoritySnapshot | undefined;
     for (const participant of envelope.participants) {
-      requireSourceSettlementBeforeStop(this.options.shutdownDeadline?.());
-      const current = await store.readAuthority({
-        value: participant.key
-      } as ZLinkAuthorityKey);
+      const current = await store.readAuthority(
+        { value: participant.key } as ZLinkAuthorityKey,
+        activeStopDeadline()
+      );
       if (current.kind !== 'snapshot') return { kind: 'other' };
       if (
         current.objectGeneration === participant.objectGeneration &&
@@ -7114,12 +7162,6 @@ function wireIdText(value: { readonly high: bigint; readonly low: bigint }): str
  * than the generic internal-failure code (spec 15 §4).
  */
 export class ServiceRelocationDataLostError extends Error {}
-
-function requireSourceSettlementBeforeStop(stopDeadline: AbortSignal | undefined): void {
-  if (stopDeadline?.aborted === true) {
-    throw new ServiceRelocationAuthorityUnsettledAtStopError(stopDeadline.reason);
-  }
-}
 
 /** The local source lifecycle ended a pending relocation operation. */
 class ServiceRelocationRuntimeStoppedError extends Error {

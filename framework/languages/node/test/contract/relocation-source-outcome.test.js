@@ -1,11 +1,14 @@
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
 const { MessageChannel } = require('node:worker_threads');
 const assert = require('node:assert/strict');
+const { performance } = require('node:perf_hooks');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
 const {
   createFrameworkRegistrationWithBuilder,
   ZLinkFrameworkRuntimeHost,
   ZLinkFrameworkTerminationOutcome,
+  ZLinkFrameworkTerminationReason,
   ZLinkHostServiceRelocationRuntime
 } = require('../../packages/framework/dist/internal');
 const {
@@ -93,10 +96,16 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         'cancel-after-commit',
         'cancel-without-preserve',
         ...(path === 'coordinator'
-          ? ['draining', 'window-preserve-cleanup', 'window-target-cleanup', 'window-store-primary']
+          ? [
+              'draining',
+              'draining-deadline',
+              'window-preserve-cleanup',
+              'window-target-cleanup',
+              'window-store-primary'
+            ]
           : [])
       ]) {
-    test(`source relocation ${path} outcome: ${scenario}`, async () => {
+    test(`source relocation ${path} outcome: ${scenario}`, async (t) => {
       const samples = [];
       let sourceResumed = false;
       let failure;
@@ -159,21 +168,43 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       };
       let storedAuthority = primary;
       const stopDeadlineMs = 500;
-      const host =
-        scenario === 'draining'
-          ? new ZLinkFrameworkRuntimeHost({
-              registration: createFrameworkRegistrationWithBuilder((builder) => {
-                builder
-                  .addRouteMesh('mesh')
-                  .listen(`inproc://source-relocation-drain-${process.pid}`)
-                  .routingId('source');
-              })
+      const draining = scenario.startsWith('draining');
+      const expires = scenario === 'draining-deadline';
+      const sourceStops = scenario === 'shutdown' || draining;
+      const lifecycle = [];
+      const cleanupEntered = draining ? deferred() : undefined;
+      const releaseCleanup = draining ? deferred() : undefined;
+      const host = draining
+        ? new ZLinkFrameworkRuntimeHost({
+            lifecycleSink: lifecycle,
+            registration: createFrameworkRegistrationWithBuilder((builder) => {
+              builder
+                .addRouteMesh('mesh')
+                .listen(`inproc://source-relocation-${scenario}-${process.pid}`)
+                .routingId('source');
             })
-          : undefined;
+          })
+        : undefined;
       await host?.start();
+      if (host !== undefined) {
+        const wallStart = Date.now();
+        const monotonicStart = performance.now();
+        t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: wallStart });
+        t.mock.method(performance, 'now', () => monotonicStart + (Date.now() - wallStart));
+        const state = host.executionState;
+        const dispose = state.dispose.bind(state);
+        t.mock.method(state, 'dispose', async () => {
+          cleanupEntered.resolve();
+          await releaseCleanup.promise;
+          await dispose();
+        });
+      }
       const restoreDeadlineAtMs = performance.now() + 10_000;
       let shutdown;
+      let deadline;
       let preserveWrites = 0;
+      // Fixture assertions run outside the Store's failure and retry handling.
+      const storeSignals = [];
       const runtimeOptions = {
         metrics,
         sourceQuiescenceChanged: () => {
@@ -214,11 +245,20 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         locationStore: () => ({
           ...relocationInventoryStore(),
           async readAuthority(_key, storeSignal) {
-            if (shutdown !== undefined) assert.equal(storeSignal, undefined);
+            if (shutdown !== undefined) {
+              // The read after Preserve releases authority already confirmed by settlement.
+              const settlementSignal =
+                preserveWrites === 0 ? runtime.options.shutdownDeadline() : undefined;
+              storeSignals.push(['readAuthority', storeSignal, settlementSignal]);
+            }
             return storedAuthority;
           },
           async readOwnerLease(ownerId, storeSignal) {
-            assert.equal(storeSignal, undefined);
+            storeSignals.push([
+              'readOwnerLease',
+              storeSignal,
+              runtime.options.shutdownDeadline?.()
+            ]);
             return {
               kind: 'found',
               token: { ownerId, leaseGeneration: primary.ownerLeaseGeneration },
@@ -227,11 +267,12 @@ for (const path of ['coordinator', 'shell', 'wide']) {
             };
           },
           async compareExchangeAuthority(_key, expected, mutation, storeSignal) {
-            if (
-              (scenario === 'shutdown' || scenario === 'draining') &&
-              mutation.relocation === undefined
-            ) {
-              assert.equal(storeSignal, undefined);
+            if (sourceStops && mutation.relocation === undefined) {
+              storeSignals.push([
+                'compareExchangeAuthority',
+                storeSignal,
+                runtime.options.shutdownDeadline?.()
+              ]);
               assert.equal(mutation.generationTransition, 'preserve');
               preserveWrites += 1;
             }
@@ -274,7 +315,10 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         if (scenario === 'shutdown') await runtime.dispose();
         if (host !== undefined && kind === 'cutover') {
           assert.ok(performance.now() + stopDeadlineMs < restoreDeadlineAtMs);
-          shutdown = host.shutdown({ deadlineMs: stopDeadlineMs });
+          shutdown = host.shutdown({ deadlineMs: stopDeadlineMs }).then((result) => ({
+            result,
+            cleanupPhase: lifecycle.at(-1)
+          }));
         }
       };
       const settle = runtime.settleSourceAuthority.bind(runtime);
@@ -284,7 +328,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         if (scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup')
           return 'source';
         if (scenario === 'missing') return 'lost';
-        if (scenario === 'shutdown' || scenario === 'draining') {
+        if (sourceStops) {
           return settle(...args);
         }
         if (scenario === 'cancel-without-preserve') {
@@ -391,12 +435,11 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         failure = error;
         assert.ok(
           windowControl ||
+            sourceStops ||
             scenario.startsWith('preserve') ||
             [
               'preserve',
               'missing',
-              'shutdown',
-              'draining',
               'shutdown-during-session-wait',
               'cleanup-error',
               'cancel-without-preserve'
@@ -407,22 +450,60 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         keepAlive?.port1.close();
         keepAlive?.port2.close();
         if (host === undefined) await runtime.dispose();
-        else await host.stop();
+        else {
+          try {
+            assert.ok(shutdown, 'cutover must start public shutdown');
+            const entered = await Promise.race([
+              cleanupEntered.promise.then(() => true),
+              shutdown.then(() => false)
+            ]);
+            assert.equal(entered, true, 'public shutdown must wait for execution state disposal');
+            deadline = runtime.options.shutdownDeadline();
+            assert.equal(deadline.aborted, false);
+            assert.equal(preserveWrites, 1, 'source authority must reach Preserve before cleanup');
+            assert.equal(sourceResumed, true, 'source must resume before cleanup');
+            assert.equal(lifecycle.at(-1), 'framework:stop');
+            if (expires) {
+              t.mock.timers.tick(stopDeadlineMs);
+              assert.equal(deadline.aborted, true, 'deadline must fire while disposal is held');
+            }
+          } finally {
+            releaseCleanup.resolve();
+            await host.stop();
+          }
+        }
       }
-      if (scenario === 'shutdown' || scenario === 'draining') {
+      if (sourceStops) {
         assert.equal(preserveWrites, 1, 'source authority must reach Preserve');
         assert.equal(storedAuthority.ownerId, primary.ownerId);
         assert.equal(storedAuthority.authorityOwnerGeneration, primary.authorityOwnerGeneration);
         if (host !== undefined) {
-          assert.equal((await shutdown).outcome, ZLinkFrameworkTerminationOutcome.Stopped);
+          const { result, cleanupPhase } = await shutdown;
+          assert.equal(cleanupPhase, 'framework:stopped');
+          assert.equal(deadline.aborted, expires);
+          t.diagnostic(
+            `Preserve=${preserveWrites}, source resumed, deadline aborted=${deadline.aborted}, cleanup completed before shutdown returned, shutdown=${JSON.stringify(result)}`
+          );
+          assert.equal(
+            result.outcome,
+            expires
+              ? ZLinkFrameworkTerminationOutcome.ForceStopped
+              : ZLinkFrameworkTerminationOutcome.Stopped
+          );
+          assert.equal(
+            result.reason,
+            expires
+              ? ZLinkFrameworkTerminationReason.DeadlineExceeded
+              : ZLinkFrameworkTerminationReason.None
+          );
           assert.equal(runtime.isSafeToShutdown(), true);
         }
       }
+      for (const [operation, actual, expected] of storeSignals) {
+        assert.equal(actual, expected, `${operation} must receive its expected shutdown signal`);
+      }
       const expected =
-        scenario.startsWith('preserve') ||
-        scenario === 'window-preserve-cleanup' ||
-        scenario === 'shutdown' ||
-        scenario === 'draining'
+        scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup' || sourceStops
           ? scenario.includes('restore-failure') || scenario === 'preserve-stale-seal'
             ? 'failed'
             : 'aborted'
