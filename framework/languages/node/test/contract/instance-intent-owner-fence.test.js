@@ -19,6 +19,9 @@ const {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
+const {
+  ZLinkSubmitStatus
+} = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
 const fixture = require('../../../../runtime/conformance/spot-close-v1.json');
 for (const scenario of fixture.authorityFollowCases) {
@@ -249,10 +252,112 @@ for (const scenario of fixture.authorityFollowCases) {
   });
 }
 
-test('Instance Spot send stops observing Creating authority at its activation deadline', async () => {
+test('Instance Spot send waits through Creating beyond its activation deadline', async () => {
   const timeoutMs = 20;
+  let releaseInitialization;
+  let observedCreating;
+  const initializationGate = new Promise((resolve) => {
+    releaseInitialization = resolve;
+  });
+  const creatingObserved = new Promise((resolve) => {
+    observedCreating = resolve;
+  });
+  let observedSignal;
+  let targetReady = false;
+  const authorityResolver = new framework.ZLinkAuthoritySpotRouteResolver(
+    {
+      async readAuthority(_key, signal) {
+        observedSignal ??= signal;
+        if (targetReady) {
+          return {
+            kind: 'snapshot',
+            storeVersion: { value: 'ready' },
+            payload: framework.encodeServiceInstanceAuthorityPayload({
+              state: 'ready',
+              stableType: 'Room',
+              spotId: 'room',
+              ownerId: 'owner',
+              ownerLeaseGeneration: 5n,
+              ownerMeshName: 'mesh',
+              ownerNodeRid: 'object-server-a',
+              ownerNodeGeneration: 3n
+            }),
+            objectGeneration: 3n,
+            authorityOwnerGeneration: 4n,
+            ownerId: 'owner',
+            ownerLeaseGeneration: 5n,
+            allocation: {
+              state: 'active',
+              objectKind: 'instance_spot',
+              stableType: 'Room',
+              descriptor: { meshName: 'mesh', rid: 'object-server-a' },
+              descriptorLifecycleGeneration: 3n
+            },
+            storeNow: new Date()
+          };
+        }
+        observedCreating();
+        return {
+          kind: 'snapshot',
+          storeVersion: { value: 'creating' },
+          payload: framework.encodeServiceInstanceAuthorityPayload({
+            state: 'coldActivating',
+            stableType: 'Room',
+            spotId: 'room',
+            ownerId: 'owner',
+            ownerLeaseGeneration: 5n,
+            ownerMeshName: 'mesh',
+            ownerNodeRid: 'object-server-a',
+            ownerNodeGeneration: 3n
+          }),
+          objectGeneration: 3n,
+          authorityOwnerGeneration: 4n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 5n,
+          allocation: { state: 'reserved', objectKind: 'instance_spot', stableType: 'Room' },
+          pendingCreation: { requestContentReference: 'same-attempt' },
+          storeNow: new Date()
+        };
+      }
+    },
+    (meshName) => meshName
+  );
+  let delivered = false;
+  const address = new ZLinkHostSpotAddressTransport({
+    resolver: () => authorityResolver,
+    routed: {
+      async sendToSpot(target) {
+        assert.equal(target.targetNodeRid, 'object-server-a');
+        delivered = true;
+        return { status: ZLinkSubmitStatus.Submitted };
+      }
+    },
+    meshNames: () => [],
+    meshNode: () => undefined,
+    completions: () => undefined,
+    defaultRequestTimeoutMs: timeoutMs
+  });
+  const send = address.sendToSpotAddress('room', {}, { instanceSpot: true }).then(
+    () => undefined,
+    (error) => error
+  );
+  await creatingObserved;
+  await new Promise((resolve) => setTimeout(resolve, timeoutMs + 20));
+  releaseInitialization();
+  await initializationGate.then(() => {
+    targetReady = true;
+  });
+  const error = await send;
+  assert.equal(observedSignal, undefined);
+  assert.equal(error, undefined);
+  assert.equal(delivered, true);
+});
+
+test('Instance Spot request still ends at its request deadline while Creating', async () => {
+  const requests = new RequestRuntime();
   let observedSignal;
   const address = new ZLinkHostSpotAddressTransport({
+    requests,
     resolver: () => ({
       resolve(_spotId, signal, instanceIntent) {
         assert.equal(instanceIntent, true);
@@ -266,15 +371,17 @@ test('Instance Spot send stops observing Creating authority at its activation de
     meshNames: () => [],
     meshNode: () => undefined,
     completions: () => undefined,
-    defaultRequestTimeoutMs: timeoutMs
+    defaultRequestTimeoutMs: 20
   });
-  const started = Date.now();
-  await assert.rejects(
-    address.sendToSpotAddress('room', {}, { instanceSpot: true }),
-    (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
-  );
-  assert.ok(observedSignal?.aborted);
-  assert.ok(Date.now() - started < timeoutMs + 250);
+  try {
+    await assert.rejects(
+      address.requestToSpotAddress('room', {}, { instanceSpot: true }),
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
+    );
+    assert.ok(observedSignal?.aborted);
+  } finally {
+    requests.close();
+  }
 });
 
 test('Instance Spot request waits on the target Object Server initialization gate', async () => {
