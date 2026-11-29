@@ -14,8 +14,7 @@ inline std::filesystem::path cpp_source_root ()
 {
     const char *const value = std::getenv ("ZLINK_CPP_SOURCE_ROOT");
     if (value == nullptr || *value == '\0')
-        throw std::runtime_error (
-          "ZLINK_CPP_SOURCE_ROOT is not set; run this test through ctest");
+        throw std::runtime_error ("ZLINK_CPP_SOURCE_ROOT is not set; run this test through ctest");
     return std::filesystem::path (value);
 }
 
