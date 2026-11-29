@@ -19,7 +19,7 @@ func runSingleReqRep(
 	requesterMonitor *zlink.SocketMonitor,
 	replier *zlink.RouterSocket,
 	request func() zlink.RequestOp,
-	sendStop func(*zlink.Message) (bool, error),
+	sendStop func(*zlink.Poller, []zlink.PollEvent, *zlink.Message) (bool, error),
 ) perfcommon.Result {
 	localStop := make(chan struct{})
 	replierDone := make(chan error, 1)
@@ -161,7 +161,9 @@ func runSingleReqRep(
 		progressCompletions(50 * time.Millisecond)
 	}
 
-	if !sendReqRepStop(sendStop) {
+	if !sendReqRepStop(func(message *zlink.Message) (bool, error) {
+		return sendStop(completionPoller, completionEvents, message)
+	}) {
 		close(localStop)
 	}
 	perfcommon.Must(<-replierDone)

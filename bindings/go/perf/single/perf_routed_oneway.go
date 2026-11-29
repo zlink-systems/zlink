@@ -52,7 +52,7 @@ func runSingleRoutedOneWayWithTransient(
 			message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
 			submission, err := sendActive(message)
 			if err == nil {
-				err = admitSingleOneWaySend(completionPoller, completionEvents, submission)
+				err = perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 			}
 			if err != nil {
 				_ = message.Close()
@@ -73,7 +73,7 @@ func runSingleRoutedOneWayWithTransient(
 			if err != nil {
 				return err
 			}
-			return admitSingleOneWaySend(completionPoller, completionEvents, submission)
+			return perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 		}, isTransient) {
 			senderDone <- fmt.Errorf("single routed stop token send failed")
 			return

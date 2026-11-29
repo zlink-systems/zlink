@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -89,7 +87,7 @@ func runSingleOneWayWithTransient(
 		message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
 		submission, err := sendActive(message)
 		if err == nil {
-			err = admitSingleOneWaySend(completionPoller, completionEvents, submission)
+			err = perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 		}
 		if err != nil {
 			_ = message.Close()
@@ -112,7 +110,7 @@ func runSingleOneWayWithTransient(
 		if err != nil {
 			return err
 		}
-		return admitSingleOneWaySend(completionPoller, completionEvents, submission)
+		return perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 	}, isTransient) {
 		perfcommon.Must(fmt.Errorf("single stop token send failed"))
 	}
@@ -121,37 +119,6 @@ func runSingleOneWayWithTransient(
 	}
 
 	return stats.Snapshot(cfg.duration, cfg.msgSize)
-}
-
-// admitSingleOneWaySend keeps completion progress in the requesting goroutine.
-// A WRITABLE-only drain can return no caller-visible event, so admission state
-// is checked after every public PollCompletion wait.
-func admitSingleOneWaySend(
-	poller *zlink.Poller,
-	events []zlink.PollEvent,
-	submission zlink.SendSubmission,
-) error {
-	if submission == nil {
-		return fmt.Errorf("single one-way send returned no submission")
-	}
-	if submission.Result() == zlink.SubmitOK {
-		return nil
-	}
-	if submission.Result() != zlink.SubmitBackpressured {
-		return fmt.Errorf("single one-way send returned submit result %d", submission.Result())
-	}
-
-	readyContext, cancelReady := context.WithCancel(context.Background())
-	cancelReady()
-	for {
-		err := submission.Admitted(readyContext)
-		if !errors.Is(err, context.Canceled) {
-			return err
-		}
-		if _, err := poller.Wait(events, -1); err != nil {
-			return err
-		}
-	}
 }
 
 func recvSingleOneWayUntilStop(
