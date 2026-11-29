@@ -264,6 +264,7 @@ pub fn run_client(config: ReqRepConfig) {
     let mut active_sends = 0;
     let mut schedule = None;
     let mut pending_due = vec![0; sockets.len()];
+    let mut payload = vec![0u8; payload_size];
     let result = loop {
         let paced = active_received > 0;
         let end = common::now_ns()
@@ -304,9 +305,8 @@ pub fn run_client(config: ReqRepConfig) {
                 }
                 let sequence = sequences[socket_index];
                 sequences[socket_index] = sequence.wrapping_add(1);
-                let mut payload = Message::with_size(payload_size).expect("request payload");
                 common::encode_header(
-                    payload.data_mut(),
+                    &mut payload,
                     match &schedule {
                         Some(schedule) if now < schedule.epoch + common::SETTLE_NS => {
                             common::PHASE_WARMUP
@@ -317,9 +317,10 @@ pub fn run_client(config: ReqRepConfig) {
                     args.msg_size as u32,
                     sequence,
                 );
+                let message = Message::try_from(payload.as_slice()).expect("request payload");
                 let due = schedule.as_mut().map_or(0, |schedule| schedule.reserve());
                 let submission = socket
-                    .submit_request(payload, request_timeout)
+                    .submit_request(message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
                 requests.push(Box::pin(

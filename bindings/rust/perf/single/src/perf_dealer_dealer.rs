@@ -3,7 +3,7 @@
 mod common;
 mod one_way;
 
-use zlink::{SocketMonitor, SubmitResult};
+use zlink::SubmitResult;
 
 fn main() {
     let config = common::PerfConfig::from_env_and_args();
@@ -27,8 +27,8 @@ fn main() {
         common::setup_raw_tls_client(&sender, &tls).expect("sender tls");
     }
 
-    let mut receiver_mon = SocketMonitor::open(&receiver).expect("receiver monitor");
-    let mut mon = SocketMonitor::open(&sender).expect("monitor");
+    let mut receiver_mon = common::open_ready_monitor(&receiver).expect("receiver monitor");
+    let mut mon = common::open_ready_monitor(&sender).expect("monitor");
     if let Err(err) = receiver.bind(&bind_endpoint) {
         if common::handle_transport_setup_error("DEALER_DEALER", &config.transport, "bind", err) {
             return;
@@ -46,6 +46,8 @@ fn main() {
     let ready_timeout = common::resolve_single_ready_timeout();
     common::wait_monitor_ready(&mut receiver_mon, ready_timeout, "dealer-dealer receiver");
     common::wait_monitor_ready(&mut mon, ready_timeout, "dealer-dealer sender");
+    receiver_mon.close().expect("close receiver_mon monitor");
+    mon.close().expect("close mon monitor");
     let collector = common::MetricCollector::new();
     let stats = collector.shared();
 
