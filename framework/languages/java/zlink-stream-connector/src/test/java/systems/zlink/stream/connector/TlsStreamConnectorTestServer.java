@@ -97,6 +97,11 @@ final class TlsStreamConnectorTestServer implements Closeable {
         }
     }
 
+    CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> readApplicationFrameAsync() {
+        return TcpStreamConnectorTestServer.readApplicationFrameAsync(
+                this::readFrameAsync, this::sendAsync);
+    }
+
     CompletableFuture<Void> sendAsync(ZLinkStreamWireProtocol.Header header, byte[] payload) {
         CompletableFuture<Void> result = new CompletableFuture<>();
         byte[] encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
