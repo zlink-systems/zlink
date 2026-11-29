@@ -1457,7 +1457,9 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
     char topic[256];
     size_t topic_len = 0;
     received_parts_t received = {0};
+    size_t part_count = 0;
     int use_topic_helper = 0;
+    int retry_failed = 0;
 
     memset (&routing_copy, 0, sizeof (routing_copy));
     memset (topic, 0, sizeof (topic));
@@ -1473,7 +1475,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
         _save = PyEval_SaveThread ();
     while (1) {
         const zlink_routing_id_t *source_rid = NULL;
-        size_t part_count = 0;
+        part_count = 0;
         rc = zlink_subscribe (handle, &source_rid, topic, sizeof (topic),
                               &topic_len, received.parts,
                               (size_t) received.capacity, &part_count,
@@ -1486,6 +1488,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
             if (grow_received_capacity_for_retry (&received, part_count) != 0) {
                 err = errno;
                 rc = ZLINK_RECV_INTERNAL_ERROR;
+                retry_failed = 1;
                 break;
             }
             continue;
@@ -1494,8 +1497,6 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
             routing_copy = *source_rid;
             has_routing = 1;
         }
-        if (rc == ZLINK_RECV_OK)
-            received.count = (Py_ssize_t) part_count;
         break;
     }
     if (release_gil)
@@ -1506,7 +1507,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
         return call_topic_receive_helper (handle_value, flags);
     }
     if (rc != ZLINK_RECV_OK) {
-        if (rc != ZLINK_RECV_INTERNAL_ERROR)
+        if (!retry_failed)
             err = zlink_errno ();
         close_received_parts (&received);
         if ((flags & ZLINK_DONTWAIT) && is_recv_no_data_result (rc))
@@ -1516,7 +1517,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
         Py_INCREF (Py_None);
         return Py_BuildValue ("iiNNN", rc, err, Py_None, Py_None, Py_None);
     }
-    if (received.count == 0 || received.count > received.capacity
+    if (part_count == 0 || part_count > (size_t) received.capacity
         || topic_len > sizeof (topic)) {
         err = EPROTO;
         rc = ZLINK_RECV_INTERNAL_ERROR;
@@ -1527,6 +1528,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
         return Py_BuildValue ("iiNNN", rc, err, Py_None, Py_None, Py_None);
     }
 
+    received.count = (Py_ssize_t) part_count;
     PyObject *topic_obj = PyBytes_FromStringAndSize (topic, (Py_ssize_t) topic_len);
     PyObject *owner_obj = build_native_parts_owner (&received);
     PyObject *routing_obj = Py_None;
