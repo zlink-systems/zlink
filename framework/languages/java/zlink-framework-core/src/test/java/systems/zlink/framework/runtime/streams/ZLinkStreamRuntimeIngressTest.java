@@ -1995,15 +1995,16 @@ final class ZLinkStreamRuntimeIngressTest {
 
     @Test
     void ignoredControlsAtDefaultLogLevelDoNotEmitFlowOrLogs() throws Exception {
+        RoutingId testPeer = RoutingId.from("ignored-controls-peer");
         FakeStream stream = new FakeStream();
         for (int index = 0; index < 1000; index++) {
-            stream.enqueue(PEER_A, controlFrame("$zlink.future.control", new byte[] {7, 8, 9}));
+            stream.enqueue(testPeer, controlFrame("$zlink.future.control", new byte[] {7, 8, 9}));
         }
-        stream.enqueue(PEER_A, controlFrame(HEARTBEAT_PING, new byte[] {2, 3}));
+        stream.enqueue(testPeer, controlFrame(HEARTBEAT_PING, new byte[] {2, 3}));
 
         Logger logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
         List<String> runtimeLines = new CopyOnWriteArrayList<>();
-        Handler runtimeHandler = capturingHandler(runtimeLines);
+        Handler runtimeHandler = capturingHandler(runtimeLines, testPeer);
         Level oldRuntimeLevel = logger.getLevel();
         boolean oldRuntimeParents = logger.getUseParentHandlers();
         Logger flowLogger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
@@ -3755,6 +3756,34 @@ final class ZLinkStreamRuntimeIngressTest {
             @Override
             public void publish(LogRecord record) {
                 messages.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+    }
+
+    private static Handler capturingHandler(List<String> messages, RoutingId peer) {
+        String expectedPeer = peer.toString();
+        return new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                // Drop only other peers' records; keep this peer's and unattributed ones.
+                String message = record.getMessage();
+                if (message == null) {
+                    messages.add(String.valueOf(message));
+                    return;
+                }
+                for (String field : message.split(" ")) {
+                    if (field.startsWith("peer=")
+                            && !field.substring("peer=".length()).equals(expectedPeer)) {
+                        return;
+                    }
+                }
+                messages.add(message);
             }
 
             @Override
