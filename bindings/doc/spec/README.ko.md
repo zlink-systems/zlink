@@ -1451,10 +1451,10 @@ Actor의 공개 service 계약은 [Framework API](../../../framework/doc/framewo
      [Request completion result](../../../core/doc/spec/core/03-errors.ko.md#3-request-completion-result)
      계약을 따른다. 이 결과의 원래 내부 errno 는 `zlink_errno()` 로 조회하지 않는다.
    - 바인딩의 에러 타입(exception 언어는 예외 객체, return-based 언어는
-     에러 값)은 `internalErrno` / `internal_errno` 필드로 이를 노출한다
+     에러 값)은 언어별 errno 접근자(아래 '언어별 에러 표현' 표의 내부 errno 열)로 이를 노출한다
      (디버깅 전용).
    - 그 외 result code 에서는 `zlink_errno()` 호출이 불필요하다.
-   - C ABI를 제외한 바인딩은 raw `zlink_errno()` 접근자를 공개하지 않는다. 호출자는 에러 타입의 `internalErrno`/`internal_errno` 필드를 사용한다.
+   - C ABI를 제외한 바인딩은 raw `zlink_errno()` 접근자를 공개하지 않는다. 호출자는 에러 타입의 errno 접근자('언어별 에러 표현' 표)를 사용한다.
 
 #### 언어별 에러 표현
 
@@ -1462,11 +1462,11 @@ Actor의 공개 service 계약은 [Framework API](../../../framework/doc/framewo
 |---|---|---|---|---|
 | C | return | 함수별 result enum 반환 | enum 값 자체 | `zlink_errno()` |
 | C++ | return / throw | caller-provided recv는 `int`, 그 외 실패는 `zlink_error_t` | recv는 반환값, 예외는 `.code()` | recv `-1`일 때 `errno`, 예외는 `.internal_errno()` |
-| Java | throw | `ZlinkException` | `.getCode()` | `.getInternalErrno()` |
-| .NET | throw | `ZlinkException` | `.Code` | `.InternalErrno` |
+| Java | throw | `ZlinkException` | `.getCode()` | `.getNativeErrno()` |
+| .NET | throw | `ZlinkException` | `.Code` | `.NativeErrno` |
 | Go | return | `error` | `.Code()` | `.InternalErrno()` |
 | Rust | return (`Result`) | `ZlinkError` | `.code()` | `.internal_errno()` |
-| Node | throw | `ZlinkError` | `.code` | `.internalErrno` |
+| Node | throw | `ZlinkError` | `.code` | `.nativeErrno` |
 | Python | throw | `ZlinkError` | `.code` | `.internal_errno` |
 
 - `return` 그룹(C / Go / Rust) 은 호출자가 반환값을 명시적으로 검사한다.
@@ -2557,7 +2557,7 @@ zlink 에서 사용하는 코드와 의미. 바인딩은 이 코드를 언어별
    전체 정의는 [Core errors](../../../core/doc/spec/core/03-errors.ko.md) 참조.
 2. **Internal errno** — `zlink_errno()` 로 조회되는 내부 raw errno.
    `INTERNAL_ERROR` 같은 coarse bucket 의 상세 원인 조회용. 바인딩은 이 값을
-   `internalErrno` / `internal_errno` 필드로 노출한다 (디버깅 전용). REQUEST
+   언어별 errno 접근자('언어별 에러 표현' 표)로 노출한다 (디버깅 전용). REQUEST
    completion 결과는 위 `INTERNAL_ERROR` 상세 조회 항목을 따른다.
 
 #### Public Result Enum 카탈로그
@@ -2764,7 +2764,7 @@ enum/상수로 매핑하여 타입 안전한 분기를 제공한다.
   표현해야 한다**.
 - 상수/variant 이름은 원본 `UPPER_SNAKE_CASE` 를 그대로 사용하거나 언어 스타일
   (`PascalCase` / `camelCase`) 로 변환한다. 숫자 값과 의미는 고정이다.
-- `internalErrno` / `internal_errno` 필드는 별도로 제공하며, 주로
+- errno 접근자('언어별 에러 표현' 표)는 별도로 제공하며, 주로
   `INTERNAL_ERROR` 같은 coarse bucket 의 상세 원인 조회용이다.
 
 ### Request-Reply 오류 정책
