@@ -1162,7 +1162,7 @@ export class ZLinkFrameworkRuntimeHost
       // maintenance operation must observe that publication before it writes
       // Retiring/Draining, otherwise two descriptor revisions can race and
       // make a valid drain look like a Store failure.
-      if (await this.serviceRelocation.hasUnfinishedRelocation(this.shutdownRequested.signal)) {
+      if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
         return this.resetBlockedRelocation(
           blockedRelocation(
             mode,

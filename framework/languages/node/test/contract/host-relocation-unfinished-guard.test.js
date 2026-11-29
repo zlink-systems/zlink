@@ -52,7 +52,6 @@ test('host Relocate blocks before starting units and proceeds after publication 
   const createdHost = () => {
     const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
     host.executionState = { abortController: new AbortController() };
-    host.shutdownRequested = new AbortController();
     return host;
   };
 
