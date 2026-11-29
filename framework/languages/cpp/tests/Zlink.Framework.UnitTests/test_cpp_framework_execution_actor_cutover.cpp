@@ -64,6 +64,11 @@ class actor_cutover_probe_t final : public zlink::framework::actor_t
     {
         const auto *accepted = std::get_if<zlink::framework::actor_join_accepted_t> (&completion);
         if (!accepted) {
+            if (const auto *rejected =
+                  std::get_if<zlink::framework::actor_join_rejected_t> (&completion)) {
+                captured_operation_high.store (rejected->operation_id_high,
+                                               std::memory_order_release);
+            }
             failed_completions.fetch_add (1, std::memory_order_release);
             co_return;
         }
@@ -88,6 +93,7 @@ class actor_cutover_probe_t final : public zlink::framework::actor_t
         failed_completions.store (0, std::memory_order_release);
         source_operation_high.store (0, std::memory_order_release);
         source_operation_low.store (0, std::memory_order_release);
+        captured_operation_high.store (0, std::memory_order_release);
         target_operation_high.store (0, std::memory_order_release);
         target_operation_low.store (0, std::memory_order_release);
         target_completion_entered.store (false, std::memory_order_release);
@@ -109,6 +115,7 @@ class actor_cutover_probe_t final : public zlink::framework::actor_t
     static inline std::atomic_int failed_completions{0};
     static inline std::atomic_uint64_t source_operation_high{0};
     static inline std::atomic_uint64_t source_operation_low{0};
+    static inline std::atomic_uint64_t captured_operation_high{0};
     static inline std::atomic_uint64_t target_operation_high{0};
     static inline std::atomic_uint64_t target_operation_low{0};
     static inline std::atomic_bool target_completion_entered{false};
@@ -169,8 +176,10 @@ class actor_cutover_probe_spot_t final : public zlink::framework::spot_t<actor_c
     }
     zlink::framework::task_t<void> on_initialize () override { co_return; }
     zlink::framework::task_t<zlink::framework::spot_actor_join_result_t>
-    on_actor_join (std::string_view, const zlink::framework::message_t &) override
+    on_actor_join (std::string_view, const zlink::framework::message_t &request) override
     {
+        if (!request.empty ())
+            co_return zlink::framework::spot_actor_join_result_t::reject ();
         co_return zlink::framework::spot_actor_join_result_t::accept ();
     }
     zlink::framework::task_t<void> on_actor_joined (actor_cutover_probe_t &actor) override
@@ -906,7 +915,6 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         if (target_dispatch.joinable ())
             target_dispatch.join ();
     };
-    const auto source_lifecycle_generation = source.status ().lifecycle_generation ();
     const runtime::spot_address_t target_address{
       .mesh_name = "actor-cutover-mesh",
       .node_rid = target.status ().routing_id (),
@@ -922,6 +930,31 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       static_cast<std::uint64_t> (target_address.owner.lease_generation));
     const auto target_resolver = std::make_shared<wire_join_spot_resolver_t> ();
     target_resolver->address = target_address;
+    const auto capture_source_operation_high = [&] {
+        const auto completion_count_before =
+          actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire);
+        auto rejected_join = std::async (std::launch::async, [&] {
+            return std::move (source.join_application_actor_to_spot (
+                                actor, spot_id_t (target_address.spot_id), target_resolver,
+                                zlink::message_t::from ("capture-source-operation-high"),
+                                join_timeout))
+              .result ();
+        });
+        const auto rejected_result = rejected_join.get ();
+        (void) rejected_result;
+        const auto rejected_deadline = std::chrono::steady_clock::now () + join_timeout;
+        while (actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire)
+                 == completion_count_before
+               && std::chrono::steady_clock::now () < rejected_deadline) {
+            std::this_thread::sleep_for (1ms);
+        }
+        return std::pair{
+          actor_cutover_probe_t::captured_operation_high.load (std::memory_order_acquire),
+          actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire)
+            - completion_count_before};
+    };
+    const auto [source_high, captured_completions] = capture_source_operation_high ();
+    const auto source_low = source_state->next_join_completion_operation.load ();
     auto joined = std::async (std::launch::async, [&] {
         auto result = std::move (source.join_application_actor_to_spot (
                                    actor, spot_id_t (target_address.spot_id), target_resolver,
@@ -1170,9 +1203,10 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       && completion_waited_for_bound_delivery && source_completions_before_release == 0
       && actor_cutover_probe_t::source_completions.load (std::memory_order_acquire) == 0
       && actor_cutover_probe_t::target_completions.load (std::memory_order_acquire) == 2
-      && actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire) == 0
+      && actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire)
+           == captured_completions
       && target_operation_high != 0 && target_operation_low != 0
-      && target_operation_high == source_lifecycle_generation
+      && target_operation_high == source_high && target_operation_low == source_low
       && actor_cutover_probe_t::source_operation_high.load (std::memory_order_acquire) == 0
       && actor_cutover_probe_t::source_operation_low.load (std::memory_order_acquire) == 0;
     if (!passed) {
