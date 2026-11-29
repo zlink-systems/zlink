@@ -62,6 +62,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 final class ZLinkSpotRetireSessionRouteHandoffTest {
@@ -235,7 +236,45 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 sessionPeer,
                                 Duration.ofSeconds(3),
                                 ignored -> CompletableFuture.completedFuture(null));
-                var controlTarget = ZLinkSpotRetireControl.install(peer, endpoint);
+                var targetPreparation =
+                        new AtomicReference<ZLinkAggregateRelocationCoordinator.Prepared>();
+                var controlTarget =
+                        ZLinkSpotRetireControl.install(
+                                peer,
+                                new ZLinkSpotRetireControl.TargetEndpoint() {
+                                    @Override
+                                    public CompletionStage<Void> stage(
+                                            ZLinkSpotRetireControl.StageRequest stage) {
+                                        return endpoint.stage(
+                                                stage,
+                                                new ZLinkAggregateRelocationCoordinator
+                                                        .TargetIngressAuthority(
+                                                        targetPreparation::get, () -> null));
+                                    }
+
+                                    @Override
+                                    public ZLinkTargetRelocationReplies prepareCompletions(
+                                            ZLinkSpotRetireControl.StageRequest stage,
+                                            List<byte[]> verifiedBatch,
+                                            Consumer<Runnable> resubmit) {
+                                        return endpoint.prepareCompletions(
+                                                stage, verifiedBatch, resubmit);
+                                    }
+
+                                    @Override
+                                    public CompletionStage<Void> publish(
+                                            ZLinkSpotRetireControl.StageRequest stage,
+                                            ZLinkTargetRelocationReplies completions) {
+                                        return endpoint.publish(stage, completions);
+                                    }
+
+                                    @Override
+                                    public CompletionStage<Void> abort(
+                                            ZLinkSpotRetireControl.StageRequest stage) {
+                                        return endpoint.abort(stage);
+                                    }
+                                },
+                                Runnable::run);
                 byte[] ready =
                         controlTarget
                                 .handle(
@@ -256,8 +295,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .prepare(targetRequest, NEVER)
                                 .toCompletableFuture()
                                 .get(10, TimeUnit.SECONDS);
+                targetPreparation.set(targetPrepared);
                 targetCoordinator
-                        .commit(targetPrepared, NEVER)
+                        .commit(targetPrepared, List.of(), NEVER)
                         .toCompletableFuture()
                         .get(10, TimeUnit.SECONDS);
                 targetCommitted.set(true);
@@ -404,7 +444,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         var representative = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
         var inventory =
                 coordinator
-                        .readSealedInventory(fence, representative, NEVER)
+                        .readCapturedAuthority(fence.aggregateId(), representative, NEVER)
+                        .thenCompose(
+                                primary -> coordinator.readSealedInventory(fence, primary, NEVER))
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
         var participants =

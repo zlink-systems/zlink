@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
 using BindingIdentity = Zlink.Framework.Contracts.Actors.ZLinkSessionBindingIdentity;
@@ -313,8 +315,17 @@ public sealed partial class EntrySpotActorDispatchTests
     [Fact]
     public async Task SessionBound_RuntimeShutdownCancelsCallbackWithoutReportingFailure()
     {
+        using var flow = Environment.GetEnvironmentVariable("ZLINK_TEST_FLOW_DIRECTORY")
+            is { } flowDirectory
+            ? new TestHostMessageFlowListener(
+                Path.Combine(flowDirectory, $"session-bound-shutdown-{Guid.NewGuid():N}.flow")
+            )
+            : null;
         var (runtime, _, actorRef, original, state, sessionNode) =
-            await CreateDuplicateBindFixtureAsync();
+            await CreateDuplicateBindFixtureAsync(messageFlowMode: ZLinkDiagnosticsLevel.Normal);
+        var shutdownBudget = TimeSpan.FromSeconds(2);
+        var observationBudget = shutdownBudget + TimeSpan.FromSeconds(5);
+        var shutdownToken = runtime.ShutdownToken;
         var actor = new SessionBoundActor(original.Context);
         state.BindActorInstance(actor);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -346,8 +357,29 @@ public sealed partial class EntrySpotActorDispatchTests
                 replies
             );
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await runtime.StopAsync(CancellationToken.None);
-            await canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var startedAt = Stopwatch.GetTimestamp();
+            var deadline = DateTimeOffset.UtcNow + shutdownBudget;
+            var stop = runtime.StopAsync(deadline, CancellationToken.None).AsTask();
+            Exception? stopError;
+            try
+            {
+                await canceled.Task.WaitAsync(observationBudget);
+                Assert.True(Stopwatch.GetElapsedTime(startedAt) < observationBudget);
+                Assert.True(shutdownToken.IsCancellationRequested);
+            }
+            finally
+            {
+                stopError = await Record.ExceptionAsync(() => stop);
+            }
+            // The spec does not yet fix whether a direct Stop whose Actor turn ends inside the
+            // deadline completes or reports cancellation (#5996), so either result is accepted.
+            if (stopError is not null)
+            {
+                Assert.IsAssignableFrom<OperationCanceledException>(stopError);
+                // TaskCanceledException was the #6163 defect: the serial work item re-judged the
+                // closing with the activation token and canceled it (ZLinkSerialWorkItem.cs).
+                Assert.IsNotType<TaskCanceledException>(stopError);
+            }
             await binding.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(RequestResult.Ok, Assert.Single(replies).Result);
             Assert.Empty(failures);

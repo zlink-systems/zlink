@@ -12,7 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.stream.connector.ScriptedStreamTransport.EndingGate;
+import systems.zlink.stream.connector.ScriptedStreamTransport.Gate;
 
 import java.util.ArrayDeque;
 import java.util.Map;
@@ -35,7 +35,7 @@ class ZLinkStreamStaleDisconnectTest {
     })
     void oldDisconnectOnlyFailsRequestsOnItsConnection(Window window, boolean replyBeforeDisconnect)
             throws Exception {
-        var ending = new EndingGate();
+        var ending = new Gate();
         var first = new ScriptedStreamTransport(window == Window.TRANSPORT_CLOSE ? ending : null);
         var second = new ScriptedStreamTransport(null);
         Queue<ScriptedStreamTransport> transports = new ArrayDeque<>();
@@ -93,7 +93,7 @@ class ZLinkStreamStaleDisconnectTest {
 
     @Test
     void connectorCloseFailsPendingOnAnAlreadyDetachedTransport() throws Exception {
-        var ending = new EndingGate();
+        var ending = new Gate();
         var transport = new ScriptedStreamTransport(null);
         ZLinkStreamConnector connector =
                 new DefaultZLinkStreamConnector(
@@ -119,7 +119,7 @@ class ZLinkStreamStaleDisconnectTest {
         }
     }
 
-    private static void holdErrorCallback(ZLinkStreamConnector connector, EndingGate ending) {
+    private static void holdErrorCallback(ZLinkStreamConnector connector, Gate ending) {
         connector.onErrorReceived(
                 error -> {
                     if (error.code() == ZLinkStreamErrorCode.FRAME_DECODE_FAILED) {

@@ -300,7 +300,7 @@ Redis provider actually uses to satisfy that contract.
 The official Redis extension package provides a `RedisLocationStore`
 implementation matching each language's naming convention. Public options
 are limited to the connection, key namespace, and operation timeout needed
-to build the instance.
+to build the instance. The operation timeout defaults to 5 seconds in every language.
 
 **The Redis key and data type described from this section through §9 are
 not an internal implementation choice left to the provider — they are a
