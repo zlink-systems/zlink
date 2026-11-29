@@ -12,7 +12,7 @@ from perf_common import (
     configure_single_tls_server,
     new_payload,
     measurement_part_count,
-    _MEASUREMENT_EMPTY_TAIL,
+    MEASUREMENT_EMPTY_TAIL,
     parse_single_args,
     perf_context,
     poll_idle_ms,
@@ -70,7 +70,7 @@ def main(argv=None):
                 if part_count == 1:
                     op.message(stamped)
                 else:
-                    op.messages(stamped, _MEASUREMENT_EMPTY_TAIL)
+                    op.messages(stamped, MEASUREMENT_EMPTY_TAIL)
                 op.flags(flag).submit()
                 seq += 1
             except zlink.SubmitError as exc:
