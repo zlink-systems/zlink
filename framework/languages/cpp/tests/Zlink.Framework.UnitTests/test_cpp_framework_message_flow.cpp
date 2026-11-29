@@ -664,8 +664,11 @@ int captured_log_snapshots ()
     return entered && exact ? 0 : 84;
 }
 
-int bounded_process_delivery (int waiting = 8192, bool mix_logs = false)
+int bounded_process_delivery (bool retire_first = false,
+                              int waiting_limit = 8192,
+                              bool mix_logs = false)
 {
+    const int waiting = waiting_limit - (retire_first ? 2 : 0);
     using access = detail::dispatch_options_access_t;
     struct state_t
     {
@@ -679,7 +682,8 @@ int bounded_process_delivery (int waiting = 8192, bool mix_logs = false)
     metric_test::provider_t metrics;
     auto provider = metrics.api ();
     auto meter = provider->GetMeter ("zlink.framework");
-    dispatch_options_t first, second;
+    auto first = std::make_unique<dispatch_options_t> ();
+    auto second = std::make_unique<dispatch_options_t> ();
     logging_builder_t logging;
     logging.disable_record_capture ().use_provider (
       "bounded-process-delivery", [state] (const log_record_t &record) {
@@ -696,17 +700,17 @@ int bounded_process_delivery (int waiting = 8192, bool mix_logs = false)
       });
     auto first_logger = logging.create_logger ("bounded-A");
     auto second_logger = logging.create_logger ("bounded-B");
-    for (auto *options : {&first, &second}) {
+    for (auto *options : {first.get (), second.get ()}) {
         options->message_flow (message_flow_log_mode_t::normal);
         access::set_logger (*options, logging.create_logger ("bounded"));
-        auto &logger = options == &first ? first_logger : second_logger;
+        auto &logger = options == first.get () ? first_logger : second_logger;
         detail::diagnostic_event_sink_t::bind_log_registration (
           logger, access::telemetry_registration (*options));
         access::bind_telemetry (*options, provider, meter);
     }
     auto submit = [&] (dispatch_options_t &options, int index, std::string id) {
         if (mix_logs && index % 3 != 1) {
-            auto &logger = &options == &first ? first_logger : second_logger;
+            auto &logger = &options == first.get () ? first_logger : second_logger;
             logger.info ("bounded diagnostic", {{"corr", std::move (id)}});
             return;
         }
@@ -722,27 +726,35 @@ int bounded_process_delivery (int waiting = 8192, bool mix_logs = false)
         }
     };
     const auto before = message_flow_tracer_t::observer_dropped ();
-    submit (first, 0, "inflight-A");
+    submit (*first, 0, "inflight-A");
     bool entered;
     {
         std::unique_lock lock (state->mutex);
         entered = state->changed.wait_for (lock, std::chrono::milliseconds (500),
                                            [&] { return state->entered; });
     }
-    // Both registrations share the spec's process limit, excluding the executing record.
     for (int index = 0; index != waiting; ++index)
-        submit (index % 2 == 0 ? first : second, index, std::to_string (index));
-    for (int index = 0; index != 3; ++index)
-        submit (index % 2 == 0 ? first : second, index, "overflow-" + std::to_string (index));
+        submit (index % 2 == 0 ? *first : *second, index, std::to_string (index));
+    if (!retire_first) {
+        for (int index = 0; index != 3; ++index)
+            submit (index % 2 == 0 ? *first : *second, index, "overflow-" + std::to_string (index));
+    }
     const auto overflow = message_flow_tracer_t::observer_dropped () - before;
-    // Host metric attachment must preserve the registration and its already queued records.
-    access::bind_telemetry (first, provider, meter);
+    access::bind_telemetry (*first, provider, meter);
+    if (retire_first) {
+        access::retire_telemetry (*first);
+        access::retire_telemetry (*first);
+        submit (*first, 0, "closed-A");
+        submit (*second, 0, "surviving-B");
+        first.reset ();
+        second->message_flow (message_flow_log_mode_t::off);
+    }
     {
         std::lock_guard lock (state->mutex);
         state->release = true;
         state->changed.notify_all ();
     }
-    const auto expected = waiting + 1;
+    const auto expected = waiting + (retire_first ? 2 : 1);
     bool delivered;
     {
         std::unique_lock lock (state->mutex);
@@ -757,11 +769,13 @@ int bounded_process_delivery (int waiting = 8192, bool mix_logs = false)
         std::lock_guard lock (state->mutex);
         const std::set<std::string> ids (state->ids.begin (), state->ids.end ());
         ids_ok = state->ids.size () == std::size_t (expected) && ids.size () == state->ids.size ()
-                 && ids.contains ("inflight-A");
+                 && ids.contains ("inflight-A") && !ids.contains ("closed-A");
         for (int index = 0; index != waiting; ++index)
             ids_ok = ids_ok && ids.contains (std::to_string (index));
         for (int index = 0; index != 3; ++index)
             ids_ok = ids_ok && !ids.contains ("overflow-" + std::to_string (index));
+        if (retire_first)
+            ids_ok = ids_ok && ids.contains ("surviving-B");
     }
     double exported_flow = 0, exported_diagnostic = 0;
     for (const auto &fields : metrics.collect_fields ()) {
@@ -773,15 +787,18 @@ int bounded_process_delivery (int waiting = 8192, bool mix_logs = false)
                 exported_diagnostic += std::stod (fields.at ("value"));
         }
     }
-    const auto expected_flow_overflow = mix_logs ? 1u : 3u;
+    const auto expected_flow_overflow = retire_first ? 0u : (mix_logs ? 1u : 3u);
+    const auto expected_diagnostic_overflow = !retire_first && mix_logs ? 2u : 0u;
     const bool passed =
       entered && delivered && overflow == expected_flow_overflow && ids_ok
-      && exported_flow == expected_flow_overflow && exported_diagnostic == (mix_logs ? 2 : 0)
+      && exported_flow == expected_flow_overflow
+      && exported_diagnostic == expected_diagnostic_overflow
       && message_flow_tracer_t::observer_dropped () - before == expected_flow_overflow;
-    std::cout << "bounded_process_delivery entered=" << entered << " overflow=" << overflow
-              << " flow_metric=" << exported_flow << " diagnostic_metric=" << exported_diagnostic
-              << " delivered=" << state->ids.size () << " expected=" << expected
-              << " exact_ids=" << ids_ok << " passed=" << passed << std::endl;
+    std::cout << "bounded_process_delivery retire=" << retire_first << " entered=" << entered
+              << " overflow=" << overflow << " flow_metric=" << exported_flow
+              << " diagnostic_metric=" << exported_diagnostic << " delivered=" << state->ids.size ()
+              << " expected=" << expected << " exact_ids=" << ids_ok << " passed=" << passed
+              << std::endl;
     return passed ? 0 : 82;
 }
 
@@ -959,7 +976,7 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string (argv[1]) == "--no-provider")
         return 0;
     if (argc == 2 && std::string (argv[1]) == "--negative-overflow-control")
-        return bounded_process_delivery (8191);
+        return bounded_process_delivery (true, 8191);
     if (argc == 2 && std::string (argv[1]) == "--negative-capture-control")
         return frozen_process_capture (true);
     if (argc == 2 && std::string (argv[1]) == "--failure-roles")
@@ -973,9 +990,9 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string (argv[1]) == "--captured-snapshots")
         return captured_log_snapshots ();
     if (argc == 2 && std::string (argv[1]) == "--mixed-process")
-        return bounded_process_delivery (8192, true);
+        return bounded_process_delivery (false, 8192, true);
     if (argc == 2 && std::string (argv[1]) == "--negative-mixed-process")
-        return bounded_process_delivery (8191, true);
+        return bounded_process_delivery (false, 8191, true);
     if (argc == 2 && std::string (argv[1]) == "--frozen-capture")
         return frozen_process_capture ();
     if (argc == 2 && std::string (argv[1]) == "--blocked-reporter")
@@ -1004,7 +1021,7 @@ int main (int argc, char **argv)
         return result;
     if (const auto result = retired_process_delivery (); result != 0)
         return result;
-    if (const auto result = bounded_process_delivery (8192, true); result != 0)
+    if (const auto result = bounded_process_delivery (false, 8192, true); result != 0)
         return result;
     if (const auto result = frozen_process_capture (); result != 0)
         return result;

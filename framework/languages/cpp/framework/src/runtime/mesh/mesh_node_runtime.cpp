@@ -3527,6 +3527,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   ~finish_work_t () { node.application_work_finished (); }
               };
               constexpr auto unsettled_error = framework_error_kind_t::unavailable;
+              constexpr auto unsettled_message = "Actor Join authority unsettled at stop deadline";
               const auto failures = self->_state->spot_state->runtime_failures ();
               self->_active_application_callbacks.fetch_add (1, std::memory_order_relaxed);
               const finish_work_t finish_work{*self};
@@ -3540,12 +3541,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   }
                   // Host relocation §14: complete the waiting Join and leave authority sealed.
                   spot_node_runtime_t spot (self->_state->spot_state);
+                  const actor_join_failed_t completion{source->completion_operation_id_high,
+                                                       source->completion_operation_id_low,
+                                                       unsettled_error};
                   co_await spot.release_source_actor_leave_reservations (source->actor);
                   auto delivery = spot.deliver_actor_join_completion (
-                    source->actor,
-                    actor_join_failed_t{source->completion_operation_id_high,
-                                        source->completion_operation_id_low, unsettled_error},
-                    source->source_spot);
+                    source->actor, completion, source->source_spot, unsettled_message);
                   detail::observe_task_terminal (
                     delivery, [failures] (const result_t<result_t<void>> &result) {
                         // Delivery failure can fail app.run(). The Spot drain warning only logs diagnostics.
@@ -3562,6 +3563,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   failures->report (std::current_exception ());
                   throw;
               }
+              // Keep the gateway's source reference when settlement ends without a commit.
+              throw framework_exception_t (unsettled_error, unsettled_message);
           }(this, s, cleanup, target_actor);
       }};
 }
