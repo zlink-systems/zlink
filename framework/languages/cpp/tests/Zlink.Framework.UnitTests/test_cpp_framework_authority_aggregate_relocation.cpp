@@ -43,10 +43,9 @@ TEST (AuthorityAggregateRelocation, StandaloneActorInventoryMatchesAggregateStor
     const auto key = actor_authority_key (input.at ("actorId").get<std::string> ());
     const auto source_payload = zlink::framework::tests::from_hex (
       expected.at ("sourceAuthorityPayloadHex").get<std::string> ());
-    EXPECT_EQ (
-      aggregate_inventory::standalone_actor_digest (
-        key, input.at ("expectedStoreVersion").get<std::string> (), source_payload),
-      expected.at ("digestSha256").get<std::string> ());
+    EXPECT_EQ (aggregate_inventory::standalone_actor_digest (
+                 key, input.at ("expectedStoreVersion").get<std::string> (), source_payload),
+               expected.at ("digestSha256").get<std::string> ());
 }
 
 TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
@@ -857,7 +856,8 @@ TEST_F (ActorAuthorityRelocation, ForeignPreparedTargetCanCommit)
     for (const bool use_source_payload : {false, true}) {
         SCOPED_TRACE (use_source_payload);
         record["sourceInventorySha256"] = aggregate_inventory::standalone_actor_digest (
-          key, original.store_version, use_source_payload ? original.payload : payload_for (target));
+          key, original.store_version,
+          use_source_payload ? original.payload : payload_for (target));
         authority_put_t put{original.payload};
         put.replace_aggregate = authority_aggregate_codec::read (aggregate);
         const auto exchanged =
@@ -865,9 +865,9 @@ TEST_F (ActorAuthorityRelocation, ForeignPreparedTargetCanCommit)
             .result ()
             .value ();
         ASSERT_TRUE (std::holds_alternative<authority_stored_t> (exchanged));
-        EXPECT_EQ (publish (prepare).status,
-                   use_source_payload ? authority_publish_status_t::published
-                                      : authority_publish_status_t::conflict);
+        EXPECT_EQ (publish (prepare).status, use_source_payload
+                                               ? authority_publish_status_t::published
+                                               : authority_publish_status_t::conflict);
     }
 }
 

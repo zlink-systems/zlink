@@ -202,8 +202,11 @@ inline std::string standalone_actor_digest (const authority_key_t &key,
                                             const std::string &original_store_version,
                                             const std::vector<std::byte> &source_payload)
 {
-    return build_tree ({{key, original_store_version,
-                         authority_generation_transition_t::new_owner, source_payload, {}}})
+    return build_tree ({{key,
+                         original_store_version,
+                         authority_generation_transition_t::new_owner,
+                         source_payload,
+                         {}}})
       .root.at (location_record_fields::digestSha256)
       .get<std::string> ();
 }
