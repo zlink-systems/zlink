@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -43,6 +44,11 @@ void app_state_t::wait_relocation_cleanup ()
 
 void app_state_t::complete_termination (termination_result_t terminal)
 {
+    if (framework_options) {
+        const auto &options = framework_options->configure_dispatch ();
+        if (const auto registration = dispatch_options_access_t::telemetry_registration (options))
+            retire_process_telemetry (registration);
+    }
     std::vector<std::shared_ptr<termination_waiter_t>> waiters;
     {
         std::lock_guard lock (termination_operation.mutex);
@@ -971,31 +977,27 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
 
 void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
 {
-    const auto started_at = std::chrono::steady_clock::now ();
     const auto deadline_at = state.delays.stop_deadline ().value ();
-    auto monitoring = detail::monitoring_runtime_t (state.monitoring);
+    const auto registration = state.framework_options
+                                ? detail::dispatch_options_access_t::telemetry_registration (
+                                    state.framework_options->configure_dispatch ())
+                                : 0;
+    const detail::monitoring_runtime_t monitoring (state.monitoring);
     auto emit_state = [&] (detail::drain_state_t drain_state) {
-        try {
-            monitoring.publish_drain (detail::drain_event_t{drain_state});
-        }
-        catch (...) {
-        }
+        if (registration)
+            monitoring.publish_drain (registration, drain_state);
     };
 
     emit_state (detail::drain_state_t::draining);
 
     shutdown_progress_t result = shutdown_completed_t{};
-    bool force_state_emitted = false;
     auto force = [&] (shutdown_force_reason_t reason) {
         if (!std::holds_alternative<shutdown_completed_t> (result))
             return;
         result = shutdown_forced_t{reason};
         if (reason == shutdown_force_reason_t::deadline_exceeded)
             state.termination_operation.cleanup_cancellation.request_stop ();
-        if (!force_state_emitted) {
-            force_state_emitted = true;
-            emit_state (detail::drain_state_t::force_stopping);
-        }
+        emit_state (detail::drain_state_t::force_stopping);
     };
 
     while (std::chrono::steady_clock::now () < deadline_at) {
@@ -1188,22 +1190,6 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         catch (...) {
         }
     }
-    if (!force_stopped)
-        emit_state (detail::drain_state_t::stopped);
-    termination_reason_t terminal_reason = termination_reason_t::none;
-    if (const auto *forced = std::get_if<shutdown_forced_t> (&result)) {
-        switch (forced->reason) {
-            case shutdown_force_reason_t::deadline_exceeded:
-                terminal_reason = termination_reason_t::deadline_exceeded;
-                break;
-            case shutdown_force_reason_t::teardown_failed:
-                terminal_reason = termination_reason_t::teardown_failed;
-                break;
-        }
-    }
-    termination_result_t terminal{force_stopped ? termination_outcome_t::force_stopped
-                                                : termination_outcome_t::stopped,
-                                  terminal_reason};
     bool teardown_completed = true;
     {
         std::unique_lock lock (state.termination_teardown_mutex);
@@ -1215,14 +1201,29 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         }
     }
     if (!teardown_completed) {
-        state.termination_operation.cleanup_cancellation.request_stop ();
+        if (force_stopped)
+            state.termination_operation.cleanup_cancellation.request_stop ();
+        else
+            force (shutdown_force_reason_t::deadline_exceeded);
         std::unique_lock lock (state.termination_teardown_mutex);
         state.termination_teardown_changed.wait (lock, [&] { return state.teardown_complete; });
     }
-    if (!teardown_completed && terminal.outcome == termination_outcome_t::stopped) {
+
+    termination_result_t terminal{termination_outcome_t::stopped, termination_reason_t::none};
+    if (const auto *forced = std::get_if<shutdown_forced_t> (&result)) {
         terminal.outcome = termination_outcome_t::force_stopped;
-        terminal.reason = termination_reason_t::deadline_exceeded;
+        switch (forced->reason) {
+            case shutdown_force_reason_t::deadline_exceeded:
+                terminal.reason = termination_reason_t::deadline_exceeded;
+                break;
+            case shutdown_force_reason_t::teardown_failed:
+                terminal.reason = termination_reason_t::teardown_failed;
+                break;
+        }
     }
+    if (terminal.outcome == termination_outcome_t::stopped)
+        emit_state (detail::drain_state_t::stopped);
+
     runtime::runtime_metrics_t metrics (state.monitoring);
     if (metrics.enabled ()) {
         metrics.histogram (
