@@ -25,11 +25,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class InstanceSpotCreatingWaitIntegrationTest {
+    // A caller that still waits after this window did not take a new placement.
+    private static final long CREATING_WAIT_OBSERVATION_MILLIS = 100;
+
     @Test
     void requestObservedDuringInstanceCreationWaitsForTheSameAttempt() throws Exception {
         Zlink.version();
         GatedCreationSpot.entered = new CompletableFuture<>();
         GatedCreationSpot.release = new CompletableFuture<>();
+        GatedCreationSpot.initializations.set(0);
         CreationEntrySpotOne.start = new CompletableFuture<>();
         CreationEntrySpotOne.reply = new CompletableFuture<>();
         CreationEntrySpotTwo.start = new CompletableFuture<>();
@@ -48,12 +52,12 @@ final class InstanceSpotCreatingWaitIntegrationTest {
             awaitPeersReady(first, second, "creating-first-" + suffix, "creating-second-" + suffix);
             String spotId = "creating-" + suffix;
             CreationEntrySpotOne.spotId = spotId;
-            CreationEntrySpotOne.start.complete(null);
-            GatedCreationSpot.entered.get(5, TimeUnit.SECONDS);
-            CreationEntrySpotTwo.spotId = spotId;
-            CreationEntrySpotTwo.start.complete(null);
             try {
-                Thread.sleep(100);
+                CreationEntrySpotOne.start.complete(null);
+                GatedCreationSpot.entered.get(5, TimeUnit.SECONDS);
+                CreationEntrySpotTwo.spotId = spotId;
+                CreationEntrySpotTwo.start.complete(null);
+                Thread.sleep(CREATING_WAIT_OBSERVATION_MILLIS);
                 assertFalse(
                         CreationEntrySpotTwo.reply.isDone(),
                         "the caller that observed Creating must wait for the active attempt");
@@ -105,7 +109,6 @@ final class InstanceSpotCreatingWaitIntegrationTest {
 
         @Override
         public void configure() {
-            initializations.set(0);
             context.handlers().addPacket(GatedCreationHandler.class);
         }
 
