@@ -3482,40 +3482,29 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     window: SourceCutoverWindow | undefined,
     relocationMetric?: ZLinkRelocationMetricOperation
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
-    const shutdown = this.options.shutdownRequested?.();
     let stopDeadline: AbortSignal | undefined;
+    // The host creates the stop deadline when shutdown starts; each Store call
+    // submitted from then on carries it (host relocation §14).
     const activeStopDeadline = () => {
+      stopDeadline ??= this.options.shutdownDeadline?.();
       stopDeadline?.throwIfAborted();
       return stopDeadline;
     };
-    let stop!: () => void;
-    const observeStopDeadline = () => {
-      stopDeadline = this.options.shutdownDeadline?.();
-      if (stopDeadline?.aborted === true) stop();
-      else stopDeadline?.addEventListener('abort', stop, { once: true });
-    };
     try {
-      return await new Promise<SourceAuthorityCommit | 'source' | 'lost'>((resolve, reject) => {
-        stop = () =>
-          reject(new ServiceRelocationAuthorityUnsettledAtStopError(stopDeadline?.reason));
-        // A settlement can be waiting in the Store before the host creates the deadline.
-        observeStopDeadline();
-        if (stopDeadline === undefined) {
-          shutdown?.addEventListener('abort', observeStopDeadline, { once: true });
-        }
-        this.runSourceSettlement(
-          envelope,
-          primary,
-          target,
-          restoreDeadlineReached,
-          window,
-          activeStopDeadline,
-          relocationMetric
-        ).then(resolve, reject);
-      });
-    } finally {
-      shutdown?.removeEventListener('abort', observeStopDeadline);
-      stopDeadline?.removeEventListener('abort', stop);
+      return await this.runSourceSettlement(
+        envelope,
+        primary,
+        target,
+        restoreDeadlineReached,
+        window,
+        activeStopDeadline,
+        relocationMetric
+      );
+    } catch (error) {
+      // Settle only after the submitted Store call ended: cancelled or completed.
+      if (stopDeadline?.aborted === true)
+        throw new ServiceRelocationAuthorityUnsettledAtStopError(stopDeadline.reason);
+      throw error;
     }
   }
 

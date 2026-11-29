@@ -206,6 +206,8 @@ for (const [name, holdPreserve] of [
     const postDeadlineStoreCalls = [];
     let stopDeadline;
     let sourceReadFailures = 0;
+    let preserveSettled = false;
+    let preserveSettledAtReturn;
     const readFailure = new Error('Source settlement Store read failed');
     t.mock.method(store, 'readAuthority', async (authorityKey, ...args) => {
       if (authorityKey.value === key.value && stopDeadline !== undefined) {
@@ -231,9 +233,19 @@ for (const [name, holdPreserve] of [
           stopDeadline !== undefined
         ) {
           preserveSubmitted.resolve({ signal });
-          await releasePreserve.promise;
-          // The Store may settle an already submitted CAS after the host stops.
-          return { ...sourceAuthority, kind: 'stored', payload: change.payload };
+          try {
+            // Store contract: the submitted CAS rejects when its signal aborts.
+            await new Promise((resolve, reject) => {
+              // Cancellation takes a Store round trip to take effect.
+              const cancel = () => setTimeout(() => reject(signal.reason), 50);
+              if (signal.aborted) cancel();
+              else signal.addEventListener('abort', cancel, { once: true });
+              releasePreserve.promise.then(resolve);
+            });
+            return { ...sourceAuthority, kind: 'stored', payload: change.payload };
+          } finally {
+            preserveSettled = true;
+          }
         }
         return compareExchange(authorityKey, version, change, signal);
       }
@@ -375,6 +387,7 @@ for (const [name, holdPreserve] of [
         preserveSignal = submission.signal;
       }
       stopped = await stopping;
+      preserveSettledAtReturn = preserveSettled;
       completionsAtReturn = [...completions];
       t.diagnostic(
         `shutdown=${JSON.stringify(stopped)}; source callbacks at return=${completionsAtReturn.filter(({ role }) => role === 'source').length}`
@@ -418,6 +431,11 @@ for (const [name, holdPreserve] of [
     assert.deepEqual(completions, completionsAtReturn);
     if (holdPreserve) {
       assert.equal(preserveSignal, stopDeadline, 'Preserve must receive the stop deadline signal');
+      assert.equal(
+        preserveSettledAtReturn,
+        true,
+        'public shutdown must return only after the submitted Preserve CAS settled'
+      );
       assert.equal(
         releaseAuthority.mock.callCount(),
         0,
