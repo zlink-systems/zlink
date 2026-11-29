@@ -44,6 +44,7 @@ fn main() {
     let latency_seconds = common::latency_seconds(active_seconds);
     let msg_size = args.msg_size;
     let payload_size = msg_size.max(common::HEADER_SIZE);
+    let mut payload = vec![0u8; payload_size];
     let mut seq = 0u64;
     let publish = |msg| {
         if common::measurement_part_count() == 2 {
@@ -59,8 +60,8 @@ fn main() {
     };
     let mut send = |phase| {
         seq += 1;
-        let mut msg = Message::with_size(payload_size).expect("message");
-        common::encode_header(msg.data_mut(), phase, msg_size as u32, seq);
+        common::encode_header(&mut payload, phase, msg_size as u32, seq);
+        let msg = Message::try_from(payload.as_slice()).expect("message");
         publish(msg);
     };
     let stop = |phase| {

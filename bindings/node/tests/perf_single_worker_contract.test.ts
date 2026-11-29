@@ -234,3 +234,16 @@ test('single REQREP worker starts with complete data and echoes two parts', { ti
     }
   }
 });
+
+test('single context policy defaults io threads to 1 without PERF_IO_THREADS', () => {
+  const saved = process.env.PERF_IO_THREADS;
+  delete process.env.PERF_IO_THREADS;
+  const ctx = zlink.createContext();
+  try {
+    applyContextPolicy(ctx);
+    assert.equal(ctx.options.ioThreads, 1);
+  } finally {
+    ctx.close();
+    if (saved !== undefined) process.env.PERF_IO_THREADS = saved;
+  }
+});

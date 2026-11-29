@@ -63,6 +63,7 @@ A single received message part, distinct from `Message` — the type yielded whe
 | `__len__` | part size in bytes, via `len(part)` |
 | `data` | property, a `memoryview` snapshot |
 | `to_bytes()` | copy of the part as `bytes` |
+| `read_into(buffer, offset=0)` | copy bytes into a writable buffer from the part offset; returns the byte count |
 | `close()` | releases the part |
 
 **Completion result.** Synchronous; supports both sync/async context-manager protocols.

@@ -1132,7 +1132,6 @@ export class ZLinkFrameworkRuntimeHost
       }
       this.runtimeDeadline = new Date(Date.now() + deadlineMs);
       this.shutdownOperationStartedAt = performance.now();
-      this.shutdownRequested.abort(new Error('Shutdown requested.'));
       const teardown = this.teardown.operation;
       this.shutdownOperation = this.runShutdown(deadlineMs, teardown);
     }
@@ -1254,6 +1253,7 @@ export class ZLinkFrameworkRuntimeHost
     return await this.runWithShutdownDeadline(deadlineMs, async () => {
       const deadlineAtMs = performance.now() + deadlineMs;
       const shutdownSignal = this.shutdownDeadline!.signal;
+      this.shutdownRequested.abort(new Error('Shutdown requested.'));
       return traceHostShutdown(deadlineAtMs, shutdownSignal, this.telemetryLease, async (step) => {
         try {
           let drain: Awaited<ReturnType<ZLinkRouteMeshRuntimeCoordinator['shutdownHost']>> = {
@@ -2274,6 +2274,7 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private async cleanupOwnerForDrain(signal: AbortSignal): Promise<void> {
+    this.serviceRelocation.discardUnclaimedTargetAdmissions();
     const runtime = this.locationOwner.currentRuntime;
     if (runtime === undefined) return;
     try {

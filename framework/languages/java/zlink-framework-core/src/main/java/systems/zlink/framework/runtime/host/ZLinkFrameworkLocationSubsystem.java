@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.host;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationRuntimeQuery;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.channels.ZLinkClientServerRuntimeConfiguration;
 import systems.zlink.framework.runtime.internal.channels.ZLinkFanoutRuntimeConfiguration;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -66,6 +67,7 @@ final class ZLinkFrameworkLocationSubsystem {
             ZLinkHandlerActivator.MutableServices runtimeHandlers,
             ZLinkRuntimeEventDispatcher runtimeEvents,
             Supplier<Instant> cleanupDeadline,
+            ZLinkTelemetryOwner.Host telemetryHost,
             ZLinkFrameworkRuntimeConstruction construction) {
         ZLinkRegisteredLocationStores locationStores =
                 construction.locationStores() == null
@@ -89,7 +91,8 @@ final class ZLinkFrameworkLocationSubsystem {
         locationRuntime.setStoreOutageRetention(
                 registration.locations().options().storeOutageRetention());
         CompletionStage<Void> startup =
-                locationRuntime.start(RoutingId.from(locationRuntime.ownerId()), cleanupDeadline);
+                locationRuntime.start(
+                        RoutingId.from(locationRuntime.ownerId()), cleanupDeadline, telemetryHost);
 
         ZLinkLiveLocationRows liveLocationRows =
                 ZLinkLiveLocationRows.create(locationStores, registration.locations().options());

@@ -45,7 +45,16 @@ def test_tokenless_backpressure_preserves_core_result(monkeypatch, operation, te
                 results.append(getattr(outcome, "result", outcome))
                 return outcome
 
-            monkeypatch.setattr(owner, "_submit_parts", reject)
+            if terminal == "submit_sync" and operation == "send" and _native_extension is not None:
+                def reject_native(_handle, target, submitted, *_types):
+                    assert target is None
+                    assert submitted is payload
+                    calls.append(None)
+                    return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN
+
+                monkeypatch.setattr(_native_extension, "submit_payload_sync", reject_native)
+            else:
+                monkeypatch.setattr(owner, "_submit_parts", reject)
             monkeypatch.setattr(owner, attempt_name, observe_attempt)
             builder = getattr(socket, operation)().message(payload)
             if operation == "request":

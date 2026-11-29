@@ -8,6 +8,7 @@
 #include "../support/actor_gateway_task_result.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <nlohmann/json.hpp>
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
@@ -818,8 +819,8 @@ int bind_registration_contract_vectors ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
-    std::ifstream input (std::filesystem::path (__FILE__).parent_path ()
-                         / "../../../../runtime/protocol/fixtures/bind-registration-v1.json");
+    std::ifstream input (zlink::framework::test::repository_root ()
+                         / "framework/runtime/protocol/fixtures/bind-registration-v1.json");
     nlohmann::json fixture;
     input >> fixture;
     const auto number = [] (const nlohmann::json &value, const char *key) {

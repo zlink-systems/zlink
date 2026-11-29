@@ -372,7 +372,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     }
     std::mutex delay_mutex;
     delay_owner_t delays (delay_mutex);
-    mesh_node_runtime_t source (source_state);
+    auto source_runtime = std::make_shared<mesh_node_runtime_t> (source_state);
+    auto &source = *source_runtime;
     mesh_node_runtime_t target (target_state);
     source.bind_delay_owner (delays);
     target.bind_delay_owner (delays);
@@ -444,7 +445,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
               == handoff_append_result_t::appended;
             authority_at_deadline = read_actor_store_version ();
         }
-        source.request_stop ();
+        mesh_node_runtime_t::request_stop (source_runtime);
         store_calls_at_deadline = source_settlement->store_calls.load ();
         delays.request_stop (unknown_at_teardown
                                ? std::chrono::steady_clock::now ()
