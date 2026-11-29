@@ -46,9 +46,10 @@ func runSingleRoutedOneWayWithTransient(
 		completionPoller := perfcommon.NewSocketPoller(sender, zlink.PollCompletion)
 		defer completionPoller.Close()
 		completionEvents := make([]zlink.PollEvent, 1)
+		payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 		sequence := perfcommon.NextMetricSequence()
 		for time.Now().Before(window.StopAt) {
-			message := perfcommon.NewActiveMessageWithSequence(cfg.msgSize, sequence)
+			message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
 			submission, err := sendActive(message)
 			if err == nil {
 				err = admitSingleOneWaySend(completionPoller, completionEvents, submission)

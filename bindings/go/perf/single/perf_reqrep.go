@@ -69,13 +69,14 @@ func runSingleReqRep(
 	perfcommon.Must(completionPoller.AddSocket(requester, zlink.PollCompletion, 0))
 	completionEvents := make([]zlink.PollEvent, 1)
 	pending := make([]zlink.RequestSubmission, 0, admissionWindow)
+	payloadBuffer := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	// Reply first checks whether its completion is already published. A canceled
 	// context therefore makes the same-goroutine pending scan nonblocking.
 	readyContext, cancelReady := context.WithCancel(context.Background())
 	cancelReady()
 
 	submitOne := func() {
-		payload := perfcommon.NewWindowMessage(cfg.msgSize, activeAt)
+		payload := perfcommon.NewWindowMessageFromBuffer(payloadBuffer, activeAt)
 		submit := request().Message(payload)
 		var tail *zlink.Message
 		if perfcommon.MeasurementPartCount() == 2 {
