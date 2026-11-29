@@ -31,6 +31,7 @@
 #include <zlink/socket/api.h>
 #include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 
@@ -69,10 +70,8 @@ using namespace std::chrono_literals;
 
 void verify_liveness_shared_record_contract ()
 {
-    auto root = std::filesystem::path (__FILE__).parent_path ();
-    for (int depth = 0; depth < 4; ++depth)
-        root = root.parent_path ();
-    std::ifstream fixture (root / "test/fixtures/liveness-any-record.tsv");
+    const auto root = zlink::framework::test::repository_root ();
+    std::ifstream fixture (root / "framework/test/fixtures/liveness-any-record.tsv");
     assert (fixture.is_open ());
     std::string row;
     std::size_t count = 0;

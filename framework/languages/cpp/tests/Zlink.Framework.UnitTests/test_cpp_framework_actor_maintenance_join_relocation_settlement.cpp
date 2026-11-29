@@ -610,7 +610,26 @@ void settlement_after_target_destroy (bool drain)
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
-        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
+        // leaves one diagnostic record carrying the unit and the reason.
+        ASSERT_TRUE (infrastructure_failure->task ().await_ready ());
+        const auto diagnostic = infrastructure_failure->task ().result_for (wait_budget);
+        ASSERT_TRUE (diagnostic);
+        ASSERT_TRUE (*diagnostic);
+        ASSERT_NE (diagnostic->value (), nullptr);
+        try {
+            std::rethrow_exception (diagnostic->value ());
+        }
+        catch (const fw::framework_exception_t &error) {
+            const std::string_view what = error.what ();
+            EXPECT_EQ (error.kind (), fw::framework_error_kind_t::unavailable) << what;
+            EXPECT_NE (what.find ("authority unsettled at stop deadline"), std::string_view::npos)
+              << what;
+            EXPECT_NE (what.find (actor_id), std::string_view::npos) << what;
+        }
+        catch (...) {
+            ADD_FAILURE () << "stop-deadline diagnostic is not a framework exception";
+        }
         ASSERT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 1)
           << "Source Actor did not receive exactly one deferred Join completion";
         const auto source_completion = std::ranges::find (evidence.completion_owners, first_rid);

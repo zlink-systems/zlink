@@ -577,6 +577,46 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
+    public async Task ProviderFailureFallbackWritesMultilineMessageAsOneLine()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(ProviderFailureFallbackWritesMultilineMessageAsOneLine)
+            )
+        )
+            return;
+
+        var previous = Console.Error;
+        using var stderr = new StringWriter();
+        try
+        {
+            Console.SetError(stderr);
+            var services = new ServiceCollection();
+            services.AddZLinkFramework(options => options.DisableImplicitHandlerAutoRegistration());
+            services.AddSingleton<ILoggerFactory>(
+                new FlowLoggerFactory(
+                    new ThrowingLogger(new InvalidOperationException("first\r\nsecond\nthird"))
+                )
+            );
+            await using var provider = services.BuildServiceProvider();
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+            runtime.Flow.Trace(Event("multiline-provider-failure"));
+            WaitForDelivery();
+        }
+        finally
+        {
+            Console.SetError(previous);
+        }
+
+        Assert.Equal(
+            $"ZLink telemetry Logger provider failed: InvalidOperationException: first\\nsecond\\nthird{Environment.NewLine}",
+            stderr.ToString()
+        );
+    }
+
+    [Fact]
     public async Task ProviderFailuresAreRoleCountedAndFailedFallbackIsNeverRetried()
     {
         if (
@@ -722,12 +762,14 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         }
     }
 
-    private sealed class ThrowingLogger : ILogger
+    private sealed class ThrowingLogger(Exception? error = null) : ILogger
     {
+        private readonly Exception _error = error ?? new IOException("logger provider");
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
-        public bool IsEnabled(LogLevel level) => throw new IOException("logger provider");
+        public bool IsEnabled(LogLevel level) => throw _error;
 
         public void Log<TState>(
             LogLevel level,

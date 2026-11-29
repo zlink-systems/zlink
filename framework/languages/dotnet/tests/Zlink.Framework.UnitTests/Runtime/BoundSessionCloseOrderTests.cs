@@ -39,7 +39,7 @@ public sealed class BoundSessionCloseOrderTests
             o.AddStreamNode("clients")
                 .Bind("tcp://127.0.0.1:0")
                 .EnableActorDispatch()
-                .AddSession<DSession>();
+                .AddSession<DOrderedSession>();
         });
         using var app = builder.Build();
         await app.StartAsync();
@@ -63,7 +63,8 @@ public sealed class BoundSessionCloseOrderTests
                     .Create(actor, "actor")
                     .InMesh("disconnect")
                     .Async();
-                Assert.IsType<ZLinkActorCreateResult.Created>(created);
+                var createdActor = Assert.IsType<ZLinkActorCreateResult.Created>(created);
+                DOrderedSession.Actors[actor] = createdActor.Actor;
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 using var peer = new TcpClient();
                 var address = new Uri(endpoint);
@@ -242,6 +243,41 @@ public sealed class BoundSessionCloseOrderTests
     {
         Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out var header, out var payload));
         return (ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()), payload.ToArray());
+    }
+}
+
+public sealed class DOrderedSession(IZLinkSessionContext context) : IZLinkSession
+{
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string,
+        Systems.Zlink.ActorRef
+    > Actors = new();
+
+    public IZLinkSessionContext Context { get; } = context;
+
+    public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnDisconnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage message,
+        CancellationToken ct
+    )
+    {
+        if (dispatch.PacketName == nameof(DLogin))
+        {
+            var actor = message.Decode<DLogin>().Actor;
+            if (!Actors.TryRemove(actor, out var actorRef))
+                throw new InvalidOperationException($"No pre-created Actor ref for '{actor}'");
+            await Context.Actors.BindAsync(actorRef, ct);
+            await Context.Client.Reply(new Pong()).Async();
+        }
+        else
+            await Context.Actors.Bound.Single().RelayAsync(message);
     }
 }
 

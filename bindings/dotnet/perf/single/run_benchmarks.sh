@@ -110,7 +110,7 @@ trap 'print_total_time $?' EXIT
 
 prune_report_dir() {
   local report_dir="$1"
-  python3 - "${report_dir}" <<'PY'
+  python3 - "${report_dir}" "${REPORT_PREFIX}" <<'PY'
 import pathlib
 import sys
 
@@ -119,7 +119,7 @@ if not report_dir.exists():
     raise SystemExit(0)
 
 files = sorted(
-    [p for p in report_dir.iterdir() if p.is_file()],
+    [p for p in report_dir.iterdir() if p.is_file() and p.name.startswith(sys.argv[2])],
     key=lambda p: p.name,
 )
 overflow = len(files) - 100
@@ -678,7 +678,8 @@ record_failure() {
 
 platform="$(normalize_platform)"
 timestamp="$(date +%Y%m%d_%H%M%S)"
-report_base="perf_dotnet_single_${platform}_${timestamp}"
+REPORT_PREFIX="perf_dotnet_"
+report_base="${REPORT_PREFIX}single_${platform}_${timestamp}"
 if [[ -n "${RESULTS_TAG}" ]]; then
   report_base="${report_base}_${RESULTS_TAG}"
 fi

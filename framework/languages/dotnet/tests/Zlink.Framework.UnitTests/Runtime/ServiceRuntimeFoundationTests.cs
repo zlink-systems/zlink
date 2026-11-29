@@ -4046,7 +4046,7 @@ public sealed class ServiceRuntimeFoundationTests
         table.Complete(Completion(correlation), [late]);
 
         Assert.Equal(0, calls);
-        Assert.Throws<ObjectDisposedException>(() => _ = late.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(late));
     }
 
     [Fact]

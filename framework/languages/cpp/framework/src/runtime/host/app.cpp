@@ -66,8 +66,6 @@ app_state_t::~app_state_t ()
         std::cerr << "zlink-cpp-host-stop stage=before-app-state-destroy-services" << std::endl;
     }
     hosted_services.clear ();
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     {
         std::unique_lock lock (status_access->mutex);
         status_access->state = nullptr;
@@ -124,8 +122,6 @@ void app_state_t::close_framework_resources (service_provider_t &provider) noexc
     failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
     failures->capture ([&] { shutdown_stream_dispatch_executor (); });
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     failures->capture ([&] { provider.close (); });
 }
 
@@ -202,6 +198,15 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
 task_t<bool> detail::app_test_access_t::startup_publication (app_t &app)
 {
     return app._state->startup_publication ();
+}
+
+bool detail::app_test_access_t::telemetry_registered (const app_t &app) noexcept
+{
+    if (!app._state->framework_options)
+        return false;
+    const auto registration = dispatch_options_access_t::telemetry_registration (
+      app._state->framework_options->configure_dispatch ());
+    return registration && process_telemetry_registered_for_tests (registration);
 }
 
 const std::atomic_bool &detail::app_test_access_t::stop_requested (app_t &app)

@@ -258,46 +258,49 @@ void configure_app_instance_spot (
               std::move (header));
         };
     }
-    auto make_activation = [operation_sequence] (
-                             const selected_instance_target_t &selected, const spot_id_t &spot_id,
-                             bool request, bool has_metadata,
-                             std::chrono::system_clock::time_point activation_deadline,
-                             const detail::spot_activation_intent_t &intent,
-                             const std::optional<runtime::spot_address_t> &cached_route) {
-        const auto source_status = selected.source->status ();
-        const auto operation = operation_sequence->fetch_add (1, std::memory_order_relaxed);
-        auto operation_scope = static_cast<std::uint64_t> (
-                                 std::hash<std::string>{}(source_status.routing_id ().to_string ()))
-                               ^ source_status.lifecycle_generation ();
-        if (operation_scope == 0)
-            operation_scope = source_status.lifecycle_generation () != 0
-                                ? source_status.lifecycle_generation ()
-                                : 1;
-        auto header = runtime::protocol::instance_spot_activation_header_t{
-          {selected.target.rid.to_bytes (), selected.target.lifecycle_generation,
-           std::string (spot_id), selected.target.mesh_name, selected.stable_type,
-           std::to_string (selected.target.descriptor_revision),
-           static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                         activation_deadline.time_since_epoch ())
-                                         .count ())},
-          source_status.lifecycle_generation (),
-          source_status.routing_id ().to_bytes (),
-          std::nullopt,
-          request,
-          {operation_scope, operation},
-          0,
-          has_metadata};
-        if (cached_route && cached_route->authority_owner_generation != 0) {
-            header.target.object_generation = cached_route->object_generation;
-            header.target.authority_owner_generation = cached_route->authority_owner_generation;
-            header.target.owner_id = cached_route->owner.owner_id;
-            header.target.owner_lease_generation = cached_route->owner.lease_generation;
-            header.target.store_version = cached_route->store_version;
-            header.target.instance_intent = intent.instance;
-            header.target.deadline_unix_ms = 0;
-        }
-        return header;
-    };
+    auto make_activation =
+      [operation_sequence] (const selected_instance_target_t &selected, const spot_id_t &spot_id,
+                            bool request, bool has_metadata,
+                            std::chrono::system_clock::time_point activation_deadline,
+                            const detail::spot_activation_intent_t &intent,
+                            const std::optional<runtime::spot_address_t> &cached_route) {
+          const auto source_status = selected.source->status ();
+          auto header = runtime::protocol::instance_spot_activation_header_t{
+            {selected.target.rid.to_bytes (), selected.target.lifecycle_generation,
+             std::string (spot_id), selected.target.mesh_name, selected.stable_type,
+             std::to_string (selected.target.descriptor_revision),
+             static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                           activation_deadline.time_since_epoch ())
+                                           .count ())},
+            source_status.lifecycle_generation (),
+            source_status.routing_id ().to_bytes (),
+            std::nullopt,
+            request,
+            {},
+            0,
+            has_metadata};
+          if (cached_route && cached_route->authority_owner_generation != 0) {
+              header.target.object_generation = cached_route->object_generation;
+              header.target.authority_owner_generation = cached_route->authority_owner_generation;
+              header.target.owner_id = cached_route->owner.owner_id;
+              header.target.owner_lease_generation = cached_route->owner.lease_generation;
+              header.target.store_version = cached_route->store_version;
+              header.target.instance_intent = intent.instance;
+              header.target.deadline_unix_ms = 0;
+          }
+          if (request || header.target.authority_owner_generation == 0) {
+              auto scope = static_cast<std::uint64_t> (
+                             std::hash<std::string>{}(source_status.routing_id ().to_string ()))
+                           ^ source_status.lifecycle_generation ();
+              if (scope == 0)
+                  scope = source_status.lifecycle_generation () != 0
+                            ? source_status.lifecycle_generation ()
+                            : 1;
+              header.operation = {scope,
+                                  operation_sequence->fetch_add (1, std::memory_order_relaxed)};
+          }
+          return header;
+      };
     struct request_instance_activation_t
     {
         static request_task_t<zlink::message_t>

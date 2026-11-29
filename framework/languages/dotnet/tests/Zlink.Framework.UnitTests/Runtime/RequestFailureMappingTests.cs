@@ -495,7 +495,7 @@ public sealed class RequestFailureMappingTests
         using var lateReply = Message.From("late-route-cancellation-reply");
         completion.Complete(RequestResult.Ok, [lateReply]);
 
-        Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(lateReply));
     }
 
     [Fact]
@@ -511,7 +511,7 @@ public sealed class RequestFailureMappingTests
         using var lateReply = Message.From("late-route-timeout-reply");
         completion.Complete(RequestResult.Ok, [lateReply]);
 
-        Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(lateReply));
     }
 
     //  Spec 32-framework-error-model:91-92 — an Ok lifecycle record whose reply
@@ -556,7 +556,7 @@ public sealed class RequestFailureMappingTests
         Assert.Equal(RequestResult.Ok, result.Result);
         Assert.Same(winner, Assert.Single(result.Reply));
         Assert.Equal("route-winner", winner.GetString());
-        Assert.Throws<ObjectDisposedException>(() => duplicate.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(duplicate));
     }
 
     //  Pins the generated schema terminal-failure-integrity predicate

@@ -86,7 +86,7 @@ struct pending_actor_admission_t
 
 struct handoff_packet_t;
 
-struct expired_actor_admission_t
+struct discarded_actor_admission_t
 {
     std::string transfer_id;
     pending_actor_admission_t admission;
@@ -95,7 +95,7 @@ struct expired_actor_admission_t
 
 struct actor_transfer_cleanup_snapshot_t
 {
-    std::vector<expired_actor_admission_t> expired_admissions;
+    std::vector<discarded_actor_admission_t> expired_admissions;
     std::vector<std::string> blocked_dispatch_keys;
 };
 
@@ -385,7 +385,9 @@ class actor_transfer_coordinator_t
     bool admit_attempt (const std::string &actor_key,
                         const std::string &transfer_id,
                         std::vector<handoff_packet_t> &discarded_backlog);
-    bool try_add_admission (std::string transfer_id, pending_actor_admission_t admission);
+    result_t<void> try_add_admission (std::string transfer_id,
+                                      pending_actor_admission_t admission,
+                                      const std::atomic_bool *admission_seal = nullptr);
     std::optional<pending_actor_admission_t> admission (const std::string &transfer_id) const;
     // True iff transfer_id is still the move actor_key is tracking. A
     // caller that unlocks around external side effects (e.g. the joined
@@ -427,6 +429,7 @@ class actor_transfer_coordinator_t
     task_t<actor_transfer_cleanup_snapshot_t>
     cleanup_expired_async (std::chrono::steady_clock::time_point now,
                            std::vector<std::string> blocked_candidates);
+    task_t<std::vector<discarded_actor_admission_t>> discard_unclaimed_admissions_async ();
     std::size_t pending_count () const;
     // True when an admission expiry, a reconcile, or a Message Follow route
     // removal may be due at now. The coordinator keeps an early bound of its
@@ -516,6 +519,8 @@ class actor_transfer_coordinator_t
     actor_transfer_cleanup_snapshot_t
     cleanup_expired_on_lane (std::chrono::steady_clock::time_point now,
                              const std::vector<std::string> &blocked_candidates);
+    std::vector<discarded_actor_admission_t>
+    take_unclaimed_admissions_on_lane (std::optional<std::chrono::steady_clock::time_point> now);
     actor_transfer_dispatch_state_snapshot_t
     project_dispatch_state_unlocked (const std::string &actor_key,
                                      const runtime::protocol::actor_route_fence_t *source_fence,

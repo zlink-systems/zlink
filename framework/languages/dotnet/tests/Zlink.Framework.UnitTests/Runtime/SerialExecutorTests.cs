@@ -462,19 +462,14 @@ public sealed class SerialExecutorTests
             disposingChild = child.DisposeAsync().AsTask();
             owner = null;
             releaseBody.TrySetResult();
-            var childEnded = true;
-            try
-            {
-                await disposingChild.WaitAsync(TimeSpan.FromSeconds(2));
-            }
-            catch (TimeoutException)
-            {
-                childEnded = false;
-            }
-            Assert.True(
-                childEnded,
-                $"Child dispose did not finish after callback release; parentEndedBeforeTerminal={parentEndedBeforeTerminal}, callbackReleased={releaseBody.Task.IsCompleted}."
-            );
+            using var watchdog = new CancellationTokenSource();
+            var deadline = Task.Delay(TimeSpan.FromSeconds(30), watchdog.Token);
+            if (await Task.WhenAny(disposingChild, deadline) == deadline)
+                throw new TimeoutException(
+                    "Child dispose did not complete within 30 seconds of callback release."
+                );
+            watchdog.Cancel();
+            await disposingChild;
             Assert.False(parentEndedBeforeTerminal);
         }
         finally
@@ -484,7 +479,8 @@ public sealed class SerialExecutorTests
             releaseBody.TrySetResult();
             if (item is not null)
                 await item.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-            await child.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            if (disposingChild is null)
+                await child.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             await parent.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             await runner.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         }

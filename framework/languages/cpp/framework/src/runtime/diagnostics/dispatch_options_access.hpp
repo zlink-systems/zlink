@@ -49,6 +49,9 @@ class dispatch_options_access_t
     {
         options._diagnostics_logger = std::move (logger);
         ensure_registration (options);
+        if (options._diagnostics_logger)
+            diagnostic_event_sink_t::bind_log_registration (*options._diagnostics_logger,
+                                                            options._telemetry_registration->id);
     }
 
     static void set_live_mode (dispatch_options_t &options,
@@ -141,10 +144,21 @@ class dispatch_options_access_t
                                             std::move (provider), std::move (meter));
     }
 
+    static void register_telemetry (dispatch_options_t &options)
+    {
+        if (!options._telemetry_registration)
+            options._telemetry_registration = register_process_telemetry ();
+    }
+
+    static std::uint64_t telemetry_registration (const dispatch_options_t &options) noexcept
+    {
+        return options._telemetry_registration ? options._telemetry_registration->id : 0;
+    }
+
     static void retire_telemetry (const dispatch_options_t &options) noexcept
     {
-        if (options._telemetry_registration)
-            retire_process_telemetry (options._telemetry_registration->id);
+        if (const auto registration = telemetry_registration (options))
+            retire_process_telemetry (registration);
     }
 
     template <typename Event>
@@ -188,9 +202,8 @@ class dispatch_options_access_t
   private:
     static void ensure_registration (dispatch_options_t &options)
     {
-        if (!options._telemetry_registration
-            && process_telemetry_has_provider (options, telemetry_event_kind_t::any))
-            options._telemetry_registration = register_process_telemetry ();
+        if (process_telemetry_has_provider (options, telemetry_event_kind_t::any))
+            register_telemetry (options);
     }
 };
 

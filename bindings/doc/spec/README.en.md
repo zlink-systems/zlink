@@ -1381,7 +1381,7 @@ IDs, part consumption, and wait-token conditions belong to
 |---|---|
 | SEND `OK`, ID `0` | Follow the SEND stage outcome in [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
 | REQUEST `OK`, nonzero ID | Follow the REQUEST stage outcome in [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
-| `BACKPRESSURED`, `EAGAIN`, nonzero wait token | Before calling Core, the binding retains an independently owned staging record and passes a separate native array to each attempt. Only after a `ZLINK_SEND_ADMITTED` WRITABLE does the binding resubmit the same operation from staging. Staging is released once on admission, terminal failure, or socket/context lifecycle cleanup. Ownership of a public `Message` passes to the Core path at the moment the nonzero wait token and the staging are acquired; after that the caller doesn't use the original again, and if the wait ends without admission (terminal failure or cleanup) only the staging is released, without restoring the original. `ZLINK_SEND_NOT_FOUND` and `ZLINK_SEND_NOT_CONNECTED` project to `NOT_FOUND` and `NOT_CONNECTED`, respectively; any other value, including the ABI-preservation value `ZLINK_SEND_TIMED_OUT` that Core never produces, projects to `INTERNAL_ERROR` with `EPROTO`. Stage outcomes follow [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
+| `BACKPRESSURED`, `EAGAIN`, nonzero wait token | The binding retains an independently owned staging record that Core does not consume and passes a separate native array to each attempt. If the first attempt consumes the original, the binding creates the staging before calling Core. If the first attempt passes only a separate copy and the original remains, the binding may create the staging from the original after receiving the wait token, still before it registers that wait to receive WRITABLE. Only after a `ZLINK_SEND_ADMITTED` WRITABLE does the binding resubmit the same operation from staging. Staging is released once on admission, terminal failure, or socket/context lifecycle cleanup. Ownership of a public `Message` passes to the Core path at the moment the nonzero wait token and the staging are acquired; after that the caller doesn't use the original again, and if the wait ends without admission (terminal failure or cleanup) only the staging is released, without restoring the original. `ZLINK_SEND_NOT_FOUND` and `ZLINK_SEND_NOT_CONNECTED` project to `NOT_FOUND` and `NOT_CONNECTED`, respectively; any other value, including the ABI-preservation value `ZLINK_SEND_TIMED_OUT` that Core never produces, projects to `INTERNAL_ERROR` with `EPROTO`. Stage outcomes follow [async execution model §5](async-execution-model.en.md#5-joining-submit-results-and-completions). |
 | `BACKPRESSURED`, nonzero wait token, errno other than `EAGAIN` (Core contract violation) | Both SEND and REQUEST project to `INTERNAL_ERROR` with `EPROTO` without waiting. The staging is not created or is released on the spot, and the public `Message` is preserved as for a synchronous failure. A later WRITABLE or completion record for that wait token belongs to a finished context; the binding drops it at once and never joins it with the next submit's registration. |
 | Submit failure without a wait token | Complete the terminal with that submit error (raised as an exception/error, not through the result object). |
 
@@ -1691,11 +1691,11 @@ Every data-path function (`send`, `recv`, `request`, `reply`,
      contract. Its original internal errno is not retrieved with `zlink_errno()`.
    - The binding's error type (an exception object for exception
      languages, an error value for return-based languages) exposes this
-     through an `internalErrno`/`internal_errno` field (for debugging
-     only).
+     through its language's errno accessor (the internal errno column of
+     the per-language error table below; for debugging only).
    - For every other result code, calling `zlink_errno()` is
      unnecessary.
-   - Except for the C ABI, bindings do not expose a public raw `zlink_errno()` accessor; callers use the error type’s `internalErrno`/`internal_errno` field.
+   - Except for the C ABI, bindings do not expose a public raw `zlink_errno()` accessor; callers use the error type's errno accessor (per-language error table).
 
 #### Per-Language Error Representation
 
@@ -1703,11 +1703,11 @@ Every data-path function (`send`, `recv`, `request`, `reply`,
 |---|---|---|---|---|
 | C | return | per-function result enum | the enum value itself | `zlink_errno()` |
 | C++ | return / throw | caller-provided recv returns `int`; other failures use `zlink_error_t` | recv: the return value; exception: `.code()` | recv: `errno` when `-1`; exception: `.internal_errno()` |
-| Java | throw | `ZlinkException` | `.getCode()` | `.getInternalErrno()` |
-| .NET | throw | `ZlinkException` | `.Code` | `.InternalErrno` |
+| Java | throw | `ZlinkException` | `.getCode()` | `.getNativeErrno()` |
+| .NET | throw | `ZlinkException` | `.Code` | `.NativeErrno` |
 | Go | return | `error` | `.Code()` | `.InternalErrno()` |
 | Rust | return (`Result`) | `ZlinkError` | `.code()` | `.internal_errno()` |
-| Node | throw | `ZlinkError` | `.code` | `.internalErrno` |
+| Node | throw | `ZlinkError` | `.code` | `.nativeErrno` |
 | Python | throw | `ZlinkError` | `.code` | `.internal_errno` |
 
 - The `return` group (C / Go / Rust) has the caller explicitly check the
@@ -2915,7 +2915,7 @@ Codes split into two layers.
 2. **Internal errno** — the internal raw errno looked up with
    `zlink_errno()`. Used to look up the detailed cause behind a coarse
    bucket such as `INTERNAL_ERROR`. A binding exposes this value through
-   an `internalErrno`/`internal_errno` field (for debugging only). A
+   its language's errno accessor (per-language error table; for debugging only). A
    REQUEST completion result follows the `INTERNAL_ERROR` detail item
    above.
 
@@ -3131,7 +3131,7 @@ a per-language enum/constant, providing type-safe branching.
 - A constant/variant name can either keep the original
   `UPPER_SNAKE_CASE` or convert to that language's style
   (`PascalCase`/`camelCase`). The numeric value and meaning are fixed.
-- An `internalErrno`/`internal_errno` field is provided separately,
+- The errno accessor (per-language error table) is provided separately,
   mainly for looking up the detailed cause behind a coarse bucket such
   as `INTERNAL_ERROR`.
 
