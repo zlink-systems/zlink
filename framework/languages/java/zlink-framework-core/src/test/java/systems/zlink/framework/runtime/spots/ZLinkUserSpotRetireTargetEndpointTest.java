@@ -375,7 +375,12 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         sessionRid,
                                         33)));
 
-        endpoint.stage(request).toCompletableFuture().join();
+        endpoint.stage(
+                        request,
+                        new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                () -> prepared, () -> null))
+                .toCompletableFuture()
+                .join();
         coordinator.commit(prepared, OPEN).toCompletableFuture().join();
         authority.reads.set(0);
         CompletionStage<Void> publishing = endpoint.publish(request);
@@ -836,7 +841,12 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         sessionRid,
                                         33)));
 
-        endpoint.stage(request).toCompletableFuture().join();
+        endpoint.stage(
+                        request,
+                        new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                () -> prepared, () -> null))
+                .toCompletableFuture()
+                .join();
         assertTrue(backend.live.isEmpty());
         coordinator.commit(prepared, OPEN).toCompletableFuture().join();
         AtomicInteger relays = new AtomicInteger();
@@ -917,7 +927,13 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         null,
                         recoveredBackend::restoreBoundSession);
         try {
-            recoveredEndpoint.stage(request).toCompletableFuture().join();
+            recoveredEndpoint
+                    .stage(
+                            request,
+                            new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                    () -> prepared, () -> null))
+                    .toCompletableFuture()
+                    .join();
             List<byte[]> stagedReplies = new CopyOnWriteArrayList<>();
             AtomicInteger stagedFailures = new AtomicInteger();
             byte[] stagedRecord = acceptedSpotRequest(spotId, 5);
@@ -1250,7 +1266,12 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         storeRequest.root(),
                         participants);
 
-        endpoint.stage(request).toCompletableFuture().join();
+        endpoint.stage(
+                        request,
+                        new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                () -> finalPrepared, () -> null))
+                .toCompletableFuture()
+                .join();
         endpoint.publish(request).toCompletableFuture().join();
 
         assertEquals(

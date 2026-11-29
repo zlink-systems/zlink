@@ -169,7 +169,9 @@ class Job:
         self.outcomes = {}
         self.context = {
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
-            "inputs.single_worker": "false", "matrix.target.name": "linux-x64",
+            "inputs.single_worker": "false",
+            "github.event_name == 'schedule' || inputs.single_worker": "false",
+            "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",
             "matrix.target.local_package_root": ".artifacts/wsl", **context,
         }

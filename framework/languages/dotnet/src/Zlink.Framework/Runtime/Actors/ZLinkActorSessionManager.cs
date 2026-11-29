@@ -562,10 +562,11 @@ internal sealed partial class ZLinkActorSessionManager(
 
     internal ValueTask ResetGenerationAsync(
         CancellationToken cancellationToken = default,
-        Action<Exception>? detachedCleanupFailure = null
+        Action<Exception>? detachedCleanupFailure = null,
+        Func<Task, ValueTask>? join = null
     )
     {
-        return _actorSessions.ResetGenerationAsync(cancellationToken, detachedCleanupFailure);
+        return _actorSessions.ResetGenerationAsync(cancellationToken, detachedCleanupFailure, join);
     }
 
     internal ValueTask ResetBoundSessionGenerationAsync() => boundSessionService.ResetAsync();
