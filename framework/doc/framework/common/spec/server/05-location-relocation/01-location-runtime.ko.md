@@ -1339,8 +1339,9 @@ route는 없다. 이전 owner는 위의 route·hop·fence 검증을 그대로 �
 - **이전 owner는 command 55를 전달한 뒤 위치 cache 무효화 통지(command 50)를 보내지 않는다.** Command 50은
   0이 아닌 원래 operation ID로 통지를 구분한다. 발신자의 cache는 `RouteCacheMaxAge` 안에 만료되고, 그 사이의
   send도 같은 route로 전달된다.
-- **Route가 없거나 만료됐거나 순환하면 이전 owner는 그 message를 버리고 진단을 한 번 남긴다.** One-way는
-  outbound admission에서 완료되므로 발신자에게 돌려줄 결과가 없다. Generation 불일치도 같다.
+- **Route가 없거나 만료됐거나 순환하거나 전달이 8회를 넘어야 하면 이전 owner는 그 message를 버리고
+  진단을 한 번 남긴다.** One-way는 outbound admission에서 완료되므로 발신자에게 돌려줄 결과가 없다.
+  Generation 불일치도 같다.
 - Target은 command 55를 command 39의 Ready one-way와 같은 Instance Spot 경로로 처리하며, 원래 source node
   RID·실행 세대를 발신자로 본다(전달한 이전 owner가 아니다).
 
@@ -1799,11 +1800,11 @@ Store를 다시 읽지 않는다. Peer admission은 Store에서 이 descriptor�
 `<relocationId>/`까지가 한 relocation의 prefix이고, 끝의 `/`까지 포함해 prefix snapshot scan에 쓴다. 정수는 부호와 선행 0이 없는
 10진수, `nodeRid`는 RoutingId raw bytes의 소문자 16진수, `operationId`는 §3.4 creation terminal key와 같은 32자 소문자 16진수다.
 값은 [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonical JSON object이며 Location Store value 상한(1 MiB,
-[Location Store Redis](02-location-store-redis.ko.md))을 따른다.
+[Location Store Redis](02-location-store-redis.ko.md))을 따른다. 값의 정수(`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`)는 key와 같은 10진수 JSON 문자열이며, 이 형식이 아닌 정수 값은 `DataLost`다.
 
 | Field | 의미 |
 |---|---|
-| `formatVersion` | 현재 값은 `1`이다. 다른 값은 읽지 않고 `DataLost`로 처리한다. |
+| `formatVersion` | 현재 값은 문자열 `"1"`이다. 다른 값은 읽지 않고 `DataLost`로 처리한다. |
 | `relocationId`, `objectKey`, `source`, `operationId`, `replyRouteId` | Key와 위 표의 값이다. Key와 다르면 `DataLost`다. |
 | `writer` | 이 row를 바꿀 수 있는 target owner lease(`ownerId`, `leaseGeneration`)다. |
 | `state` | `accepted`, `pending`, `terminalReceived`, `alreadyTerminal`, `sourceLeaseExpired` 중 하나다. |
