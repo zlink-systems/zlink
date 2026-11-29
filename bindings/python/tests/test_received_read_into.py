@@ -15,11 +15,39 @@ def _received(payload):
     sender.options.linger_ms = receiver.options.linger_ms = 0
     sender.options.send_timeout_ms = 1000
     receiver.options.receive_timeout_ms = 1000
-    sender.bind("inproc://received-read-into")
-    receiver.connect("inproc://received-read-into")
+    endpoint = f"inproc://received-read-into-{id(context)}"
+    sender.bind(endpoint)
+    receiver.connect(endpoint)
     sender.send().messages(payload, b"").submit_sync()
     assert receiver.recv_into(received)
     return context, sender, receiver, received, received.first_part()
+
+
+def _assert_read_into_contract(part, payload):
+    with pytest.raises(TypeError):
+        part.read_into(b"xxxx")
+    with pytest.raises(TypeError):
+        part.read_into(object())
+    with pytest.raises(ValueError):
+        part.read_into(bytearray(8), -1)
+    with pytest.raises(ValueError):
+        part.read_into(bytearray(8), len(part) + 1)
+    short = bytearray(3)
+    assert part.read_into(short) == 3
+    assert short == payload[:3]
+    target = bytearray(b"!!!!!!!!!!")
+    copied = min(len(target), len(payload) - 2)
+    assert part.read_into(target, 2) == copied
+    assert target[:copied] == payload[2 : 2 + copied]
+    assert target[copied:] == b"!" * (len(target) - copied)
+    assert part.read_into(target, len(part)) == 0
+    part.close()
+    with pytest.raises(Exception) as read_error:
+        part.read_into(bytearray(8))
+    with pytest.raises(Exception) as bytes_error:
+        part.to_bytes()
+    assert type(read_error.value) is type(bytes_error.value)
+    assert str(read_error.value) == str(bytes_error.value)
 
 
 def test_read_into_requires_writable_buffer():
@@ -29,6 +57,21 @@ def test_read_into_requires_writable_buffer():
             part.read_into(b"xxxx")
         with pytest.raises(TypeError):
             part.read_into(object())
+    finally:
+        received.close()
+        receiver.close()
+        sender.close()
+        context.close()
+
+
+def test_pair_received_parts_owner_read_into_contract():
+    from zlink._native import _zlink_native
+
+    payload = b"pair-data"
+    context, sender, receiver, received, part = _received(payload)
+    try:
+        assert isinstance(part._owner, _zlink_native.NativeReceivedPartsOwner)
+        _assert_read_into_contract(part, payload)
     finally:
         received.close()
         receiver.close()
@@ -118,3 +161,73 @@ def test_read_into_reuses_buffer_without_allocating_blocks():
         receiver.close()
         sender.close()
         context.close()
+
+
+def test_ctypes_parts_owner_read_into_contract():
+    from unittest.mock import patch
+    from zlink._runtime.handles.native_support import _ReceivedPartsOwner
+
+    with patch("zlink._runtime.sockets.socket_base._native_extension", None):
+        context, sender, receiver, received, part = _received(b"abcdefgh")
+        try:
+            assert isinstance(part._owner, _ReceivedPartsOwner)
+            _assert_read_into_contract(part, b"abcdefgh")
+        finally:
+            received.close()
+            receiver.close()
+            sender.close()
+            context.close()
+
+
+def test_router_received_parts_owner_read_into_contract():
+    from unittest.mock import patch
+    from zlink._runtime.handles.native_support import _ReceivedPartsOwner
+
+    payload = b"router-data"
+    with (
+        zlink.create_context() as context,
+        zlink.create_dealer_socket(context) as dealer,
+        zlink.create_router_socket(context) as router,
+        zlink.create_received() as received,
+    ):
+        endpoint = "inproc://read-into-router-path"
+        router.options.receive_timeout_ms = dealer.options.receive_timeout_ms = 1000
+        router.bind(endpoint)
+        dealer.connect(endpoint)
+        dealer.send().message(payload).submit_sync()
+        with patch("zlink._runtime.sockets.socket_base_impl._native_extension", None):
+            assert router.recv_into(received)
+        part = received.first_part()
+        assert isinstance(part._owner, _ReceivedPartsOwner)
+        _assert_read_into_contract(part, payload)
+
+
+def test_topic_received_parts_owner_read_into_contract():
+    from unittest.mock import patch
+    from zlink._runtime.handles.native_support import _ReceivedPartsOwner
+
+    payload = b"topic-data"
+    with (
+        zlink.create_context() as context,
+        zlink.create_xpub_socket(context) as publisher,
+        zlink.create_xsub_socket(context) as subscriber,
+        zlink.create_topic_message() as received,
+    ):
+        endpoint = "inproc://read-into-topic-path"
+        for socket in (publisher, subscriber):
+            socket.options.linger_ms = 0
+            socket.options.receive_timeout_ms = 1000
+        publisher.bind(endpoint)
+        subscriber.connect(endpoint)
+        subscriber.set_subscription("topic")
+        event = zlink.create_subscription_event()
+        assert publisher.receive_subscription_event_into(event)
+        assert (event.topic, event.subscribed) == ("topic", True)
+        publisher.publish("topic").message(payload).submit()
+        with patch(
+            "zlink._runtime.sockets.socket_base._native_extension", None
+        ), patch("zlink._runtime.sockets.socket_base._native_subscribe_owner", None):
+            assert subscriber.subscribe_into(received)
+        part = received.first_part()
+        assert isinstance(part._owner, _ReceivedPartsOwner)
+        _assert_read_into_contract(part, payload)
