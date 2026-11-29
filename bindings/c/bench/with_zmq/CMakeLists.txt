@@ -150,7 +150,7 @@ function(add_zlink_bench_multi name source)
 endfunction()
 
 if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
-    if(ZLINK_BUILD_WITH_ZMQ_ZLINK_BENCHES AND NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
+    if(ZLINK_BUILD_WITH_ZMQ_ZLINK_BENCHES OR ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
         # --- zlink (current) ---
         add_zlink_bench_single(comp_zlink_pair single/zlink/bench_zlink_pair.cpp)
         add_zlink_bench_single(comp_zlink_pubsub single/zlink/bench_zlink_pubsub.cpp)
@@ -173,11 +173,7 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
                         multi/zlink/bench_zlink_multi_pubsub_client.cpp)
         add_zlink_bench_multi(comp_zlink_multi_pubsub_server
                         multi/zlink/bench_zlink_multi_pubsub_server.cpp)
-    elseif(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
-        message(STATUS
-                "Skipping core/bench/with_zmq zlink comparison benches: required zlink comparison APIs are unavailable.")
-    endif()
-    if(ZLINK_BUILD_WITH_ZMQ_ZLINK_BENCHES OR ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
+
         add_zlink_bench_multi(comp_zlink_multi_stream_server
                         multi/zlink/bench_zlink_multi_stream_server.cpp)
         add_zlink_bench_multi(comp_zlink_multi_stream

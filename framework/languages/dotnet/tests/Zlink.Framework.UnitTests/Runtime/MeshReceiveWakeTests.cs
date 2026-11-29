@@ -287,10 +287,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(1, submissions);
         Assert.Equal(1, decodes);
         Assert.NotNull(decodedParts);
-        Assert.All(
-            decodedParts,
-            part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-        );
+        Assert.All(decodedParts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         Assert.Equal(0, node.PendingOperationCount);
         Assert.True(completion.IsCanceled);
         var stillCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -426,7 +423,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         var result = node.TryCompleteRelocationReply(Relay(id), payload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, result.State);
         Assert.Equal(source, result.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => payload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(payload[0]));
         Assert.True(first.IsCanceled);
         var stillCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
         Assert.Equal(cancellation.Token, stillCanceled.CancellationToken);
@@ -461,7 +458,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         var late = node.TryCompleteRelocationReply(Relay(id), latePayload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, late.State);
         Assert.Equal(source, late.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => latePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(latePayload[0]));
         Assert.Equal(0, decodes);
         Assert.True(completion.IsCanceled);
         var stillCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -478,7 +475,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(source, accepted.RequestSource);
         Assert.Equal(7, await live.WaitAsync(CompletionBound));
         Assert.Equal(1, decodes);
-        Assert.Throws<ObjectDisposedException>(() => livePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(livePayload[0]));
         await node.Completions.CompletionDrained.WaitAsync(CompletionBound);
         Assert.Equal(0, node.PendingOperationCount);
     }
@@ -595,10 +592,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(0, pendingAfterReply);
         Assert.Same(original, failure);
         Assert.NotNull(decodedParts);
-        Assert.All(
-            decodedParts,
-            part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-        );
+        Assert.All(decodedParts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
 
     [Fact]
