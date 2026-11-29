@@ -1022,6 +1022,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return result.copy();
     }
 
+    CompletableFuture<Boolean> registeredClose() {
+        return closeRegistration.get();
+    }
+
     private void finishClose(CompletableFuture<Boolean> result, Boolean closed, Throwable failure) {
         // Release before completing the future so a callback can submit the next Close.
         if (!closeRegistration.compareAndSet(result, null)) return;

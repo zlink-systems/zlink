@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -105,6 +107,53 @@ final class ZLinkSpotContextCloseJoinTest {
         }
     }
 
+    @RepeatedTest(40)
+    void remoteCloseAfterAuthorityDeleteBeforeContextResultUsesSharedResult() throws Exception {
+        String spotId = "context-close-release-race-" + UUID.randomUUID();
+        var store = new CloseStore(new ZLinkInMemoryLocationStore(), spotId);
+        try (var runtime = start(spotId, store)) {
+            createSpot(runtime, spotId);
+
+            var host = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var activation = host.spotLifecycle().spotActivationFor(spotId);
+            assertNotNull(activation);
+            var room = (RoomSpot) activation.spot();
+            var handler = host.userSpotOperationHandlers.get(MESH);
+            var readyRequest = closeRequest(host, handler, spotId, 1);
+            var finishClosing = new CompletableFuture<Void>();
+            room.finishClosing = finishClosing;
+            var boundaryEntered = new CompletableFuture<Void>();
+            var releaseBoundary = new CompletableFuture<Void>();
+            handler.setAfterCloseAuthorityDeletedForTest(
+                    () -> {
+                        boundaryEntered.complete(null);
+                        releaseBoundary.join();
+                    });
+
+            var owner = room.context().close().toCompletableFuture();
+            try {
+                await(room.closingEntered);
+                var closingRequest = closeRequest(host, handler, spotId, 2);
+                finishClosing.complete(null);
+                boundaryEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertNull(host.spotLifecycle().spotActivationFor(spotId));
+                assertFalse(owner.isDone());
+                var readyRemote = handler.close(readyRequest);
+                var closingRemote = handler.close(closingRequest);
+                releaseBoundary.complete(null);
+                assertTrue(await(owner));
+                assertEquals(
+                        java.util.List.of(true, true),
+                        java.util.List.of(
+                                await(readyRemote).closed(), await(closingRemote).closed()),
+                        "remote Close must share the context result for both authority versions");
+            } finally {
+                finishClosing.complete(null);
+                releaseBoundary.complete(null);
+            }
+        }
+    }
+
     @Test
     void remoteCloseJoinsLocalContextClose() throws Exception {
         assertRemoteAndLocalCloseJoin(false);
@@ -124,31 +173,7 @@ final class ZLinkSpotContextCloseJoinTest {
             var activation = host.spotLifecycle().spotActivationFor(spotId);
             var room = (RoomSpot) activation.spot();
             var handler = host.userSpotOperationHandlers.get(MESH);
-            var snapshot =
-                    assertInstanceOf(
-                            ZLinkAuthoritySnapshot.class,
-                            await(
-                                    handler.authorityStore.read(
-                                            ZLinkAuthorityKeyCodec.spot(spotId), () -> false)));
-            var node = host.routeMeshNodesByName.get(MESH).status();
-            var fence =
-                    new ZLinkServiceM6BWireCodec.UserSpotCloseFence(
-                            spotId,
-                            snapshot.objectGeneration(),
-                            node.routingId(),
-                            node.lifecycleGeneration(),
-                            snapshot.authorityOwnerGeneration(),
-                            snapshot.storeVersion());
-            var request =
-                    new ZLinkInternalMeshNode.UserSpotCloseRequest(
-                            node.routingId(),
-                            node.lifecycleGeneration(),
-                            0,
-                            1,
-                            new ZLinkInternalMeshNode.UserSpotCloseIntent(
-                                    fence,
-                                    System.currentTimeMillis()
-                                            + TimeUnit.SECONDS.toMillis(WAIT_SECONDS)));
+            var request = closeRequest(host, handler, spotId, 1);
             var finishClosing = new CompletableFuture<Void>();
             room.finishClosing = finishClosing;
             try {
@@ -166,6 +191,37 @@ final class ZLinkSpotContextCloseJoinTest {
                 finishClosing.complete(null);
             }
         }
+    }
+
+    private static ZLinkInternalMeshNode.UserSpotCloseRequest closeRequest(
+            ZLinkSpotRuntime host,
+            ZLinkUserSpotOperationHandler handler,
+            String spotId,
+            long operationId)
+            throws Exception {
+        var snapshot =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        await(
+                                handler.authorityStore.read(
+                                        ZLinkAuthorityKeyCodec.spot(spotId), () -> false)));
+        var node = host.routeMeshNodesByName.get(MESH).status();
+        var fence =
+                new ZLinkServiceM6BWireCodec.UserSpotCloseFence(
+                        spotId,
+                        snapshot.objectGeneration(),
+                        node.routingId(),
+                        node.lifecycleGeneration(),
+                        snapshot.authorityOwnerGeneration(),
+                        snapshot.storeVersion());
+        return new ZLinkInternalMeshNode.UserSpotCloseRequest(
+                node.routingId(),
+                node.lifecycleGeneration(),
+                0,
+                operationId,
+                new ZLinkInternalMeshNode.UserSpotCloseIntent(
+                        fence,
+                        System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(WAIT_SECONDS)));
     }
 
     private static CompletionStage<Boolean> startClose(
