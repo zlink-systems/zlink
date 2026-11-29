@@ -1857,6 +1857,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
 endif()
 
 if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  add_executable(test_cpp_framework_closed_raw_message
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_closed_raw_message.cpp)
+  target_include_directories(test_cpp_framework_closed_raw_message PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
+  target_link_libraries(test_cpp_framework_closed_raw_message PRIVATE zlink::framework)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_closed_raw_message
+    COMMAND test_cpp_framework_closed_raw_message
+    LABELS "framework-unit;framework-contract;messaging"
+    TIER unit
+    TIMEOUT 30)
+
   if(CMAKE_CONFIGURATION_TYPES)
     set(ZLINK_FRAMEWORK_CPP_TEST_CONFIGURATION "$<CONFIG>")
     set(ZLINK_FRAMEWORK_CPP_TEST_IS_MULTI_CONFIG ON)
