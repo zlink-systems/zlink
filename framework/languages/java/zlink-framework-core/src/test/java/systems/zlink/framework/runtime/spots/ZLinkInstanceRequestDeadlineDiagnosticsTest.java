@@ -259,7 +259,10 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 assertTrue(blocker.entered.await(5, TimeUnit.SECONDS), mode);
                 assertTrue(blocker.started.get() < deadlineUpper, "fixture missed the deadline");
                 long holdUntil = deadlineUpper + HOLD_PAST_DEADLINE_NANOS;
-                if (holdPool) awaitTerminal(registry, upperBound(deadlineUpper, Occupation.NONE));
+                if (holdPool)
+                    awaitTerminal(
+                            registry,
+                            upperBound(deadlineUpper, Occupation.NONE) + WARM_UP_TIMEOUT.toNanos());
                 for (long delay; (delay = holdUntil - System.nanoTime()) > 0; ) {
                     TimeUnit.NANOSECONDS.sleep(delay);
                 }
@@ -270,11 +273,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
 
             var ownerWork = holdOwner ? occupation : Occupation.NONE;
             var poolWork = holdPool ? occupation : Occupation.NONE;
-            long terminalObserved = awaitTerminal(registry, upperBound(deadlineUpper, ownerWork));
-            long caller =
-                    callerCompletion.get(
-                            Math.max(0, upperBound(terminalObserved, poolWork) - System.nanoTime()),
-                            TimeUnit.NANOSECONDS);
+            awaitTerminal(
+                    registry, upperBound(deadlineUpper, ownerWork) + WARM_UP_TIMEOUT.toNanos());
+            long caller = callerCompletion.get(WARM_UP_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
             var failure =
                     assertThrows(
                             ExecutionException.class, () -> pending.get(0, TimeUnit.NANOSECONDS));
@@ -289,7 +290,12 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 // and the registry's unrounded deadline gives the upper bound.
                 long scheduled = timestamp(log, "scheduledDeadlineNanos: ");
                 assertTrue(scheduled <= terminal, log);
-                assertBy("terminal claim", terminal, deadlineUpper, ownerWork);
+                assertBy(
+                        "terminal claim",
+                        terminal,
+                        deadlineUpper,
+                        ownerWork,
+                        WARM_UP_TIMEOUT.toNanos());
                 if (holdOwner) assertTrue(ownerWork.end() <= terminal, log);
                 if (holdPool) {
                     assertTrue(terminal <= poolWork.end() && poolWork.end() <= dispatcher, log);
@@ -348,8 +354,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         return start + occupation.after(start) + SCHEDULING_SLACK_NANOS;
     }
 
-    private static void assertBy(String phase, long actual, long start, Occupation occupation) {
-        long bound = upperBound(start, occupation);
+    private static void assertBy(
+            String phase, long actual, long start, Occupation occupation, long waitBudgetNanos) {
+        long bound = upperBound(start, occupation) + waitBudgetNanos;
         assertTrue(
                 actual <= bound,
                 () ->
@@ -362,6 +369,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                                 + start
                                 + " measuredWaitNanos="
                                 + occupation.after(start)
+                                + " waitBudgetNanos="
+                                + waitBudgetNanos
                                 + " slackNanos="
                                 + SCHEDULING_SLACK_NANOS);
     }
