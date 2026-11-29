@@ -1,9 +1,13 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS;
+
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreLimits;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -23,10 +27,8 @@ import java.util.concurrent.CompletionStage;
 
 /** Atomic opaque Store used by the built-in in-memory configuration. */
 public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
-    private static final int MAXIMUM_SCAN_ITEMS = 1000;
     private static final int MAXIMUM_KEY_BYTES = 1024;
     private static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
-    private static final long MAXIMUM_ENCODED_BATCH_BYTES = 4L * 1024 * 1024;
     private static final int MAXIMUM_ACTIVE_SCANS = 4096;
     private static final long MAXIMUM_ENCODED_PAGE_BYTES = 4L * 1024 * 1024;
     private static final Duration SCAN_RETENTION = Duration.ofMinutes(1);
@@ -65,9 +67,20 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
         requireActive(cancellation);
         Objects.requireNonNull(request, "request");
-        List<ZLinkStoreCondition> conditions = List.copyOf(request.conditions());
-        List<ZLinkStoreMutation> mutations = List.copyOf(request.mutations());
+        List<ZLinkStoreCondition> conditions = request.conditions();
+        List<ZLinkStoreMutation> mutations = request.mutations();
         validateUniqueKeys(conditions, mutations);
+        switch (ZLinkLocationStoreLimits.batchLimit(request)) {
+            case TOO_MANY_KEYS ->
+                    throw new IllegalArgumentException(
+                            "write exceeds " + MAXIMUM_BATCH_KEYS + " keys");
+            case TOO_MANY_BYTES ->
+                    throw new IllegalArgumentException(
+                            "write exceeds "
+                                    + (MAXIMUM_ENCODED_BATCH_BYTES / (1024L * 1024L))
+                                    + " MiB");
+            case WITHIN_LIMITS -> {}
+        }
         return stateLane.runNowOrQueue(
                 () -> {
                     Instant now = clock.instant();
@@ -245,51 +258,30 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             List<ZLinkStoreCondition> conditions, List<ZLinkStoreMutation> mutations) {
         var conditionKeys = new HashSet<String>();
         var mutationKeys = new HashSet<String>();
-        long encodedBytes = 0;
         for (var condition : conditions) {
             for (var conditionKey : condition.keys()) {
                 String key = requireKey(conditionKey);
                 if (!conditionKeys.add(key)) {
                     throw new IllegalArgumentException("duplicate condition key");
                 }
-                encodedBytes += key.getBytes(StandardCharsets.UTF_8).length;
-            }
-            if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
-                encodedBytes +=
-                        Long.toString(sum.delta()).length() + Long.toString(sum.limit()).length();
             }
             if (condition instanceof ZLinkStoreValueCondition value) {
-                encodedBytes += requireBytes(value.expected()).length;
+                requireValueSize(value.expected());
             }
         }
         for (var mutation : mutations) {
             String key = requireKey(mutation.key());
-            if (mutation instanceof ZLinkStoreAdd add) {
-                encodedBytes += Long.toString(add.delta()).length();
-            }
             if (!mutationKeys.add(key)) {
                 throw new IllegalArgumentException("duplicate mutation key");
             }
-            encodedBytes += key.getBytes(StandardCharsets.UTF_8).length;
             if (mutation instanceof ZLinkStorePut put) {
                 byte[] bytes = put.bytes();
                 requireValueSize(bytes);
-                encodedBytes += bytes.length;
                 if (put.retention() != null
                         && (put.retention().isZero() || put.retention().isNegative())) {
                     throw new IllegalArgumentException("retention must be positive");
                 }
             }
-        }
-        var all = new HashSet<>(conditionKeys);
-        all.addAll(mutationKeys);
-        if (all.size() > ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS) {
-            throw new IllegalArgumentException(
-                    "write exceeds " + ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS + " keys");
-        }
-        if (encodedBytes > MAXIMUM_ENCODED_BATCH_BYTES) {
-            throw new IllegalArgumentException(
-                    "write exceeds " + (MAXIMUM_ENCODED_BATCH_BYTES / (1024L * 1024L)) + " MiB");
         }
     }
 
