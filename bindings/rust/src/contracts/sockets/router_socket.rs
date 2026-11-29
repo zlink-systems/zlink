@@ -4,7 +4,7 @@ use crate::RoutingId;
 use crate::internal::SocketStorage;
 use crate::{
     BindError, CommonSocketOptions, ConfigError, ConnectError, Empty, Received, RecvError,
-    RecvFlags, ReplyOp, ReplyToken, RequestOp, RouterSocketOptions, SendOp,
+    RecvFlags, ReplyOp, ReplyToken, RequestOp, RouterSocketOptions, SendOp, Targeted,
 };
 
 /// One row of a ROUTER selected-route snapshot: the peer routing id and the
@@ -32,7 +32,7 @@ impl RouterSocket {
     /// Begins a multipart send addressed to `target`: add parts on the returned
     /// builder, then submit. A part moves into the builder and is consumed by submit whatever the result (see
     /// [`SendOp`]).
-    pub fn send(&self, target: &RoutingId) -> SendOp<Empty> {
+    pub fn send(&self, target: &RoutingId) -> SendOp<Empty, Targeted> {
         let inner = &self.inner;
         crate::contracts::messaging::operations::SendOpStorage::routed_send_op(
             inner.routed_handle.as_ref().expect("ROUTER handle").clone(),

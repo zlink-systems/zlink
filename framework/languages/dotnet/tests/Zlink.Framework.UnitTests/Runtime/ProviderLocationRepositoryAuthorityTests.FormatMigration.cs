@@ -81,7 +81,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 );
                 var concurrentStore = new InspectAuthorityBatchLocationStore(inner)
                 {
-                    BeforeRead = async key =>
+                    BeforeRead = async (key, _) =>
                     {
                         if (key.Value == inventoryKey)
                         {

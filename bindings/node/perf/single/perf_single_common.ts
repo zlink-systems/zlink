@@ -41,6 +41,8 @@ const POLLIN = 1;
 // bindings/c/perf/common/perf_zlink_part_helpers.hpp
 // perf_measurement_part_count.
 const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
+// Single perf context I/O threads (PERF_SINGLE_TEST_POLICY.md: default 1 for every language).
+const SINGLE_DEFAULT_IO_THREADS = 1;
 // Read once per process: PERF_NODE_TRACE is a launch-time knob and this
 // guard is on the per-message path.
 const NODE_TRACE_ENABLED = process.env.PERF_NODE_TRACE === '1';
@@ -221,7 +223,7 @@ function emitSingleSocketHwmDetail(monitor, socket, pattern, transport, componen
 }
 
 function applyContextPolicy(ctx) {
-  const ioThreads = integerEnv('PERF_IO_THREADS', 0);
+  const ioThreads = integerEnv('PERF_IO_THREADS', SINGLE_DEFAULT_IO_THREADS);
   if (ioThreads > 0) {
     ctx.options.ioThreads = ioThreads;
   }

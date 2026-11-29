@@ -507,7 +507,7 @@ Store reservation이 factory와 callback 실행을 하나씩 직렬화한다. �
 <a id="reservation-id"></a>
 ### Reservation ID
 
-Location Store에서 생성 또는 relocation을 위해 확보한 수용 공간과 진행 record를
+Location Store에서 생성 또는 `SpotWide` User Spot 전체 relocation을 위해 확보한 수용 공간과 진행 record를
 구분하는 식별자다. 생성용 ID와 relocation용 ID는 서로 다른 namespace를 사용한다.
 같은 ID와 같은 요청을 다시 보내면 앞서 발급한 결과를 반환한다. 같은 ID로 내용이
 다른 요청을 보내면 `Conflict`다.

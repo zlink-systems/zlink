@@ -3185,6 +3185,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_host_relocation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_operation_id.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_context_close_join.cpp)
   target_compile_features(test_cpp_framework_spot_close_conformance PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_spot_close_conformance)
@@ -3669,7 +3670,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_link_libraries(test_cpp_framework_stream_liveness_reader_expiry PRIVATE
       zlink::framework opentelemetry-cpp::metrics)
     foreach(_reader_transport IN ITEMS tcp websocket core)
-      foreach(_reader_frame IN ITEMS complete partial)
+      set(_reader_frames complete partial)
+      if(_reader_transport STREQUAL "tcp")
+        list(APPEND _reader_frames complete-slow-read partial-slow-read)
+      endif()
+      foreach(_reader_frame IN LISTS _reader_frames)
         zlink_framework_cpp_add_test(
           NAME test_cpp_framework_stream_liveness_reader_expiry_${_reader_transport}_${_reader_frame}
           COMMAND test_cpp_framework_stream_liveness_reader_expiry ${_reader_transport} ${_reader_frame}
