@@ -40,9 +40,10 @@ func runMultiPubSubServer(cfg multiConfig) {
 	// (bindings/c/perf/multi/src/perf_multi_pubsub_server.cpp:316).
 	perfcommon.Must(ctx.RecalculateAutoHwm())
 
+	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	publish := func(phase uint8) bool {
-		message := perfcommon.NewMessageWithSize(cfg.msgSize)
-		perfcommon.StampPayloadPhase(message.Data(), phase)
+		perfcommon.StampPayloadPhase(payload, phase)
+		message := perfcommon.NewMessage(payload)
 		sent, err := perfcommon.SubmitMeasurement(publisher.Publish("bench"), message, zlink.SendFlagsNone)
 		if err != nil && !perfcommon.IsTransient(err) {
 			perfcommon.Must(fmt.Errorf("multi pubsub publish: %w", err))
