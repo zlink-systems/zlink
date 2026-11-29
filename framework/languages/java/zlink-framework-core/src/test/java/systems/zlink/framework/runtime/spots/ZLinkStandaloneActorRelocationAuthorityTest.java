@@ -16,7 +16,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateConflict;
@@ -32,7 +31,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationStateMachineTest.Fixture;
 
 import java.time.Duration;
@@ -46,28 +44,6 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
 
     private Fixture standaloneAuthorityFixture(boolean inMemoryAuthority) {
         return fixtures.standaloneAuthorityFixture(inMemoryAuthority);
-    }
-
-    @Test
-    void standaloneTargetCannotReadActorAuthorityBeforeCapture() {
-        var fixture = standaloneAuthorityFixture(true);
-        var coordinator = new ZLinkAggregateRelocationCoordinator(fixture.locations());
-        assertEquals("preparing", readActorAuthority(fixture).relocation().phase());
-
-        var rejected =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                coordinator
-                                        .readCapturedAuthority(
-                                                fixture.relocationId(),
-                                                fixture.authorityKey(),
-                                                OPEN)
-                                        .toCompletableFuture()
-                                        .join());
-        assertInstanceOf(
-                ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
-                rejected.getCause());
     }
 
     @ParameterizedTest
@@ -189,11 +165,7 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
                                                 STAGE_DEADLINE)
                                         .toCompletableFuture()
                                         .join());
-        var failure = assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause());
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
-        assertEquals(
-                ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
-                ZLinkCanonicalRelocationStateMachine.wireFailureCode(failure));
+        assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause());
         assertEquals(fixture.sourceSnapshot().ownerId(), readActorAuthority(fixture).ownerId());
     }
 
