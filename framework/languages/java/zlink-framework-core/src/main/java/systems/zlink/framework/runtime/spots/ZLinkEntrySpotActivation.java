@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
@@ -281,7 +283,7 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         entrySpot,
                         canonicalJoin,
                         canonicalJoin.payload() == null
-                                ? "application/octet-stream"
+                                ? BINARY_CONTENT_TYPE
                                 : canonicalJoin.payload().contentType(),
                         canonicalJoin.payload() == null
                                 ? new byte[0]

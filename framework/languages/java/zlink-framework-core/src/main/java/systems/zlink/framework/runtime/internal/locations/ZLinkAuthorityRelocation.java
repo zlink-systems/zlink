@@ -10,7 +10,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEn
 import java.util.List;
 import java.util.UUID;
 
-/** Immutable Location runtime §3.4 relocation value; extensions survive authority CAS. */
+/** Immutable Location runtime §3.4 closed relocation value. */
 public final class ZLinkAuthorityRelocation {
     private static final List<String> PHASES =
             List.of(
@@ -30,7 +30,9 @@ public final class ZLinkAuthorityRelocation {
         uuid(value.get("relocationId"));
         String phase = text(value.get("phase"));
         if (!PHASES.contains(phase)) throw invalid();
-        fence(value.get("source"));
+        var source = value.get("source");
+        fence(source);
+        requireFieldCount(source, 4);
         JsonNode target = value.get("target");
         if (target == null) throw invalid();
         boolean beforeTarget = phase.equals("preparing") || phase.equals("captured");
@@ -40,59 +42,16 @@ public final class ZLinkAuthorityRelocation {
             if (beforeTarget) throw invalid();
             fence(target);
             integer(target.get("attemptGeneration"));
+            requireFieldCount(target, 5);
         }
-        fence(value.get("coordinator"));
-        text(value.get("coordinator").get("expectedStoreVersion"));
+        var coordinator = value.get("coordinator");
+        fence(coordinator);
+        text(coordinator.get("expectedStoreVersion"));
+        requireFieldCount(coordinator, 5);
         sha(value.get("sourceInventorySha256"));
         integer(value.get("applicationVersion"));
-        if (value.has("completion")) readCompletion(value.get("completion"));
+        requireFieldCount(value, 7);
         this.value = ((ObjectNode) value).deepCopy();
-    }
-
-    record Completion(
-            long acceptedRequests,
-            long completedResults,
-            long pendingDeliveries,
-            String reference,
-            String sha256) {}
-
-    Completion completion() {
-        JsonNode completion = value.get("completion");
-        return completion == null ? null : readCompletion(completion);
-    }
-
-    boolean publishesCompletionAfter(ZLinkAuthorityRelocation previous) {
-        JsonNode reference = value.path("completion").path("reference");
-        return reference.isTextual()
-                && (previous == null
-                        || !reference.equals(previous.value.path("completion").path("reference")));
-    }
-
-    ZLinkAuthorityRelocation withCompletion(Completion completion) {
-        ObjectNode next = json();
-        ObjectNode node = next.withObjectProperty("completion");
-        node.put("acceptedRequests", Long.toUnsignedString(completion.acceptedRequests()));
-        node.put("completedResults", Long.toUnsignedString(completion.completedResults()));
-        node.put("pendingDeliveries", Long.toUnsignedString(completion.pendingDeliveries()));
-        node.put("reference", completion.reference());
-        node.put("sha256", completion.sha256());
-        return new ZLinkAuthorityRelocation(next);
-    }
-
-    private static Completion readCompletion(JsonNode completion) {
-        object(completion);
-        long accepted = integer(completion.get("acceptedRequests"));
-        long completed = integer(completion.get("completedResults"));
-        long pending = integer(completion.get("pendingDeliveries"));
-        if (Long.compareUnsigned(completed, accepted) > 0
-                || Long.compareUnsigned(pending, completed) > 0) throw invalid();
-        JsonNode reference = completion.get("reference");
-        JsonNode checksum = completion.get("sha256");
-        if (reference == null || checksum == null || reference.isNull() != checksum.isNull())
-            throw invalid();
-        if (reference.isNull()) return new Completion(accepted, completed, pending, null, null);
-        sha(checksum);
-        return new Completion(accepted, completed, pending, text(reference), checksum.textValue());
     }
 
     public ObjectNode json() {
@@ -115,6 +74,23 @@ public final class ZLinkAuthorityRelocation {
         if (!PHASES.contains(phase)) throw new IllegalArgumentException("Unknown relocation phase");
         if (aborted() || phase.equals("aborted")) return aborted() && phase.equals("aborted");
         return phaseOrdinal() >= PHASES.indexOf(phase) + 1;
+    }
+
+    public boolean targetPublicationPending() {
+        return hasReached("committed");
+    }
+
+    public boolean prepared() {
+        return phase().equals("prepared");
+    }
+
+    /** Compares the prepared record with the same record observed in another phase. */
+    boolean matchesPrepared(ZLinkAuthorityRelocation expected) {
+        return expected.prepared() && expected.equals(prepared() ? this : phase("prepared"));
+    }
+
+    public boolean captured() {
+        return phase().equals("captured");
     }
 
     public boolean aborted() {
@@ -250,7 +226,6 @@ public final class ZLinkAuthorityRelocation {
         if (existing != null && !existing.relocationId().equals(request.aggregateId()))
             throw new IllegalArgumentException("Relocation identity differs");
         value.put("relocationId", request.aggregateId().toString());
-        value.put("phase", "prepared");
         if (existing == null) {
             var source = fence(snapshot);
             var coordinator = fence(snapshot);
@@ -280,18 +255,42 @@ public final class ZLinkAuthorityRelocation {
             value.put("sourceInventorySha256", java.util.HexFormat.of().formatHex(digest));
             value.put("applicationVersion", Long.toUnsignedString(root.applicationVersion()));
         }
-        var target = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-        target.put("nodeRid", request.targetDescriptor().rid().toHex());
-        target.put(
-                "nodeGeneration",
-                Long.toUnsignedString(request.targetDescriptorLifecycleGeneration()));
-        target.put("ownerId", request.targetOwner().ownerId());
-        target.put(
-                "ownerLeaseGeneration",
-                Long.toUnsignedString(request.targetOwner().leaseGeneration()));
-        target.put("attemptGeneration", Long.toUnsignedString(request.targetAttemptGeneration()));
-        if (existing != null && !existing.target().isNull() && !existing.target().equals(target))
-            throw new IllegalArgumentException("Relocation successor target fence differs");
+        var target =
+                targetFence(
+                        request.targetOwner(),
+                        request.targetDescriptor().rid(),
+                        request.targetDescriptorLifecycleGeneration(),
+                        request.targetAttemptGeneration());
+        if (existing != null && !existing.target().isNull() && !existing.target().equals(target)) {
+            var previousTarget = (ObjectNode) existing.target();
+            previousTarget.remove("attemptGeneration");
+            var nextTarget = target.deepCopy();
+            nextTarget.remove("attemptGeneration");
+            if (!existing.prepared() || !previousTarget.equals(nextTarget))
+                throw new IllegalArgumentException("Relocation successor target fence differs");
+        }
+        return withPreparedTarget(value, target);
+    }
+
+    ZLinkAuthorityRelocation forPreparedTarget(
+            ZLinkLocationOwnerToken owner, RoutingId node, long nodeGeneration, long attempt) {
+        return withPreparedTarget(json(), targetFence(owner, node, nodeGeneration, attempt));
+    }
+
+    private static ObjectNode targetFence(
+            ZLinkLocationOwnerToken owner, RoutingId node, long nodeGeneration, long attempt) {
+        var target = JsonNodeFactory.instance.objectNode();
+        target.put("nodeRid", node.toHex());
+        target.put("nodeGeneration", Long.toUnsignedString(nodeGeneration));
+        target.put("ownerId", owner.ownerId());
+        target.put("ownerLeaseGeneration", Long.toUnsignedString(owner.leaseGeneration()));
+        target.put("attemptGeneration", Long.toUnsignedString(attempt));
+        return target;
+    }
+
+    private static ZLinkAuthorityRelocation withPreparedTarget(
+            ObjectNode value, ObjectNode target) {
+        value.put("phase", "prepared");
         value.set("target", target);
         return new ZLinkAuthorityRelocation(value);
     }
@@ -332,6 +331,13 @@ public final class ZLinkAuthorityRelocation {
 
     static void sha(JsonNode value) {
         if (!text(value).matches("[0-9a-f]{64}")) throw invalid();
+    }
+
+    private static void requireFieldCount(JsonNode value, int expected) {
+        if (value.size() != expected) {
+            throw new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
+                    "Location Store relocation record contains an unknown field.");
+        }
     }
 
     private static void fence(JsonNode value) {

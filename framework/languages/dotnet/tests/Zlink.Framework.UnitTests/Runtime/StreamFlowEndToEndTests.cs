@@ -19,7 +19,7 @@ public sealed class StreamFlowEndToEndTests
     {
         const string nodeName = "creation.stream";
         var failures = new CreationFailure(packetFirst);
-        var logs = new FlowLoggerProvider();
+        var logs = new FlowLoggerProvider(nodeName);
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.AddProvider(logs);
         builder.Services.AddSingleton(failures);
@@ -99,6 +99,7 @@ public sealed class StreamFlowEndToEndTests
             Assert.Equal("next", reply.Value);
             Assert.True(next.IsConnected);
 
+            await logs.TargetErrorReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var error = Assert.Single(logs.Errors.Where(entry => entry.Message.Contains(nodeName)));
             Assert.Contains(nameof(CreationSession), error.Message);
             Assert.Same(failures.Error, error.Exception);
@@ -327,11 +328,18 @@ public sealed class StreamFlowEndToEndTests
     private sealed class FlowLoggerProvider : ILoggerProvider
     {
         private readonly object _gate = new();
+        private readonly string? _targetNodeName;
         private readonly List<string> _messages = [];
         private readonly List<(string Message, Exception? Exception)> _errors = [];
+
+        public FlowLoggerProvider(string? targetNodeName = null) =>
+            _targetNodeName = targetNodeName;
+
         public TaskCompletionSource Replied { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> CreationFlow { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource TargetErrorReceived { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public IReadOnlyList<string> Messages
@@ -381,7 +389,14 @@ public sealed class StreamFlowEndToEndTests
                     if (captureFlow)
                         owner._messages.Add(message);
                     if (logLevel == LogLevel.Error)
+                    {
                         owner._errors.Add((message, exception));
+                        if (
+                            owner._targetNodeName is not null
+                            && message.Contains(owner._targetNodeName, StringComparison.Ordinal)
+                        )
+                            owner.TargetErrorReceived.TrySetResult();
+                    }
                 }
                 if (captureFlow && message.Contains("phase=replied", StringComparison.Ordinal))
                     owner.Replied.TrySetResult();

@@ -750,12 +750,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         const stateful::object_ref_t &)>;
     using actor_join_committed_authority_adopter_t =
       std::function<bool (const stateful::object_ref_t &, std::uint64_t, std::uint64_t)>;
-    void
-    configure_actor_join_relocation (actor_join_relocation_prepare_validator_t prepare_validator,
-                                     actor_join_recovery_consumer_t recovery_consumer,
-                                     actor_relocation_authority_resolver_t authority_spot_resolver,
-                                     actor_join_recovery_rollback_t recovery_rollback,
-                                     actor_join_committed_authority_adopter_t authority_adopter);
+    void configure_actor_join_relocation (
+      actor_join_relocation_prepare_validator_t prepare_validator,
+      actor_join_recovery_consumer_t recovery_consumer,
+      actor_relocation_authority_resolver_t authority_spot_resolver,
+      actor_join_recovery_rollback_t recovery_rollback,
+      actor_join_committed_authority_adopter_t authority_adopter,
+      std::function<task_t<void> ()> discard_unclaimed_admissions = {});
     void configure_instance_spot_operations (
       std::shared_ptr<zlink::framework::location_repository_t> store,
       std::shared_ptr<stateful::relocation_store_port_t> relocations,
@@ -1177,6 +1178,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     actor_join_relocation_prepare_validator_t _actor_join_relocation_prepare_validator;
     actor_join_recovery_consumer_t _actor_join_recovery_consumer;
     actor_join_recovery_rollback_t _actor_join_recovery_rollback;
+    std::function<task_t<void> ()> _discard_unclaimed_actor_join_admissions;
     actor_relocation_authority_resolver_t _actor_relocation_authority_resolver;
     actor_join_committed_authority_adopter_t _actor_join_committed_authority_adopter;
     std::shared_ptr<const instance_spot_activation_materializer_t> _instance_spot_materializer;

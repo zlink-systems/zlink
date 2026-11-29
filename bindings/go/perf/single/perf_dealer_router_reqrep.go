@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
@@ -41,8 +39,8 @@ func runDealerRouterReqRep(cfg benchmarkConfig) perfcommon.Result {
 		requesterMon,
 		replier,
 		func() zlink.RequestOp { return requester.Request() },
-		func(message *zlink.Message) (bool, error) {
-			err := perfcommon.SubmitSend(context.Background(), requester.Send().MoveMessage(message))
+		func(poller *zlink.Poller, events []zlink.PollEvent, message *zlink.Message) (bool, error) {
+			err := perfcommon.SubmitSend(poller, events, requester.Send().MoveMessage(message))
 			return err == nil, err
 		},
 	)

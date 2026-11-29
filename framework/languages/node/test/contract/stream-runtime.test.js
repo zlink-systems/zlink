@@ -4468,6 +4468,7 @@ test('command 42 sender deadline terminates even while RouteMesh submit is pendi
   );
   const relocationRuntime = new ZLinkHostServiceRelocationRuntime({
     registration,
+    spotManager: () => undefined,
     locationStore: () => undefined,
     liveDescriptors: async () => [],
     currentOwner: () => undefined,
@@ -5606,6 +5607,7 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
     return result;
   };
   const relocationRuntime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     locationStore: () => ({
       readAuthority: async () => {
         authorityReads += 1;

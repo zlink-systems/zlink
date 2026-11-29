@@ -113,7 +113,8 @@ internal sealed partial class ZLinkEntrySpotActivation
 
     private async ValueTask ExecuteLifecycleAsync(
         Func<ZLinkEntrySpotActivation, CancellationToken, ValueTask> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         if (ReferenceEquals(Current.Value, this))
@@ -124,7 +125,7 @@ internal sealed partial class ZLinkEntrySpotActivation
         }
 
         await _serial
-            .RunLifecycleAsync(ct => RunOnLineAsync(operation, ct), cancellationToken)
+            .RunLifecycleAsync(ct => RunOnLineAsync(operation, ct), cancellationToken, initialize)
             .ConfigureAwait(false);
     }
 

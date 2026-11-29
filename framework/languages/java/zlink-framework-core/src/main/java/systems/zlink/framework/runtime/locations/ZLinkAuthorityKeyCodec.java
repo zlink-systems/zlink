@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.locations;
 
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOpaqueRecordKey;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
@@ -51,6 +54,11 @@ public final class ZLinkAuthorityKeyCodec {
      * {@code "zla1:..."} wire form.
      */
     public record AuthorityIdentity(String kind, String id) {}
+
+    public static ZLinkStoreKey storeKey(String key) {
+        var identity = decode(key);
+        return ZLinkOpaqueRecordKey.of("authority", identity.kind(), identity.id());
+    }
 
     public static AuthorityIdentity decode(String key) {
         if (key != null && key.startsWith(actorPrefix())) {
