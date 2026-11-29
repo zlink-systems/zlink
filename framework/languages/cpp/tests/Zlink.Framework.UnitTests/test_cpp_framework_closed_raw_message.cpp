@@ -15,8 +15,7 @@ namespace
 bool check (bool condition, const char *what)
 {
     if (!condition)
-        std::fprintf (stderr, "closed raw message check failed: %s
-", what);
+        std::fprintf (stderr, "closed raw message check failed: %s\n", what);
     return condition;
 }
 }
