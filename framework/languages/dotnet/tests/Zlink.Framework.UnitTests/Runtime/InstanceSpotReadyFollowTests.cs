@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -204,12 +203,7 @@ public sealed class InstanceSpotReadyFollowTests
                 )
             );
             // Submit at the existing post-freeze relay boundary.
-            var relay = typeof(ZLinkSpotActivation).GetMethod(
-                "HandleMessageFollow",
-                BindingFlags.Instance | BindingFlags.NonPublic
-            );
-            Assert.NotNull(relay);
-            Assert.True(Assert.IsType<bool>(relay.Invoke(activation, [held])));
+            Assert.True(activation.HandleMessageFollow(held));
         }
         else if (scenario is "hop-limit" or "loop" or "expired" or "no-route")
         {

@@ -2570,7 +2570,7 @@ internal abstract partial class ZLinkSpotActivation
         return HandleMessageFollow(received);
     }
 
-    private bool HandleMessageFollow(ZLinkBackendRouteReceived received)
+    internal bool HandleMessageFollow(ZLinkBackendRouteReceived received)
     {
         switch (TryMessageFollow(received))
         {
