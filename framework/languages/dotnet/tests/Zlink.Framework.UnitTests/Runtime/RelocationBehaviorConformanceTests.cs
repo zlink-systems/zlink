@@ -2032,12 +2032,6 @@ public sealed partial class RelocationBehaviorConformanceTests
     [Fact]
     public async Task ActorJoin_target_cutover_wait_is_a_warning_and_only_the_verified_cutover_commits()
     {
-        using var flowListener = Environment.GetEnvironmentVariable(
-            RelocationBehaviorHost.FlowPathEnvironmentVariable
-        )
-            is { } flowPath
-            ? new TestHostMessageFlowListener(flowPath)
-            : null;
         var trace = new RelocationBehaviorTrace();
         var targetTime = new ControllableTimeProvider();
         var cutover = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
@@ -2873,14 +2867,8 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Fact]
-    public async Task PendingRelocationReplyIsResentBeforeActorTargetActivation()
+    public async Task PendingRelocationReplyIsNotScannedDuringNormalTargetActivation()
     {
-        using var flowListener = Environment.GetEnvironmentVariable(
-            RelocationBehaviorHost.FlowPathEnvironmentVariable
-        )
-            is { } flowPath
-            ? new TestHostMessageFlowListener(flowPath)
-            : null;
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -3082,8 +3070,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>();
 
-        Assert.True(await replyAtActivation.Task.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal("stored reply", await caller);
+        Assert.False(await replyAtActivation.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(caller.IsCompletedSuccessfully);
+        Assert.Equal(0, Volatile.Read(ref locationStore.RelocationReplyScanCount));
         var stored = Assert.IsType<ZLinkStoreReadResult.Found>(
             await locationStore.ReadAsync(await acceptedKey.Task)
         );
@@ -3147,6 +3136,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             canonicalTransportProbe: transport
         );
         var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
+        await WaitUntilAsync(() => source.Runtime.IsOwnerAdmissionOpen);
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
             await actorManager
                 .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
@@ -3289,9 +3279,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             var preparation = new TaskCompletionSource<ZLinkRemoteActorJoinReply>(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
-            typeof(ZLinkActorHandoffState)
-                .GetField("_preparation", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(handoff, preparation);
+            handoff.SetPreparationForTesting(request.HandoffId, preparation);
             handoff.MarkAuthorityCommitted(
                 request.HandoffId,
                 current.ObjectGeneration,
@@ -3340,14 +3328,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             transport.CapturedPrepare,
             CancellationToken.None
         );
-        if (
-            await Task.WhenAny(secondNormalization.Task, Task.Delay(TimeSpan.FromSeconds(3)))
-            != secondNormalization.Task
-        )
-        {
-            await target.Runtime.ForceStopAsync(CancellationToken.None);
-            await source.Runtime.ForceStopAsync(CancellationToken.None);
-        }
+        await secondNormalization.Task;
         Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
         await saved.WaitAsync(TimeSpan.FromSeconds(15));
         await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
@@ -4202,6 +4183,7 @@ internal sealed class RecordingLocationStore(
     internal Exception? SourceAbortWriteFailure { get; set; }
     internal int SourceAbortWriteCount;
     internal bool HoldFirstTargetCleaning { get; set; }
+    internal int RelocationReplyScanCount;
     internal Func<ValueTask>? BeforeTargetCompletedWriteAsync { get; set; }
     internal Func<
         ZLinkAuthoritySnapshot,
@@ -4351,7 +4333,12 @@ internal sealed class RecordingLocationStore(
     public ValueTask<ZLinkStoreScanResult> ScanAsync(
         ZLinkStoreScanRequest request,
         CancellationToken cancellationToken = default
-    ) => inner.ScanAsync(request, cancellationToken);
+    )
+    {
+        if (request.Prefix.StartsWith("$zlink/relocation-reply/", StringComparison.Ordinal))
+            Interlocked.Increment(ref RelocationReplyScanCount);
+        return inner.ScanAsync(request, cancellationToken);
+    }
 }
 
 internal sealed class SynchronizedRelocationStore

@@ -2762,12 +2762,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        if (Guid.TryParseExact(handoffId, "N", out var relocationId))
-            await ReplayPendingRelocationRepliesBeforeActivationAsync(
-                    relocationId,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
         var transferredActor =
             actorState.Actor
             ?? throw new ZLinkFrameworkException(

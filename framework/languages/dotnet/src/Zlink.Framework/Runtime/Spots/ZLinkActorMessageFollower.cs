@@ -5,7 +5,8 @@ namespace Zlink.Framework.Runtime.Spots;
 internal sealed class ZLinkActorMessageFollower
 {
     private const int DirectReplyCapacity = 4096;
-    internal static readonly TimeSpan DirectReplyRouteRetention = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan DirectReplyRouteRetention =
+        ZLinkRelocationReplyRow.ActiveRetention;
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
         MessageFollowKey,

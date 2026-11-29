@@ -930,6 +930,28 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
+    internal void SetPreparationForTesting(
+        string handoffId,
+        TaskCompletionSource<ZLinkRemoteActorJoinReply> preparation
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(handoffId);
+        ArgumentNullException.ThrowIfNull(preparation);
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (
+                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                    || _targetPhase != ZLinkActorTargetHandoffPhase.Importing
+                )
+                    throw new InvalidOperationException(
+                        $"Actor '{actorId}' handoff preparation can only be set for an importing handoff."
+                    );
+                _preparation = preparation;
+            })
+        );
+    }
+
     internal void AppendCanonicalMaintenanceImport(
         string handoffId,
         IReadOnlyList<ZLinkActorHandoffFrame> frames

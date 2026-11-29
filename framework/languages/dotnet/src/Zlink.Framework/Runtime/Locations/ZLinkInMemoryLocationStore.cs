@@ -40,6 +40,10 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
     private readonly RowTable<ZLinkClientServerServerDescriptor> _clientServers = new();
     private readonly RowTable<ZLinkFanoutPublisherDescriptor> _fanoutPublishers = new();
     private readonly Dictionary<string, ulong> _meshNodeStamps = new(StringComparer.Ordinal);
+    private readonly Dictionary<
+        string,
+        (ZLinkRelocationReplyRow Row, DateTimeOffset ExpiresAt)
+    > _relocationReplies = new(StringComparer.Ordinal);
 
     public ZLinkInMemoryLocationStore(
         TimeProvider? timeProvider = null,

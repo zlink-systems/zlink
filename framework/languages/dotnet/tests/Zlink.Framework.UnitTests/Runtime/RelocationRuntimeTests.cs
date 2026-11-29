@@ -3160,9 +3160,49 @@ public sealed partial class RelocationRuntimeTests
             )
         );
 
+        var acceptedReply = new ZLinkRelocationCompletionEntry(
+            key.Value,
+            "00000000000000010000000000000002",
+            2,
+            "",
+            new(
+                source.Token.OwnerId,
+                checked((ulong)source.Token.LeaseGeneration),
+                sourceDescriptor.Rid.ToHex(),
+                1
+            ),
+            ZLinkRelocationCompletionDelivery.Accepted
+        );
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
-            await store.CommitAggregateAsync(prepared.Fence)
+            await store.CommitAggregateAsync(prepared.Fence, [acceptedReply], default)
+        );
+        var acceptedRow = Assert.Single(
+            await store.ReadRelocationRepliesAsync(request.AggregateId, default)
+        );
+        Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, acceptedRow.Entry.Delivery);
+        var pendingRow = acceptedRow with
+        {
+            Entry = acceptedRow.Entry with
+            {
+                Delivery = ZLinkRelocationCompletionDelivery.Pending,
+                Reply = "AQID",
+            },
+        };
+        Assert.Equal(
+            pendingRow,
+            await store.UpdateRelocationReplyAsync(acceptedRow, pendingRow, default)
+        );
+        var terminalRow = pendingRow with
+        {
+            Entry = pendingRow.Entry with
+            {
+                Delivery = ZLinkRelocationCompletionDelivery.TerminalReceived,
+            },
+        };
+        Assert.Equal(
+            terminalRow,
+            await store.UpdateRelocationReplyAsync(pendingRow, terminalRow, default)
         );
         var recovered = Assert.IsType<ZLinkAggregatePrepareResult.AlreadyPrepared>(
             await store.PrepareAggregateAsync(request)
