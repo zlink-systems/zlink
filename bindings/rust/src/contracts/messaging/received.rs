@@ -145,7 +145,7 @@ impl Received {
     }
 
     /// Builds a send addressed to the source of this envelope.
-    pub fn send(&self) -> crate::SendOp<crate::Empty> {
+    pub fn send(&self) -> crate::SendOp<crate::Empty, crate::Targeted> {
         use crate::contracts::messaging::operations::SendOpStorage;
         match self.send_target() {
             Some((_, Some(routed), owner, routing_id)) => {
