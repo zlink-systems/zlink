@@ -17,6 +17,7 @@ from ..._runtime.handles.native_support import (
     _msg_refcnt,
     _msg_size,
     _msg_to_bytes,
+    _read_native_msg_into,
     _raise_result_error,
     _native_extension,
 )
@@ -100,6 +101,12 @@ class ReceivedMessage:
         if self._owner is not None:
             return self._owner.to_bytes(self._index)
         return _msg_to_bytes(self._native_msg())
+
+    def read_into(self, buffer, offset=0):
+        if self._owner is not None:
+            return self._owner.read_into(self._index, buffer, offset)
+
+        return _read_native_msg_into(self._native_msg(), buffer, offset)
 
     def close(self):
         if self._closed:

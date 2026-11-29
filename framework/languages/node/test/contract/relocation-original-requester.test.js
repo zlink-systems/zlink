@@ -143,6 +143,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
   await replies.setWriter(replies.writer);
   const targetStore = { ...store, relocationReplies: replies.store };
   const targetOptions = {
+    spotManager: () => undefined,
     registration: { messageSerializers: undefined },
     meshNode: () => targetNode,
     flowCreationEnabled: () => flowEnabled,

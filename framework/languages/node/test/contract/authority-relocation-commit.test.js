@@ -170,8 +170,9 @@ test('provider relocation publishes the committed record before materialization'
     assertCommitted(atPublish[index], participant, prepared.targetOwner);
   }
   const beforePublish = await overlapping;
-  assert.equal(beforePublish.ownerId, source.token.ownerId);
-  assert.equal(beforePublish.relocation.phase, 'prepared');
+  assert.equal(beforePublish.ownerId, target.token.ownerId);
+  assert.equal(beforePublish.relocation.phase, 'committed');
+  assert.equal(beforePublish.relocation.completion, undefined);
   assert.equal(
     (await store.commitAggregate({ ...prepared.fence, capturedRequests: [] })).kind,
     'alreadyCommitted'

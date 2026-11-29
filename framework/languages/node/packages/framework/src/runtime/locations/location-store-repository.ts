@@ -409,12 +409,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (current.kind === 'missing') {
         return { kind: 'conflict', current: { kind: 'missing', storeNow: current.storeNow } };
       }
-      const record = decodeAuthorityRecord(current.value.bytes);
+      const { record, aggregate } = await this.readAuthorityAggregate(
+        decodeAuthorityRecord(current.value.bytes),
+        signal
+      );
       const snapshot = await this.projectAuthority(
         record,
         current.value.version,
         current.value.storeNow,
-        signal
+        signal,
+        aggregate
       );
       if (
         record.snapshot.allocation.state !== 'active' ||
@@ -1515,10 +1519,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (current.kind === 'missing') {
         return 'conflict';
       }
-      const record = decodeAuthorityRecord(current.value.bytes);
+      const { record, aggregate } = await this.readAuthorityAggregate(
+        decodeAuthorityRecord(current.value.bytes),
+        signal
+      );
       if (
-        current.value.version.value !== expectedStoreVersion &&
-        record.visibleStoreVersion !== expectedStoreVersion
+        publicAuthorityVersion(record, aggregate?.state, current.value.version).value !==
+        expectedStoreVersion
       )
         return 'conflict';
       const snapshot = record.snapshot;
@@ -3690,16 +3697,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return { items };
   }
 
-  private async projectAuthority(
+  private async readAuthorityAggregate(
     record: AuthorityRecord,
-    version: ZLinkStoreVersion,
-    storeNow: Date,
     signal?: AbortSignal
-  ): Promise<ZLinkAuthoritySnapshot> {
+  ): Promise<{ record: AuthorityRecord; aggregate: AggregateRecord | undefined }> {
     const marker = record.aggregate;
-    if (marker === undefined) {
-      return authoritySnapshot(record.snapshot, version, storeNow);
-    }
+    if (marker === undefined) return { record, aggregate: undefined };
     const aggregateRead = await this.provider.read(
       aggregateKey(aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration)),
       signal
@@ -3708,20 +3711,36 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       throw new Error('Aggregate participant references a missing authority record.');
     }
     const aggregate = decodeJson<AggregateRecord>(aggregateRead.value.bytes);
-    // The publish CAS rewrites both rows. A Prepared snapshot can predate
-    // the aggregate row read and still represents the source owner.
-    if (
-      aggregate.state !== 'committed' ||
-      isPreparedAuthorityRelocation(record.snapshot.relocation, marker.aggregateId)
-    ) {
+    return {
+      record:
+        aggregate.state === 'aborted'
+          ? { ...record, aggregate: undefined, visibleStoreVersion: undefined }
+          : record,
+      aggregate
+    };
+  }
+
+  private async projectAuthority(
+    record: AuthorityRecord,
+    version: ZLinkStoreVersion,
+    storeNow: Date,
+    signal?: AbortSignal,
+    knownAggregate?: AggregateRecord
+  ): Promise<ZLinkAuthoritySnapshot> {
+    if (record.aggregate !== undefined && knownAggregate === undefined) {
+      ({ record, aggregate: knownAggregate } = await this.readAuthorityAggregate(record, signal));
+    }
+    const marker = record.aggregate;
+    const aggregate = knownAggregate;
+    const publicVersion = publicAuthorityVersion(record, aggregate?.state, version);
+    if (marker === undefined || aggregate === undefined) {
+      return authoritySnapshot(record.snapshot, publicVersion, storeNow);
+    }
+    if (aggregate.state !== 'committed') {
       if (record.visibleStoreVersion === undefined) {
         throw new Error('Aggregate participant is missing visibleStoreVersion.');
       }
-      return authoritySnapshot(
-        record.snapshot,
-        { value: record.visibleStoreVersion } as ZLinkStoreVersion,
-        storeNow
-      );
+      return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
     const payload = await this.aggregateInventory.readAuthorityPayload(
@@ -3750,6 +3769,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             ...record.snapshot,
             payload: Buffer.from(payload)
           };
+    const relocation = projected.relocation;
+    if (isPreparedAuthorityRelocation(relocation, marker.aggregateId)) {
+      return authoritySnapshot(
+        { ...projected, relocation: { ...relocation, phase: 'committed' } },
+        version,
+        storeNow
+      );
+    }
     return authoritySnapshot(projected, version, storeNow);
   }
 
@@ -3933,6 +3960,20 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (result.kind === 'applied') return;
     }
   }
+}
+
+function publicAuthorityVersion(
+  record: AuthorityRecord,
+  state: AggregateRecord['state'] | undefined,
+  physical: ZLinkStoreVersion
+): ZLinkStoreVersion {
+  if (state === 'preparing' || state === 'prepared') {
+    if (record.visibleStoreVersion === undefined) {
+      throw new Error('Aggregate participant is missing visibleStoreVersion.');
+    }
+    return { value: record.visibleStoreVersion } as ZLinkStoreVersion;
+  }
+  return physical;
 }
 
 type OwnedDescriptor =

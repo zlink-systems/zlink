@@ -1,6 +1,9 @@
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
 
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
@@ -251,6 +254,7 @@ test('Spot relocation seals every member Session before the Spot capture stops d
     }
   };
   const stopped = new Error('test stops after the seal');
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     registration: {
       spotNodes: new Map([
@@ -275,6 +279,7 @@ test('Spot relocation seals every member Session before the Spot capture stops d
       storeNow: new Date()
     })),
     spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
       pendingSpotCloseDecision: () => undefined,
       isSpotClosing: () => false
     }),
