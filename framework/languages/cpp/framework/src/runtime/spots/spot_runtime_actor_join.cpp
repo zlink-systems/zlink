@@ -2445,20 +2445,20 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
         return result_t<std::shared_ptr<deferred_barrier_t>>::failure (
           framework_error_kind_t::not_found, "Actor join barrier target is unavailable");
     }
-    // Host stop drains join deliveries before it releases the node executors. The
-    // barrier's completion submits to the Actor queue, so it joins that wait: the
-    // terminal completes after the barrier is cancelled or after its release returned.
-    auto work_terminal = detail::make_task_completion_source<void> ();
-    _state->lane.run ([&] { _state->pending_join_delivery_work.insert (work_terminal); }).get ();
-    auto retire_work = [state = _state, work_terminal,
+    // Host drain tracks the barrier until its release has returned to the Actor
+    // queue. Reuse its join-delivery work item so the drain owns the wait once.
+    const auto operation = actor_join_operation_id (reservation_id);
+    auto work = std::make_shared<spot_node_builder_state_t::join_delivery_work_t> (operation);
+    work->waiting.store ("actor_join_barrier", std::memory_order_relaxed);
+    _state->lane.run ([&] { _state->pending_join_delivery_work.insert (work); }).get ();
+    auto retire_work = [state = _state, work,
                         retired_once = std::make_shared<std::atomic_bool> (false)] {
         if (retired_once->exchange (true, std::memory_order_acq_rel))
             return;
-        auto retired = state->lane.run_task (
-          [state, work_terminal] { state->pending_join_delivery_work.erase (work_terminal); });
-        detail::observe_task_terminal (retired, [work_terminal] (const result_t<void> &terminal) {
-            work_terminal->complete (terminal);
-        });
+        auto retired =
+          state->lane.run_task ([state, work] { state->pending_join_delivery_work.erase (work); });
+        detail::observe_task_terminal (
+          retired, [work] (const result_t<void> &terminal) { work->terminal.complete (terminal); });
     };
     auto cancel_reservation = [state = _state, key, reservation_id, retire_work] {
         fail_handoff_backlog (state,
