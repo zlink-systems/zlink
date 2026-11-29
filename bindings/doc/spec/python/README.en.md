@@ -176,6 +176,7 @@ gauges, rebases both peaks to current, clears epoch counters, and increments
 - `Message.copy()` returns a message that can be closed independently of the source.
 - `Received` is a receive storage the caller creates. On a successful `recv_into(received)`, the parts and routing metadata are recorded into `Received`; native parts are released on `close()` or context-manager exit.
 - The native view `Received`'s `parts` provides is valid only while its owner stays open. If it must outlive that, copy the value with `to_bytes()` or `to_bytes_list()`.
+- `ReceivedMessage.read_into(buffer, offset=0) -> int` copies `min(len(buffer), size - offset)` bytes of the part payload, starting at `offset`, into the caller's writable `buffer` and returns that count. A non-writable or non-buffer-protocol object raises `TypeError`; `offset < 0` or `offset > size` raises `ValueError`. It allocates no new Python object or payload storage. The copied bytes live in the caller's buffer, so they have the same snapshot meaning as `to_bytes()` and are unaffected by a later `close()`. A call after the part is closed raises the same error as `to_bytes()`.
 
 
 `Received` and `TopicMessage` preserve native parts, routing ID, reply token, topic, and
@@ -427,6 +428,18 @@ item maps to one contract test.
   before the native call.
 - `recv_packet_into()` fills the output after success and leaves it empty on no-data or error. The output
   can be reused after `close()`.
+
+**Received part copy**
+
+- `ReceivedMessage.read_into()` raises `TypeError` for a read-only buffer and for an object without the
+  buffer protocol.
+- `offset < 0` and `offset > size` raise `ValueError`.
+- The copy count is `min(len(buffer), size - offset)`: `len(buffer)` bytes from `offset` when
+  `size - offset` is larger than `len(buffer)`, `size - offset` bytes when it is smaller, and 0 when
+  `offset == size`.
+- The copied contents stay intact after `Received.close()`, and a call on a closed part raises the same
+  error as `to_bytes()`.
+- Repeated calls do not increase the number of Python allocated blocks.
 
 **Pull eventing**
 
