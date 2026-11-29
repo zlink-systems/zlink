@@ -412,9 +412,10 @@ public sealed partial class HostRelocationSealStageTests
                 );
             trace.ReleaseSealStageWork.TrySetResult();
             _ = await pushed;
+            var relocationResult = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal(
-                ZLinkFrameworkRelocationOutcome.Relocated,
-                (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
+                (relocationResult.Outcome, relocationResult.Reason)
             );
             Assert.Equal(1, trace.TargetLifecycleAttemptCount);
             sessionTime.Advance(TimeSpan.FromMilliseconds(1));
@@ -499,12 +500,41 @@ public sealed partial class HostRelocationSealStageTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Held_member_work_replayed_on_target_pushes_through_bound_session(
+    public Task Held_member_work_replayed_on_target_pushes_through_bound_session(
         bool heldAfterPayload,
         bool holdTargetCommitResponse
+    ) =>
+        RunHeldMemberWorkReplayAsync(
+            heldAfterPayload,
+            holdTargetCommitResponse,
+            blockSourceClosingUntilDeadline: false
+        );
+
+    // Host relocation 05 §13 (#6029): once the target's aggregate commit is
+    // confirmed and the source dispatch is detached, a later source cleanup
+    // step that exhausts the relocation deadline (here the source Closing
+    // callback) does not change the confirmed unit result.
+    [Fact]
+    public Task Confirmed_target_commit_is_relocated_when_source_closing_exhausts_deadline() =>
+        RunHeldMemberWorkReplayAsync(
+            heldAfterPayload: true,
+            holdTargetCommitResponse: true,
+            blockSourceClosingUntilDeadline: true
+        );
+
+    private static async Task RunHeldMemberWorkReplayAsync(
+        bool heldAfterPayload,
+        bool holdTargetCommitResponse,
+        bool blockSourceClosingUntilDeadline
     )
     {
         var trace = new RelocationBehaviorTrace();
+        if (blockSourceClosingUntilDeadline)
+            trace.OnSpotClosing = async (closing, cancellationToken) =>
+            {
+                if (closing.Reason == ZLinkSpotCloseReason.RelocationOut)
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            };
         trace.ReleaseSealStageWork.TrySetResult();
         var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CommitResponseGateStore? commitStore = null;
@@ -535,10 +565,9 @@ public sealed partial class HostRelocationSealStageTests
                 {
                     if (commitStore is not null)
                         await commitStore.Committed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                    Assert.Equal(
-                        ZLinkFrameworkRelocationOutcome.Relocated,
-                        (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
-                    );
+                    var result = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
+                    Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+                    Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
                     if (commitStore is not null)
                         Assert.DoesNotContain("overlapHandlerStarted", trace.Events);
                 }

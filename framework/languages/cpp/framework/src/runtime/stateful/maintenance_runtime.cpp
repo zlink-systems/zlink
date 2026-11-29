@@ -362,6 +362,7 @@ struct maintenance_runtime_t::relocation_terminal_state_t
      * of the route_convergence window (25 §"zlink.relocation"), which ends
      * at S4 (Message Follow route removable). */
     std::chrono::steady_clock::time_point cutover_terminal_at{};
+    std::chrono::steady_clock::time_point follow_deadline{};
     std::optional<relocation_metric_operation_t> metric;
 };
 
@@ -789,7 +790,7 @@ void maintenance_runtime_t::retain_message_follow (
     /* Confirmed target commit (28 §4.4, §10): the source releases its payload
      * and boundary copies and keeps only the Message Follow route. S4, the
      * route becoming removable (18 §2.4), is MessageFollowDuration after the
-     * cutover submit terminal; route_convergence and the SafeToShutdown
+     * confirmed commit; route_convergence and the SafeToShutdown
      * pending-unit token both end there. */
     state->payload.clear ();
     state->payload.shrink_to_fit ();
@@ -798,7 +799,7 @@ void maintenance_runtime_t::retain_message_follow (
     auto tracking = _shutdown_tracking;
     const auto cutover_terminal_at = state->cutover_terminal_at;
     auto token = std::move (state->pending_unit_token);
-    const auto deadline = cutover_terminal_at + _limits.message_follow_duration;
+    const auto deadline = state->follow_deadline;
     const auto now = std::chrono::steady_clock::now ();
     auto retention = std::make_shared<task_t<void>> (
       deadline > now
@@ -885,6 +886,18 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
     }
 }
 
+std::optional<std::uint64_t> maintenance_runtime_t::committed_message_follow_target (
+  const decltype (source_relocation_settlement_t::follow_generations) &routes,
+  const object_ref_t &source,
+  std::chrono::steady_clock::time_point deadline)
+{
+    // Heterogeneous lookup avoids allocating a key on each message.
+    const auto target = routes.find (std::pair{source.kind, std::string_view{source.key}});
+    if (target == routes.end () || std::chrono::steady_clock::now () >= deadline)
+        return std::nullopt;
+    return target->second;
+}
+
 task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
 maintenance_runtime_t::apply_relocation_settlement (
   const std::shared_ptr<relocation_terminal_state_t> &state,
@@ -892,18 +905,17 @@ maintenance_runtime_t::apply_relocation_settlement (
   const source_relocation_settlement_t &settled)
 {
     const auto token = state->seal_attempt.seal.token;
-    const auto deliver = [forward = state->context.send_application,
-                          follows = std::make_shared<const decltype (settled.follow_generations)> (
-                            settled.follow_generations)] (const object_ref_t &owner,
-                                                          const turn_record_t &record) {
-        if (!forward)
-            return;
-        // Heterogeneous lookup avoids allocating a key on each message.
-        const auto found = follows->find (std::pair{owner.kind, std::string_view{owner.key}});
-        forward (owner, record,
-                 found == follows->end () ? std::nullopt
-                                          : std::optional<std::uint64_t>{found->second});
-    };
+    if (settled.outcome == relocation_authority_t::target_committed)
+        state->follow_deadline =
+          std::chrono::steady_clock::now () + _limits.message_follow_duration;
+    const auto deliver =
+      [forward = state->context.send_application, deadline = state->follow_deadline,
+       follows = std::make_shared<const decltype (settled.follow_generations)> (
+         settled.follow_generations)] (const object_ref_t &owner, const turn_record_t &record) {
+          if (!forward)
+              return;
+          forward (owner, record, committed_message_follow_target (*follows, owner, deadline));
+      };
     switch (settled.outcome) {
         case relocation_authority_t::target_committed: {
             state->metric->complete (settled.outcome);

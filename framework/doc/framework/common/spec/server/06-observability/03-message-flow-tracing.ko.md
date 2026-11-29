@@ -315,8 +315,8 @@ allocation을 하지 않는다.
 |---|---|
 | 보관 | 실행 중인 한 건을 빼고 아직 provider에 전달하지 않은 기록을 최대 8192건 보관한다. 실행 자원에 넘겼지만 provider가 아직 받지 않은 기록도 이 한도에 포함한다. 이 한도는 public 설정이 아니다. 전달 대기 중인 기록이 이미 있으면 기록을 넘기는 처리 지점은 실행 자원을 다시 깨우지 않는다. |
 | 포화 | 한도가 차면 정상·오류·drop 기록을 구분하지 않고 새 기록을 버리고, 버린 건수를 `zlink.observability.events.overflow`(`source=message_flow`)에 반영한다. 기록을 넘기는 처리 지점은 기다리거나 다시 시도하지 않고 provider를 호출하지 않는다. |
-| Provider failure | Message operation failure가 아니다. 경계의 수명 동안 logger, trace와 fallback 역할마다 첫 실패 한 번만 실패한 provider가 아닌 application의 fallback logger 또는 process stderr에 기록하고, 그 뒤 실패는 횟수에만 반영한다. 실패한 fallback은 다시 호출하지 않는다. Fallback 기록의 실패도 message operation 결과, dispatch와 lifecycle을 바꾸지 않는다. |
-| Host 종료 | 그 host의 기록 제출을 닫고 아직 전달하지 않은 기록을 버린다. 종료로 버린 기록은 overflow에 세지 않는다. 실행 중인 provider 호출의 완료를 기다리거나 강제로 끝내지 않는다. 그 호출은 불변 snapshot과 provider만 참조하고 host runtime을 참조하지 않는다. |
+| Provider failure | Message operation failure가 아니다. 경계의 수명 동안 logger, trace와 fallback 역할마다 첫 실패 한 번만 실패한 provider가 아닌 application의 fallback logger 또는 process stderr에 기록하고(기록 하나는 한 줄이다. 실패 메시지의 줄바꿈(CRLF, CR, LF)은 하나마다 `\n` 두 글자로 바꾼다), 그 뒤 실패는 횟수에만 반영한다. 실패한 fallback은 다시 호출하지 않는다. Fallback 기록의 실패도 message operation 결과, dispatch와 lifecycle을 바꾸지 않는다. |
+| Host 종료 | Host가 telemetry lease를 놓으면 그 host의 기록 제출을 닫는다. 그 뒤 제출한 기록은 버리고, 놓기 전에 받은 기록은 대기 순서대로 전달한다([Observability §1](README.ko.md#1-무엇을-관찰할-수-있는가), [Host relocation §14](../05-location-relocation/05-host-relocation-flow.ko.md#14-shutdown과-relocate의-경쟁)). 종료로 버린 기록은 overflow에 세지 않는다. 실행 중인 provider 호출의 완료를 기다리거나 강제로 끝내지 않는다. 그 호출은 불변 snapshot과 provider만 참조하고 host runtime을 참조하지 않는다. |
 
 이 문서에서 trace 또는 dispatch error를 "정확히 한 번 기록한다"는 이 문서의 기록 생성 조건을
 만족한 기록 한 건을 이 경계에 정확히 한 번 제출한다는 뜻이다. 그 기록도 포화와 host 종료

@@ -169,7 +169,8 @@ internal sealed class ZLinkSpotRetireScheduler(
     IZLinkLocationRepository authorityStore,
     IZLinkRelocationRepository relocationStore,
     IZLinkSpotRetireTarget target,
-    ZLinkFrameworkRuntime runtime
+    ZLinkFrameworkRuntime runtime,
+    IZLinkBackendSpotNode sourceNode
 )
 {
     private const int MaxConcurrentParticipantIo = 8;
@@ -575,8 +576,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 // the ordered relocation connection. The target owns CAS,
                 // queue publication and dispatch opening from this boundary.
                 interruption.Complete();
-                await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
-                return ZLinkRelocationUnitResult.Completed();
+                return await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
             }
             catch (ZLinkCanonicalRelocationDurablyAbortedException)
             {
@@ -643,83 +643,53 @@ internal sealed class ZLinkSpotRetireScheduler(
                 {
                     return await ReconcileUncertainCommitAsync().ConfigureAwait(false);
                 }
-                if (committed)
+                try
                 {
-                    // Authority is the visibility boundary. Never resume the
-                    // source after it points at the target; finish idempotent
-                    // target publication and source cleanup instead.
-                    try
-                    {
-                        await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
-                        return ZLinkRelocationUnitResult.Terminal(
-                            ZLinkFrameworkRelocationReason.RelocationFailed,
-                            targetPublished
-                                ? ZLinkRelocationCommitKnowledge.Committed
-                                : ZLinkRelocationCommitKnowledge.Unknown,
-                            sourceTerminalized: sourceCompleted
-                        );
-                    }
-                    catch
-                    {
-                        return ZLinkRelocationUnitResult.Terminal(
-                            ZLinkFrameworkRelocationReason.RelocationFailed,
-                            targetPublished
-                                ? ZLinkRelocationCommitKnowledge.Committed
-                                : ZLinkRelocationCommitKnowledge.Unknown,
-                            sourceTerminalized: sourceCompleted
-                        );
-                    }
-                }
-                else
-                {
-                    try
-                    {
-                        await ExecutePrecommitAbortAsync(
-                                null,
-                                () =>
-                                    target.AbortAsync(
-                                        reservation,
-                                        new ZLinkAggregateFence(aggregateId, 1)
-                                    ),
-                                DiscardStagingAsync,
-                                async () =>
+                    await ExecutePrecommitAbortAsync(
+                            null,
+                            () =>
+                                target.AbortAsync(
+                                    reservation,
+                                    new ZLinkAggregateFence(aggregateId, 1)
+                                ),
+                            DiscardStagingAsync,
+                            async () =>
+                            {
+                                if (seal is not null)
                                 {
-                                    if (seal is not null)
-                                    {
-                                        await activation
-                                            .CompleteRelocationReadyBeforeAbortAsync(
-                                                seal,
-                                                cleanupDeadline.Token
-                                            )
-                                            .ConfigureAwait(false);
-                                        if (
-                                            !await activation
-                                                .AbortRelocationAsync(seal)
-                                                .ConfigureAwait(false)
+                                    await activation
+                                        .CompleteRelocationReadyBeforeAbortAsync(
+                                            seal,
+                                            cleanupDeadline.Token
                                         )
-                                            throw new ZLinkRelocationDataLostException(
-                                                $"SPOT '{activation.SpotId}' could not restore its source admission seal."
-                                            );
-                                    }
-                                    await RestoreSourceActorsAsync().ConfigureAwait(false);
-                                },
-                                AbortSealedSessionRoutesAsync
-                            )
-                            .ConfigureAwait(false);
-                        return ZLinkRelocationUnitResult.Terminal(
-                            MapFailureReason(exception, committed: false),
-                            ZLinkRelocationCommitKnowledge.NotCommitted,
-                            sourceTerminalized: true
-                        );
-                    }
-                    catch
-                    {
-                        return ZLinkRelocationUnitResult.Terminal(
-                            ZLinkFrameworkRelocationReason.RelocationFailed,
-                            ZLinkRelocationCommitKnowledge.Unknown,
-                            sourceTerminalized: false
-                        );
-                    }
+                                        .ConfigureAwait(false);
+                                    if (
+                                        !await activation
+                                            .AbortRelocationAsync(seal)
+                                            .ConfigureAwait(false)
+                                    )
+                                        throw new ZLinkRelocationDataLostException(
+                                            $"SPOT '{activation.SpotId}' could not restore its source admission seal."
+                                        );
+                                }
+                                await RestoreSourceActorsAsync().ConfigureAwait(false);
+                            },
+                            AbortSealedSessionRoutesAsync
+                        )
+                        .ConfigureAwait(false);
+                    return ZLinkRelocationUnitResult.Terminal(
+                        MapFailureReason(exception, committed: false),
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        sourceTerminalized: true
+                    );
+                }
+                catch
+                {
+                    return ZLinkRelocationUnitResult.Terminal(
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.Unknown,
+                        sourceTerminalized: false
+                    );
                 }
             }
             async ValueTask<ZLinkRelocationUnitResult> ReconcileUncertainCommitAsync()
@@ -730,14 +700,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                     // was observed. PublishAsync performs the exact aggregate
                     // fence and Location authority reconciliation; only its
                     // durable-abort result permits source restoration.
-                    await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
-                    return ZLinkRelocationUnitResult.Terminal(
-                        ZLinkFrameworkRelocationReason.RelocationFailed,
-                        targetPublished
-                            ? ZLinkRelocationCommitKnowledge.Committed
-                            : ZLinkRelocationCommitKnowledge.Unknown,
-                        sourceTerminalized: sourceCompleted
-                    );
+                    return await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
                 }
                 catch (ZLinkCanonicalRelocationDurablyAbortedException)
                 {
@@ -1004,14 +967,25 @@ internal sealed class ZLinkSpotRetireScheduler(
                             sourceCompleted = true;
                         })
                         .ConfigureAwait(false);
-                    failures.ThrowIfAny();
+                    // Authority is the visibility boundary: the unit result is
+                    // already the confirmed target commit. A cleanup failure
+                    // (including the relocation deadline) is reported and does
+                    // not change that result.
+                    var cleanupFailure = failures.BuildException();
+                    if (cleanupFailure is not null)
+                        runtime.ErrorSink.ReportRuntimeTaskException(
+                            "spot-relocation-source-cleanup",
+                            cleanupFailure
+                        );
                 }
             }
 
-            async ValueTask CompleteCommittedWithinDeadlineAsync()
+            // The only place a confirmed target commit becomes the unit result.
+            async ValueTask<ZLinkRelocationUnitResult> CompleteCommittedWithinDeadlineAsync()
             {
                 using var completionDeadline = CreateDeadlineTokenSource(deadline);
                 await CompleteCommittedAsync(completionDeadline.Token).ConfigureAwait(false);
+                return ZLinkRelocationUnitResult.Completed();
             }
 
             async ValueTask StartActorMessageFollowAsync(
@@ -1093,7 +1067,7 @@ internal sealed class ZLinkSpotRetireScheduler(
         }
         finally
         {
-            runtime.CompleteSessionRelocation(activation.MeshName, aggregateId);
+            ZLinkFrameworkRuntime.CompleteSessionRelocation(sourceNode, aggregateId);
         }
     }
 

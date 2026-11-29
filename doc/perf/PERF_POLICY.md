@@ -246,7 +246,10 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     single suite에는 request/reply 패턴이 없다. 측정 구간에는 coroutine, async task,
     Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
     goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
-    goroutine과 multiplex하지 못하게 한다. Node는 `worker_threads`, Python은
+    goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
+    `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
+    poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
+    goroutine에 넘기지 않는다. Node는 `worker_threads`, Python은
     `threading.Thread`에서 synchronous terminal을 호출한다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
@@ -296,7 +299,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     따른다.
 - **binding이 위 async admission 경로를 표현해야 한다**: C 이외의 multi 측정에서
   HWM-managed send/request는 binding 공개 async terminal을 사용한다. Go처럼 별도 async terminal이 없는
-  binding은 blocking `Submit(ctx)` 하나를 goroutine 하나가 소유하고, Go runtime이
+  binding은 각 `Submit(ctx)`와 그 결과(`Admitted(ctx)`·`Reply(ctx)`) 확인을 goroutine 하나가 소유하고, 그 소켓의 `PollCompletion` poller `Wait()`는 owner 하나가 구동하며([async-execution-model](../../bindings/doc/spec/async-execution-model.ko.md)), Go runtime이
   여러 goroutine을 concurrent하게 진행하는 방식을 동등한 비동기 실행 모델로
   사용한다. sync `DONTWAIT`와 binding-local `POLLOUT` 재제출로 C 구현을 복제하면
   정책 위반이다. 어떤 이유로든 한 소켓 송신이 admission
@@ -368,6 +371,12 @@ total: 29 bytes (고정)
 - payload가 29바이트 미만이면 metric header를 포함할 수 없으므로 perf 최소
   메시지 크기는 29바이트 이상이어야 한다. 실제 정책 기본값은 64바이트부터 시작.
 - header 이후 나머지 바이트는 패딩(0 또는 임의값)이며 측정에 사용하지 않는다.
+- sender는 C perf와 같이 payload 크기의 application 버퍼를 송신 loop 밖에서 미리 채워 둔다.
+  송신마다 그 버퍼에 header를 기록한 뒤, 버퍼 전체(header와 패딩)를 새 payload part
+  메시지에 복사해 보낸다. C는 `zlink_msg_init_size`와 `memcpy`로, bindings는 public
+  송신 API의 바이트 입력이나 메시지 생성 API로 복사한다. 메시지 할당과 전체 복사는
+  측정 비용에 포함하며, send timestamp는 복사 전에 기록한다. 메시지를 직접 할당해
+  header만 쓰고 패딩을 채우지 않는 방식은 공식 측정에 쓰지 않는다.
 - 수신 측은 `magic` 필드로 유효 perf 메시지를 판별하고, `phase == 1`(active)인
   메시지만 throughput/latency 집계에 포함한다.
 

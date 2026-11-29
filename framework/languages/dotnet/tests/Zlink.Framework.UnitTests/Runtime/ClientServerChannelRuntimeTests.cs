@@ -772,7 +772,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         await Assert.ThrowsAsync<ObjectDisposedException>(() =>
             client.RequestAsync([part], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
         );
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
     }
 
     [Theory]
@@ -803,18 +803,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         );
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -863,22 +852,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
-        Assert.Throws<ObjectDisposedException>(() => reply.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(reply));
         Assert.Equal(0, index.PendingCount);
     }
 
@@ -907,18 +885,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -969,18 +936,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, error.Result);
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -1008,7 +964,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 );
             })
         );
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
         Assert.Equal(0, index.PendingCount);
         time.TimestampFailure = null;
     }
@@ -1041,7 +997,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => pending));
         Assert.Equal(anotherRequestIsPending ? 1 : 0, index.PendingCount);
         Assert.Equal(0, produced);
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
         time.ChangeFailure = null;
         if (!anotherRequestIsPending)
             existing = await index.RegisterAsync(TimeSpan.FromMilliseconds(10));
@@ -1077,7 +1033,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             sourceParts: [part]
         );
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => pending));
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
         Assert.Equal(0, index.PendingCount);
         time.TimestampFailure = null;
         await index.DisposeAsync();
@@ -4936,19 +4892,15 @@ public sealed partial class ClientServerChannelRuntimeTests(
         public void AssertDisposedOnce()
         {
             Assert.All(_accessCounts, count => Assert.Equal(1, count));
-            Assert.All(_parts, part => Assert.Throws<ObjectDisposedException>(() => _ = part.Size));
+            Assert.All(_parts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
 
         public void DisposeRemaining()
         {
             foreach (var part in _parts)
             {
-                try
-                {
-                    _ = part.Size;
+                if (!MessageTestAssertions.IsDisposed(part))
                     part.Dispose();
-                }
-                catch (ObjectDisposedException) { }
             }
         }
 

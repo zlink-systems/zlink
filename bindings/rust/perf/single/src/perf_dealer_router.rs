@@ -4,7 +4,7 @@ mod common;
 mod one_way;
 
 use std::time::Duration;
-use zlink::{Message, Received, RoutingId, SocketMonitor, SubmitResult};
+use zlink::{Message, Received, RoutingId, SubmitResult};
 
 fn main() {
     let config = common::PerfConfig::from_env_and_args();
@@ -37,8 +37,8 @@ fn main() {
         common::setup_raw_tls_client(&dealer, &tls).expect("dealer tls");
     }
 
-    let mut router_mon = SocketMonitor::open(&router).expect("router monitor");
-    let mut mon = SocketMonitor::open(&dealer).expect("monitor");
+    let mut router_mon = common::open_ready_monitor(&router).expect("router monitor");
+    let mut mon = common::open_ready_monitor(&dealer).expect("monitor");
     if let Err(err) = router.bind(&bind_endpoint) {
         if common::handle_transport_setup_error("DEALER_ROUTER", &config.transport, "bind", err) {
             return;
@@ -56,6 +56,8 @@ fn main() {
     let ready_timeout = common::resolve_single_ready_timeout();
     common::wait_monitor_ready(&mut router_mon, ready_timeout, "dealer-router router");
     common::wait_monitor_ready(&mut mon, ready_timeout, "dealer-router dealer");
+    router_mon.close().expect("close router_mon monitor");
+    mon.close().expect("close mon monitor");
     dealer
         .send()
         .message(Message::try_from(b"PING").expect("dealer ping"))
@@ -86,7 +88,6 @@ fn main() {
     let active = Duration::from_secs(config.duration_seconds);
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&dealer);
         common::send_loop(
             active_deadline,
             config.size,
@@ -98,9 +99,7 @@ fn main() {
                 Err(err) => panic!("active send: {err}"),
             },
         );
-        common::send_stop_token(|msg| {
-            common::submit_now(dealer.send().message(msg).submit()).map(|()| true)
-        });
+        common::send_stop_token(|msg| dealer.send().message(msg).submit_sync().map(|()| true));
         dealer
     });
 

@@ -28,6 +28,7 @@
 #include <set>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace zlink::framework::runtime
@@ -117,6 +118,13 @@ enum class turn_domain_t
     infrastructure
 };
 
+struct ready_instance_spot_send_t
+{
+    protocol::instance_spot_activation_header_t header;
+    std::optional<std::vector<std::uint8_t>> metadata;
+    zlink::message_t payload;
+};
+
 struct turn_record_t
 {
     std::uint64_t sequence = 0;
@@ -134,6 +142,8 @@ struct turn_record_t
     // keeps source/correlation/reply-route/deadline fields intact on a
     // C++ -> C++ restore.
     std::optional<protocol::frozen_record_t> frozen_record;
+    // A Ready one-way uses the committed route directly and has no frozen record.
+    std::shared_ptr<const ready_instance_spot_send_t> instance_follow;
 
     // Source-retained rollback carries the same in-memory admission owner.
     // Codecs and target restore exclude this process-local ownership.
@@ -270,6 +280,15 @@ struct retained_relocation_source_t
     object_ref_t owner;
     protocol::request_source_fence_t fence;
 };
+
+stateful_error_t match_relocation_follow_source (const object_ref_t &source,
+                                                 const protocol::request_source_fence_t &fence,
+                                                 std::uint64_t object_generation,
+                                                 std::uint64_t authority_generation,
+                                                 const std::vector<std::uint8_t> &node_routing_id,
+                                                 std::uint64_t node_generation,
+                                                 std::uint64_t lease_generation,
+                                                 std::string_view owner_id = {});
 
 // Relocation flow §4.2: the existing seal attempt as the actual execution owner binds it.
 // Preparing the attempt does not activate it; the owner sets bound in the producer cut that
@@ -424,6 +443,10 @@ class stateful_object_runtime_t
     bool finalized_relocation_source (object_kind_t kind,
                                       const std::string &key,
                                       std::uint64_t object_generation) const;
+    task_t<stateful_error_t>
+    forward_committed_instance_spot (const protocol::instance_spot_activation_header_t &header,
+                                     const std::optional<std::vector<std::uint8_t>> &metadata,
+                                     const zlink::message_t &payload);
     task_t<std::optional<retained_relocation_source_t>>
     retained_relocation_source (object_ref_t owner) const;
 

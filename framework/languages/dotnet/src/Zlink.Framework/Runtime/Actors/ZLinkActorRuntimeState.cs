@@ -1905,6 +1905,27 @@ internal sealed class ZLinkActorRuntimeState(
             .ConfigureAwait(false);
     }
 
+    internal ValueTask AdmitDispatchAsync(
+        Func<CancellationToken, ValueTask> operation,
+        Action<Exception?> release,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureDispatchNotBlocked();
+        EnsureJoinCompletionAvailable();
+        return _dispatchMailbox.AdmitDispatchAsync(
+            async ct =>
+            {
+                EnsureDispatchAvailable();
+                EnsureJoinCompletionAvailable();
+                using var dispatch = EnterDispatch();
+                await operation(ct).ConfigureAwait(false);
+            },
+            release,
+            cancellationToken
+        );
+    }
+
     public async ValueTask ExecuteDispatchAsync(
         Func<CancellationToken, ValueTask> operation,
         CancellationToken cancellationToken
@@ -1954,6 +1975,17 @@ internal sealed class ZLinkActorRuntimeState(
         EnsureJoinCompletionAvailable();
         using var dispatch = EnterDispatch();
         return await operation(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask ExecuteSessionDisconnectAsync(
+        Func<CancellationToken, ValueTask> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        // Session–Actor binding §7 orders the notification after accepted Actor work.
+        using var turn = await _dispatchMailbox.EnterAsync(cancellationToken).ConfigureAwait(false);
+        EnsureDispatchAvailable();
+        await operation(cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask ExecuteLifecycleAsync(

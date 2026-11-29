@@ -179,13 +179,14 @@ func runMultiDealerDealerSendWindow(clients []dealerDealerClient, cfg multiConfi
 	for index := range clients {
 		perfcommon.Must(completionPoller.AddSocket(clients[index].socket, zlink.PollCompletion, uintptr(index)))
 	}
+	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	submit := func(index int) (zlink.SendSubmission, error) {
 		phase := perfcommon.PhaseActive
 		if schedule != nil {
 			phase = schedule.phase(time.Now())
 		}
-		message := perfcommon.NewMessageWithSize(cfg.msgSize)
-		perfcommon.StampPayloadPhase(message.Data(), phase)
+		perfcommon.StampPayloadPhase(payload, phase)
+		message := perfcommon.NewMessage(payload)
 		op := clients[index].socket.Send()
 		if perfcommon.MeasurementPartCount() == 2 {
 			return perfcommon.SubmitMeasurementSendSubmission(context.Background(), op, message)

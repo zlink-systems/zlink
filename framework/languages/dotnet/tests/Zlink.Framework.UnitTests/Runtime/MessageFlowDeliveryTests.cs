@@ -339,7 +339,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             tracer.Trace(Event("overflow-normal"));
             tracer.TraceDispatchError(Failure("overflow-error"));
             tracer.Trace(Event("overflow-drop") with { Outcome = ZLinkMessageFlowOutcome.Dropped });
-            Assert.Equal(before.Overflow + 3, owner.State.Overflow);
+            tracer.LogDiagnostic(LogLevel.Debug, null, "{packet}", "overflow-diagnostic");
+            Assert.Equal(before.Overflow + 4, owner.State.Overflow);
             Assert.Equal(before.Wakes + 1, owner.State.Wakes);
             Assert.Equal(0, Interlocked.Read(ref metric));
         }
@@ -356,7 +357,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                     meter.DisableMeasurementEvents(published);
             }
         }
-        Assert.Equal(3, Interlocked.Read(ref metric));
+        Assert.Equal(4, Interlocked.Read(ref metric));
         Assert.NotEqual(Environment.CurrentManagedThreadId, metricThread);
         Assert.Equal(
             Enumerable
@@ -388,12 +389,14 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             active.Trace(Event("active"));
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
             a.Trace(Event("retired"));
+            a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "retired-diagnostic");
             b.Trace(Event("other-host"));
             var old = hostA.Current;
             hostA.Dispose();
             Assert.True(old.Retired);
             Assert.Equal(1, ZLinkMessageFlowDelivery.Shared.State.Pending);
             a.Trace(Event("closed"));
+            a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "closed-diagnostic");
             hostA.Renew();
             Assert.NotSame(old, hostA.Current);
             a.Trace(Event("new-generation"));
@@ -574,6 +577,46 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
+    public async Task ProviderFailureFallbackWritesMultilineMessageAsOneLine()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(ProviderFailureFallbackWritesMultilineMessageAsOneLine)
+            )
+        )
+            return;
+
+        var previous = Console.Error;
+        using var stderr = new StringWriter();
+        try
+        {
+            Console.SetError(stderr);
+            var services = new ServiceCollection();
+            services.AddZLinkFramework(options => options.DisableImplicitHandlerAutoRegistration());
+            services.AddSingleton<ILoggerFactory>(
+                new FlowLoggerFactory(
+                    new ThrowingLogger(new InvalidOperationException("first\r\nsecond\nthird"))
+                )
+            );
+            await using var provider = services.BuildServiceProvider();
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+            runtime.Flow.Trace(Event("multiline-provider-failure"));
+            WaitForDelivery();
+        }
+        finally
+        {
+            Console.SetError(previous);
+        }
+
+        Assert.Equal(
+            $"ZLink telemetry Logger provider failed: InvalidOperationException: first\\nsecond\\nthird{Environment.NewLine}",
+            stderr.ToString()
+        );
+    }
+
+    [Fact]
     public async Task ProviderFailuresAreRoleCountedAndFailedFallbackIsNeverRetried()
     {
         if (
@@ -719,12 +762,14 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         }
     }
 
-    private sealed class ThrowingLogger : ILogger
+    private sealed class ThrowingLogger(Exception? error = null) : ILogger
     {
+        private readonly Exception _error = error ?? new IOException("logger provider");
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
-        public bool IsEnabled(LogLevel level) => throw new IOException("logger provider");
+        public bool IsEnabled(LogLevel level) => throw _error;
 
         public void Log<TState>(
             LogLevel level,

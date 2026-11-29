@@ -1,3 +1,4 @@
+import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { requireOneWayCompletion } from '../messaging/submission-result';
 import { diag } from '@opentelemetry/api';
 import { logs, SeverityNumber } from '@opentelemetry/api-logs';
@@ -21,7 +22,13 @@ import {
   ZLinkDispatchMessageKind,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { awaitWithAbort, createAbortError, isAbortError, isPromiseLike } from '../abort';
+import {
+  awaitWithAbort,
+  createAbortError,
+  isAbortError,
+  isPromiseLike,
+  throwIfAborted
+} from '../abort';
 import { type ZLinkApplicationWorkClaim, shouldCompactBackingArray } from '../admission';
 
 import {
@@ -64,6 +71,18 @@ import {
 } from '../framework-errors-internal';
 import { wrapFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkAuthenticationAdmission } from './authentication-admission';
+import type { AdmissionQueueNode, AdmissionResult } from './admission-queue-node';
+import type { ZLinkSerialWorkPreparation } from '../execution/serial-execution-queue';
+import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../routing-id';
+import {
+  admissionUpdate,
+  enqueuePacketName,
+  positionPacketName,
+  ticketPacketName,
+  type AdmissionConnection,
+  type AdmissionDelivery,
+  type AdmissionUpdate
+} from './admission-queue-messages';
 import { boundSessionErrorPayload } from './bound-session-response-target';
 import {
   streamSessionIdFromRoutingId,
@@ -135,6 +154,7 @@ export interface ZLinkStreamSessionContextFactory {
 }
 
 export interface ZLinkStreamSessionRuntimeOptions {
+  readonly diagnosticLease?: ZLinkTelemetryLease;
   readonly nodeName?: string;
   readonly sessionTypeName?: string;
   readonly heartbeatIntervalMs?: number;
@@ -164,6 +184,8 @@ export interface ZLinkStreamSessionNodeRuntimeOptions extends ZLinkStreamSession
   readonly monitor?: ZLinkBackendSocketMonitor;
   readonly applicationJobQueue: ApplicationJobQueuePort;
   readonly authenticationAdmission?: ZLinkAuthenticationAdmission;
+  readonly admissionQueue?: AdmissionQueueNode;
+  readonly enqueueAdmission?: (connection: AdmissionConnection) => Promise<AdmissionUpdate>;
 }
 
 class ZLinkStreamReaderLiveness {
@@ -213,6 +235,7 @@ class ZLinkStreamReaderLiveness {
 
 export class ZLinkStreamSessionRuntime {
   readonly stream: ZLinkManagedStream;
+  admissionQueueConnection?: AdmissionConnection;
   readonly context: DefaultZLinkSessionContext;
   private creation: ZLinkStreamSessionCreation;
   private readonly serial = new ZLinkSessionSerialExecutor();
@@ -252,7 +275,8 @@ export class ZLinkStreamSessionRuntime {
       options.meshCompletions,
       undefined,
       options.nativeSessionRouteForMesh,
-      () => this.completeAuthenticationRequests()
+      () => this.completeAuthenticationRequests(),
+      options.diagnosticLease
     );
     this.context = options.bindingRuntime.createSessionContext(
       this.stream,
@@ -442,7 +466,12 @@ export class ZLinkStreamSessionRuntime {
     decodedHeader: ZLinkStreamFrameHeader,
     terminalOwner?: ZLinkRetainedStreamOwner,
     applicationJobPermit?: ApplicationJobPermitPort,
-    releaseAuthentication?: () => void
+    releaseAuthentication?: () => void,
+    queueAdmission?: {
+      admit?: () => Promise<AdmissionResult>;
+      reject: (reason: 'queueRequired' | 'unavailable') => Promise<void>;
+      used: () => void;
+    }
   ): void {
     this.recordInbound();
     this.lastApplicationActivityAt = this.lastInboundFrameAt;
@@ -450,11 +479,36 @@ export class ZLinkStreamSessionRuntime {
       releaseAuthentication === undefined
         ? undefined
         : this.trackAuthentication(releaseAuthentication);
+    let request: Promise<AdmissionResult> | undefined;
+    let decision: AdmissionResult | undefined;
+    const admit = queueAdmission?.admit;
+    const preparation: ZLinkSerialWorkPreparation | undefined =
+      admit === undefined
+        ? undefined
+        : {
+            // The Spot request belongs to this ingress record through lifecycle rearbitration.
+            prepare: async (signal) => {
+              if (request === undefined) {
+                throwIfAborted(signal);
+                request = admit();
+              }
+              decision = await request;
+            },
+            cancel: () => {}
+          };
     let terminalReleased = false;
     const releaseTerminal = (): void => {
       if (terminalReleased) return;
       terminalReleased = true;
       completeAdmission?.();
+      if (request !== undefined) {
+        void request.then(
+          (result) => {
+            if (result.kind === 'admitted') result.release();
+          },
+          (error) => this.options.onError?.(error)
+        );
+      }
       terminalOwner?.close();
     };
     if (
@@ -481,7 +535,26 @@ export class ZLinkStreamSessionRuntime {
     this.enqueueApplication(
       async () => {
         try {
-          const dispatch = () => this.dispatchPacket(payload, decodedHeader, completeAdmission);
+          if (queueAdmission !== undefined && this.stream.shutdownTransportClosed) {
+            applicationJobPermit?.releaseAfterInternalProcessing();
+            payload.close();
+            return;
+          }
+          if (decision !== undefined && decision.kind !== 'admitted') {
+            applicationJobPermit?.releaseAfterInternalProcessing();
+            payload.close();
+            await queueAdmission!.reject(decision.kind);
+            return;
+          }
+          const releasePermit = decision?.release;
+          const dispatch = () =>
+            this.dispatchPacket(
+              payload,
+              decodedHeader,
+              completeAdmission,
+              queueAdmission?.used,
+              releasePermit
+            );
           if (applicationJobPermit === undefined) await dispatch();
           else await runWithApplicationJobPermit(applicationJobPermit, dispatch);
         } finally {
@@ -498,7 +571,8 @@ export class ZLinkStreamSessionRuntime {
           });
         }
       },
-      () => this.traceShutdownDrop(decodedHeader)
+      () => this.traceShutdownDrop(decodedHeader),
+      preparation
     );
   }
 
@@ -607,17 +681,29 @@ export class ZLinkStreamSessionRuntime {
   async drainClose(shutdownSignal?: AbortSignal): Promise<void> {
     this.stream.shutdownSignal ??= shutdownSignal;
     if (isRelocationDebugEnabled())
-      relocationDebug('session.drainClose.enter', { ...this.shutdownSnapshot() });
+      relocationDebug(
+        'session.drainClose.enter',
+        { ...this.shutdownSnapshot() },
+        this.options.diagnosticLease
+      );
     let failure: { error: unknown } | undefined;
     try {
       this.closeReason = 'server_drain';
       if (isRelocationDebugEnabled())
-        relocationDebug('drainClose.final.submit', { ...this.shutdownSnapshot() });
+        relocationDebug(
+          'drainClose.final.submit',
+          { ...this.shutdownSnapshot() },
+          this.options.diagnosticLease
+        );
       let failure: { error: unknown } | undefined;
       try {
         const final = this.serial.executeFinal(async () => {
           if (isRelocationDebugEnabled())
-            relocationDebug('drainClose.final.enter', { ...this.shutdownSnapshot() });
+            relocationDebug(
+              'drainClose.final.enter',
+              { ...this.shutdownSnapshot() },
+              this.options.diagnosticLease
+            );
           let failure: { error: unknown } | undefined;
           try {
             if (
@@ -640,7 +726,8 @@ export class ZLinkStreamSessionRuntime {
               relocationDebugTerminal(
                 'drainClose.final.exit',
                 { ...this.shutdownSnapshot() },
-                failure
+                failure,
+                this.options.diagnosticLease
               );
           }
         });
@@ -649,18 +736,25 @@ export class ZLinkStreamSessionRuntime {
         failure = { error };
         throw error;
       } finally {
-        relocationDebugTerminal(
-          'drainClose.final.terminal',
-          { sessionId: this.stream.sessionId },
-          failure
-        );
+        if (isRelocationDebugEnabled())
+          relocationDebugTerminal(
+            'drainClose.final.terminal',
+            { sessionId: this.stream.sessionId },
+            failure,
+            this.options.diagnosticLease
+          );
       }
     } catch (error) {
       failure = { error };
       throw error;
     } finally {
       if (isRelocationDebugEnabled())
-        relocationDebugTerminal('session.drainClose.exit', { ...this.shutdownSnapshot() }, failure);
+        relocationDebugTerminal(
+          'session.drainClose.exit',
+          { ...this.shutdownSnapshot() },
+          failure,
+          this.options.diagnosticLease
+        );
     }
   }
 
@@ -700,7 +794,9 @@ export class ZLinkStreamSessionRuntime {
   private async dispatchPacket(
     payload: Message,
     decodedHeader: ZLinkStreamFrameHeader,
-    completeAdmission?: () => void
+    completeAdmission?: () => void,
+    ticketUsed?: () => void,
+    releasePermit?: () => void
   ): Promise<void> {
     let dispatchPayload = payload;
     let enteredDispatch = false;
@@ -820,7 +916,12 @@ export class ZLinkStreamSessionRuntime {
               inboundHeader.name
             );
             releaseApplicationJobPermitBeforeHandler();
-            await session.onDispatch(sessionDispatchContext, frameworkPayload);
+            ticketUsed?.();
+            try {
+              await session.onDispatch(sessionDispatchContext, frameworkPayload);
+            } finally {
+              releasePermit?.();
+            }
           }
           if (streamKind === ZLinkDispatchMessageKind.Send) {
             flowIfEnabled(
@@ -1047,7 +1148,11 @@ export class ZLinkStreamSessionRuntime {
         if (this.stream.isShutdownForced()) return;
       }
 
-      relocationDebug('complete.onDisconnected.enter', { sessionId: this.stream.sessionId });
+      relocationDebug(
+        'complete.onDisconnected.enter',
+        { sessionId: this.stream.sessionId },
+        this.options.diagnosticLease
+      );
       let failure: { error: unknown } | undefined;
       try {
         await session.onDisconnected?.(this.context);
@@ -1055,11 +1160,13 @@ export class ZLinkStreamSessionRuntime {
         failure = { error };
         throw error;
       } finally {
-        relocationDebugTerminal(
-          'complete.onDisconnected.exit',
-          { sessionId: this.stream.sessionId },
-          failure
-        );
+        if (isRelocationDebugEnabled())
+          relocationDebugTerminal(
+            'complete.onDisconnected.exit',
+            { sessionId: this.stream.sessionId },
+            failure,
+            this.options.diagnosticLease
+          );
       }
     } finally {
       if (!this.stream.isShutdownForced()) await this.cleanup(bindingsCleanup, creationFailed);
@@ -1085,7 +1192,11 @@ export class ZLinkStreamSessionRuntime {
 
   private async cleanup(bindingsCleanup?: Promise<void>, creationFailed = false): Promise<void> {
     if (isRelocationDebugEnabled())
-      relocationDebug('session.cleanup.enter', { ...this.shutdownSnapshot() });
+      relocationDebug(
+        'session.cleanup.enter',
+        { ...this.shutdownSnapshot() },
+        this.options.diagnosticLease
+      );
     let failure: { error: unknown } | undefined;
     try {
       if (this.connected && !this.metricsClosed) {
@@ -1105,7 +1216,12 @@ export class ZLinkStreamSessionRuntime {
       throw error;
     } finally {
       if (isRelocationDebugEnabled())
-        relocationDebugTerminal('session.cleanup.exit', { ...this.shutdownSnapshot() }, failure);
+        relocationDebugTerminal(
+          'session.cleanup.exit',
+          { ...this.shutdownSnapshot() },
+          failure,
+          this.options.diagnosticLease
+        );
     }
   }
 
@@ -1129,7 +1245,8 @@ export class ZLinkStreamSessionRuntime {
   private enqueueApplication(
     work: () => Promise<void>,
     onRejected?: (error?: unknown) => void,
-    onShutdownRejected?: () => void
+    onShutdownRejected?: () => void,
+    preparation?: ZLinkSerialWorkPreparation
   ): void {
     let claim: ZLinkApplicationWorkClaim | undefined;
     try {
@@ -1152,7 +1269,8 @@ export class ZLinkStreamSessionRuntime {
           claim?.close();
           if (isAbortError(error) && this.stream.isShutdownForced()) onShutdownRejected?.();
           onRejected?.();
-        }
+        },
+        preparation
       )
     ) {
       claim?.close();
@@ -1309,7 +1427,11 @@ export class ZLinkStreamSessionNodeRuntime {
 
   async drainCloseSessions(shutdownSignal?: AbortSignal): Promise<void> {
     if (isRelocationDebugEnabled())
-      relocationDebug('shutdown.sessions.enter', { sessions: this.shutdownSnapshot() });
+      relocationDebug(
+        'shutdown.sessions.enter',
+        { sessions: this.shutdownSnapshot() },
+        this.options.diagnosticLease
+      );
     let failure: { error: unknown } | undefined;
     try {
       await Promise.allSettled(
@@ -1323,7 +1445,8 @@ export class ZLinkStreamSessionNodeRuntime {
         relocationDebugTerminal(
           'shutdown.sessions.exit',
           { sessions: this.shutdownSnapshot() },
-          failure
+          failure,
+          this.options.diagnosticLease
         );
     }
   }
@@ -1388,7 +1511,9 @@ export class ZLinkStreamSessionNodeRuntime {
         this.options.nativeSessionService,
         this.options.meshCompletions,
         undefined,
-        this.options.nativeSessionRouteForMesh
+        this.options.nativeSessionRouteForMesh,
+        undefined,
+        this.options.diagnosticLease
       );
     const payloadBytes = messageToBytes(payload);
     if (header.name === ZLINK_STREAM_HEARTBEAT_PING) {
@@ -1544,17 +1669,50 @@ export class ZLinkStreamSessionNodeRuntime {
         throw error;
       }
       const admission = this.options.authenticationAdmission;
+      const queue = this.options.admissionQueue;
+      const socket = this.options.socket;
+      let queueAdmission: Parameters<ZLinkStreamSessionRuntime['enqueuePacket']>[5];
+      if (queue !== undefined && decodedHeader.name === enqueuePacketName) {
+        if (decodedHeader.kind === ZLinkStreamMessageKind.Request) {
+          session = this.getOrCreateSession(routingId, decodedHeader);
+          if (session !== undefined && !session.stream.shutdownTransportClosed) {
+            session.recordInbound();
+            void this.enqueueAdmission(session, routingId, decodedHeader).catch((error) =>
+              this.options.onError?.(error)
+            );
+          }
+        }
+        return bytes;
+      }
       if (admission?.isAuthentication(decodedHeader) === true) {
+        if (queue !== undefined) {
+          const connection = this.admissionConnection(queue, routingId);
+          const epoch =
+            connection === undefined
+              ? undefined
+              : queue.verify(connection, decodedHeader.admissionTicket);
+          if (connection === undefined || epoch === undefined) {
+            this.findSession(routingId)?.recordInbound();
+            void admission
+              .replyRejected(socket, routingId, decodedHeader, 'queueRequired')
+              .catch((error) => this.options.onError?.(error));
+            return bytes;
+          }
+          queueAdmission = {
+            admit: queue.globalLimitEnabled ? () => queue.admit(connection, epoch) : undefined,
+            reject: (reason) =>
+              admission
+                .replyRejected(socket, routingId, decodedHeader, reason)
+                .catch((error) => this.options.onError?.(error)),
+            used: () => queue.ticketUsed(connection)
+          };
+        }
         releaseAuthentication = admission.tryAcquire();
         if (releaseAuthentication === undefined) {
           this.findSession(routingId)?.recordInbound();
-          permit.releaseAfterInternalProcessing();
-          releasePermitOnFailure = false;
           void admission
-            .replyRejected(this.options.socket, routingId, decodedHeader)
-            .catch((error) => {
-              this.options.onError?.(error);
-            });
+            .replyRejected(socket, routingId, decodedHeader)
+            .catch((error) => this.options.onError?.(error));
           return bytes;
         }
       }
@@ -1599,7 +1757,8 @@ export class ZLinkStreamSessionNodeRuntime {
         decodedHeader,
         owner,
         applicationPermit,
-        releaseAuthentication
+        releaseAuthentication,
+        queueAdmission
       );
       releaseAuthentication = undefined;
       releasePermitOnFailure = false;
@@ -1630,6 +1789,53 @@ export class ZLinkStreamSessionNodeRuntime {
         this.recyclePacket(packet);
       }
     }
+  }
+
+  private admissionConnection(
+    queue: AdmissionQueueNode,
+    routingId: unknown
+  ): AdmissionConnection | undefined {
+    const rid = encodeRoutingIdStorageHex(toBackendRoutingId(routingId));
+    return queue.connection(this.options.nodeName!, Buffer.from(rid, 'hex').toString('base64url'));
+  }
+
+  private async enqueueAdmission(
+    session: ZLinkStreamSessionRuntime,
+    routingId: unknown,
+    header: ZLinkStreamFrameHeader
+  ): Promise<void> {
+    const admission = this.options.authenticationAdmission!;
+    const connection = this.admissionConnection(this.options.admissionQueue!, routingId);
+    let update: AdmissionUpdate | undefined;
+    if (connection !== undefined) {
+      session.admissionQueueConnection = connection;
+      try {
+        update = await this.options.enqueueAdmission!(connection);
+      } catch (error) {
+        this.options.onError?.(error);
+      }
+    }
+    if (session.stream.shutdownTransportClosed) return;
+    if (update === undefined) {
+      await admission.replyRejected(this.options.socket, routingId, header, 'unavailable');
+    } else {
+      await admission.replyEnqueue(this.options.socket, routingId, header, update);
+    }
+  }
+
+  async deliverAdmission(delivery: AdmissionDelivery): Promise<void> {
+    const sessionRid = Buffer.from(delivery.sessionRid, 'base64url').toString('hex');
+    const session = this.getActiveSession(sessionRid);
+    if (session?.admissionQueueConnection === undefined || session.stream.shutdownTransportClosed) {
+      return;
+    }
+    const name = delivery.kind === 'ticket' ? ticketPacketName : positionPacketName;
+    await this.options.authenticationAdmission!.push(
+      this.options.socket,
+      session.stream.actorBindingRoutingId,
+      name,
+      admissionUpdate(delivery)
+    );
   }
 
   private takePacket(): ZLinkBackendStreamPacket {
@@ -1959,7 +2165,9 @@ export class ZLinkStreamSessionNodeRuntime {
         this.options.nativeSessionService,
         this.options.meshCompletions,
         undefined,
-        this.options.nativeSessionRouteForMesh
+        this.options.nativeSessionRouteForMesh,
+        undefined,
+        this.options.diagnosticLease
       );
       void rejected.closeForDrain().catch((error) => this.options.onError?.(error));
       return undefined;
@@ -1987,6 +2195,9 @@ export class ZLinkStreamSessionNodeRuntime {
   ): void {
     if (this.sessions.get(sessionId) !== session) return;
     this.sessions.delete(sessionId);
+    if (session.admissionQueueConnection !== undefined) {
+      this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
+    }
     if (!creationFailed) return;
 
     // Keep failed attempts after close because ready events and packets can
