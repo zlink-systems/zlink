@@ -501,21 +501,26 @@ int session_creation_failure (bool websocket)
     const std::string exception_message = "application session factory rejected connection";
     std::atomic_bool fail_next{false};
     std::atomic_size_t factory_failures{0};
-    std::atomic_size_t diagnostic_errors{0};
-    std::atomic_size_t creation_failure_flows{0};
+    struct log_counts_t
+    {
+        std::atomic_size_t diagnostic_errors{0};
+        std::atomic_size_t creation_failure_flows{0};
+    };
+    auto log_counts = std::make_shared<log_counts_t> ();
 
     auto app = fw::app_t::create ();
-    app.logging ().use_provider ("admission-test", [&] (const fw::log_record_t &record) {
+    app.logging ().use_provider ("admission-test", [log_counts, node_name, exception_message] (
+                                                     const fw::log_record_t &record) {
         std::string details = record.message;
         for (const auto &field : record.fields) {
             details += " " + field.value;
             if (field.value == "session_creation_failed")
-                ++creation_failure_flows;
+                ++log_counts->creation_failure_flows;
         }
         if (record.level == fw::log_level_t::error && details.find (node_name) != std::string::npos
             && details.find (admission_test_session_t::session_name) != std::string::npos
             && details.find (exception_message) != std::string::npos)
-            ++diagnostic_errors;
+            ++log_counts->diagnostic_errors;
     });
     app.advanced ().services ().add_factory<admission_test_session_t> (
       [&] (fw::service_provider_t &) {
@@ -595,19 +600,20 @@ int session_creation_failure (bool websocket)
         auto next = connector::connector_factory_t::create (client_options);
         next_connection_ok = next.connect () && echo_ok (next);
     }
+    fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + 5s);
     app.stop ();
     host.join ();
 
     const bool passed = transport_error && existing_connection_ok && next_connection_ok
-                        && factory_failures == 1 && diagnostic_errors == 1
-                        && creation_failure_flows == 0 && host_result == 0;
+                        && factory_failures == 1 && log_counts->diagnostic_errors == 1
+                        && log_counts->creation_failure_flows == 0 && host_result == 0;
     std::cout << (passed ? "PASS" : "FAIL") << " STREAM session creation failure"
               << " transport_error=" << transport_error
               << " existing_connection_ok=" << existing_connection_ok
               << " next_connection_ok=" << next_connection_ok
               << " factory_failures=" << factory_failures
-              << " diagnostic_errors=" << diagnostic_errors
-              << " connection_only_creation_failure_flows=" << creation_failure_flows
+              << " diagnostic_errors=" << log_counts->diagnostic_errors
+              << " connection_only_creation_failure_flows=" << log_counts->creation_failure_flows
               << " host_result=" << host_result << '\n';
     return passed ? 0 : 1;
 }

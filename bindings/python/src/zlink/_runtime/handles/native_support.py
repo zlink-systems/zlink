@@ -2,6 +2,7 @@
 
 import ctypes
 import errno as _errno
+import operator
 
 from ...contracts.core.routing_id import RoutingId
 from ...contracts.errors.codes import (
@@ -211,6 +212,21 @@ def _msg_size(msg):
     return int(lib().zlink_msg_size(ctypes.byref(msg)))
 
 
+def _read_native_msg_into(msg, buffer, offset):
+    view = memoryview(buffer)
+    if view.readonly:
+        raise TypeError("read_into requires a writable buffer")
+    offset = operator.index(offset)
+    size = _msg_size(msg)
+    if offset < 0 or offset > size:
+        raise ValueError("offset is outside the message")
+    count = min(view.nbytes, size - offset)
+    if count:
+        destination = ctypes.addressof(ctypes.c_char.from_buffer(view))
+        ctypes.memmove(destination, _msg_data_ptr(msg) + offset, count)
+    return count
+
+
 def _msg_refcnt(msg):
     error_out = ctypes.c_int()
     value = int(lib().zlink_msg_refcnt(ctypes.byref(msg), ctypes.byref(error_out)))
@@ -302,6 +318,9 @@ class _ReceivedPartsOwner:
 
     def to_bytes(self, index):
         return _msg_to_bytes(self.msg(index))
+
+    def read_into(self, index, buffer, offset):
+        return _read_native_msg_into(self.msg(index), buffer, offset)
 
     def close_part(self, index):
         if self._closed or not self._open_parts[index]:
