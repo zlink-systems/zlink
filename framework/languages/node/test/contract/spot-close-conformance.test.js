@@ -422,10 +422,10 @@ for (const scenario of ['local-second-close', 'remote-target-command']) {
       const closeAuthority = await owner.store.readAuthority(
         encodeAuthorityKey('user_spot', owner.ref.spotId)
       );
-      owner.manager.closeRegistrationReleasedBeforeTerminalForTest = async () => {
+      owner.manager.setCloseResultSettlingForTest(async () => {
         released.resolve();
         await continueClose.promise;
-      };
+      });
       const activation = owner.manager.resolveRelocationActivation(MESH, owner.ref.spotId);
       const first = activation.spot.context.close();
       try {

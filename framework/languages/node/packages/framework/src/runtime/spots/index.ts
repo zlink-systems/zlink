@@ -367,7 +367,12 @@ export class DefaultZLinkSpotManager {
     Map<string, Promise<ZLinkSpotActivation>>
   >();
   readonly closeOperations = new Map<string, ZLinkTargetSpotCloseOperation>();
-  private closeRegistrationReleasedBeforeTerminalForTest?: () => Promise<void>;
+  private closeResultSettlingForTest?: () => Promise<void>;
+
+  /** Test hook: runs after a Close result is decided and before it is returned. */
+  setCloseResultSettlingForTest(hook: (() => Promise<void>) | undefined): void {
+    this.closeResultSettlingForTest = hook;
+  }
   private readonly pendingInstanceTerminals = new Map<string, number>();
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
@@ -1536,8 +1541,8 @@ export class DefaultZLinkSpotManager {
           if (context?.replay !== undefined) record.operation = context.replay;
         });
     }
-    if (this.closeRegistrationReleasedBeforeTerminalForTest !== undefined) {
-      await this.closeRegistrationReleasedBeforeTerminalForTest();
+    if (this.closeResultSettlingForTest !== undefined) {
+      await this.closeResultSettlingForTest();
     }
     // An OnClosing failure never changes a Close result; host shutdown alone
     // reports it as its teardown outcome after cleanup has finished.
