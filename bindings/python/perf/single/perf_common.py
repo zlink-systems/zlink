@@ -46,6 +46,7 @@ from perf_metrics import (
     rows_by_case,
     safe_poll,
     stamp_payload,
+    stamp_single_payload,
     status_row_text,
     table_header_lines,
     throughput_unit,
@@ -56,6 +57,7 @@ from perf_metrics import (
 
 # Read once because this value is used on every measured-message path.
 _MEASUREMENT_PART_COUNT = 1 if os.environ.get("PERF_PART_COUNT") == "1" else 2
+_MEASUREMENT_EMPTY_TAIL = b""
 
 
 def parse_single_args(argv, *, pattern):
@@ -88,7 +90,7 @@ def measurement_part_count():
 
 
 def measurement_parts(payload):
-    return (payload,) if measurement_part_count() == 1 else (payload, b"")
+    return (payload,) if measurement_part_count() == 1 else (payload, _MEASUREMENT_EMPTY_TAIL)
 
 
 def measurement_payload(parts):
@@ -98,6 +100,23 @@ def measurement_payload(parts):
     if measurement_part_count() == 2 and len(parts[1]) != 0:
         return None
     return parts[0]
+
+
+def send_one_way_sync(sock, payload, *, routing_id=None):
+    """Submit the fixed-shape single-runner measurement frame."""
+    op = sock.send() if routing_id is None else sock.send(routing_id)
+    if _MEASUREMENT_PART_COUNT == 1:
+        op.message(payload)
+    else:
+        op.messages(payload, _MEASUREMENT_EMPTY_TAIL)
+    try:
+        op.submit_sync()
+        return True
+    except _submit_error_type() as exc:
+        if is_transient_submit_error(exc):
+            poll_idle_ms(1)
+            return False
+        raise
 
 
 def perf_context():
@@ -261,11 +280,7 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
     decoded strictly at offset 0 with an exact size check; latency = recv_ns -
     sent_ts_ns clamped to 0.0. Returns the updated received count."""
 
-    from perf_metrics import (
-        HEADER_FORMAT,
-        HEADER_MAGIC,
-        HEADER_SIZE,
-    )
+    from perf_metrics import _HEADER_UNPACK_FROM
 
     header_buffer = bytearray(HEADER_SIZE)
     zlink_mod = _require_zlink()
@@ -279,6 +294,9 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
     count = received
     expected_size = max(msg_size, HEADER_SIZE)
     recv_method = sock.subscribe_into if method == "subscribe" else sock.recv_into
+    part_count = _MEASUREMENT_PART_COUNT
+    unpack_header = _HEADER_UNPACK_FROM
+    sampler_add = latency_sampler.add
 
     try:
         while True:
@@ -301,9 +319,9 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                         and is_stop_token(parts[0].to_bytes())
                     ):
                         return count
-                    header_part = measurement_payload(parts)
-                    if header_part is None:
+                    if len(parts) != part_count or (part_count == 2 and len(parts[1]) != 0):
                         raise RuntimeError("invalid one-way application frame shape")
+                    header_part = parts[0]
                 except recv_error as exc:
                     if exc.result == no_data:
                         break
@@ -311,9 +329,7 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                 if len(header_part) != expected_size:
                     continue
                 header_part.read_into(header_buffer)
-                magic, hdr_run_id, phase, hdr_msg_size, _seq, sent_ts_ns = (
-                    struct.unpack_from(HEADER_FORMAT, header_buffer, 0)
-                )
+                magic, hdr_run_id, phase, hdr_msg_size, _seq, sent_ts_ns = unpack_header(header_buffer, 0)
                 if (
                     magic != HEADER_MAGIC
                     or phase != 1
@@ -326,9 +342,9 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                     continue
                 count += 1
                 if sent_ts_ns > 0 and recv_ts_ns >= sent_ts_ns:
-                    latency_sampler.add(recv_ts_ns - sent_ts_ns)
+                    sampler_add(recv_ts_ns - sent_ts_ns)
                 else:
-                    latency_sampler.add(0.0)
+                    sampler_add(0.0)
     finally:
         poller.close()
 
