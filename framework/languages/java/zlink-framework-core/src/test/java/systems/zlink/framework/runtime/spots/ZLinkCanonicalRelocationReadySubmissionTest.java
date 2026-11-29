@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -160,22 +161,24 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 12);
 
         AtomicInteger commits = new AtomicInteger();
-        AtomicInteger aggregateAborts = new AtomicInteger();
+        AtomicInteger authorityAborts = new AtomicInteger();
         ZLinkLocationRepository observedLocations =
                 (ZLinkLocationRepository)
                         Proxy.newProxyInstance(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("commitAggregate")) {
+                                    if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                            .isStandaloneCommit(method, args)) {
                                         if (commits.incrementAndGet() == 1 && corruptCommit) {
                                             return CompletableFuture.failedFuture(
                                                     new ZLinkFrameworkException(
                                                             ZLinkFrameworkErrorKind.DATA_LOST,
                                                             "Location Store capacity record is inconsistent"));
                                         }
-                                    } else if (method.getName().equals("abortAggregate")) {
-                                        aggregateAborts.incrementAndGet();
+                                    } else if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                            .isStandaloneAbort(method, args)) {
+                                        authorityAborts.incrementAndGet();
                                     }
                                     try {
                                         return method.invoke(locations, args);
@@ -409,7 +412,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                 "a retryable READY conflict retains the hidden Restore stage");
         assertEquals(
                 0,
-                aggregateAborts.get(),
+                authorityAborts.get(),
                 "the exact immutable Prepare fence remains retryable rather than terminal ABORTED");
         assertEquals(1, target.get().attemptCountsForTest().targets());
         assertEquals(0, retainedExpiry.size(), "the target must not choose a Restore expiry");

@@ -353,6 +353,51 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
+    void aggregateCommitClearsPendingCreationOnPreservedParticipant() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var seed =
+                (com.fasterxml.jackson.databind.node.ObjectNode)
+                        json.readTree(encodedAuthorityRecord());
+        seed.putObject("pendingCreation")
+                .put("reservationId", "pending-reservation")
+                .put("requestContentReference", "inline-v1:AA")
+                .put("requestSha256", "0".repeat(64))
+                .put("requestEncodedSize", 1);
+        var fixture =
+                preparedFixture(
+                        1,
+                        new UUID(0, 9),
+                        7,
+                        ZLinkAuthorityGenerationTransition.PRESERVE,
+                        json.writeValueAsBytes(seed));
+        var key = fixture.request().participants().getFirst().authorityKey();
+        var before =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        fixture.repository().read(key, () -> false).toCompletableFuture().join());
+        assertTrue(before.pendingCreation().isPresent());
+
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.repository()
+                                .prepareAggregate(fixture.request(), () -> false)
+                                .toCompletableFuture()
+                                .join());
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED,
+                fixture.repository()
+                        .commitAggregate(prepared.fence(), List.of(), () -> false)
+                        .toCompletableFuture()
+                        .join());
+        var committed =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        fixture.repository().read(key, () -> false).toCompletableFuture().join());
+        assertTrue(committed.pendingCreation().isEmpty(), "commit must clear pending creation");
+    }
+
+    @Test
     void abortedAggregateStopsProjectingThePrePrepareVersion() throws Exception {
         var fixture = preparedFixture(1, new UUID(0, 13), 1);
         var request = fixture.request();
@@ -4782,7 +4827,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
     private static AggregateFixture preparedFixture(
             int count, UUID id, long generation, ZLinkAuthorityGenerationTransition transition) {
         return preparedFixture(
-                count, id, generation, transition, new ZLinkInMemoryProviderLocationStore());
+                count,
+                id,
+                generation,
+                transition,
+                new ZLinkInMemoryProviderLocationStore(),
+                encodedAuthorityRecord());
     }
 
     private static AggregateFixture preparedFixture(
@@ -4791,6 +4841,26 @@ final class ZLinkProviderAuthorityRepositoryTest {
             long generation,
             ZLinkAuthorityGenerationTransition transition,
             ZLinkLocationStore store) {
+        return preparedFixture(count, id, generation, transition, store, encodedAuthorityRecord());
+    }
+
+    private static AggregateFixture preparedFixture(
+            int count,
+            UUID id,
+            long generation,
+            ZLinkAuthorityGenerationTransition transition,
+            byte[] seed) {
+        return preparedFixture(
+                count, id, generation, transition, new ZLinkInMemoryProviderLocationStore(), seed);
+    }
+
+    private static AggregateFixture preparedFixture(
+            int count,
+            UUID id,
+            long generation,
+            ZLinkAuthorityGenerationTransition transition,
+            ZLinkLocationStore store,
+            byte[] seed) {
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -4805,7 +4875,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 store,
                 actorCapacityKey(target.meshName(), target.rid().toString(), "active"),
                 count);
-        byte[] seed = encodedAuthorityRecord();
         var participants = new ArrayList<ZLinkAggregateParticipant>();
         for (int index = 0; index < count; index++) {
             String key = ZLinkAuthorityKeyCodec.actor("authority-%04d".formatted(index));

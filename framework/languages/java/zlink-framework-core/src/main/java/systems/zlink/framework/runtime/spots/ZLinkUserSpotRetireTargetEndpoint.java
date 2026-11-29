@@ -71,7 +71,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 ZLinkInternalSpotNode.RelocationStagingIngressHandler {
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkUserSpotRetireTargetEndpoint.class.getName());
-    private static final ZLinkStoreCancellation OPEN = () -> false;
+    static final ZLinkStoreCancellation OPEN = () -> false;
     private static final ZLinkRelocationCancellation NOT_CANCELLED = () -> false;
 
     private final RoutingId localNodeRid;
@@ -388,15 +388,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
             return publishActor(request, completions);
         }
         TargetStage target = requireStage(request);
+        var prepared = target.authority().prepared().get();
         return coordinator
-                .readTargetAuthorities(
-                        expectedParticipants(request),
-                        new ZLinkAggregateFence(
-                                request.fence().aggregateId(),
-                                request.fence().aggregateGeneration()),
-                        new ZLinkLocationOwnerToken(
-                                request.targetOwnerId(), request.targetOwnerLeaseGeneration()),
-                        OPEN)
+                .readTargetAuthorities(prepared, OPEN)
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> generations = new HashMap<>();
@@ -477,7 +471,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     .thenCompose(
                                             ignored ->
                                                     openAndNormalize(
-                                                            request,
+                                                            prepared,
                                                             () ->
                                                                     staging.openAdmission(
                                                                                     target.staged())
@@ -1298,18 +1292,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
         throw new IllegalStateException("relocation participant is absent: " + objectId);
     }
 
-    private static List<ZLinkAggregateRelocationCoordinator.ExpectedParticipant>
-            expectedParticipants(ZLinkSpotRetireControl.StageRequest request) {
-        return request.participants().stream()
-                .map(
-                        value ->
-                                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
-                                        value.authorityKey(),
-                                        value.objectGeneration(),
-                                        value.sourceAuthorityOwnerGeneration()))
-                .toList();
-    }
-
     private record ParticipantSlot(
             long id, ZLinkSpotRetireControl.ParticipantFence fence, long replyRouteId) {}
 
@@ -1438,15 +1420,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
             return target.joinPublished();
         }
         var participant = request.participants().getFirst();
+        var prepared = target.authority().prepared().get();
         return coordinator
-                .readTargetOwnerGenerations(
-                        expectedParticipants(request),
-                        new ZLinkAggregateFence(
-                                request.fence().aggregateId(),
-                                request.fence().aggregateGeneration()),
-                        new ZLinkLocationOwnerToken(
-                                request.targetOwnerId(), request.targetOwnerLeaseGeneration()),
-                        OPEN)
+                .readTargetOwnerGenerations(prepared, OPEN)
                 .thenCompose(
                         generations -> {
                             long targetOwnerGeneration =
@@ -1469,7 +1445,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                             ignored ->
                                                     switchSessionRoutes(
                                                             target.request(), generations))
-                                    .thenCompose(ignored -> openPublishedActor(request, target));
+                                    .thenCompose(
+                                            ignored ->
+                                                    openPublishedActor(prepared, request, target));
                         });
     }
 
@@ -1478,15 +1456,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ActorTargetStage target,
             ZLinkTargetRelocationReplies completions) {
         var participant = request.participants().getFirst();
+        var preparedAuthority = target.authority().prepared().get();
         return ZLinkSerialExecutionQueue.yieldCurrent(
-                        coordinator.readTargetOwnerGenerations(
-                                expectedParticipants(request),
-                                ZLinkAggregateFence.markerlessRelocation(
-                                        request.fence().aggregateId()),
-                                new ZLinkLocationOwnerToken(
-                                        request.targetOwnerId(),
-                                        request.targetOwnerLeaseGeneration()),
-                                OPEN))
+                        coordinator.readTargetOwnerGenerations(preparedAuthority, OPEN))
                 .thenCompose(
                         generations -> {
                             long targetOwnerGeneration =
@@ -1551,7 +1523,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                                     .previousMembership(),
                                                                             targetOwnerGeneration);
                                                                     return openAndNormalize(
-                                                                            request,
+                                                                            preparedAuthority,
                                                                             completions,
                                                                             finishPublication);
                                                                 });
@@ -1631,9 +1603,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     private CompletionStage<Void> openPublishedActor(
-            ZLinkSpotRetireControl.StageRequest request, ActorTargetStage target) {
+            ZLinkAggregateRelocationCoordinator.Prepared prepared,
+            ZLinkSpotRetireControl.StageRequest request,
+            ActorTargetStage target) {
         return openAndNormalize(
-                request,
+                prepared,
                 () -> {
                     openActorAdmission(request, target);
                     return CompletableFuture.completedFuture(null);
@@ -1647,17 +1621,17 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     private CompletionStage<Void> openAndNormalize(
-            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkAggregateRelocationCoordinator.Prepared prepared,
             Supplier<CompletionStage<Void>> openDispatch) {
-        return openAndNormalize(request, null, openDispatch);
+        return openAndNormalize(prepared, null, openDispatch);
     }
 
     private CompletionStage<Void> openAndNormalize(
-            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkAggregateRelocationCoordinator.Prepared prepared,
             ZLinkTargetRelocationReplies directJoinReplies,
             Supplier<CompletionStage<Void>> openDispatch) {
         Supplier<CompletionStage<Void>> normalize =
-                () -> ZLinkSerialExecutionQueue.yieldCurrent(normalizer.normalize(request));
+                () -> ZLinkSerialExecutionQueue.yieldCurrent(normalizer.normalize(prepared));
         if (directJoinReplies != null && directJoinReplies.acceptedRows().isEmpty()) {
             return normalize.get().thenCompose(ignored -> openDispatch.get());
         }
@@ -1896,7 +1870,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     @FunctionalInterface
     interface SteadyNormalizer {
-        CompletionStage<Void> normalize(ZLinkSpotRetireControl.StageRequest request);
+        CompletionStage<Void> normalize(ZLinkAggregateRelocationCoordinator.Prepared prepared);
     }
 
     private record TargetStage(

@@ -443,26 +443,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             },
                             null,
                             Duration.ZERO,
-                            request ->
-                                    coordinator.normalizePublishedAggregate(
-                                            request.participants().stream()
-                                                    .map(
-                                                            value ->
-                                                                    new ZLinkAggregateRelocationCoordinator
-                                                                            .ExpectedParticipant(
-                                                                            value.authorityKey(),
-                                                                            value
-                                                                                    .objectGeneration(),
-                                                                            value
-                                                                                    .sourceAuthorityOwnerGeneration()))
-                                                    .toList(),
-                                            new ZLinkAggregateFence(
-                                                    request.fence().aggregateId(),
-                                                    request.fence().aggregateGeneration()),
-                                            new ZLinkLocationOwnerToken(
-                                                    request.targetOwnerId(),
-                                                    request.targetOwnerLeaseGeneration()),
-                                            NEVER),
+                            preparedAuthority ->
+                                    coordinator.normalizePublished(preparedAuthority, NEVER),
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,

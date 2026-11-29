@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityGenerationTransition;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
@@ -318,23 +317,7 @@ final class ZLinkTargetRelocationRepliesTest {
                                                 "canonical recovery must use the production replayer")),
                         new ZLinkSessionRelocationPeerClient(peer),
                         Duration.ofSeconds(1),
-                        stage ->
-                                coordinator.normalizePublishedAggregate(
-                                        participants.stream()
-                                                .map(
-                                                        participant ->
-                                                                new ZLinkAggregateRelocationCoordinator
-                                                                        .ExpectedParticipant(
-                                                                        participant.authorityKey(),
-                                                                        participant
-                                                                                .objectGeneration(),
-                                                                        participant
-                                                                                .sourceAuthorityOwnerGeneration()))
-                                                .toList(),
-                                        new ZLinkAggregateFence(
-                                                aggregateId, targetAttemptGeneration),
-                                        storeRequest.targetOwner(),
-                                        OPEN),
+                        prepared -> coordinator.normalizePublished(prepared, OPEN),
                         null,
                         ZLinkSpotRetireControl.client(peer),
                         authorityStore,
@@ -358,7 +341,12 @@ final class ZLinkTargetRelocationRepliesTest {
                         storeRequest.root(),
                         participants);
 
-        endpoint.stage(request).toCompletableFuture().join();
+        endpoint.stage(
+                        request,
+                        new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                () -> finalPrepared, () -> null))
+                .toCompletableFuture()
+                .join();
         var firstPutEntered = new CompletableFuture<Void>();
         var releaseFirstPut = new CompletableFuture<Void>();
         var resubmissions = new AtomicInteger();

@@ -396,27 +396,8 @@ final class ZLinkTargetEarlyAdmissionTest {
                             },
                             null,
                             Duration.ofSeconds(1),
-                            stage ->
-                                    coordinator.normalizePublishedAggregate(
-                                            stage.participants().stream()
-                                                    .map(
-                                                            participant ->
-                                                                    new ZLinkAggregateRelocationCoordinator
-                                                                            .ExpectedParticipant(
-                                                                            participant
-                                                                                    .authorityKey(),
-                                                                            participant
-                                                                                    .objectGeneration(),
-                                                                            participant
-                                                                                    .sourceAuthorityOwnerGeneration()))
-                                                    .toList(),
-                                            new ZLinkAggregateFence(
-                                                    stage.fence().aggregateId(),
-                                                    stage.fence().aggregateGeneration()),
-                                            new ZLinkLocationOwnerToken(
-                                                    stage.targetOwnerId(),
-                                                    stage.targetOwnerLeaseGeneration()),
-                                            () -> false),
+                            preparedAuthority ->
+                                    coordinator.normalizePublished(preparedAuthority, () -> false),
                             null,
                             null,
                             store,

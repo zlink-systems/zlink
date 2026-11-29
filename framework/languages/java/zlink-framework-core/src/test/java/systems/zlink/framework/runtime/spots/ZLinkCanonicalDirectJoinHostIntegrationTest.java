@@ -45,10 +45,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
@@ -578,26 +577,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             },
                             targetSessionClient,
                             TIMEOUT,
-                            request -> {
+                            prepared -> {
                                 EVENTS.add("target.normalize");
-                                return coordinator.normalizePublishedAggregate(
-                                        request.participants().stream()
-                                                .map(
-                                                        value ->
-                                                                new ZLinkAggregateRelocationCoordinator
-                                                                        .ExpectedParticipant(
-                                                                        value.authorityKey(),
-                                                                        value.objectGeneration(),
-                                                                        value
-                                                                                .sourceAuthorityOwnerGeneration()))
-                                                .toList(),
-                                        new ZLinkAggregateFence(
-                                                request.fence().aggregateId(),
-                                                request.fence().aggregateGeneration()),
-                                        new ZLinkLocationOwnerToken(
-                                                request.targetOwnerId(),
-                                                request.targetOwnerLeaseGeneration()),
-                                        OPEN);
+                                return coordinator.normalizePublished(prepared, OPEN);
                             },
                             null,
                             null,
@@ -686,9 +668,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         @Override
                         public CompletionStage<Void> stage(
                                 ZLinkSpotRetireControl.StageRequest request) {
+                            return stage(request, null);
+                        }
+
+                        @Override
+                        public CompletionStage<Void> stage(
+                                ZLinkSpotRetireControl.StageRequest request,
+                                ZLinkAggregateRelocationCoordinator.TargetIngressAuthority
+                                        authority) {
                             link.targetRequest.set(request);
                             EVENTS.add("target.stage.enter");
-                            return endpoint.stage(request)
+                            return endpoint.stage(request, authority)
                                     .whenComplete(
                                             (ignored, failure) ->
                                                     EVENTS.add(
@@ -1479,10 +1469,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         ZLinkLocationRepository.class.getClassLoader(),
                         new Class<?>[] {ZLinkLocationRepository.class},
                         (proxy, method, arguments) -> {
-                            if (method.getName().equals("commitAggregate")) {
+                            if (ZLinkAggregateRelocationCoordinatorTestAccess.isStandaloneCommit(
+                                    method, arguments)) {
                                 commits.incrementAndGet();
                                 firstCommitNanos.compareAndSet(0L, System.nanoTime());
-                            } else if (method.getName().equals("prepareAggregate")) {
+                            } else if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                    .isStandalonePrepare(method, arguments)) {
                                 EVENTS.add("authority.prepare");
                             }
                             try {

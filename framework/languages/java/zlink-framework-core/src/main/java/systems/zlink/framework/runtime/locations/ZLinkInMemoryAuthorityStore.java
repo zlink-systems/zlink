@@ -4,6 +4,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreMutation;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersion;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
@@ -140,6 +141,7 @@ final class ZLinkInMemoryAuthorityStore {
         }
         if (current.allocation.state() != ZLinkPlacementAllocationState.ACTIVE
                 || (!(mutation instanceof ZLinkAuthorityRestore)
+                        && !(mutation instanceof ZLinkAuthorityNewOwner)
                         && !(mutation instanceof ZLinkAuthorityPut preserve
                                 && preserve.preserved() != null)
                         && !ownerLeaseIsLive.test(current.owner))) {
@@ -176,6 +178,9 @@ final class ZLinkInMemoryAuthorityStore {
                             current.allocation);
             rows.put(key, stored);
             return stored(stored, now);
+        }
+        if (mutation instanceof ZLinkAuthorityNewOwner move) {
+            return moveStandaloneActor(key, current, move, now);
         }
         if (mutation instanceof ZLinkAuthorityDelete) {
             adjustActive(current.allocation, current.allocation.capacityBundle(), -1);
@@ -1430,6 +1435,63 @@ final class ZLinkInMemoryAuthorityStore {
                         .isPresent();
     }
 
+    private ZLinkAuthorityWriteResult moveStandaloneActor(
+            String key, Row current, ZLinkAuthorityNewOwner move, Instant now) {
+        var snapshot = snapshot(current, now);
+        var allocation =
+                current.allocation.moveTo(
+                        move.targetDescriptor(), move.targetDescriptorLifecycleGeneration());
+        var target = move.targetOwner();
+        if (!move.matches(snapshot)
+                || participantIsPrepared(key)
+                || !ownerLeaseIsLive.test(target)
+                || descriptorAdmission(
+                                move.targetDescriptor(),
+                                move.targetDescriptorLifecycleGeneration(),
+                                target,
+                                current.allocation.descriptor().equals(move.targetDescriptor())
+                                        ? ZLinkPlacementCapacityBundle.actor(0)
+                                        : allocation.capacityBundle())
+                        != DescriptorAdmission.ACCEPTED)
+            return new ZLinkAuthorityConflict(snapshot);
+        var failure = spotMembershipFailure(current.payload, move.payload(), null);
+        if (failure != null) return new ZLinkAuthorityConflict(snapshot, failure);
+        if (revision == Long.MAX_VALUE || authorityOwnerGeneration == Long.MAX_VALUE)
+            return new ZLinkAuthorityGenerationExhausted();
+        var replyConditions = new ArrayList<ZLinkStoreCondition>();
+        var replyMutations = new ArrayList<ZLinkStoreMutation>();
+        ZLinkAggregateCommitBatch.appendReplyRows(
+                move.prepared().relocationId(),
+                target,
+                Set.of(key),
+                move.acceptedReplies(),
+                replyConditions,
+                replyMutations);
+        relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));
+        for (var row : move.acceptedReplies()) {
+            if (relocationReplies.containsKey(row.key())) {
+                throw new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
+                        "Accepted relocation reply row already exists.");
+            }
+        }
+        for (var row : move.acceptedReplies()) {
+            relocationReplies.put(row.key(), new Reply(row, now.plus(row.retention())));
+        }
+        var moved =
+                new Row(
+                        nextVersion(),
+                        move.payload(),
+                        current.objectGeneration,
+                        ++authorityOwnerGeneration,
+                        target,
+                        allocation,
+                        move.prepared().phase("committed"));
+        adjustActive(current.allocation, current.allocation.capacityBundle(), -1);
+        adjustActive(allocation, allocation.capacityBundle(), 1);
+        rows.put(key, moved);
+        return stored(moved, now);
+    }
+
     private static ZLinkPlacementAllocation aggregateTargetAllocation(
             ZLinkAggregatePrepareRequest request) {
         ZLinkSpotTypeCapacityDelta spotType = request.capacityBundle().spotType().orElse(null);
@@ -1444,13 +1506,8 @@ final class ZLinkInMemoryAuthorityStore {
 
     private static ZLinkPlacementAllocation aggregateTargetAllocation(
             ZLinkAggregatePrepareRequest request, ZLinkPlacementAllocation source) {
-        return new ZLinkPlacementAllocation(
-                ZLinkPlacementAllocationState.ACTIVE,
-                source.objectKind(),
-                source.stableType(),
-                request.targetDescriptor(),
-                request.targetDescriptorLifecycleGeneration(),
-                source.capacityBundle());
+        return source.moveTo(
+                request.targetDescriptor(), request.targetDescriptorLifecycleGeneration());
     }
 
     private boolean targetSupportsAllocation(

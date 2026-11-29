@@ -1883,6 +1883,8 @@ completion reply가 없으며, source는 Location Store를 대신 갱신하지 �
 
 일시적 오류나 불확정 응답의 target CAS는 같은 expected source fence, `RelocationId`와 expected `StoreVersion`으로 원래 `NewOwner` CAS(`SpotWide`에는 §8.1의 whole-unit batch)를 다시 제출한다. Target은 이 재제출에 deadline이나 별도 timeout을 두지 않는다. 재제출은 같은 `RelocationId`의 target commit 확인, 이 target commit을 배제하는 definitive `Conflict`, source `Preserve` 확인, commit 확인 전 target lease 만료 중 하나로 끝난다. Target commit이 확인되면 target dispatch를 열고, 나머지 경우에는 staging을 폐기한다. Commit 확인 전에는 dispatch를 열지 않는다.
 
+Commit 없이 staging을 폐기하는 standalone Actor target은 relocation `phase`를 `aborted`(§9.1)로 바꾸는 CAS도 이 규칙으로 다시 제출하며, 이 재제출은 위 종료 조건에 더해 그 CAS의 적용으로도 끝난다. Expected `StoreVersion`이 그대로인 `Conflict`는 target commit을 배제하지 않으므로 불확정 응답으로 다룬다.
+
 Restore 유효시간(relocation을 시작한 operation의 deadline)은 source가 판정한다. Source는 이 시각에 target `NewOwner` CAS가 기대하는 `StoreVersion`을 조건으로 §6.1의
 `Preserve`를 실행한다. Source `Preserve` 성공이 확인되면 target의 늦은 CAS는 commit할 수
 없다. Source는 owner로 남아 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의
