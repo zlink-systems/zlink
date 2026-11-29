@@ -251,7 +251,8 @@ class _NativePublisherSendOp(_PublishOpBase):
     __slots__ = ("_handle", "_topic")
 
     def __init__(self, socket, topic):
-        # Keep this wrapper's slot initialization local on the per-publish path.
+        # Inlines _PublishOpBase.__init__ on the per-publish path (no super() call);
+        # test_native_publish_op_initializes_every_base_slot_like_base keeps them equal.
         self._socket = socket
         self._payload = _NO_PAYLOAD
         self._parts = None
