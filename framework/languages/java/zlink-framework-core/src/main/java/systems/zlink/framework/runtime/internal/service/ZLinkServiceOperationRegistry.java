@@ -1201,15 +1201,13 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
         @Override
         void dispatch() {
-            long dispatcherStartNanos = System.nanoTime();
             try {
-                super.dispatch();
-            } finally {
-                // The debug record is written after the caller completes so stderr never delays it.
                 if (expired != 0) {
                     progress.report(
-                            expired, scheduledDeadlineNanos, ownerVisitNanos, dispatcherStartNanos);
+                            expired, scheduledDeadlineNanos, ownerVisitNanos, System.nanoTime());
                 }
+            } finally {
+                super.dispatch();
             }
         }
     }
