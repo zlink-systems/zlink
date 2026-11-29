@@ -37,8 +37,9 @@ Framework uses the registered provider instance.
 
 The provider doesn't interpret the business meaning of the bytes it stores. It stores, as
 uninterpreted bytes, the [activation envelope](../00-foundation/02-glossary.en.md#activation-envelope) bundling
-the first application message and creation information, the reply payload and completion result of
-a request that finished after relocation, and the reference list of those payloads. The execution
+the first application message and creation information. Results of requests that finish after
+relocation are Location Store rows, not this provider
+([Location runtime §9.3](01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed)). The execution
 procedure for [cold activation](../00-foundation/02-glossary.en.md#cold-activation) — which creates a new
 instance and prepares it to process the first message when an
 [Instance Spot](../00-foundation/02-glossary.en.md#entry-user-instance-spot) that could be created

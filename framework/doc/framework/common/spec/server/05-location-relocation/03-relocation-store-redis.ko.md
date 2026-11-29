@@ -34,9 +34,10 @@ Application은 이 SPI를 직접 호출하지 않는다. Provider package가 SPI
 등록된 provider instance를 사용한다.
 
 Provider는 저장할 bytes의 업무 의미를 해석하지 않는다. 최초 application message와 생성
-정보를 묶은 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope), relocation 뒤
-완료된 request의 reply payload와 완료 결과, 그리고 그 payload들의 reference 목록도 해석하지
-않은 bytes로 저장한다. 최초 message를 계기로 필요한 시점에 만들 수 있는
+정보를 묶은 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)를 해석하지 않은
+bytes로 저장한다. Relocation 뒤 완료된 request의 결과는 이 provider가 아니라 Location Store row다
+([Location runtime §9.3](01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)).
+최초 message를 계기로 필요한 시점에 만들 수 있는
 [Instance Spot](../00-foundation/02-glossary.ko.md#entry-user-instance-spot)이 아직 실행
 중이 아닐 때 새 instance를 만들고 그 message를 처리할 수 있게 준비하는
 [cold activation](../00-foundation/02-glossary.ko.md#cold-activation)과 Actor Join의 실행 절차도 이
