@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.locations;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,7 +13,11 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimResult;
@@ -749,35 +754,17 @@ final class ZLinkLocationRuntimeRecoveryTest {
         var store = new DelayedClaimStore();
         var clock = new AtomicLong(1L);
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
-        var records = new AtomicInteger();
-        var logger = Logger.getLogger(ZLinkLocationRuntime.class.getName());
-        var listener =
-                new Handler() {
-                    @Override
-                    public void publish(LogRecord record) {
-                        if ("location.startup_claim_cleanup_abandoned"
-                                .equals(record.getMessage())) {
-                            records.incrementAndGet();
-                        }
-                    }
-
-                    @Override
-                    public void flush() {}
-
-                    @Override
-                    public void close() {}
-                };
-        logger.addHandler(listener);
-        try (var runtime =
-                new ZLinkLocationRuntime(
-                        ZLinkRegisteredLocationStores.fromUnified(store),
-                        "owner-a",
-                        Duration.ofSeconds(15),
-                        Duration.ofSeconds(1),
-                        Duration.ofMillis(100),
-                        Duration.ZERO,
-                        clock::get,
-                        scheduler)) {
+        try (var warning = new StartupCleanupWarning();
+                var runtime =
+                        new ZLinkLocationRuntime(
+                                ZLinkRegisteredLocationStores.fromUnified(store),
+                                "owner-a",
+                                Duration.ofSeconds(15),
+                                Duration.ofSeconds(1),
+                                Duration.ofMillis(100),
+                                Duration.ZERO,
+                                clock::get,
+                                scheduler)) {
             Instant stopDeadline = Instant.now().plusSeconds(10);
             var startup =
                     runtime.start(RoutingId.from("node-a"), () -> stopDeadline)
@@ -798,9 +785,77 @@ final class ZLinkLocationRuntimeRecoveryTest {
             assertEquals(0, store.releaseCount.get());
             assertEquals(0, store.heartbeatRenewals.get());
             assertTrue(scheduler.tasks.stream().allMatch(Future::isDone), "No pending heartbeat");
-            assertEquals(1, records.get());
-        } finally {
-            logger.removeHandler(listener);
+            assertEquals(
+                    "zlink-process-telemetry", warning.deliveryThread.get(5, TimeUnit.SECONDS));
+            assertEquals(1, warning.count.get());
+        }
+    }
+
+    @Test
+    void hostCloseDeliversStartupCleanupWarningBeforeRetiringTelemetry() throws Exception {
+        var store = new DelayedClaimStore();
+        var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var warning = new StartupCleanupWarning();
+                var locations =
+                        new ZLinkLocationRuntime(
+                                stores,
+                                "host-owner",
+                                Duration.ofSeconds(15),
+                                Duration.ofSeconds(1),
+                                Duration.ofMillis(100),
+                                Duration.ZERO,
+                                clock::get,
+                                scheduler)) {
+            var runtime =
+                    ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                            new DefaultZLinkFrameworkOptions(),
+                            new ZLinkJavaBackendAdapterFactory(),
+                            ZLinkHandlerActivator.reflection(),
+                            null,
+                            new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                    .locationStores(stores)
+                                    .locationRuntime(locations));
+            store.claimCalled.get(5, TimeUnit.SECONDS);
+            var expiry = scheduler.nextTask();
+            var closing = CompletableFuture.runAsync(runtime::close);
+            var timer = expiry.get(5, TimeUnit.SECONDS);
+            clock.addAndGet(timer.getDelay(TimeUnit.NANOSECONDS));
+            timer.run();
+            var failure =
+                    assertThrows(ExecutionException.class, () -> closing.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(TimeoutException.class, failure.getCause().getCause());
+            assertEquals(
+                    "zlink-process-telemetry", warning.deliveryThread.get(5, TimeUnit.SECONDS));
+            assertEquals(1, warning.count.get());
+        }
+    }
+
+    private static final class StartupCleanupWarning extends Handler implements AutoCloseable {
+        private final Logger logger = Logger.getLogger(ZLinkLocationRuntime.class.getName());
+        private final CompletableFuture<String> deliveryThread = new CompletableFuture<>();
+        private final AtomicInteger count = new AtomicInteger();
+
+        StartupCleanupWarning() {
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            String message = record.getMessage();
+            if (message != null && message.startsWith("location.startup_claim_cleanup_abandoned")) {
+                count.incrementAndGet();
+                deliveryThread.complete(Thread.currentThread().getName());
+            }
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
         }
     }
 

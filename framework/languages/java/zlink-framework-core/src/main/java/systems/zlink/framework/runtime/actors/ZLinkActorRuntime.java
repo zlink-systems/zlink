@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
@@ -52,7 +54,6 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkDirectJoinRelocationAuthority;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
@@ -309,7 +310,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private ZLinkRelayMetadataPolicy metadataPolicy = ZLinkRelayMetadataPolicy.EMPTY;
     private volatile ZLinkDirectJoinRelocation directJoinRelocation;
     private volatile ZLinkLocationRepository actorJoinAuthorityStore;
-    private volatile ZLinkActorJoinRelocationPort actorJoinRelocationPort;
+    volatile ZLinkActorJoinRelocationPort actorJoinRelocationPort;
     private volatile MessageFollowNoticeSender messageFollowNoticeSender;
 
     /**
@@ -448,6 +449,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         actorJoinRelocationPort = Objects.requireNonNull(port, "port");
     }
 
+    CompletionStage<Void> awaitActorTargetPublication(
+            ZLinkBackendActorRef actor, long deadlineNanos) {
+        var port = actorJoinRelocationPort;
+        return port == null
+                ? CompletableFuture.completedFuture(null)
+                : port.awaitTargetPublication(actor, deadlineNanos);
+    }
+
     CompletionStage<ZLinkActorJoinRelocationPort.Submission> relocateActorJoin(
             ZLinkActorJoinRelocationPort.Goal goal, Duration timeout) {
         locations.ensureOwnerAdmissionOpen();
@@ -511,20 +520,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 applicationState,
                 acceptedJournal,
                 rawReply);
-    }
-
-    public CompletionStage<ZLinkDirectJoinRelocationAuthority.CommittedActorTenure>
-            commitDeferredJoinRelocation(ZLinkActorSpotRoutePackets.TransferRequest request) {
-        ZLinkDirectJoinRelocation relocation = directJoinRelocation;
-        if (request.relocationManifest() == null) {
-            return CompletableFuture.completedFuture(null);
-        }
-        if (relocation == null) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkConfigurationException(
-                            "direct Actor Join relocation authority is unavailable"));
-        }
-        return relocation.commitPrepared(request.relocationManifest(), request.actorRef());
     }
 
     public CompletionStage<DeferredJoinRelocationRoot> loadDeferredJoinRelocation(
@@ -3913,7 +3908,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 : ZLinkChannelEnvelope.KIND_COMMAND,
                         target.routerChannelId(),
                         ZLinkActorSpotRoutePackets.ACTOR_PACKET_NAME,
-                        "application/octet-stream",
+                        BINARY_CONTENT_TYPE,
                         null,
                         Map.of(),
                         null);

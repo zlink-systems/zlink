@@ -27,6 +27,8 @@ import java.util.function.Supplier;
 
 /** Coordinates the Spot queue and its named timer execution queues. */
 public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
+    static final String SPOT_LANE = "spot";
+    static final String TIMER_LANE_PREFIX = "timer:";
     final ZLinkSerialExecutionQueue spotQueue;
     private final ZLinkSerialExecutionQueue infrastructureQueue;
     private final Executor serialExecutor;
@@ -750,14 +752,14 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return stateLane.runNowOrQueue(
                 () -> {
                     LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes = new LinkedHashMap<>();
-                    lanes.put("spot", spotQueue);
+                    lanes.put(SPOT_LANE, spotQueue);
                     if (sharedSpotGate) {
                         timerQueues.entrySet().stream()
                                 .sorted(Map.Entry.comparingByKey())
                                 .forEach(
                                         entry ->
                                                 lanes.put(
-                                                        "timer:" + entry.getKey(),
+                                                        TIMER_LANE_PREFIX + entry.getKey(),
                                                         entry.getValue()));
                     }
                     for (String actorId : participantActorIds) {

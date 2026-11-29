@@ -7570,7 +7570,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var provider = new InspectAuthorityBatchLocationStore(fixture.Provider);
         var rootKey = new ZLinkStoreKey(AggregatePrefix(fixture.Prepared.Fence));
-        provider.BeforeRead = async key =>
+        provider.BeforeRead = async (key, _) =>
         {
             if (key != rootKey)
                 return;
@@ -7931,6 +7931,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         ZLinkAggregatePrepareRequest Request
     )> PrepareInventoryFixtureAsync(int participantCount)
     {
+        var (provider, repository, request) = await SeedInventoryFixtureAsync(participantCount);
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(request)
+        );
+        return (provider, repository, prepared, request);
+    }
+
+    private static async ValueTask<(
+        ZLinkInMemoryProviderLocationStore Provider,
+        ZLinkProviderLocationRepository Repository,
+        ZLinkAggregatePrepareRequest Request
+    )> SeedInventoryFixtureAsync(int participantCount)
+    {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(
@@ -7969,10 +7982,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             participantCount
         );
         var request = AggregateRequest(participants, targetDescriptor, targetOwner);
-        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
-            await repository.PrepareAggregateAsync(request)
-        );
-        return (provider, repository, prepared, request);
+        return (provider, repository, request);
     }
 
     private static JsonNode Property(JsonObject json, string propertyName) =>
@@ -8997,7 +9007,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         : IZLinkLocationStore
     {
         public Func<ZLinkStoreWriteRequest, Task>? Inspect { get; set; }
-        public Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
+        public Func<ZLinkStoreKey, CancellationToken, Task>? BeforeRead { get; set; }
         public Func<ZLinkStoreScanRequest, Task<ZLinkStoreScanResult>>? ScanOverride { get; set; }
 
         public ValueTask<ZLinkStoreScanResult> InnerScanAsync(ZLinkStoreScanRequest request) =>
@@ -9009,7 +9019,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         )
         {
             if (BeforeRead is { } beforeRead)
-                await beforeRead(key);
+                await beforeRead(key, cancellationToken);
             return await inner.ReadAsync(key, cancellationToken);
         }
 

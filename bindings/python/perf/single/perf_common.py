@@ -253,36 +253,6 @@ def recv_nonblocking(sock, *, method="recv"):
         raise
 
 
-def storage_data_part(storage):
-    """Return the bytes of the final (data) frame of a received message
-    without materializing every frame via to_bytes_list(). The metric
-    payload is always the last frame (C recv_single_part_header_flags
-    rejects extra/routing frames); router prepends only a routing frame
-    as binding metadata, never as a data frame here."""
-
-    parts = storage.parts
-    if not parts:
-        return b""
-    return parts[-1].to_bytes()
-
-
-def recv_into_storage(sock, storage, *, method="recv", blocking=True):
-    """C perf_single_one_way.hpp recv idiom: blocking first recv then a
-    DONTWAIT burst-drain, both reusing one caller-owned storage object
-    (no poller, no per-message storage allocation). Returns True on a
-    received message, False on EAGAIN/NO_DATA."""
-
-    zlink_mod = _require_zlink()
-    recv_method = sock.subscribe_into if method == "subscribe" else sock.recv_into
-    flags = 0 if blocking else int(zlink_mod.RecvFlags.DONT_WAIT)
-    try:
-        return bool(recv_method(storage, flags=flags))
-    except zlink_mod.RecvError as exc:
-        if exc.result == zlink_mod.RecvResult.NO_DATA:
-            return False
-        raise
-
-
 def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                          received, latency_sampler):
     """C perf_single_one_way.hpp run_active_phase receiver, fused for the
@@ -306,6 +276,8 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
     time_ns = time.monotonic_ns
     active_end_ns = int(active_end * 1_000_000_000)
     count = received
+    expected_size = max(msg_size, HEADER_SIZE)
+    recv_method = sock.subscribe_into if method == "subscribe" else sock.recv_into
 
     try:
         while True:
@@ -319,28 +291,26 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
 
             while True:
                 try:
-                    recv_method = (
-                        sock.subscribe_into if method == "subscribe" else sock.recv_into
-                    )
-                    if recv_method(storage, flags=dont_wait):
-                        parts = storage.to_bytes_list()
-                        if len(parts) == 1 and is_stop_token(parts[0]):
-                            return count
-                        data = measurement_payload(parts)
-                        if data is None:
-                            raise RuntimeError(
-                                "invalid one-way application frame shape"
-                            )
-                    else:
+                    if not recv_method(storage, flags=dont_wait):
                         break
+                    parts = storage.parts
+                    if (
+                        len(parts) == 1
+                        and len(parts[0]) == len(STOP_TOKEN)
+                        and is_stop_token(parts[0].to_bytes())
+                    ):
+                        return count
+                    header_part = measurement_payload(parts)
+                    if header_part is None:
+                        raise RuntimeError("invalid one-way application frame shape")
                 except recv_error as exc:
                     if exc.result == no_data:
                         break
                     raise
-                if data is None or len(data) != max(msg_size, HEADER_SIZE):
+                if len(header_part) != expected_size:
                     continue
                 magic, hdr_run_id, phase, hdr_msg_size, _seq, sent_ts_ns = (
-                    struct.unpack_from(HEADER_FORMAT, data, 0)
+                    struct.unpack_from(HEADER_FORMAT, header_part.to_bytes(), 0)
                 )
                 if (
                     magic != HEADER_MAGIC
