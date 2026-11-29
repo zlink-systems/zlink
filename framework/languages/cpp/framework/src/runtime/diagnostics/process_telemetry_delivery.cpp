@@ -266,7 +266,7 @@ class process_telemetry_delivery_t
     void retire (std::uint64_t registration) noexcept
     {
         std::lock_guard lock (_mutex);
-        // The lease controls admission. The worker owns records already in the queue.
+        // Closing the lease ends admission. The worker owns everything it has accepted.
         _registrations.erase (registration);
     }
 

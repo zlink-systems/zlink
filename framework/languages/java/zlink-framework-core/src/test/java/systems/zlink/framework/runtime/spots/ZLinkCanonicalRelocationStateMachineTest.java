@@ -89,9 +89,8 @@ import java.util.function.IntConsumer;
 
 final class ZLinkCanonicalRelocationStateMachineTest {
     private static final Duration PREPARE_REPLY_WAIT = Duration.ofSeconds(3);
-    private static final java.time.Instant STAGE_DEADLINE =
-            java.time.Instant.parse("2100-01-01T00:00:00Z");
-    private static final ZLinkStoreCancellation OPEN = () -> false;
+    static final java.time.Instant STAGE_DEADLINE = java.time.Instant.parse("2100-01-01T00:00:00Z");
+    static final ZLinkStoreCancellation OPEN = () -> false;
     private static final java.time.Clock STORE_CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-08T00:00:00Z"), java.time.ZoneOffset.UTC);
 
@@ -407,10 +406,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void standaloneActorAcceptsSmallerSuccessorAttemptAndFencesPreviousNewOwner() {
+    void standaloneActorAdvancesSuccessorAttemptAndFencesPreviousNewOwner() {
         var locations = markerlessLocations(new CopyOnWriteArrayList<>());
         var fixture = markerlessFixture(new CountingEndpoint(), locations);
-        var stage = fixture.request(new byte[] {1}, 2);
+        var stage = fixture.request(new byte[] {1}, 1);
         fixture.source()
                 .stage(fixture.targetRid(), stage, Duration.ofSeconds(2), STAGE_DEADLINE)
                 .toCompletableFuture()
@@ -434,7 +433,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 new ZLinkAggregateRelocationCoordinator.Request(
                         original.aggregateId(),
                         original.aggregateGeneration(),
-                        1,
+                        2,
                         List.of(successorParticipant),
                         original.root(),
                         original.targetDescriptor(),
@@ -446,7 +445,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var replacement =
                 coordinator.prepare(successor, authority, OPEN).toCompletableFuture().join();
         var current = readActorAuthority(fixture);
-        assertEquals("1", current.relocation().target().path("attemptGeneration").textValue());
+        assertEquals("2", current.relocation().target().path("attemptGeneration").textValue());
 
         var staleMove =
                 new ZLinkAuthorityNewOwner(
@@ -475,13 +474,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void standaloneActorCommitStoresTheAcceptedReplyRows(boolean inMemoryAuthority) {
-        ZLinkLocationRepository locations =
-                inMemoryAuthority
-                        ? new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore(
-                                STORE_CLOCK)
-                        : markerlessLocations(new CopyOnWriteArrayList<>());
-        var fixture = markerlessFixture(new CountingEndpoint(), locations);
-        var stage = fixture.request(new byte[] {1}, 2);
+        var fixture = standaloneAuthorityFixture(inMemoryAuthority);
+        var locations = fixture.locations();
+        var stage = fixture.request(new byte[] {1});
         fixture.source()
                 .stage(fixture.targetRid(), stage, Duration.ofSeconds(2), STAGE_DEADLINE)
                 .toCompletableFuture()
@@ -522,6 +517,14 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         }
     }
 
+    Fixture standaloneAuthorityFixture(boolean inMemoryAuthority) {
+        ZLinkLocationRepository locations =
+                inMemoryAuthority
+                        ? new ZLinkInMemoryLocationStore(STORE_CLOCK)
+                        : markerlessLocations(new CopyOnWriteArrayList<>());
+        return markerlessFixture(new CountingEndpoint(), locations);
+    }
+
     private Fixture markerlessFixture(
             CountingEndpoint endpoint, ZLinkLocationRepository locations) {
         return fixture(
@@ -534,7 +537,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 locations);
     }
 
-    private static ZLinkAuthoritySnapshot readActorAuthority(Fixture fixture) {
+    static ZLinkAuthoritySnapshot readActorAuthority(Fixture fixture) {
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
                 fixture.locations()
@@ -609,6 +612,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @Test
     void directJoinRetryAttemptTwoUsesTheCapturedRelocation() {
         Fixture fixture = fixture();
+        var firstAttempt = fixture.request(new byte[] {1}, 1);
+        fixture.source()
+                .stage(fixture.targetRid(), firstAttempt, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
         var request = fixture.request(new byte[] {1}, 2);
 
         fixture.source()
@@ -626,7 +634,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(fixture.relocationId(), prepared.fence().aggregateId());
         assertEquals(1, prepared.fence().aggregateGeneration());
         assertEquals(2, prepared.request().targetAttemptGeneration());
-        assertEquals(1, fixture.endpoint().staged.get());
+        assertEquals(2, fixture.endpoint().staged.get());
 
         fixture.source()
                 .publish(fixture.targetRid(), request.fence(), Duration.ofSeconds(2))
@@ -639,6 +647,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @Test
     void directJoinRetryAttemptTwoAbortsGenerationOnePreparedFence() {
         Fixture fixture = fixture();
+        var firstAttempt = fixture.request(new byte[] {1}, 1);
+        fixture.source()
+                .stage(fixture.targetRid(), firstAttempt, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
         var request = fixture.request(new byte[] {1}, 2);
 
         fixture.source()
@@ -2235,7 +2248,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 locations);
     }
 
-    private record Fixture(
+    record Fixture(
             RoutingId sourceRid,
             RoutingId targetRid,
             String actorId,
@@ -2430,7 +2443,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         return ZLinkSpotRetireControl.install(node, endpoint, Runnable::run);
     }
 
-    private static ZLinkCanonicalRelocationStateMachine.TargetAttempt targetAttempt(
+    static ZLinkCanonicalRelocationStateMachine.TargetAttempt targetAttempt(
             ZLinkCanonicalRelocationStateMachine machine, ZLinkSpotRetireControl.Fence fence) {
         var targets = machine.targets;
         var attempt = targets.get(ZLinkCanonicalRelocationStateMachine.Fence.from(fence));
@@ -2442,7 +2455,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         return machine.targets.keySet().stream().findFirst().orElse(null);
     }
 
-    private static ZLinkMeshNodeDescriptor descriptor(
+    static ZLinkMeshNodeDescriptor descriptor(
             RoutingId rid, long generation, ZLinkLocationOwnerToken owner, String entrySpotId) {
         return new ZLinkMeshNodeDescriptor(
                 "mesh",

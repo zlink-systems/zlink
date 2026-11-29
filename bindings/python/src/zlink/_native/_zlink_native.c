@@ -1092,6 +1092,16 @@ static int ensure_received_capacity (received_parts_t *received, size_t required
     return 0;
 }
 
+static int grow_received_capacity_for_retry (received_parts_t *received,
+                                             size_t required)
+{
+    if (required <= (size_t) received->capacity) {
+        errno = EPROTO;
+        return -1;
+    }
+    return ensure_received_capacity (received, required);
+}
+
 static PyObject *py_send_parts (PyObject *self, PyObject *args)
 {
     unsigned long long handle_value = 0;
@@ -1235,9 +1245,8 @@ static int recv_owner (unsigned long long handle_value, int flags,
                          (size_t) received.capacity, &part_count,
                          (zlink_recv_flags_t) flags);
         if (rc == ZLINK_RECV_BUFFER_TOO_SMALL) {
-            if (part_count <= (size_t) received.capacity
-                || ensure_received_capacity (&received, part_count) != 0) {
-                err = part_count <= (size_t) received.capacity ? EPROTO : errno;
+            if (grow_received_capacity_for_retry (&received, part_count) != 0) {
+                err = errno;
                 rc = ZLINK_RECV_INTERNAL_ERROR;
                 break;
             }
@@ -1328,9 +1337,8 @@ static PyObject *router_recv_owner (unsigned long long handle_value, int flags)
                                 received.parts, (size_t) received.capacity,
                                 &part_count, (zlink_recv_flags_t) flags);
         if (rc == ZLINK_RECV_BUFFER_TOO_SMALL) {
-            if (part_count <= (size_t) received.capacity
-                || ensure_received_capacity (&received, part_count) != 0) {
-                err = part_count <= (size_t) received.capacity ? EPROTO : errno;
+            if (grow_received_capacity_for_retry (&received, part_count) != 0) {
+                err = errno;
                 rc = ZLINK_RECV_INTERNAL_ERROR;
                 break;
             }
@@ -1449,6 +1457,9 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
     char topic[256];
     size_t topic_len = 0;
     received_parts_t received = {0};
+    size_t part_count = 0;
+    int use_topic_helper = 0;
+    int retry_failed = 0;
 
     memset (&routing_copy, 0, sizeof (routing_copy));
     memset (topic, 0, sizeof (topic));
@@ -1458,29 +1469,46 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
     }
 
     void *handle = (void *) (uintptr_t) handle_value;
-    const zlink_routing_id_t *source_rid = NULL;
-    size_t part_count = 0;
     const int release_gil = (flags & ZLINK_DONTWAIT) == 0;
     PyThreadState *_save = NULL;
     if (release_gil)
         _save = PyEval_SaveThread ();
-    rc = zlink_subscribe (handle, &source_rid, topic, sizeof (topic),
-                          &topic_len, received.parts,
-                          (size_t) received.capacity, &part_count,
-                          (zlink_recv_flags_t) flags);
-    if (rc == ZLINK_RECV_OK && source_rid && source_rid->size > 0) {
-        routing_copy = *source_rid;
-        has_routing = 1;
+    while (1) {
+        const zlink_routing_id_t *source_rid = NULL;
+        part_count = 0;
+        rc = zlink_subscribe (handle, &source_rid, topic, sizeof (topic),
+                              &topic_len, received.parts,
+                              (size_t) received.capacity, &part_count,
+                              (zlink_recv_flags_t) flags);
+        if (rc == ZLINK_RECV_BUFFER_TOO_SMALL) {
+            if (topic_len > sizeof (topic)) {
+                use_topic_helper = 1;
+                break;
+            }
+            if (grow_received_capacity_for_retry (&received, part_count) != 0) {
+                err = errno;
+                rc = ZLINK_RECV_INTERNAL_ERROR;
+                retry_failed = 1;
+                break;
+            }
+            continue;
+        }
+        if (rc == ZLINK_RECV_OK && source_rid && source_rid->size > 0) {
+            routing_copy = *source_rid;
+            has_routing = 1;
+        }
+        break;
     }
     if (release_gil)
         PyEval_RestoreThread (_save);
 
-    if (rc == ZLINK_RECV_BUFFER_TOO_SMALL) {
+    if (use_topic_helper) {
         close_received_parts (&received);
         return call_topic_receive_helper (handle_value, flags);
     }
     if (rc != ZLINK_RECV_OK) {
-        err = zlink_errno ();
+        if (!retry_failed)
+            err = zlink_errno ();
         close_received_parts (&received);
         if ((flags & ZLINK_DONTWAIT) && is_recv_no_data_result (rc))
             Py_RETURN_FALSE;

@@ -440,19 +440,13 @@ export class ZLinkInMemoryLocationStore
         const spotTypes = row.populationCapacity.spotTypes.map((capacity) => {
           const usage = this.authority.capacityUsage(
             descriptor,
-            row.lifecycleGeneration,
             capacity.objectKind,
             capacity.stableType
           );
           return { ...capacity, ...usage };
         });
-        const actors = this.authority.capacityUsage(
-          descriptor,
-          row.lifecycleGeneration,
-          'actor',
-          ''
-        );
-        const spots = this.authority.capacityUsage(descriptor, row.lifecycleGeneration, 'spot', '');
+        const actors = this.authority.capacityUsage(descriptor, 'actor', '');
+        const spots = this.authority.capacityUsage(descriptor, 'spot', '');
         return {
           ...row,
           objectCapabilities,
