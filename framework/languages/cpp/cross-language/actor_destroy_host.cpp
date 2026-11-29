@@ -7,6 +7,7 @@
 #include <zlink/json.hpp>
 #include <zlink/locations/redis.hpp>
 
+#include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -173,6 +174,61 @@ class injected_closing_cas_failure_t final : public fw::framework_exception_t
     }
 };
 
+class submission_hold_t
+{
+  public:
+    void arm ()
+    {
+        const std::lock_guard lock (_mutex);
+        if (_stopped || _signal)
+            throw std::logic_error ("cannot arm the provider hold");
+        _signal.emplace ();
+        _observed = false;
+    }
+
+    std::optional<fw::task_t<void>> pending (events_t &events, const char *held_event)
+    {
+        const std::lock_guard lock (_mutex);
+        if (!_signal)
+            return std::nullopt;
+        if (!_observed) {
+            events.emit (held_event);
+            _observed = true;
+        }
+        return _signal->task ();
+    }
+
+    void release (events_t &events, const char *event, fw::result_t<void> result)
+    {
+        std::unique_lock lock (_mutex);
+        if (!_signal)
+            throw std::logic_error ("no provider hold is armed");
+        events.emit (event);
+        auto signal = std::move (*_signal);
+        _signal.reset ();
+        lock.unlock ();
+        signal.complete (std::move (result));
+    }
+
+    void stop (const fw::result_t<void> &failure)
+    {
+        std::unique_lock lock (_mutex);
+        _stopped = true;
+        if (!_signal)
+            return;
+        auto signal = std::move (*_signal);
+        _signal.reset ();
+        lock.unlock ();
+        signal.complete (failure);
+    }
+
+  private:
+    std::mutex _mutex;
+    std::optional<fw::task_completion_source_t<void>> _signal;
+    bool _observed = false;
+    bool _stopped = false;
+};
+
 struct release_evidence_t
 {
     std::string version;
@@ -255,6 +311,50 @@ class store_t final : public fw::location_store_t
 
     bool is_owner () const { return owner; }
 
+    fw::task_t<fw::actor_create_result_t> get_or_create (fw::actor_create_call_t call)
+    {
+        auto observation = std::make_shared<create_observation_t> ();
+        creation.store (observation);
+        const auto flow = runtime::flow_context_t::enter (
+          observation->flow_id, fw::flow_origin_t::application, fw::message_flow_log_mode_t::normal,
+          fw::flow_origin_t::application, std::nullopt);
+        return call.async ();
+    }
+
+    void finish_create () { creation.store (nullptr); }
+
+    void factory_started (const fw::actor_ref_t &actor)
+    {
+        const auto previous = original.load ();
+        if (!owner && creation.load () && previous
+            && actor.object_generation () > previous->object_generation)
+            events.emit ("newFactoryStarted");
+    }
+
+    void arm_delete () { delete_hold.arm (); }
+
+    void resume_delete ()
+    {
+        delete_hold.release (events, "ownerDeleteResumed", fw::result_t<void>::success ());
+    }
+
+    void arm_cas () { cas_hold.arm (); }
+
+    void fail_cas ()
+    {
+        cas_hold.release (events, "closingCasFailed",
+                          fw::detail::result_access_t::failure<void> (
+                            std::make_exception_ptr (injected_closing_cas_failure_t ())));
+    }
+
+    void stop_holding ()
+    {
+        const auto failure = fw::result_t<void>::failure (
+          fw::framework_error_kind_t::shutting_down, "Actor destroy host stopped holding writes");
+        cas_hold.stop (failure);
+        delete_hold.stop (failure);
+    }
+
     static lease_kind_t lease_kind (const fw::owner_lease_read_result_t &read,
                                     const fw::location_owner_token_t &token)
     {
@@ -284,9 +384,12 @@ class store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t requested) override
     {
+        const bool actor_read = !owner && requested.value == key.value;
+        const auto create = actor_read ? creation.load () : nullptr;
+        const auto &flow = runtime::flow_context_t::current ();
+        const bool create_read = create && flow && flow->flow_id == create->flow_id;
         const bool observe =
-          !owner && requested.value == key.value
-          && (observe_create.load () || (scenario == "f" && !valid_closing.load ()));
+          actor_read && (create_read || (scenario == "f" && !valid_closing.load ()));
         const auto previous = observe ? original.load () : nullptr;
         auto result = co_await backend->read (std::move (requested));
         if (previous && std::holds_alternative<fw::store_found_t> (result)) {
@@ -297,7 +400,7 @@ class store_t final : public fw::location_store_t
             const auto payload =
               row ? runtime::decode_direct_actor_authority_payload (row->payload) : std::nullopt;
             if (is_original_closing (row, payload, previous.get ())) {
-                if (observe_create.exchange (false))
+                if (create_read && !create->observed_closing.exchange (true))
                     events.emit ("createObservedClosing");
                 if (scenario == "f" && !valid_closing.load ()) {
                     const auto lease =
@@ -349,16 +452,16 @@ class store_t final : public fw::location_store_t
                                : std::nullopt;
         const auto previous = authority_put || authority_delete ? original.load () : nullptr;
         const bool closing =
-          is_original_closing (candidate ? &*candidate : nullptr, payload, previous.get ());
-        if (owner && closing && hold_cas.exchange (false)) {
-            events.emit ("closingCasHeld");
-            co_await cas_gate.task ();
-            events.emit ("closingCasFailed");
-            throw injected_closing_cas_failure_t ();
+          owner
+          && is_original_closing (candidate ? &*candidate : nullptr, payload, previous.get ());
+        const bool owner_delete = owner && authority_delete && deletes_original_closing (request);
+        if (closing) {
+            if (auto pending = cas_hold.pending (events, "closingCasHeld"))
+                co_await *pending;
         }
-        if (authority_delete && hold_delete.exchange (false)) {
-            events.emit ("ownerDeleteHeld");
-            co_await delete_gate.task ();
+        if (owner_delete) {
+            if (auto pending = delete_hold.pending (events, "ownerDeleteHeld"))
+                co_await *pending;
         }
 
         std::optional<release_evidence_t> release;
@@ -374,13 +477,25 @@ class store_t final : public fw::location_store_t
                 events.emit ("ownerLeaseEnded", {}, applied->store_now);
             if (authority_put || authority_delete)
                 events.emit ("authorityWritten", {}, applied->store_now);
-            if (authority_delete && owner)
+            if (owner_delete)
                 events.emit ("ownerDeleteCommitted", {}, applied->store_now);
             if (release)
                 release->emit (events, *applied);
-            if (owner && closing)
+            if (closing) {
+                const auto version =
+                  std::ranges::find_if (applied->put_versions, [&] (const auto &put) {
+                      return put.key.value == key.value;
+                  });
+                if (version == applied->put_versions.end ())
+                    throw std::logic_error ("Closing write did not return the authority version");
+                closing_version.store (
+                  std::make_shared<const fw::store_version_t> (version->version));
                 events.emit ("closingCommitted", {}, applied->store_now);
-            if (!owner && payload && payload->state == runtime::actor_authority_state_t::ready)
+            }
+            if (!owner && previous && candidate
+                && candidate->object_generation > previous->object_generation && payload
+                && payload->state == runtime::actor_authority_state_t::ready
+                && !payload->has_relocation_state)
                 events.emit ("newReadyCommitted", {}, applied->store_now);
         }
         co_return result;
@@ -405,9 +520,6 @@ class store_t final : public fw::location_store_t
     std::shared_ptr<fw::location_store_t> backend;
     runtime::provider_location_repository_t repository;
     fw::authority_key_t actor_key;
-    std::atomic_bool hold_cas{false}, hold_delete{false}, observe_create{false};
-    fw::task_completion_source_t<void> cas_gate, delete_gate;
-
     static fw::store_key_t owner_lease_key (const fw::location_owner_token_t &token)
     {
         cross_language::location_store_observation_t observer;
@@ -417,6 +529,22 @@ class store_t final : public fw::location_store_t
     }
 
   private:
+    struct create_observation_t
+    {
+        std::string flow_id = runtime::flow_id_t::create ();
+        std::atomic_bool observed_closing{false};
+    };
+
+    bool deletes_original_closing (const fw::store_write_request_t &request) const
+    {
+        const auto closing = closing_version.load ();
+        return closing && std::ranges::any_of (request.conditions, [&] (const auto &condition) {
+                   const auto *exact = std::get_if<fw::store_version_condition_t> (&condition);
+                   return exact && exact->key.value == key.value
+                          && exact->expected.value == closing->value;
+               });
+    }
+
     static bool
     is_original_closing (const fw::authority_snapshot_t *row,
                          const std::optional<runtime::actor_authority_payload_t> &payload,
@@ -529,6 +657,9 @@ class store_t final : public fw::location_store_t
     fw::store_key_t key;
     std::atomic_bool valid_closing{false}, invalid_closing{false};
     std::atomic<std::shared_ptr<const fw::authority_snapshot_t>> original;
+    std::atomic<std::shared_ptr<const fw::store_version_t>> closing_version;
+    std::atomic<std::shared_ptr<create_observation_t>> creation;
+    submission_hold_t cas_hold, delete_hold;
     std::mutex lease_mutex;
     std::condition_variable lease_drained;
     std::optional<fw::store_key_t> blocked_lease;
@@ -555,21 +686,20 @@ class actor_t final : public fw::actor_t
 class factory_t final : public fw::actor_factory_t<actor_t>
 {
   public:
-    factory_t (bool owner, std::shared_ptr<events_t> events) :
-        _owner (owner), _events (std::move (events))
+    factory_t (std::shared_ptr<store_t> store, std::shared_ptr<events_t> events) :
+        _store (std::move (store)), _events (std::move (events))
     {
     }
 
     fw::task_t<std::shared_ptr<actor_t>> create (fw::actor_context_t context,
                                                  std::stop_token) override
     {
-        if (!_owner)
-            _events->emit ("newFactoryStarted");
+        _store->factory_started (context.actor_ref ());
         co_return std::make_shared<actor_t> (std::move (context), _events);
     }
 
   private:
-    bool _owner;
+    std::shared_ptr<store_t> _store;
     std::shared_ptr<events_t> _events;
 };
 
@@ -623,7 +753,7 @@ class worker_t final : public fw::hosted_service_t
             }
             catch (const std::exception &error) {
                 _events->emit ("error", {{"message", error.what ()}});
-                release_store_gates ();
+                _store->stop_holding ();
             }
         });
         co_return;
@@ -632,18 +762,12 @@ class worker_t final : public fw::hosted_service_t
     void stop () noexcept override
     {
         _worker.request_stop ();
-        release_store_gates ();
+        _store->stop_holding ();
         if (_worker.joinable ())
             _worker.join ();
     }
 
   private:
-    void release_store_gates ()
-    {
-        _store->cas_gate.complete (fw::result_t<void>::success ());
-        _store->delete_gate.complete (fw::result_t<void>::success ());
-    }
-
     void run (fw::service_provider_t &services, std::stop_token stop)
     {
 #ifdef _WIN32
@@ -726,7 +850,7 @@ class worker_t final : public fw::hosted_service_t
                     throw std::runtime_error (
                       "initial Create did not create an Actor on the local node");
                 remember_original (created->actor);
-                probe (actors, actor, "initial");
+                probe (actors, actor, "initial", created->actor.object_generation ());
                 _events->emit ("created",
                                {{"generation", std::to_string (_old->object_generation ())}});
             } else if (verb == "find") {
@@ -740,30 +864,34 @@ class worker_t final : public fw::hosted_service_t
             } else if (verb == "authority") {
                 authority (arg);
             } else if (verb == "hold-delete") {
-                _store->hold_delete.store (true);
+                _store->arm_delete ();
             } else if (verb == "resume-delete") {
-                _events->emit ("ownerDeleteResumed");
-                _store->delete_gate.complete (fw::result_t<void>::success ());
+                _store->resume_delete ();
             } else if (verb == "hold-cas") {
-                _store->hold_cas.store (true);
+                _store->arm_cas ();
             } else if (verb == "fail-cas") {
-                _store->cas_gate.complete (fw::result_t<void>::success ());
+                _store->fail_cas ();
             } else if (verb == "destroy") {
+                if (_destroy.contains (arg))
+                    throw std::logic_error ("Destroy label already started: " + arg);
                 const auto started = std::chrono::system_clock::now ();
                 _destroy.emplace (arg, manager.destroy (_old.value ()));
                 if (arg == "admission")
                     _events->emit ("destroyDeadline", {}, started + request_timeout);
             } else if (verb == "pending-destroy") {
                 const auto pending = _destroy.find (arg);
-                _events->emit (
-                  arg == "duplicate" ? "ownerDuplicatePending" : "destroyPending",
-                  {{"label", arg},
-                   {"value", pending != _destroy.end () && !pending->second.await_ready ()
-                               ? "true"
-                               : "false"}});
+                _events->emit (arg == "duplicate" ? "ownerDuplicatePending" : "destroyPending",
+                               {{"label", arg},
+                                {"value", pending != _destroy.end () && pending->second
+                                              && !pending->second->await_ready ()
+                                            ? "true"
+                                            : "false"}});
             } else if (verb == "get-or-create") {
-                _store->observe_create.store (true);
-                _create = manager.get_or_create (actor, actor_type).in_mesh (mesh).async ();
+                if (_create)
+                    throw std::logic_error ("GetOrCreate already in progress");
+                auto call = manager.get_or_create (actor, actor_type);
+                call.in_mesh (mesh);
+                _create = _store->get_or_create (std::move (call));
             } else if (verb == "pending-create") {
                 _events->emit ("createPending",
                                {{"value", _create && !_create->await_ready () ? "true" : "false"}});
@@ -780,9 +908,15 @@ class worker_t final : public fw::hosted_service_t
             } else if (verb == "end-lease") {
                 _store->end_lease ();
             } else if (verb == "allow-admission") {
-                std::ofstream (prefix + ".admission") << "allow\n";
+                std::ofstream admission (prefix + ".admission");
+                admission << run;
+                admission.close ();
+                if (!admission)
+                    throw std::runtime_error ("could not write Actor destroy admission file");
             } else if (verb == "finish") {
-                if (!_destroy.empty () || _create)
+                if (_create || std::ranges::any_of (_destroy, [] (const auto &item) {
+                        return item.second.has_value ();
+                    }))
                     throw std::runtime_error ("Actor destroy API still pending at finish");
             } else {
                 throw std::runtime_error ("unexpected Actor destroy command " + verb);
@@ -864,11 +998,16 @@ class worker_t final : public fw::hosted_service_t
         }
     }
 
-    void probe (fw::actor_client_t &actors, const fw::actor_id_t &actor, const std::string &label)
+    void probe (fw::actor_client_t &actors,
+                const fw::actor_id_t &actor,
+                const std::string &label,
+                std::optional<std::uint64_t> expected_generation = std::nullopt)
     {
         const auto result =
           actors.request (actor, probe_request_t{label}).async<std::string> ().result ();
-        if (label == "initial" || (!result && !result.error ()))
+        if (expected_generation && result.value () != std::to_string (*expected_generation))
+            throw std::runtime_error ("initial probe returned a different Actor generation");
+        if (!result && !result.error ())
             (void) result.value ();
         if (result)
             _events->emit ("probeReturned",
@@ -907,13 +1046,10 @@ class worker_t final : public fw::hosted_service_t
 
     void collect_results ()
     {
-        for (auto it = _destroy.begin (); it != _destroy.end ();) {
-            if (!it->second.await_ready ()) {
-                ++it;
+        for (auto &[label, task] : _destroy) {
+            if (!task || !task->await_ready ())
                 continue;
-            }
-            const auto result = it->second.result ();
-            const auto &label = it->first;
+            const auto result = task->result ();
             if (result) {
                 _events->emit (destroy_event (label),
                                {{"label", label}, {"kind", result.value () ? "true" : "false"}});
@@ -933,9 +1069,10 @@ class worker_t final : public fw::hosted_service_t
                                                            {"message", error.what ()}});
                 }
             }
-            it = _destroy.erase (it);
+            task.reset ();
         }
         if (_create && _create->await_ready ()) {
+            _store->finish_create ();
             const auto result = _create->result ().value ();
             const auto *created = std::get_if<fw::actor_create_created_t> (&result);
             const auto &actor =
@@ -952,7 +1089,7 @@ class worker_t final : public fw::hosted_service_t
     std::shared_ptr<events_t> _events;
     std::optional<fw::actor_ref_t> _old;
     std::optional<time_point_t> _original_expiry;
-    std::map<std::string, fw::task_t<bool>> _destroy;
+    std::map<std::string, std::optional<fw::task_t<bool>>> _destroy;
     std::optional<fw::task_t<fw::actor_create_result_t>> _create;
     std::jthread _worker;
 };
@@ -990,7 +1127,7 @@ int run_host (int argc, char **argv, bool owner, const std::map<std::string, std
             return std::make_shared<entry_t> (std::move (context));
         });
         mesh.add_actor_factory<actor_t, factory_t> (
-          actor_type, std::make_shared<factory_t> (owner, events),
+          actor_type, std::make_shared<factory_t> (store, events),
           [] (auto &factory) { factory.disable_relocation (); });
     });
     app.add_hosted_service (std::make_unique<worker_t> (args, store, events));
