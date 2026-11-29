@@ -894,7 +894,7 @@ public sealed class HttpClientContractTests
         var (certPath, keyPath) = TestCertificates.WritePem(serverCert);
         try
         {
-            using var server = new TlsTestServer(serverCert);
+            using var server = new TlsTestServer(serverCert.Certificate);
             using var client = ZLinkHttpClient
                 .Create(server.BaseUrl)
                 .TrustCertificateFile(certPath)
@@ -919,7 +919,7 @@ public sealed class HttpClientContractTests
         var (otherCertPath, otherKeyPath) = TestCertificates.WritePem(otherCert);
         try
         {
-            using var server = new TlsTestServer(serverCert);
+            using var server = new TlsTestServer(serverCert.Certificate);
             // Trusts a different certificate than the one the server presents.
             using var client = ZLinkHttpClient
                 .Create(server.BaseUrl)
@@ -946,7 +946,7 @@ public sealed class HttpClientContractTests
         var (clientCertPath, clientKeyPath) = TestCertificates.WritePem(clientCert);
         try
         {
-            using var server = new TlsTestServer(serverCert, true);
+            using var server = new TlsTestServer(serverCert.Certificate, true);
             using var client = ZLinkHttpClient
                 .Create(server.BaseUrl)
                 .TrustCertificateFile(serverCertPath)

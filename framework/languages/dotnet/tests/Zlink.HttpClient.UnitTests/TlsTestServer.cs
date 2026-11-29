@@ -9,10 +9,24 @@ using System.Text;
 
 namespace Zlink.HttpClient.UnitTests;
 
+/// <summary>
+///     A self-signed test certificate and its PKCS#8 private-key PEM. The PEM is exported from the
+///     key that generated the certificate, not from the re-imported store key: a Windows CNG key
+///     imported from a PFX does not allow plaintext export.
+/// </summary>
+internal sealed class TestCertificate(X509Certificate2 certificate, string keyPem) : IDisposable
+{
+    public X509Certificate2 Certificate { get; } = certificate;
+
+    public string KeyPem { get; } = keyPem;
+
+    public void Dispose() => Certificate.Dispose();
+}
+
 /// <summary>Generates self-signed certificates for TLS tests.</summary>
 internal static class TestCertificates
 {
-    public static X509Certificate2 CreateSelfSigned(string commonName)
+    public static TestCertificate CreateSelfSigned(string commonName)
     {
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest(
@@ -30,21 +44,23 @@ internal static class TestCertificates
             DateTimeOffset.UtcNow.AddDays(-1),
             DateTimeOffset.UtcNow.AddDays(1)
         );
-        return new X509Certificate2(
-            generated.Export(X509ContentType.Pfx),
-            (string?)null,
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable
+        return new TestCertificate(
+            new X509Certificate2(
+                generated.Export(X509ContentType.Pfx),
+                (string?)null,
+                X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable
+            ),
+            rsa.ExportPkcs8PrivateKeyPem()
         );
     }
 
     /// <summary>Writes the certificate (PEM) and its private key (PKCS#8 PEM) to two temp files.</summary>
-    public static (string CertPath, string KeyPath) WritePem(X509Certificate2 certificate)
+    public static (string CertPath, string KeyPath) WritePem(TestCertificate certificate)
     {
         var certPath = Path.GetTempFileName();
         var keyPath = Path.GetTempFileName();
-        File.WriteAllText(certPath, certificate.ExportCertificatePem());
-        using var rsa = certificate.GetRSAPrivateKey()!;
-        File.WriteAllText(keyPath, rsa.ExportPkcs8PrivateKeyPem());
+        File.WriteAllText(certPath, certificate.Certificate.ExportCertificatePem());
+        File.WriteAllText(keyPath, certificate.KeyPem);
         return (certPath, keyPath);
     }
 }
