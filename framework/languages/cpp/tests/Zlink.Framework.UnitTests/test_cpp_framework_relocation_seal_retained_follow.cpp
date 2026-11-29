@@ -10,9 +10,13 @@
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/provider_relocation_repository.hpp"
+#include "runtime/stateful/public_store_adapters.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
@@ -262,6 +266,240 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
     }
     source.close ();
     target.close ();
+}
+
+TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender)
+{
+    using namespace std::chrono_literals;
+    using observations_t = test::telemetry_observations_t<message_dispatch_error_event_t>;
+    struct ready_instance_repository_t final : runtime::in_memory_location_repository_t
+    {
+        authority_snapshot_t ready;
+        task_t<authority_read_result_t> read_authority_core (authority_key_t,
+                                                             std::stop_token = {}) override
+        {
+            co_return ready;
+        }
+    };
+
+    auto diagnostics = std::make_shared<observations_t> ();
+    auto origin_diagnostics = std::make_shared<observations_t> ();
+    auto host_options = [] (const std::string &id,
+                            const std::shared_ptr<observations_t> &observed) {
+        host::host_options_t options{mesh::raw_mesh_node_options_t{
+          .descriptor = test_descriptor (id),
+          .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}};
+        options.mesh.dispatch.message_flow (message_flow_log_mode_t::normal);
+        dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          options.mesh.dispatch, [observed] (const auto &event) { observed->record (event); });
+        return options;
+    };
+    auto previous =
+      std::make_shared<host::public_host_runtime_t> (host_options ("instance-old", diagnostics));
+    auto target =
+      std::make_shared<host::public_host_runtime_t> (host_options ("instance-new", diagnostics));
+    auto origin = std::make_shared<host::public_host_runtime_t> (
+      host_options ("instance-origin", origin_diagnostics));
+    std::atomic_int notices{0};
+    origin->configure_message_follow_handler ([&] (const auto &) { ++notices; });
+    previous->configure_stateful_dispatch (
+      [] (const auto &) -> task_t<std::optional<stateful::accepted_record_authority_t>> {
+          ADD_FAILURE () << "Instance Spot Follow must use the retained route";
+          co_return std::nullopt;
+      });
+
+    constexpr auto mesh_name = "relocation-seal-test";
+    auto &objects = previous->objects ();
+    objects.replace_placement_candidates (
+      {{mesh_name, "instance-old", {"room"}, 100, 16, 0, 8, 0}});
+    const auto created = objects.activate_instance ({stateful::object_kind_t::instance_spot,
+                                                     "moving-room",
+                                                     "room",
+                                                     std::string (mesh_name),
+                                                     {},
+                                                     false,
+                                                     false},
+                                                    [] (const auto &) { return true; });
+    ASSERT_EQ (created.error, stateful::stateful_error_t::none);
+    const auto owner = created.object;
+    const location_owner_token_t target_owner{"instance-new-lease", 5};
+    auto locations = std::make_shared<ready_instance_repository_t> ();
+    locations->ready.object_generation = owner.object_generation;
+    locations->ready.authority_owner_generation = 12;
+    locations->ready.owner = target_owner;
+    locations->ready.store_version = "ready";
+    locations->ready.allocation.state = placement_allocation_state_t::active;
+    locations->ready.allocation.object_kind = placement_object_kind_t::instance_spot;
+    locations->ready.allocation.stable_type = "room";
+    locations->ready.allocation.target = {owner.mesh_name, node_rid_t::from_string ("instance-new"),
+                                          1, target_owner};
+    locations->ready.payload = runtime::encode_instance_spot_authority_payload (
+      {.state = runtime::instance_spot_authority_state_t::ready,
+       .stable_type = "room",
+       .spot_id = owner.key,
+       .owner_id = target_owner.owner_id,
+       .owner_lease_generation = 5,
+       .mesh_name = owner.mesh_name,
+       .node_rid = node_rid_t::from_string ("instance-new"),
+       .node_generation = 1});
+    auto blobs = std::make_shared<runtime::in_memory_relocation_store_t> ();
+    auto repository = std::make_shared<runtime::provider_relocation_repository_t> (*blobs);
+    auto relocations = std::make_shared<stateful::public_relocation_store_adapter_t> (repository);
+    auto deliveries =
+      std::make_shared<test::telemetry_observations_t<protocol::instance_activation_recovery_t>> ();
+    target->configure_instance_spot_operations (
+      locations, relocations, [target_owner] { return target_owner; },
+      host::instance_spot_activation_materializer_t{
+        [] (const auto &, const auto &, auto &) -> task_t<bool> { co_return true; },
+        [deliveries] (auto command, auto,
+                      auto accept) -> task_t<host::instance_spot_activation_result_t> {
+            accept ();
+            deliveries->record (*command);
+            co_return host::instance_spot_activation_result_t{};
+        }});
+
+    previous->start ();
+    target->start ();
+    origin->start ();
+    auto &from = origin->transport ();
+    auto &relay = previous->transport ();
+    auto &to = target->transport ();
+    const auto original = from.topology ().local_descriptor ();
+    const auto old = relay.topology ().local_descriptor ();
+    const auto current = to.topology ().local_descriptor ();
+    ASSERT_EQ (current.lifecycle_generation, 1u);
+    ASSERT_TRUE (from.connect_peer (relay.endpoint (), old));
+    ASSERT_TRUE (relay.connect_peer (to.endpoint (), current));
+    const auto pump = [&] {
+        for (auto *node : {origin.get (), previous.get (), target.get ()}) {
+            (void) node->transport ().observe_routes ();
+            (void) node->dispatch_ready ([] (auto &&...) {}).result ().value ();
+        }
+    };
+    const auto ready = [] (auto &node, const auto &peer) {
+        const auto admitted = node.topology ().peer (peer.node_routing_id);
+        return admitted && admitted->ready;
+    };
+    const auto wait = [&] (const auto &condition) {
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!condition () && std::chrono::steady_clock::now () < deadline) {
+            pump ();
+            std::this_thread::yield ();
+        }
+        return condition ();
+    };
+    ASSERT_TRUE (wait ([&] {
+        return ready (from, old) && ready (relay, original) && ready (relay, current)
+               && ready (to, old);
+    }));
+
+    const auto sealed =
+      previous->objects ().try_seal_relocation_aggregate ({owner}).result ().value ();
+    ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
+    constexpr auto lease = 3u;
+    const protocol::request_source_fence_t source_fence{
+      "instance-old-lease", lease, old.node_routing_id, old.lifecycle_generation};
+    ASSERT_EQ (
+      previous->objects ().begin_relocation_boundary (sealed.seal.token, {}, source_fence).first,
+      stateful::stateful_error_t::none);
+    decltype (stateful::source_relocation_settlement_t::follow_generations) routes;
+    const auto route_key = std::pair{owner.kind, owner.key};
+    routes.emplace (route_key, locations->ready.authority_owner_generation);
+    auto follow_deadline = std::chrono::steady_clock::time_point::max ();
+    ASSERT_EQ (previous->objects ()
+                 .finalize_relocation_cutover (
+                   sealed.seal.token,
+                   [&] (const auto &ref, const auto &turn) {
+                       previous->forward_relocation_application (
+                         ref, turn, current.node_routing_id, current.lifecycle_generation, 5, 1s,
+                         stateful::maintenance_runtime_t::committed_message_follow_target (
+                           routes, ref, follow_deadline));
+                   })
+                 .result ()
+                 .value (),
+               stateful::stateful_error_t::none);
+
+    const auto metadata = mesh_metadata_codec_t::encode ({{"trace", "preserved"}});
+    const protocol::application_payload_t payload{"instance-probe", "application/json", {1, 2, 3}};
+    protocol::instance_spot_activation_header_t first;
+    first.target = {.target_node_routing_id = old.node_routing_id,
+                    .target_node_generation = old.lifecycle_generation,
+                    .spot_id = owner.key,
+                    .object_generation = owner.object_generation,
+                    .authority_owner_generation = owner.authority_owner_generation,
+                    .owner_id = source_fence.owner_id,
+                    .owner_lease_generation = lease,
+                    .store_version = "stale-cache"};
+    first.source_node_routing_id = original.node_routing_id;
+    first.source_node_generation = original.lifecycle_generation;
+    first.source_spot_id = "entry";
+    first.has_metadata = true;
+    for (int index = 0; index != 2; ++index)
+        ASSERT_TRUE (
+          from.send_instance_spot_activation (old.node_routing_id, first, metadata, payload)
+            .result ()
+            .value ());
+    ASSERT_TRUE (wait ([&] { return deliveries->snapshot ().size () == 2; }));
+    for (const auto &received : deliveries->snapshot ()) {
+        EXPECT_EQ (received.activation.source_node_routing_id, original.node_routing_id);
+        EXPECT_EQ (received.activation.source_node_generation, original.lifecycle_generation);
+        EXPECT_EQ (received.activation.source_spot_id, first.source_spot_id);
+        EXPECT_EQ (received.activation.operation, protocol::wire_operation_id_t{});
+        EXPECT_EQ (received.activation.reply_route_id, 0u);
+        EXPECT_EQ (received.activation.message_follow_hop_count, 1u);
+        EXPECT_EQ (received.metadata, metadata);
+        EXPECT_EQ (received.application_payload, payload);
+    }
+    pump ();
+    EXPECT_EQ (notices.load (), 0);
+    EXPECT_EQ (origin->pending_operation_count (), 0u);
+    EXPECT_EQ (previous->pending_operation_count (), 0u);
+
+    const auto drop_once = [&] {
+        ASSERT_TRUE (wait ([&] { return !diagnostics->snapshot ().empty (); }));
+        test::acknowledge_delivery (std::chrono::steady_clock::now () + 5s);
+        const auto events = diagnostics->snapshot ();
+        ASSERT_EQ (events.size (), 1u);
+        EXPECT_EQ (events.front ().action, dispatch_error_action_t::drop);
+        EXPECT_EQ (events.front ().source_rid, "instance-origin");
+        EXPECT_EQ (deliveries->snapshot ().size (), 2u);
+        diagnostics->clear ();
+    };
+
+    routes.erase (route_key);
+    ASSERT_TRUE (from.send_instance_spot_activation (old.node_routing_id, first, metadata, payload)
+                   .result ()
+                   .value ());
+    drop_once ();
+
+    routes.emplace (route_key, locations->ready.authority_owner_generation);
+    follow_deadline = std::chrono::steady_clock::time_point::min ();
+    ASSERT_TRUE (from.send_instance_spot_activation (old.node_routing_id, first, metadata, payload)
+                   .result ()
+                   .value ());
+    drop_once ();
+
+    follow_deadline = std::chrono::steady_clock::time_point::max ();
+    routes.at (route_key) = owner.authority_owner_generation;
+    ASSERT_TRUE (from.send_instance_spot_activation (old.node_routing_id, first, metadata, payload)
+                   .result ()
+                   .value ());
+    drop_once ();
+
+    routes.at (route_key) = locations->ready.authority_owner_generation;
+    ASSERT_TRUE (from
+                   .send_instance_spot_follow (
+                     first,
+                     {owner.key, owner.object_generation, old.node_routing_id,
+                      old.lifecycle_generation, owner.authority_owner_generation, lease},
+                     8, metadata, protocol::encode_application_payload_message (payload))
+                   .result ()
+                   .value ());
+    drop_once ();
+    EXPECT_EQ (notices.load (), 0);
+    origin->close ();
+    previous->close ();
+    target->close ();
 }
 
 TEST (FrameworkRelocationSealContract, exhausted_follow_request_settles_original_reply_once)

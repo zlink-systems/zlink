@@ -2057,7 +2057,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     const auto validate_retransmission =
       [&] (const protocol::instance_activation_recovery_t &stored) {
           const auto &prior = stored.activation;
-          if (prior.operation == request.operation
+          if (request.operation != protocol::wire_operation_id_t{}
+              && prior.operation == request.operation
               && (prior.target.mesh_name != request.target.mesh_name
                   || prior.target.stable_type != request.target.stable_type
                   || prior.target.descriptor_version != request.target.descriptor_version
@@ -2088,6 +2089,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
             if (request.target.authority_owner_generation != 0) {
                 // Authority generations identify owner changes within one incarnation.
+                const bool followed = request.message_follow_hop_count != 0;
                 if (snapshot && snapshot->allocation.state == placement_allocation_state_t::active
                     && snapshot->object_generation < request.target.object_generation) {
                     const auto failure =
@@ -2100,10 +2102,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     co_return true;
                 }
                 if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
+                    || (followed && snapshot->object_generation != request.target.object_generation)
                     || (snapshot->object_generation == request.target.object_generation
                         && snapshot->authority_owner_generation
                              != request.target.authority_owner_generation)
-                    || snapshot->owner.owner_id != request.target.owner_id
+                    || (!followed && snapshot->owner.owner_id != request.target.owner_id)
                     || static_cast<std::uint64_t> (snapshot->owner.lease_generation)
                          != request.target.owner_lease_generation
                     || snapshot->allocation.target.node_lifecycle_generation
@@ -2124,6 +2127,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                       {failure->terminal_result, failure->failure_code, std::nullopt});
                     co_return true;
                 }
+                if (followed)
+                    request.target.owner_id = snapshot->owner.owner_id;
                 request.target.stable_type = snapshot->allocation.stable_type;
                 request.target.mesh_name = snapshot->allocation.target.mesh_name;
             }
@@ -3374,9 +3379,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            if (wire.kind == protocol::command::instanceSpot) {
-                const auto request = protocol::decode_instance_spot_activation_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+            if (wire.kind == protocol::command::instanceSpot
+                || wire.kind == protocol::command::instanceSpotFollow) {
+                const auto header = protocol::message_bytes (mailbox_record.parts ().front ());
+                auto request = wire.kind == protocol::command::instanceSpot
+                                 ? protocol::decode_instance_spot_activation_header (header)
+                                 : protocol::decode_instance_spot_follow_header (header);
                 const auto expected_parts = request.has_metadata ? 3u : 2u;
                 if (mailbox_record.parts ().size () != expected_parts)
                     throw protocol::service_wire_error_t (
@@ -3384,12 +3392,31 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 std::optional<std::vector<std::uint8_t>> metadata;
                 if (request.has_metadata)
                     metadata = mailbox_record.parts ()[1].to_bytes ();
+                const auto &payload = mailbox_record.parts ().back ();
+                if (!request.request && request.target.authority_owner_generation != 0) {
+                    if (wire.kind == protocol::command::instanceSpotFollow
+                        && (request.target.target_node_routing_id
+                              != _options.mesh.descriptor.node_routing_id
+                            || request.target.target_node_generation
+                                 != _options.mesh.descriptor.lifecycle_generation)) {
+                        stateful::report_instance_spot_follow_drop (*_transport, request, payload);
+                        continue;
+                    }
+                    const auto route = co_await _objects.forward_committed_instance_spot (
+                      request, metadata, payload);
+                    if (route != stateful::stateful_error_t::not_found) {
+                        if (route != stateful::stateful_error_t::none)
+                            stateful::report_instance_spot_follow_drop (*_transport, request,
+                                                                        payload);
+                        continue;
+                    }
+                }
                 auto application = protocol::decode_application_payload (
-                  protocol::message_bytes (mailbox_record.parts ()[request.has_metadata ? 2 : 1]),
-                  capture_flow ());
+                  protocol::message_bytes (payload), capture_flow ());
                 auto reply_record = mailbox_record.reply_source ();
                 auto running = std::make_shared<task_t<void>> (dispatch_instance_spot_activation (
-                  {request, std::move (metadata), std::move (application)}, reply_record));
+                  {std::move (request), std::move (metadata), std::move (application)},
+                  reply_record));
                 detail::observe_task_terminal (
                   *running, [self = shared_from_this (), running] (const result_t<void> &result) {
                       if (!result)

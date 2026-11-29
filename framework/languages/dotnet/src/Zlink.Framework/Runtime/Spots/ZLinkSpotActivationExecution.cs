@@ -2256,16 +2256,22 @@ internal abstract partial class ZLinkSpotActivation
             received.AuthorityOwnerGeneration,
             received.OwnerLeaseGeneration,
             received.MessageFollowHopCount,
-            ownerId: null,
+            received.ReadyInstanceRoute?.Authority.OwnerId.Value,
             out var registered,
             out var now
         );
         if (registered is null)
             return ZLinkSpotMessageFollowResult.NotApplicable;
+        var instanceOneWay =
+            this is ZLinkInstanceSpotActivation
+            && !received.CanReply
+            && received.OperationId == default
+            && (received.ReadyInstanceRoute is not null || received.MessageFollowHopCount != 0);
         if (
             messageFollow is null
-            || received.OperationId.High == 0
-            || received.OperationId.Low == 0
+            || (
+                !instanceOneWay && (received.OperationId.High == 0 || received.OperationId.Low == 0)
+            )
         )
         {
             // A mismatched frame is stale by itself. It must not revoke the
@@ -2278,6 +2284,18 @@ internal abstract partial class ZLinkSpotActivation
                 $"{(removeRoute ? "message_follow_expired" : "message_follow_rejected")}"
             );
             return ZLinkSpotMessageFollowResult.StaleRejected;
+        }
+        if (instanceOneWay)
+        {
+            if (
+                received.SourceNodeRid is not { } source
+                || NativeSpot is not ZLinkBackendSpotWrapper backend
+                || !backend.TryForwardInstanceSpot(received, source, messageFollow)
+            )
+                return ZLinkSpotMessageFollowResult.StaleRejected;
+
+            received.Dispose();
+            return ZLinkSpotMessageFollowResult.Followed;
         }
         ReadOnlyMemory<byte> metadata;
         long bytes;

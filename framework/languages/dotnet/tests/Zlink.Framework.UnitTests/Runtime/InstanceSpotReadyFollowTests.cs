@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
@@ -18,6 +21,8 @@ public sealed class InstanceSpotReadyFollowTests
     [InlineData("expired")]
     [InlineData("generation-mismatch")]
     [InlineData("hop-limit")]
+    [InlineData("loop")]
+    [InlineData("held-ready")]
     public async Task Ready_send_after_relocation_uses_the_expected_route(string scenario)
     {
         var flowPath = Path.Combine(
@@ -41,6 +46,9 @@ public sealed class InstanceSpotReadyFollowTests
         locations.MessageFollowDuration = duration;
         const string spotId = "relocated-ready-send";
         const string marker = "sent-after-relocation";
+        ZLinkInstanceSpotActivation? previousActivation = null;
+        previous.State.OnInstanceConstructed = context =>
+            previousActivation = Assert.IsType<ZLinkInstanceSpotActivation>(context);
         var initial = await previous.RequestInstanceAsync(spotId);
         var previousRuntime = previous.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
         var previousNode = Assert
@@ -74,6 +82,13 @@ public sealed class InstanceSpotReadyFollowTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await previous.WaitForPeerAsync(target, deadline.Token);
         await caller.WaitForPeerAsync(scenario == "direct" ? target : previous, deadline.Token);
+        var resolver = caller.Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
+        var spotKey = new ZLinkSpotLocationKey(spotId);
+        if (scenario == "follow")
+            Assert.Equal(
+                snapshot.NodeRid,
+                (await resolver.ResolveSpotRowAsync(spotKey))!.OwnerNodeRid
+            );
         var holdPublication = scenario == "committed-staging";
         var targetNode = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
         var prepared = new TaskCompletionSource<ZLinkInstanceSpotActivation>(
@@ -156,12 +171,52 @@ public sealed class InstanceSpotReadyFollowTests
             );
         }
 
-        if (scenario == "hop-limit")
+        if (scenario == "loop")
+        {
+            Assert
+                .IsType<ZLinkInstanceSpotActivation>(previousActivation)
+                .BeginMessageFollow(
+                    snapshot.NodeRid,
+                    snapshot.NodeGeneration,
+                    snapshot.AuthorityOwnerGeneration,
+                    snapshot.AuthorityOwnerGeneration,
+                    new(authority.OwnerId, authority.OwnerLeaseGeneration)
+                );
+        }
+
+        if (scenario == "held-ready")
+        {
+            var activation = Assert.IsType<ZLinkInstanceSpotActivation>(previousActivation);
+            var callerNode = caller.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
+            using var held = new ZLinkBackendRouteReceived(
+                SignalParts(marker),
+                callerNode.RoutingId,
+                "source-spot",
+                null,
+                null,
+                targetNodeGeneration: snapshot.NodeGeneration,
+                authorityOwnerGeneration: snapshot.AuthorityOwnerGeneration,
+                ownerLeaseGeneration: snapshot.OwnerLeaseGeneration,
+                sourceNodeGeneration: callerNode.MeshStatus().LifecycleGeneration,
+                readyInstanceRoute: ZLinkServiceWireCodec.CreateInstanceReadyRoute(
+                    snapshot,
+                    instanceIntent: false
+                )
+            );
+            // Submit at the existing post-freeze relay boundary.
+            var relay = typeof(ZLinkSpotActivation).GetMethod(
+                "HandleMessageFollow",
+                BindingFlags.Instance | BindingFlags.NonPublic
+            );
+            Assert.NotNull(relay);
+            Assert.True(Assert.IsType<bool>(relay.Invoke(activation, [held])));
+        }
+        else if (scenario is "hop-limit" or "loop" or "expired" or "no-route")
         {
             await SendFollowAsync(
                 Assert.IsType<string>(previousNode.Status().LocalEndpoint),
                 snapshot,
-                hop: 8,
+                hop: scenario == "hop-limit" ? (byte)8 : (byte)1,
                 marker
             );
             await WaitUntilAsync(() => FindDrops().Length != 0, deadline.Token);
@@ -185,7 +240,14 @@ public sealed class InstanceSpotReadyFollowTests
             handlerDeadline.Token
         );
         MessageFlowDeliveryTests.WaitForDelivery();
-        if (scenario is "direct" or "follow" or "follow-without-intent" or "committed-staging")
+        if (
+            scenario
+            is "direct"
+                or "follow"
+                or "follow-without-intent"
+                or "committed-staging"
+                or "held-ready"
+        )
         {
             Assert.True(
                 target.State.InstanceHandlerMarkers.Contains(marker),
@@ -200,6 +262,11 @@ public sealed class InstanceSpotReadyFollowTests
             Assert.Single(FindDrops());
             Assert.DoesNotContain(marker, target.State.InstanceHandlerMarkers);
         }
+        if (scenario == "follow")
+            Assert.Equal(
+                snapshot.NodeRid,
+                (await resolver.ResolveSpotRowAsync(spotKey))!.OwnerNodeRid
+            );
         Assert.DoesNotContain(marker, previous.State.InstanceHandlerMarkers);
 
         async Task<ZLinkSpotHandleSnapshot> ReadCommittedRouteAsync()
@@ -268,16 +335,7 @@ public sealed class InstanceSpotReadyFollowTests
                     ServiceWireCodec.DecodeContext.Empty
                 )
             );
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                ZLinkClientCallCodec.CreateEnvelope(
-                    TimeProvider.System,
-                    ZLinkMessageKind.Command,
-                    SpotCloseHost.MeshName,
-                    nameof(SpotCloseProbeSignal)
-                ),
-                new SpotCloseProbeSignal(payloadMarker),
-                caller.Runtime.Registration.Codecs
-            );
+            var parts = SignalParts(payloadMarker);
             try
             {
                 using var payload = Message.From(
@@ -290,6 +348,18 @@ public sealed class InstanceSpotReadyFollowTests
                 ZLinkMessageParts.DisposeAll(parts);
             }
         }
+
+        IReadOnlyList<Message> SignalParts(string payloadMarker) =>
+            ZLinkClientCallCodec.EncodeEnvelopeParts(
+                ZLinkClientCallCodec.CreateEnvelope(
+                    TimeProvider.System,
+                    ZLinkMessageKind.Command,
+                    SpotCloseHost.MeshName,
+                    nameof(SpotCloseProbeSignal)
+                ),
+                new SpotCloseProbeSignal(payloadMarker),
+                caller.Runtime.Registration.Codecs
+            );
 
         string[] FindDrops() =>
             listener
@@ -306,8 +376,11 @@ public sealed class InstanceSpotReadyFollowTests
     [InlineData(1, 5, true)]
     [InlineData(1, 4, false)]
     [InlineData(0, 5, false)]
+    [InlineData(9, 5, false)]
+    [InlineData(56, 5, false)]
+    [InlineData(255, 5, false)]
     public async Task Follow_requires_an_exact_fence_and_keeps_the_original_sender(
-        byte hop,
+        byte wireValue,
         ulong objectGeneration,
         bool accepted
     )
@@ -340,22 +413,24 @@ public sealed class InstanceSpotReadyFollowTests
             target.Status().LifecycleGeneration,
             7
         );
+        var invalidHop = wireValue is 0 or 9;
+        var reservedCommand = wireValue >= 56;
         var record = CreateFollow(
             original,
             19,
             snapshot,
-            hop == 0 ? (byte)1 : hop,
+            invalidHop || reservedCommand ? (byte)1 : wireValue,
             hasMetadata: true
         );
         var codecContext = ServiceWireCodec.DecodeContext.Empty;
         var header = ServiceWireCodec.EncodeInstanceSpotFollow55Header(record, codecContext);
-        if (hop == 0)
+        if (invalidHop)
         {
             Assert.Throws<InvalidDataException>(() =>
                 ServiceWireCodec.EncodeInstanceSpotFollow55Header(
                     record with
                     {
-                        MessageFollowHopCount = new(0),
+                        MessageFollowHopCount = new(wireValue),
                     },
                     codecContext
                 )
@@ -364,11 +439,14 @@ public sealed class InstanceSpotReadyFollowTests
                 record.TargetSpot,
                 codecContext
             );
-            header[header.Length - encodedSpot.Length - 1] = 0;
+            header[header.Length - encodedSpot.Length - 1] = wireValue;
             Assert.Throws<InvalidDataException>(() =>
                 ServiceWireCodec.DecodeInstanceSpotFollow55Header(header, codecContext)
             );
         }
+
+        if (reservedCommand)
+            header[3] = wireValue;
 
         var flowPath = Path.Combine(Path.GetTempPath(), $"instance-follow-{Guid.NewGuid():N}.flow");
         using var listener = new TestHostMessageFlowListener(flowPath);
@@ -380,29 +458,32 @@ public sealed class InstanceSpotReadyFollowTests
         );
         var protocolErrors = monitor.Status().ProtocolErrors;
         using var body = Message.From(new byte[] { 42 });
-        using var wireHeader = Message.From(header);
         var metadata = ServiceWireCodec.EncodeMetadataFrame(
             new ServiceWireCodec.MetadataFrame([new(new("test"), new("follow"))]),
             codecContext
         );
-        using var wireMetadata = Message.From(metadata);
-        using var payload = Message.From(
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([body])
-        );
-        await forwarder
-            .Send()
-            .Messages([wireHeader, wireMetadata, payload])
-            .Async(deadline.Token)
-            .Admitted;
+        var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([body]);
+        var sends = accepted ? 2UL : 1UL;
+        for (var index = 0UL; index < sends; index++)
+        {
+            using var wireHeader = Message.From(header);
+            using var wireMetadata = Message.From(metadata);
+            using var payload = Message.From(payloadBytes);
+            await forwarder
+                .Send()
+                .Messages([wireHeader, wireMetadata, payload])
+                .Async(deadline.Token)
+                .Admitted;
+        }
 
         await WaitUntilAsync(
             () =>
-                target.Status().PendingApplicationMessages != 0
+                target.Status().PendingApplicationMessages >= sends
                 || monitor.Status().ProtocolErrors != protocolErrors
                 || listener.ReadLines().Length != 0,
             deadline.Token
         );
-        if (hop == 0)
+        if (invalidHop || reservedCommand)
         {
             Assert.Equal(protocolErrors + 1, monitor.Status().ProtocolErrors);
             Assert.Equal(0UL, target.Status().PendingApplicationMessages);
@@ -425,26 +506,32 @@ public sealed class InstanceSpotReadyFollowTests
         Assert.Equal(1, ready.Count);
         using var claim = ready.TakeClaim(0);
         using var received = new MeshReceiveBatch();
-        Assert.True(claim.Receive(received, RecvFlags.DontWait));
-        Assert.Equal(1, received.Count);
-        var message = received[0];
-        Assert.Equal(MeshRecordKind.SpotSend, message.Kind);
-        Assert.Equal(original, message.SourceNodeRid);
-        Assert.Equal(19UL, message.SourceBindingGeneration);
-        Assert.Equal("source-spot", message.SourceSpotId);
-        Assert.Equal(default, message.OperationId);
-        Assert.Equal(0UL, message.ReplyRouteId);
-        Assert.Equal(metadata, message.ApplicationMetadata);
-        var parts = received.RetainMessage(0);
-        try
+        var delivered = 0;
+        while (claim.Receive(received, RecvFlags.DontWait))
         {
-            Assert.Equal(new byte[] { 42 }, Assert.Single(parts).ToArray());
+            for (var index = 0; index < received.Count; index++)
+            {
+                var message = received[index];
+                Assert.Equal(MeshRecordKind.SpotSend, message.Kind);
+                Assert.Equal(original, message.SourceNodeRid);
+                Assert.Equal(19UL, message.SourceBindingGeneration);
+                Assert.Equal("source-spot", message.SourceSpotId);
+                Assert.Equal(default, message.OperationId);
+                Assert.Equal(0UL, message.ReplyRouteId);
+                Assert.Equal(metadata, message.ApplicationMetadata);
+                var parts = received.RetainMessage(index);
+                try
+                {
+                    Assert.Equal(new byte[] { 42 }, Assert.Single(parts).ToArray());
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(parts);
+                }
+                delivered++;
+            }
         }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
-        }
-        Assert.False(claim.Receive(received, RecvFlags.DontWait));
+        Assert.Equal(2, delivered);
     }
 
     private static ServiceWireCodec.InstanceSpotFollow55 CreateFollow(

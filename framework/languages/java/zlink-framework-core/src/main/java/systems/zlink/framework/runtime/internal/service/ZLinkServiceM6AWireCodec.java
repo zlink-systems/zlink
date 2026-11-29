@@ -677,7 +677,11 @@ public final class ZLinkServiceM6AWireCodec {
         if (Byte.toUnsignedInt(major) != ServiceWireConstants.WIRE_MAJOR) {
             throw protocol("unsupported service wire major");
         }
-        return (Byte.toUnsignedInt(command) << Byte.SIZE) | Byte.toUnsignedInt(flags);
+        int id = Byte.toUnsignedInt(command);
+        if (!ZLinkServiceWireCodec.isKnownCommand(id)) {
+            throw protocol("unknown service command: " + id);
+        }
+        return (id << Byte.SIZE) | Byte.toUnsignedInt(flags);
     }
 
     public byte[] encodeReject(int reason) {

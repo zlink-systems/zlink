@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -33,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -63,27 +66,32 @@ final class ZLinkJavaInstanceSpotFollowTest {
             fixture.send(fixture.oldRoute);
             assertEquals(expected, fixture.deliveries.poll(2, TimeUnit.SECONDS));
             assertNull(fixture.deliveries.poll(100, TimeUnit.MILLISECONDS));
+            assertEquals(0, fixture.notices.get());
             assertEquals(0, fixture.oldDiagnostics.reportedCount());
             assertEquals(0, fixture.targetDiagnostics.reportedCount());
         }
     }
 
-    @Test
-    void missingRouteDropsOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void missingRouteDropsOnce(boolean followed) throws Exception {
         try (var fixture = new Fixture()) {
-            fixture.send(fixture.oldRoute);
+            if (followed) fixture.sendFollow(fixture.caller, fixture.oldFence(), 1);
+            else fixture.send(fixture.oldRoute);
             fixture.assertDrop(fixture.oldDiagnostics);
         }
     }
 
-    @Test
-    void expiredRouteDropsOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void expiredRouteDropsOnce(boolean followed) throws Exception {
         try (var fixture = new Fixture()) {
             fixture.previous
                     .spotNode()
                     .installRelocationSpotForward(
                             fixture.oldFence(), fixture.newFence(), Duration.ofNanos(1));
-            fixture.send(fixture.oldRoute);
+            if (followed) fixture.sendFollow(fixture.caller, fixture.oldFence(), 1);
+            else fixture.send(fixture.oldRoute);
             fixture.assertDrop(fixture.oldDiagnostics);
         }
     }
@@ -97,6 +105,21 @@ final class ZLinkJavaInstanceSpotFollowTest {
                             fixture.oldFence(), fixture.newFence(), Duration.ofMinutes(1));
             fixture.send(fixture.oldRoute);
             fixture.assertDrop(fixture.oldDiagnostics);
+        }
+    }
+
+    @Test
+    void loopWithoutAnExactNextFenceDropsOnce() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            var returned = fence(route(fixture.previous, 7, 13, 3));
+            fixture.target
+                    .spotNode()
+                    .installRelocationSpotForward(
+                            fixture.newFence(), returned, Duration.ofMinutes(1));
+            fixture.send(fixture.oldRoute);
+            fixture.assertDrop(fixture.oldDiagnostics);
+            assertEquals(0, fixture.notices.get());
         }
     }
 
@@ -145,27 +168,28 @@ final class ZLinkJavaInstanceSpotFollowTest {
         }
     }
 
-    @Test
-    void hopZeroIsAProtocolError() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {0, 9, 56, 255})
+    void invalidFollowWireRecordIsAProtocolError(int value) throws Exception {
         try (var fixture = new Fixture()) {
             var frames = fixture.followFrames(fixture.oldFence(), 1);
-            // The optional source Spot ID is absent. Hop follows its zero-length byte.
             byte[] head = frames.getFirst();
-            int hopOffset =
-                    5
-                            + 2 * Long.BYTES
-                            + Long.BYTES
-                            + 1
-                            + fixture.caller.routingId().toBytes().length
-                            + 1;
-            assertEquals(1, head[hopOffset]);
-            head[hopOffset] = 0;
-            var failure =
-                    assertThrows(
-                            IllegalArgumentException.class,
-                            () -> new ZLinkServiceM6BWireCodec().decodeInstanceSpotFollow(frames));
-            assertEquals(true, failure.getMessage().contains("messageFollowHopCount"));
-
+            if (value < 56) {
+                // The optional source Spot ID is absent. Hop follows its zero-length byte.
+                int hopOffset =
+                        5 + 3 * Long.BYTES + 1 + fixture.caller.routingId().toBytes().length + 1;
+                assertEquals(1, head[hopOffset]);
+                head[hopOffset] = (byte) value;
+                var failure =
+                        assertThrows(
+                                IllegalArgumentException.class,
+                                () ->
+                                        new ZLinkServiceM6BWireCodec()
+                                                .decodeInstanceSpotFollow(frames));
+                assertEquals(true, failure.getMessage().contains("messageFollowHopCount"));
+            } else {
+                head[3] = (byte) value;
+            }
             var records = new LinkedBlockingQueue<LogRecord>();
             var logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
             var handler =
@@ -205,6 +229,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
         final ZLinkJavaRawMeshNode target = node(context, "target");
         final ZLinkDispatchErrorReporter oldDiagnostics = reporter();
         final ZLinkDispatchErrorReporter targetDiagnostics = reporter();
+        final AtomicInteger notices = new AtomicInteger();
         final LinkedBlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
         final InstanceRouteFence oldRoute;
         final InstanceRouteFence newRoute;
@@ -213,6 +238,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
             previous.start();
             target.start();
             caller.start();
+            caller.setMessageFollowHandler((sender, notice) -> notices.incrementAndGet());
             previous.setDispatchErrorReporter(oldDiagnostics);
             target.setDispatchErrorReporter(targetDiagnostics);
             previous.spotNode()
