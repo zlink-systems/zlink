@@ -878,20 +878,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                             .WaitAsync(operation.Token)
                             .ConfigureAwait(false);
 
-                        pendingClaim = ObserveStoreAsync(
-                                () =>
-                                    _store.ClaimOwnerLeaseAsync(
-                                        owner.Id,
-                                        _options.OwnerLeaseTtl,
-                                        operation.Token
-                                    ),
-                                "compare_exchange"
-                            )
+                        pendingClaim = _store
+                            .ClaimOwnerLeaseAsync(owner.Id, _options.OwnerLeaseTtl, operation.Token)
                             .AsTask();
                         ZLinkOwnerLeaseClaimResult claim;
                         try
                         {
-                            claim = await pendingClaim
+                            claim = await ObserveStoreAsync(
+                                    () => new ValueTask<ZLinkOwnerLeaseClaimResult>(pendingClaim),
+                                    "compare_exchange"
+                                )
+                                .AsTask()
                                 .WaitAsync(operation.Token)
                                 .ConfigureAwait(false);
                         }
@@ -1327,7 +1324,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         {
             try
             {
-                _ = await pendingClaim.WaitAsync(cancellationToken).ConfigureAwait(false);
+                _ = await AwaitCleanupStoreAsync(pendingClaim, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -1335,24 +1333,38 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
             cancellationToken.ThrowIfCancellationRequested();
         }
-        var owner = await ObserveStoreAsync(
-                () => _store.ReadOwnerLeaseAsync(ownerId, cancellationToken),
-                "read"
-            )
-            .AsTask()
-            .WaitAsync(cancellationToken)
+        var pendingRead = _store.ReadOwnerLeaseAsync(ownerId, cancellationToken).AsTask();
+        var owner = await AwaitCleanupStoreAsync(pendingRead, cancellationToken, "read")
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (owner is not ZLinkOwnerLeaseReadResult.Found found)
             return;
 
-        _ = await ObserveStoreAsync(
-                () => _store.ReleaseOwnerLeaseAsync(found.Token, cancellationToken),
-                "release"
-            )
-            .AsTask()
-            .WaitAsync(cancellationToken)
+        var pendingRelease = _store.ReleaseOwnerLeaseAsync(found.Token, cancellationToken).AsTask();
+        _ = await AwaitCleanupStoreAsync(pendingRelease, cancellationToken, "release")
             .ConfigureAwait(false);
+    }
+
+    private static async Task<T> AwaitCleanupStoreAsync<T>(
+        Task<T> providerTask,
+        CancellationToken cancellationToken,
+        string? operation = null
+    )
+    {
+        try
+        {
+            _ = await providerTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (!providerTask.IsCompleted)
+                throw;
+        }
+
+        return operation is null
+            ? await providerTask.ConfigureAwait(false)
+            : await ObserveStoreAsync(() => new ValueTask<T>(providerTask), operation)
+                .ConfigureAwait(false);
     }
 
     private async Task HeartbeatLoopAsync(
