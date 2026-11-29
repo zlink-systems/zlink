@@ -2,8 +2,10 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -217,28 +220,45 @@ final class ZLinkActorJoinPrewarmRegistry {
 
     CompletionStage<Void> expire(UUID relocationId) {
         return stateLane
-                .runAsync(
-                        () -> {
-                            Attempt attempt = byRelocation.get(relocationId);
-                            return attempt == null || attempt.hasTargetOwner()
-                                    ? null
-                                    : releaseOnLane(relocationId);
-                        })
+                .runAsync(() -> releaseUnclaimedOnLane(relocationId))
                 .thenAccept(
                         parked -> {
                             if (parked != null) finishRelease(relocationId, parked);
                         });
     }
 
+    CompletionStage<Void> discardUnclaimedForShutdown() {
+        return stateLane
+                .runAsync(
+                        () -> {
+                            var releases = new ArrayList<Release>();
+                            for (UUID relocationId : List.copyOf(byRelocation.keySet())) {
+                                var parked = releaseUnclaimedOnLane(relocationId);
+                                if (parked != null) releases.add(new Release(relocationId, parked));
+                            }
+                            return releases;
+                        })
+                .thenCompose(
+                        releases ->
+                                releases.isEmpty()
+                                        ? CompletableFuture.completedFuture(null)
+                                        : ZLinkTeardownExecutor.submit(
+                                                () -> releases.forEach(this::finishRelease)));
+    }
+
+    private List<ParkedMessage> releaseUnclaimedOnLane(UUID relocationId) {
+        Attempt attempt = byRelocation.get(relocationId);
+        return attempt == null || attempt.hasTargetOwner() ? null : releaseOnLane(relocationId);
+    }
+
     CompletionStage<Void> discard(UUID relocationId) {
         var prepared =
                 stateLane.isOnLane()
-                        ? java.util.concurrent.CompletableFuture.completedFuture(
-                                prepareDiscardOnLane(relocationId))
+                        ? CompletableFuture.completedFuture(prepareDiscardOnLane(relocationId))
                         : stateLane
                                 .runAsync(() -> prepareDiscardOnLane(relocationId))
                                 .toCompletableFuture();
-        var result = new java.util.concurrent.CompletableFuture<Void>();
+        var result = new CompletableFuture<Void>();
         ZLinkStateLane.publishOutsideLane(
                 prepared,
                 (action, failure) -> {
@@ -257,13 +277,12 @@ final class ZLinkActorJoinPrewarmRegistry {
 
     private Supplier<CompletionStage<Void>> prepareDiscardOnLane(UUID relocationId) {
         Attempt attempt = byRelocation.get(relocationId);
-        if (attempt == null)
-            return () -> java.util.concurrent.CompletableFuture.completedFuture(null);
+        if (attempt == null) return () -> CompletableFuture.completedFuture(null);
         if (!attempt.hasTargetOwner()) {
             var parked = releaseOnLane(relocationId);
             return () -> {
                 finishRelease(relocationId, parked);
-                return java.util.concurrent.CompletableFuture.completedFuture(null);
+                return CompletableFuture.completedFuture(null);
             };
         }
         var terminal = attempt.terminal;
@@ -292,6 +311,10 @@ final class ZLinkActorJoinPrewarmRegistry {
         return stateLane
                 .runAsync(() -> releaseOnLane(relocationId))
                 .thenAccept(parked -> finishRelease(relocationId, parked));
+    }
+
+    private void finishRelease(Release release) {
+        finishRelease(release.relocationId(), release.parked());
     }
 
     private void finishRelease(UUID relocationId, List<ParkedMessage> parked) {
@@ -337,6 +360,8 @@ final class ZLinkActorJoinPrewarmRegistry {
             if (message.failure() != null) message.failure().accept(aborted);
         }
     }
+
+    private record Release(UUID relocationId, List<ParkedMessage> parked) {}
 
     private record RegistrationState(Attempt attempt, EvictionState displaced) {}
 

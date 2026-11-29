@@ -310,7 +310,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private ZLinkRelayMetadataPolicy metadataPolicy = ZLinkRelayMetadataPolicy.EMPTY;
     private volatile ZLinkDirectJoinRelocation directJoinRelocation;
     private volatile ZLinkLocationRepository actorJoinAuthorityStore;
-    private volatile ZLinkActorJoinRelocationPort actorJoinRelocationPort;
+    volatile ZLinkActorJoinRelocationPort actorJoinRelocationPort;
     private volatile MessageFollowNoticeSender messageFollowNoticeSender;
 
     /**

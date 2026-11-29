@@ -52,6 +52,7 @@ pub fn run_send_phase(
         .map(|schedule| schedule.epoch + SETTLE_NS);
     let mut paced_received = 0;
     let mut last_reply = phase.end;
+    let mut payload = vec![0u8; args.msg_size.max(HEADER_SIZE)];
     let mut advance = |phase: &mut SendPhase<'_>| {
         let mut progress = false;
         let mut visited = 0;
@@ -62,15 +63,9 @@ pub fn run_send_phase(
             }
             let slot = rotation.slot;
             if rotation.can_submit() && !tasks.is_pending(slot) {
-                let mut message =
-                    Message::with_size(args.msg_size.max(HEADER_SIZE)).expect("message");
                 sequence += 1;
-                encode_header(
-                    message.data_mut(),
-                    phase.phase(now),
-                    args.msg_size as u32,
-                    sequence,
-                );
+                encode_header(&mut payload, phase.phase(now), args.msg_size as u32, sequence);
+                let message = Message::try_from(payload.as_slice()).expect("message");
                 let due = phase.schedule.as_mut().map_or(0, |s| s.reserve());
                 let submission = submit(slot, message);
                 rotation.submitted();

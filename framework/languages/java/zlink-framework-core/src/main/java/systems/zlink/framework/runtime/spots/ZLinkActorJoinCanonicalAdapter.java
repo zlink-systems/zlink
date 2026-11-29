@@ -468,6 +468,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         .toArray(CompletableFuture[]::new));
     }
 
+    CompletionStage<Void> discardUnclaimedForShutdown() {
+        return prewarm.discardUnclaimedForShutdown();
+    }
+
     CompletionStage<Void> beginTarget(
             UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
         return prewarm.begin(relocationId, terminal, superseded);
