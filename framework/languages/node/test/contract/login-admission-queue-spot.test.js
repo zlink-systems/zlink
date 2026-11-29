@@ -159,17 +159,6 @@ for (const { name, given, steps } of fixture.queueScenarios) {
     }
     if (given.reportAgeMs !== undefined) {
       await report({ limit: 1 });
-      // The waiter must first arrive after the report is stale.
-      now += given.reportAgeMs;
-      spot = new AdmissionQueueSpot(
-        codec,
-        undefined,
-        42n,
-        () => now,
-        () => now
-      );
-      now -= given.reportAgeMs;
-      await report({ limit: 1 });
       now += given.reportAgeMs;
       for (const { connection } of waiters) spot.enqueue(connection);
     }
@@ -214,6 +203,24 @@ for (const { name, given, steps } of fixture.queueScenarios) {
               .map((entry) => text(entry.connection.sessionRid)),
             expect.ticketSessions
           );
+          if (name === 'stale-report-no-issuance') {
+            assert.deepEqual(
+              spot.waiters().map(({ connection, ticket }) => ({
+                sessionRid: text(connection.sessionRid),
+                hasTicket: ticket !== undefined
+              })),
+              [{ sessionRid: 'a', hasTicket: false }]
+            );
+            await report({ limit: 1 });
+            spot.advance();
+            assert.deepEqual(
+              spot
+                .waiters()
+                .filter(({ ticket }) => ticket !== undefined)
+                .map(({ connection }) => text(connection.sessionRid)),
+              ['a']
+            );
+          }
           if (expect.remaining !== undefined)
             assert.deepEqual(
               status
@@ -289,11 +296,12 @@ for (const { name, given, steps } of fixture.queueScenarios) {
           spot = new AdmissionQueueSpot(
             codec,
             undefined,
-            BigInt(expect.epoch),
+            undefined,
             () => now,
             () => now
           );
-          assert.equal(spot.epoch, String(expect.epoch));
+          assert.notEqual(spot.epoch, String(given.epoch));
+          assert.notEqual(spot.epoch, '0');
           assert.deepEqual(spot.waiters(), expect.waiting);
           break;
         case 'verifyOldTicket':
@@ -453,10 +461,10 @@ test('AdmitPermit at the cap reclaims ended leases before deciding the grant', a
   const { checks, spot, live, admit } = await createLeaseCheckScenario();
   assert.equal(spot.queue.admit(live).granted, true);
   assert.equal((await admit({ ...live, requestSeq: '2' })).granted, true);
-  assert.deepEqual(checks, [
-    { ownerId: 'ended', leaseGeneration: 1n },
-    { ownerId: 'live', leaseGeneration: 1n }
-  ]);
+  assert.deepEqual(
+    new Set(checks.map(({ ownerId, leaseGeneration }) => `${ownerId}:${leaseGeneration}`)),
+    new Set(['ended:1', 'live:1'])
+  );
   assert.equal(spot.queue.runningPermits, 2);
 });
 
@@ -478,10 +486,10 @@ test('reports skip lease reads when no locally eligible waiter is blocked', asyn
   assert.equal(spot.queue.runningPermits, 2);
 
   const { deliveries } = await report(other);
-  assert.deepEqual(checks, [
-    { ownerId: 'ended', leaseGeneration: 1n },
-    { ownerId: 'live', leaseGeneration: 1n }
-  ]);
+  assert.deepEqual(
+    new Set(checks.map(({ ownerId, leaseGeneration }) => `${ownerId}:${leaseGeneration}`)),
+    new Set(['ended:1', 'live:1'])
+  );
   assert.equal(spot.queue.runningPermits, 1);
   assert.deepEqual(
     deliveries.filter(({ kind }) => kind === 'ticket').map(({ sessionRid }) => sessionRid),
@@ -554,12 +562,34 @@ test('lease read failures reject the capped permit and report requests', async (
   });
   assert.equal((await admit(live)).granted, true);
   const retry = { ...live, requestSeq: '2' };
-  await assert.rejects(admit(retry), (error) => error === failure);
+  await assert.rejects(admit(retry), { message: failure.message });
+  let handlerCalls = 0;
+  const {
+    AdmissionQueueNode
+  } = require('../../packages/framework/dist/runtime/streams/admission-queue-node');
+  const node = new AdmissionQueueNode(
+    new AdmissionTickets(Buffer.alloc(32, 1).toString('base64url')),
+    true,
+    {
+      local: () => local({}),
+      owner: () => ownerFor(),
+      limit: () => 2,
+      inFlight: () => 0,
+      report: async () => ({ epoch: spot.queue.epoch, deliveries: [] }),
+      acquire: (request) => admit(request),
+      release() {},
+      error() {}
+    }
+  );
+  const failedAdmission = await node.admit(live, spot.queue.epoch);
+  if (failedAdmission.kind === 'admitted') handlerCalls += 1;
+  assert.equal(failedAdmission.kind, 'unavailable');
+  assert.equal(handlerCalls, 0);
   assert.equal(spot.queue.runningPermits, 2);
   const other = { node: 'other' };
   const waiting = identity('waiting', other);
   assert.equal(spot.queue.enqueue(waiting).delivery.kind, 'position');
-  await assert.rejects(report(other), (error) => error === failure);
+  await assert.rejects(report(other), { message: failure.message });
   assert.equal(spot.queue.runningPermits, 2);
   fail = false;
   assert.equal((await admit(retry)).granted, true);

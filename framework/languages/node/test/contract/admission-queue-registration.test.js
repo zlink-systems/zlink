@@ -38,10 +38,24 @@ test('only the Object Server registers the admission queue Instance Spot type', 
     Object.keys(client.spotNodes.get('game').instanceSpotFactoryRegistrations ?? {}),
     []
   );
-  assert.equal(
-    server.spotNodes.get('game').instanceSpotFactoryRegistrations[spotType].relocation.kind,
-    'recreate'
-  );
+  const registration = server.spotNodes.get('game').instanceSpotFactoryRegistrations[spotType];
+  const context = {
+    handlers: {
+      addPacket() {
+        return this;
+      },
+      addTimerHandler() {}
+    },
+    async addTimer() {},
+    runIoWorker(work) {
+      return { yield: () => work() };
+    }
+  };
+  const firstIncarnation = new registration.implementation(context);
+  const nextIncarnation = new registration.implementation(context);
+  assert.notEqual(firstIncarnation.queue.epoch, '0');
+  assert.notEqual(nextIncarnation.queue.epoch, '0');
+  assert.notEqual(firstIncarnation.queue.epoch, nextIncarnation.queue.epoch);
 });
 
 test('startup rejects an admission queue mesh without an Object role or Location Store', () => {

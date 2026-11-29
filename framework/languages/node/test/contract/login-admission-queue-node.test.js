@@ -2,6 +2,11 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const fixture = require('../../../../runtime/conformance/login-admission-queue-v1.json');
+const {
+  ZLinkAuthenticationAdmission
+} = require('../../packages/framework/dist/runtime/streams/authentication-admission');
+const streamProtocol = require('../../packages/framework/dist/runtime/streams/protocol');
+const { ZLinkStreamMessageKind } = streamProtocol;
 
 const key = Buffer.alloc(32, 1).toString('base64url');
 const identity = {
@@ -29,6 +34,25 @@ for (const { name, given, steps } of fixture.nodeScenarios) {
     const requests = [];
     const releases = [];
     const epoch = String(given.reportedEpoch ?? 42);
+    const sent = [];
+    const socket = {
+      async submit(routingId, message) {
+        sent.push({ routingId, bytes: message.toBytes() });
+      }
+    };
+    const admission = new ZLinkAuthenticationAdmission({
+      authenticationPacketName: 'Login',
+      authenticationRetryDelayMs: 500,
+      maxConcurrentAuthentications: 8
+    });
+    const requestHeader = {
+      kind: ZLinkStreamMessageKind.Request,
+      name: 'Login',
+      requestSeq: 1n,
+      correlationId: '1'
+    };
+    let handlerCalls = 0;
+    let releaseAuthentication;
     const node = new AdmissionQueueNode(codec, given.globalLimit != null, {
       local: () => identity,
       owner: () => owner,
@@ -66,10 +90,37 @@ for (const { name, given, steps } of fixture.nodeScenarios) {
         if (expect.decision === 'stageOne') {
           assert.equal(verified, epoch);
           assert.equal(requests.length, 0);
+          assert.equal(handlerCalls, expect.handlerCallsBeforeStageOne);
+          releaseAuthentication = admission.tryAcquire();
+          assert.equal(admission.activeCount, 1);
+          handlerCalls += 1;
+          releaseAuthentication();
+          assert.equal(admission.activeCount, 0);
           continue;
         }
-        const result =
-          verified === undefined ? { kind: 'queueRequired' } : await node.admit(identity, verified);
+        if (verified === undefined) {
+          await admission.replyRejected(socket, 'session', requestHeader, 'queueRequired');
+        }
+        let result = verified === undefined ? { kind: 'queueRequired' } : undefined;
+        if (verified !== undefined) {
+          releaseAuthentication = admission.tryAcquire();
+          if (releaseAuthentication === undefined) result = { kind: 'unavailable' };
+          else result = await node.admit(identity, verified);
+          if (result.kind === 'admitted') {
+            assert.equal(admission.activeCount, 1);
+            handlerCalls += 1;
+            lease = result.release;
+          } else {
+            releaseAuthentication();
+            releaseAuthentication = undefined;
+            await admission.replyRejected(
+              socket,
+              'session',
+              requestHeader,
+              result.kind === 'queueRequired' ? 'queueRequired' : 'unavailable'
+            );
+          }
+        }
         assert.equal(
           result.kind,
           expect.errorCode === undefined
@@ -78,7 +129,19 @@ for (const { name, given, steps } of fixture.nodeScenarios) {
               ? 'unavailable'
               : 'queueRequired'
         );
-        if (result.kind === 'admitted') lease = result.release;
+        assert.equal(handlerCalls, expect.handlerCalls ?? (result.kind === 'admitted' ? 1 : 0));
+        if (expect.stageOneInFlightDelta !== undefined)
+          assert.equal(admission.activeCount, expect.stageOneInFlightDelta);
+        if (expect.errorCode !== undefined) {
+          const frame = streamProtocol.decodeStreamFrame(sent.at(-1).bytes);
+          const header = streamProtocol.decodeStreamHeader(frame.header);
+          assert.equal(header.kind, ZLinkStreamMessageKind.Error);
+          assert.equal(
+            header.metadata.get('$zlink.admission.queueRequired'),
+            expect.metadata?.['$zlink.admission.queueRequired']
+          );
+          assert.equal(JSON.parse(Buffer.from(frame.payload).toString()).code, expect.errorCode);
+        }
         if (expect.admitPermitRequests !== undefined)
           assert.equal(requests.length, expect.admitPermitRequests);
         if (expect.admitPermitRequestSeq !== undefined)
@@ -87,6 +150,11 @@ for (const { name, given, steps } of fixture.nodeScenarios) {
           assert.equal(releases.length, expect.releasePermitSends);
       } else if (action === 'handlerCompleted') {
         lease();
+        lease();
+        releaseAuthentication();
+        releaseAuthentication();
+        releaseAuthentication = undefined;
+        assert.equal(admission.activeCount, 0);
         assert.equal(releases.length, expect.releasePermitSends);
       } else if (action === 'nodeReport') {
         const report = node.snapshot();

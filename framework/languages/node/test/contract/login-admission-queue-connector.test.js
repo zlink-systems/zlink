@@ -166,7 +166,15 @@ for (const { name, given, steps } of fixture.connectorScenarios) {
     for (const step of steps) {
       const before = callbacks.length;
       const id = step.request ?? requests[0];
-      if (step.atMs !== undefined) await advance(step.atMs);
+      if (step.action === 'silence' && step.atMs === 15_000) {
+        const beforeReRegistration = enqueueFrames().length;
+        await advance(step.atMs - 1);
+        assert.equal(enqueueFrames().length, beforeReRegistration);
+        await advance(step.atMs);
+        assert.equal(enqueueFrames().length, beforeReRegistration + 1);
+      } else if (step.atMs !== undefined) {
+        await advance(step.action === 'wait' ? step.atMs - 1 : step.atMs);
+      }
       switch (step.action) {
         case 'queueRequired':
           await register(id);
@@ -192,11 +200,18 @@ for (const { name, given, steps } of fixture.connectorScenarios) {
             }
           );
           break;
-        case 'stageOneReject':
+        case 'stageOneReject': {
+          const previous = lastRequest(id);
+          const requestWrites = writes.filter((write) => write.name === id).length;
           await error(id, { [retryAfter]: step.retryAfterMs });
           await advance(performance.now() + Number(step.retryAfterMs));
-          assert.equal(lastRequest(id).metadata.get(ticketKey), wireTicket);
+          const retried = lastRequest(id);
+          assert.equal(writes.filter((write) => write.name === id).length, requestWrites + 1);
+          assert.notEqual(retried.requestSeq, previous.requestSeq);
+          assert.equal(retried.metadata.get(ticketKey), previous.metadata.get(ticketKey));
+          assert.equal(retried.metadata.get(ticketKey), wireTicket);
           break;
+        }
         case 'complete':
           await deliver(kinds.Response, { ok: true }, { seq: lastRequest(id).requestSeq });
           assert.equal(outcomes.get(id), 'success');
@@ -209,16 +224,25 @@ for (const { name, given, steps } of fixture.connectorScenarios) {
           await register('b');
           await deliver(kinds.Response, step.payload, { seq: enqueueFrames().at(-1).requestSeq });
           break;
-        case 'send':
+        case 'send': {
           for (const requestId of requests) await register(requestId);
+          let applicationSendCalls = 0;
+          const sendSubscription = instance.on('ApplicationPacket', () => applicationSendCalls++);
           await deliver(kinds.Send, step.payload, { name: step.packet });
-          if (step.expect.discarded) assert.equal(instance.pendingDispatchCount, 0);
+          sendSubscription.dispose();
+          if (step.expect.discarded) {
+            assert.equal(applicationSendCalls, 0);
+            assert.equal(instance.pendingDispatchCount, 0);
+          }
           break;
+        }
         case 'silence':
           break;
         case 'wait':
           await instance.dispatch();
-          assert.equal(step.atMs, step.expect.deadlineMs);
+          assert.equal(outcomes.has('a'), false);
+          await advance(step.atMs);
+          await instance.dispatch();
           assert.equal(outcomes.get('a'), connector.ZlinkStreamErrorCode[step.expect.result]);
           const count = writes.length;
           await advance(step.atMs + 15_000);

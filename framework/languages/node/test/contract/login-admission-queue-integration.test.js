@@ -60,6 +60,8 @@ test(
       }
     );
     const abort = new AbortController();
+    const abortOnTestTimeout = () => abort.abort();
+    t.signal.addEventListener('abort', abortOnTestTimeout, { once: true });
 
     async function start(node) {
       class SessionFactory {
@@ -179,6 +181,7 @@ test(
         ]
       );
     } finally {
+      t.signal.removeEventListener('abort', abortOnTestTimeout);
       abort.abort();
       firstRelease.resolve();
       for (const client of clients) await client.close();
