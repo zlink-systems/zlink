@@ -65,7 +65,7 @@ public class MonitorConnectionIdentityContractTest {
             client.options().reconnectInterval(Duration.ofMillis(20));
 
             RouterSocket firstServer = openServer(context, endpoint);
-            endpoint = endpoint.startsWith("tcp:") ? TestSupport.tcpEndpoint(firstServer) : endpoint;
+            endpoint = TestSupport.boundEndpoint(firstServer);
             client.connect(endpoint);
             MonitorEvent firstReady = awaitReadyEdge(monitor);
             assertReadyIdentity(firstReady);
@@ -101,7 +101,7 @@ public class MonitorConnectionIdentityContractTest {
             client.options().reconnectInterval(Duration.ofMillis(20));
 
             RouterSocket server = openServer(context, endpoint);
-            endpoint = endpoint.startsWith("tcp:") ? TestSupport.tcpEndpoint(server) : endpoint;
+            endpoint = TestSupport.boundEndpoint(server);
             client.connect(endpoint);
             MonitorEvent ready = awaitReadyEdge(monitor);
             server.close();

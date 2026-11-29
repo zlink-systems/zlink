@@ -30,7 +30,7 @@ public final class TestSupport {
         return "inproc://" + prefix + "-" + System.nanoTime();
     }
 
-    public static String tcpEndpoint(systems.zlink.contracts.sockets.Socket boundSocket) {
+    public static String boundEndpoint(systems.zlink.contracts.sockets.Socket boundSocket) {
         return boundSocket.options().lastEndpoint();
     }
 

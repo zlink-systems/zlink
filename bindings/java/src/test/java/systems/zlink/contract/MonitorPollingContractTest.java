@@ -90,7 +90,7 @@ public class MonitorPollingContractTest {
             server.bind(endpoint);
             poller.add(monitor, READY_SLOT, PollEventFlags.POLLIN);
             poller.modify(monitor);
-            client.connect(endpoint.startsWith("tcp:") ? TestSupport.tcpEndpoint(server) : endpoint);
+            client.connect(TestSupport.boundEndpoint(server));
 
             PollEvents events = new PollEvents(1);
             assertEquals(0, poller.wait(events, Duration.ofMillis(25)));

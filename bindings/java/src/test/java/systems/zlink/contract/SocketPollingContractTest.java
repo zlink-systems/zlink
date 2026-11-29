@@ -254,7 +254,7 @@ public class SocketPollingContractTest {
             server.options().recvMode(
                 systems.zlink.contracts.sockets.StreamRecvMode.RAW);
             server.bind("tcp://127.0.0.1:0");
-            String endpoint = TestSupport.tcpEndpoint(server);
+            String endpoint = TestSupport.boundEndpoint(server);
             int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
             poller.add(server, 17L, PollEventFlags.POLLIN);
             client.connect(new InetSocketAddress("127.0.0.1", port),

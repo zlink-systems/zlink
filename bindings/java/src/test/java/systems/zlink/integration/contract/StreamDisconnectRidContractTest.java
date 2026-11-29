@@ -38,7 +38,7 @@ class StreamDisconnectRidContractTest {
              StreamPacket packet = new StreamPacket()) {
             stream.options().recvMode(StreamRecvMode.PACKET);
             stream.bind("tcp://127.0.0.1:0");
-            String endpoint = TestSupport.tcpEndpoint(stream);
+            String endpoint = TestSupport.boundEndpoint(stream);
             int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
             client.connect(new InetSocketAddress("127.0.0.1", port),
                 TestSupport.DEFAULT_TIMEOUT_MS);
