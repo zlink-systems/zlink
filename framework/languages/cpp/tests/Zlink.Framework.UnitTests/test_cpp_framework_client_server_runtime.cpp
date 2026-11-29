@@ -438,11 +438,12 @@ bool verify_same_owner_blocking_public_api_repro ()
     return same_owner_started == 20 && raw_channel_started == 20;
 }
 
-bool gated_owner_failure (const std::string &message, int iteration = -1,
+bool gated_owner_failure (const std::string &message,
+                          int iteration = -1,
                           const char *actor_id = "-")
 {
-    std::fprintf (stderr, "gated owner check failed: iteration=%d actor_id=%s %s\n",
-                  iteration, actor_id, message.c_str ());
+    std::fprintf (stderr, "gated owner check failed: iteration=%d actor_id=%s %s\n", iteration,
+                  actor_id, message.c_str ());
     return false;
 }
 
@@ -505,13 +506,14 @@ bool verify_gated_owner_control ()
                                .async ()
                                .result ();
         if (!created
-            || !std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())) {
+            || !std::holds_alternative<zlink::framework::actor_create_created_t> (
+              created.value ())) {
             if (!created) {
                 if (const auto *error = created.error ()) {
                     return gated_owner_failure (
                       "Actor creation failed: error_kind="
-                        + std::to_string (static_cast<int> (created.error_kind ())) + " what="
-                        + error->what (),
+                        + std::to_string (static_cast<int> (created.error_kind ()))
+                        + " what=" + error->what (),
                       i, actor_id_text.c_str ());
                 }
                 try {
@@ -519,13 +521,14 @@ bool verify_gated_owner_control ()
                 }
                 catch (const std::exception &error) {
                     return gated_owner_failure (
-                      std::string ("Actor creation failed: error_kind=<none> what=") + error.what (),
+                      std::string ("Actor creation failed: error_kind=<none> what=")
+                        + error.what (),
                       i, actor_id_text.c_str ());
                 }
                 catch (...) {
                     return gated_owner_failure (
-                      "Actor creation failed: error_kind=<none> what=<unknown exception>",
-                      i, actor_id_text.c_str ());
+                      "Actor creation failed: error_kind=<none> what=<unknown exception>", i,
+                      actor_id_text.c_str ());
                 }
             }
             return gated_owner_failure (
@@ -545,7 +548,8 @@ bool verify_gated_owner_control ()
                 state->release_first = true;
                 lock.unlock ();
                 state->changed.notify_all ();
-                return gated_owner_failure ("first handler did not enter", i, actor_id_text.c_str ());
+                return gated_owner_failure ("first handler did not enter", i,
+                                            actor_id_text.c_str ());
             }
         }
         auto second =
@@ -563,9 +567,11 @@ bool verify_gated_owner_control ()
         const auto first_result = first.result_for (5s);
         const auto second_result = second.result_for (5s);
         if (!first_result || !*first_result || first_result->value () != 1)
-            return gated_owner_failure ("first handler did not return 1", i, actor_id_text.c_str ());
+            return gated_owner_failure ("first handler did not return 1", i,
+                                        actor_id_text.c_str ());
         if (!second_result || !*second_result || second_result->value () != 2)
-            return gated_owner_failure ("second handler did not return 2", i, actor_id_text.c_str ());
+            return gated_owner_failure ("second handler did not return 2", i,
+                                        actor_id_text.c_str ());
     }
     std::fprintf (stdout, "gated owner B before release: %d/20\n",
                   second_started_while_first_blocked);
