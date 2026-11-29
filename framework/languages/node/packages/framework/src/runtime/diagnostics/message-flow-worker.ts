@@ -89,7 +89,9 @@ function failed(
   )
     return;
   try {
-    const description = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    const description = (
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    ).replace(/\r\n|\r|\n/g, '\\n');
     process.stderr.write(
       `ZLink telemetry ${role === TelemetryCounter.LoggerFailures ? 'logger' : 'trace'} provider failed: ${description}\n`,
       (error) => {

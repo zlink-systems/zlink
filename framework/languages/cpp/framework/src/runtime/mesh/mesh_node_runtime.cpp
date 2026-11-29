@@ -3528,9 +3528,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               };
               constexpr auto unsettled_error = framework_error_kind_t::unavailable;
               const auto failures = self->_state->spot_state->runtime_failures ();
+              self->_active_application_callbacks.fetch_add (1, std::memory_order_relaxed);
+              const finish_work_t finish_work{*self};
               try {
-                  self->_active_application_callbacks.fetch_add (1, std::memory_order_relaxed);
-                  const finish_work_t finish_work{*self};
                   auto relocated = co_await settle ();
                   if (relocated.reason
                       != runtime::stateful::relocation_reason_t::authority_unsettled_at_stop) {
@@ -3553,14 +3553,15 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                               result ? result.value ().exception () : result.exception ())
                             failures->report (std::move (failure));
                     });
+                  // Keep the gateway's source reference when settlement ends without a commit.
+                  throw framework_exception_t (
+                    unsettled_error, "Actor Join authority unsettled at stop deadline for "
+                                       + actor_submit_target (source->actor));
               }
               catch (...) {
                   failures->report (std::current_exception ());
                   throw;
               }
-              // Keep the gateway's source reference when settlement ends without a commit.
-              throw framework_exception_t (unsettled_error,
-                                           "Actor Join authority unsettled at stop deadline");
           }(this, s, cleanup, target_actor);
       }};
 }

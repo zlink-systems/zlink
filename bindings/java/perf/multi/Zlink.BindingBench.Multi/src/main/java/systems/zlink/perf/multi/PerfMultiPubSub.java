@@ -36,6 +36,7 @@ final class PerfMultiPubSub {
              PubSocket pub = ctx.createPubSocket()) {
             PerfUtil.applySocketOptions(pub, config);
             PerfUtil.configureServerTls(pub, config.transport());
+            byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
             pub.bind(config.endpoint());
             PerfControl.emitReady(config.endpoint());
             PerfControl.awaitStart(config.size(), "pubsub server");
@@ -47,15 +48,18 @@ final class PerfMultiPubSub {
             PerfUtil.printMultiSocketAutoHwm(config, pub, "server",
                 "server", SocketType.PUB);
             long activeEnd = System.nanoTime() + config.durationSeconds() * 1_000_000_000L;
-            Message active = PerfUtil.payloadTemplate(config.size());
+            Message active = null;
             try {
                 while (System.nanoTime() < activeEnd) {
-                    active = PerfUtil.resetAndWritePayload(active, config.size(),
-                        (byte) PerfUtil.PHASE_ACTIVE, System.nanoTime());
+                    active = PerfUtil.resetAndWritePayload(active, payloadBuffer,
+                        config.size(), (byte) PerfUtil.PHASE_ACTIVE,
+                        PerfUtil.nextSequence(), System.nanoTime());
                     publish(pub, active);
                 }
             } finally {
-                active.close();
+                if (active != null) {
+                    active.close();
+                }
             }
             // C parity (perf_multi_pubsub_server.cpp publish_stop_token): after
             // the active window publish a wire-level stop token on the topic so

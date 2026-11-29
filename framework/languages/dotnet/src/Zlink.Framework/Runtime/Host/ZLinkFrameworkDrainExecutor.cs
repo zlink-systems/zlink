@@ -690,7 +690,7 @@ internal sealed record ZLinkDrainExecutionOperations(
             runtime.SealApplicationAdmissionsForDrain,
             runtime.PublishDrainingToPeers,
             runtime.WaitForAcceptedOperationsForDrainAsync,
-            runtime.WaitForAcceptedActorHandoffsAsync,
+            runtime.WaitForShutdownActorHandoffsAsync,
             runtime.TryDrainSpotsAsync,
             runtime.DrainRelocationWorkloadsAsync,
             runtime.DrainStreamSessionsAsync,

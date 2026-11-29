@@ -42,8 +42,6 @@ func TestManagedSendMessageSourcePreservedOnHardFailure(t *testing.T) {
 }
 
 func TestManagedSendBackpressureConsumesMessageSources(t *testing.T) {
-	// One part per record: Core 1.26.0 does not admit a record larger than a
-	// one-message HWM after WRITABLE, independent of this binding path.
 	for _, move := range []bool{false, true} {
 		t.Run(fmt.Sprintf("move=%v", move), func(t *testing.T) { testManagedSendBackpressureConsumesSource(t, move) })
 	}
@@ -121,14 +119,15 @@ func newBackpressuredRoute(t *testing.T) (router *RouterSocket, dealer *DealerSo
 func testManagedSendBackpressureConsumesSource(t *testing.T, move bool) {
 	router, dealer, dealerRID, poller := newBackpressuredRoute(t)
 	payload := bytes.Repeat([]byte{'m'}, 128)
+	tail := bytes.Repeat([]byte{'t'}, 64)
 	source, err := NewMessage(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer source.Close()
-	op := router.SendTo(dealerRID).Message(source)
+	op := router.SendTo(dealerRID).Message(source).Bytes(tail)
 	if move {
-		op = router.SendTo(dealerRID).MoveMessage(source)
+		op = router.SendTo(dealerRID).MoveMessage(source).Bytes(tail)
 	}
 
 	submission, err := op.Submit(context.Background())
@@ -171,8 +170,8 @@ func testManagedSendBackpressureConsumesSource(t *testing.T, move bool) {
 		t.Fatalf("retried Recv() = (%v, %v)", ok, err)
 	}
 	parts := received.Parts()
-	if len(parts) != 1 || !bytes.Equal(parts[0].Data(), payload) {
-		t.Fatalf("retried record = %d parts, want exact staged payload", len(parts))
+	if len(parts) != 2 || !bytes.Equal(parts[0].Data(), payload) || !bytes.Equal(parts[1].Data(), tail) {
+		t.Fatalf("retried record = %d parts, want the exact staged 2-part record", len(parts))
 	}
 }
 

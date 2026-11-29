@@ -3412,6 +3412,11 @@ internal sealed class RelocationBehaviorTrace
     internal Func<BehaviorActor, ValueTask>? OnTargetJoined { get; set; }
     internal Func<CancellationToken, ValueTask>? BeforeTargetWorkReply { get; set; }
     internal Func<ValueTask>? OnTargetClosing { get; set; }
+    internal Func<
+        ZLinkSpotClosingContext,
+        CancellationToken,
+        ValueTask
+    >? OnSpotClosing { get; set; }
     internal Func<BehaviorActor, ValueTask>? OnPublicJoinCompleted { get; set; }
 
     // The source Actor state capture and the target Actor restore wait for
@@ -3476,13 +3481,13 @@ internal sealed class RelocationBehaviorTrace
         );
     }
 
+    internal Task ObserveAsync(string name) => _signals.GetOrAdd(name, static _ => Signal()).Task;
+
     internal async Task WaitAsync(string name)
     {
         try
         {
-            await _signals
-                .GetOrAdd(name, static _ => Signal())
-                .Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await ObserveAsync(name).WaitAsync(TimeSpan.FromSeconds(15));
         }
         catch (TimeoutException failure)
         {
@@ -4195,10 +4200,14 @@ internal sealed class BehaviorTargetSpot(IZLinkSpotContext context, RelocationBe
 {
     public IZLinkSpotContext Context { get; } = context;
 
-    public ValueTask OnClosingAsync(
+    public async ValueTask OnClosingAsync(
         ZLinkSpotClosingContext context,
         CancellationToken cancellationToken
-    ) => trace.OnTargetClosing?.Invoke() ?? ValueTask.CompletedTask;
+    )
+    {
+        await (trace.OnTargetClosing?.Invoke() ?? ValueTask.CompletedTask);
+        await (trace.OnSpotClosing?.Invoke(context, cancellationToken) ?? ValueTask.CompletedTask);
+    }
 
     public ValueTask OnInitializeAsync(CancellationToken cancellationToken) =>
         trace.InitializeTarget?.Invoke(Context, cancellationToken) ?? ValueTask.CompletedTask;

@@ -1704,21 +1704,25 @@ internal static partial class ZLinkServiceWireCodec
     }
 
     internal static byte[] EncodeInstanceSpotFollow(
-        StatefulRecord source,
         RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration,
+        string? sourceSpotId,
+        string targetSpotId,
+        byte previousHop,
+        bool hasMetadata,
         ZLinkSpotMessageFollow route
     ) =>
         ServiceWireCodec.EncodeInstanceSpotFollow55Header(
             new ServiceWireCodec.InstanceSpotFollow55(
-                source.HasMetadata ? (byte)ServiceWireConstants.Flag.Metadata : (byte)0,
+                hasMetadata ? (byte)ServiceWireConstants.Flag.Metadata : (byte)0,
                 default,
                 default,
-                new(source.SourceNodeGeneration),
+                new(sourceNodeGeneration),
                 new(sourceNodeRid),
-                new(source.SourceSpotId.Length == 0 ? null : source.SourceSpotId),
-                new(checked((byte)(source.MessageFollowHopCount + 1))),
+                new(string.IsNullOrEmpty(sourceSpotId) ? null : sourceSpotId),
+                new(checked((byte)(previousHop + 1))),
                 new(
-                    new(new(source.TargetSpotId), new(route.ObjectGeneration)),
+                    new(new(targetSpotId), new(route.ObjectGeneration)),
                     new(route.TargetNodeRid),
                     new(route.TargetNodeGeneration),
                     new(route.TargetAuthorityOwnerGeneration),

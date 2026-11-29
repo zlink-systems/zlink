@@ -228,12 +228,19 @@ function fixture(t, route) {
         owner.close();
       }
     },
-    async relocate(next, duration = 30_000) {
-      const fence = directFence(route);
-      const seal = runtime.sealSpotMessageFollowIngress(fence);
+    seal() {
+      const seal = runtime.sealSpotMessageFollowIngress(directFence(route));
       assert.ok(seal);
+      return seal;
+    },
+    async relocate(next, duration = 30_000, seal = this.seal()) {
+      const fence = directFence(route);
       assert.equal(
-        await runtime.commitSpotMessageFollowIngress(seal, next && directFence(next), duration),
+        await runtime.commitSpotMessageFollowIngress(
+          seal,
+          next && { ...directFence(next), ownerId: next.ownerId },
+          duration
+        ),
         true
       );
       assert.equal(runtime.registry.closeSpot(fence.spot), true);
@@ -306,6 +313,47 @@ test('Ready Instance one-way reaches the new owner with its original sender and 
     await manager.close('mesh', target.targetSpotId);
   }
   assert.equal(previous.diagnostics.length + current.diagnostics.length, 0);
+});
+
+test('Ready one-ways held during relocation keep operation zero and send only command 55', async (t) => {
+  const previous = fixture(t, source);
+  const current = fixture(t, target);
+  const seal = previous.seal();
+
+  assert.equal(await previous.receive(readyParts(), original), 'application');
+  assert.equal(await previous.receive(readyParts(), original), 'application');
+  assert.equal(previous.sent.length, 0);
+  await previous.relocate(target, 30_000, seal);
+
+  assert.deepEqual(
+    previous.sent.map(({ parts }) => parts[0][3]),
+    [M6bServiceWireCommand.instanceSpotFollow, M6bServiceWireCommand.instanceSpotFollow]
+  );
+  for (const { parts } of previous.sent) {
+    const follow = decodeInstanceSpotFollowCommand(parts, context);
+    assert.equal(follow.operationHigh, 0n);
+    assert.equal(follow.operationLow, 0n);
+    assert.deepEqual(follow.sourceNodeRid, Buffer.from(original.rid));
+    assert.equal(follow.sourceNodeGeneration, original.generation);
+    assert.equal(follow.sourceSpotId, 'caller-spot');
+    assert.deepEqual(parts.slice(1), [metadata, payload]);
+    assert.equal(await current.receive(parts, previousPeer), 'application');
+  }
+  assert.equal(current.pending(), 2);
+});
+
+test('a held Ready one-way drops once when commit retains no Follow route', async (t) => {
+  const previous = fixture(t, source);
+  const seal = previous.seal();
+
+  assert.equal(await previous.receive(readyParts(), original), 'application');
+  await previous.relocate(null, 0, seal);
+
+  assert.equal(previous.sent.length, 0);
+  assert.equal(previous.pending(), 0);
+  assert.equal(previous.diagnostics.length, 1);
+  assert.equal(previous.diagnostics[0].sourceRid, original.rid);
+  assert.equal(previous.diagnostics[0].action, 'drop');
 });
 
 test(
@@ -561,7 +609,11 @@ function committedFollowScenario(holdConfirmation) {
               assert.fail('the next record did not dispatch while Follow confirmation was pending')
             )
           ]);
-          assert.deepEqual(handled, { previous: [], target: [] }, 'Follow must wait for publication');
+          assert.deepEqual(
+            handled,
+            { previous: [], target: [] },
+            'Follow must wait for publication'
+          );
         } finally {
           timeout.abort();
           releaseRead.resolve();
@@ -614,6 +666,7 @@ test('invalid Ready Follow routes drop once without handler admission', async (t
     'missing',
     'expired',
     'hop limit',
+    'loop',
     'old source generation',
     'old target generation'
   ]) {
@@ -632,6 +685,16 @@ test('invalid Ready Follow routes drop once without handler admission', async (t
         await previous.relocate(target);
         parts = followParts(source, 8);
         peer = previousPeer;
+      } else if (scenario === 'loop') {
+        await previous.relocate(target);
+        const loop = { ...source, authorityOwnerGeneration: target.authorityOwnerGeneration + 1n };
+        await current.relocate(loop);
+        await previous.receive(followParts(source, 1), original);
+        assert.equal(previous.sent.length, 1);
+        await current.receive(previous.sent.pop().parts, previousPeer);
+        assert.equal(current.sent.length, 1);
+        parts = current.sent.pop().parts;
+        peer = { rid: target.targetNodeRid, generation: target.targetNodeGeneration };
       } else if (scenario === 'old source generation') {
         await previous.relocate(target);
         parts = readyParts({ ...source, objectGeneration: source.objectGeneration - 1n });
@@ -649,12 +712,22 @@ test('invalid Ready Follow routes drop once without handler admission', async (t
   }
 });
 
-test('the generated codec and service ingress reject command 55 with hop zero', async (t) => {
-  const parts = followParts(target, 1);
-  const hopOffset = 5 + 8 + 8 + 8 + 1 + Buffer.byteLength(original.rid) + 1;
-  parts[0][hopOffset] = 0;
-  assert.throws(() => decodeInstanceSpotFollowCommand(parts, context), /messageFollowHopCount/);
+test('service ingress rejects invalid Follow hops and reserved commands', async (t) => {
   const current = fixture(t, target);
-  assert.equal(await current.receive(parts, previousPeer), 'protocolError');
+  const hopOffset = 5 + 8 + 8 + 8 + 1 + Buffer.byteLength(original.rid) + 1;
+  for (const hop of [0, 9]) {
+    const parts = followParts(target, 1);
+    assert.equal(parts[0][hopOffset], 1);
+    parts[0][hopOffset] = hop;
+    assert.throws(() => decodeInstanceSpotFollowCommand(parts, context), /messageFollowHopCount/);
+    assert.equal(await current.receive(parts, previousPeer), 'protocolError');
+  }
+  for (const command of [56, 255]) {
+    const parts = followParts(target, 1);
+    parts[0][3] = command;
+    assert.equal(await current.receive(parts, previousPeer), 'protocolError');
+  }
   assert.equal(current.pending(), 0);
+  assert.equal(current.diagnostics.length, 0);
+  assert.equal(current.sent.length, 0);
 });
