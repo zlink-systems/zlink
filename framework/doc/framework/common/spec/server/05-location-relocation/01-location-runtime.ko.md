@@ -153,7 +153,9 @@ payload chunk 전송, temporary queue, ingress hold, backlog 병합 순서 — �
 Location Store가 기록하는 record와 조건만 §8~§9에서 다시 구체화한다.
 
 1. Framework가 현재 실행 중인 node 정보, owner의 사용 기한과 위치 record를 확인한다.
-2. Location Store에서 target node가 사용할 수용 공간을 확보한다.
+2. `SpotWide` User Spot 전체를 함께 옮길 때는 Location Store에서 target node가 사용할 수용 공간을 확보한다
+   ([§8.1](#81-같은-이동과-target-요청을-구분하는-값)). Object 하나를 옮길 때는 미리 확보하지 않고
+   6단계의 CAS가 target의 남은 수용 공간을 확인하고 차감한다.
 3. Source는 현재 application turn을 끝낸 뒤 application state와 아직 실행하지 않은
    작업을 capture하여 memory에 유지한다. Location Store에는 capture 완료를 `Captured`로
    기록한다.
@@ -1442,7 +1444,7 @@ sequenceDiagram
 |---|---|
 | `RelocationId` | 이동 하나를 식별하는 0이 아닌 128-bit 난수다. Runtime만 사용한다. |
 | `TargetAttemptGeneration` | 같은 target에 보낸 중복 또는 이전 Restore 요청을 구분하는 0이 아닌 값이다. 다른 target 선택에 사용하지 않는다. 언제나 정확 equality로만 대조하며 숫자 크기 순서로 판정하지 않는다([51 §9](../02-channel-transport/06-wire-protocol.ko.md#9-maintenance-capture와-relocation-envelope)). Target node의 lifecycle generation에서 유도해서는 안 된다 — 그 값으로는 같은 target node로 보낸 두 번째 시도를 첫 번째와 구분할 수 없다. |
-| [Reservation ID](../00-foundation/02-glossary.ko.md#reservation-id) | Target 수용 공간을 확보한 요청을 식별하는 0이 아닌 128-bit 값이다. 생성용 ID와 별개다. |
+| [Reservation ID](../00-foundation/02-glossary.ko.md#reservation-id) | `SpotWide` User Spot 전체 이동에서 target 수용 공간을 확보한 요청을 식별하는 0이 아닌 128-bit 값이다. 생성용 ID와 별개다. Object 하나의 이동은 수용 공간을 미리 확보하지 않으므로 이 값을 쓰지 않는다. |
 
 Location Store의 object별 위치 record는 최대 1 MiB다. 큰 목록은 여러 record로 나누고,
 완료 기록 payload는 Relocation Store에 저장한다.
@@ -1459,8 +1461,9 @@ Location Store의 object별 위치 record는 최대 1 MiB다. 큰 목록은 여�
 않는다. 어떤 Actor가 User Spot에 속하는지는 Location Store의 전체 항목 수와 목록 내용
 확인값으로 판단한다.
 
-Target 공간을 확보할 때는 object ID, `StoreVersion`, 종류와 stable type, source와 target의
-host 실행 세대, owner 정보와 필요한 공간을 모두 고정한다.
+`SpotWide` User Spot 전체 이동은 target 공간을 먼저 확보한다. 이때 object ID, `StoreVersion`, 종류와 stable
+type, source와 target의 host 실행 세대, owner 정보와 필요한 공간을 모두 고정한다. Object 하나의
+이동은 이 확보 단계를 거치지 않고 §6.1 `NewOwner` CAS가 target의 남은 수용 공간을 확인하고 차감한다.
 
 | 확인 결과 | 처리 |
 |---|---|
@@ -1491,9 +1494,10 @@ host 실행 세대, owner 정보와 필요한 공간을 모두 고정한다.
 확보한 공간만 반환한다.
 
 `PerActor` User Spot은 Spot authority와 Actor owner를 분리해 바꾼다. Target에
-runtime-private Spot shell과 수용 공간을 준비한 뒤 Spot queue의 current turn과 진행 중인
+runtime-private Spot shell을 준비한 뒤 Spot queue의 current turn과 진행 중인
 Create·Join을 끝낸다. 그다음 같은 public SpotId와 ObjectGeneration을 유지한 채 Spot
-authority만 target으로 CAS한다. 이 CAS 뒤 새 `ToSpot`, Create와 Join은 target이 처리한다.
+authority만 target으로 CAS한다. 이 CAS가 target의 남은 수용 공간을 확인하고 차감한다.
+이 CAS 뒤 새 `ToSpot`, Create와 Join은 target이 처리한다.
 
 Member Actor는 각자 현재 owner를 유지한다. Framework는 source에 남은 Actor를 독립된
 relocation unit으로 준비하고 Actor별 owner CAS를 실행한다. Location Store는 relocation
@@ -1508,7 +1512,7 @@ Source와 Session owner는 target 선택 결과나 timeout을 근거로 Location
 | 단계 | 인정하는 owner와 target 조건 |
 |---|---|
 | `Preparing`, `Captured` | Source가 owner다. 최초 `Captured`에는 target 정보가 없다. Capture를 마친 뒤에는 normal host admission을 통과한 target 정보를 같은 이동에 연결할 수 있다. |
-| `Prepared` | Source가 owner다. Target 시도 번호, target owner lease와 target node가 모두 있어야 한다. 별도 relocation capacity reservation은 기록하지 않는다. |
+| `Prepared` | Source가 owner다. Target 시도 번호, target owner lease와 target node가 모두 있어야 한다. Object 하나의 이동은 수용 공간을 기록하지 않으며 owner 변경 CAS가 확인·차감한다. `SpotWide` User Spot 전체 이동은 §8.3 준비 record의 `capacity`가 확보한 공간이다. |
 | `Committed`부터 `Completed`까지 | 정확히 기록된 target이 owner다. 같은 target 시도 번호를 유지한다. |
 
 Aggregate에 참여한 record는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))이 `committed`이면 `aggregate.relocation.phase`가 아직 `prepared`여도 `Committed` 행으로 읽는다. Authority read([§6.1](#61-read와-cas))가 이 record를 `Found(currentRecord)`로 반환할 때 `aggregate.relocation`은 phase만 `committed`로 바꾸고 기록된 나머지 값(`target` 포함)을 그대로 내놓는다. 이 field를 생략하지 않는다.
@@ -1703,7 +1707,7 @@ attempt의 payload가 현재 이동에 섞이지 않는다. Location Store는 pa
 | `Preparing` | Source owner 정보와 이동 대상 목록의 내용 확인값 | 현재 source와 모두 같아야 한다. |
 | `Captured` | Capture 완료와 목록 내용 확인값. Payload 위치는 기록하지 않는다. | Source가 payload 전체를 memory에 유지하고 있어야 한다. |
 | `Prepared` | Target 시도 번호와 target owner 정보 | Target이 payload 조립과 checksum 확인, Restore와 relocation temporary queue 등록을 끝내야 한다. |
-| Owner 변경 | Target owner와 membership | Restore를 끝내고 Object 하나 또는 User Spot 전체의 CAS가 성공해야 한다. 일반 host capacity accounting은 같은 authority CAS가 소유하지만 relocation 전용 reservation handshake는 없다. |
+| Owner 변경 | Target owner와 membership | Restore를 끝내고 Object 하나 또는 User Spot 전체의 CAS가 성공해야 한다. Object 하나는 같은 authority CAS가 target 수용 공간을 확인하고 source에서 target으로 사용량을 옮긴다. `SpotWide` User Spot 전체는 §8.1에서 확보한 공간을 같은 CAS에서 사용 중으로 전환한다. |
 | `Completed` | Target dispatch와 필요한 lifecycle을 열고 필요한 Session route update를 보냈다는 상태 | 별도 target completion reply는 없으며 이전 주소를 통한 모든 relay 종료를 기다리지 않는다. 늦은 relay는 Message Follow가 처리한다(§7.3). 기록 조건에는 [§9.3](#93-source가-바뀐-뒤-끝난-request를-처리한다)의 수락 request 완료 결과 저장과 전달 대기 0이 포함된다. |
 
 Target은 Restore 요청과 결합 값이 같은 chunk만 조립에 넣는다. 조립한 payload의 checksum이
@@ -1714,8 +1718,8 @@ target attempt가 다르면 이전 attempt의 temporary queue와 조립 상태�
 재사용한다. 같은 결합 값에 다른 길이나 checksum이 도착하면 기존 조립 상태를 재사용하지도
 덮어쓰지도 않고 명시적 conflict 실패로 끝낸다.
 
-**Authority commit(위 "Owner 변경" 행의 CAS)은 authority row 자신의 identity — reservation
-id와 이 CAS가 어느 이동에 속하는지 식별하는 generation(`AuthorityOwnerGeneration`, target
+**Authority commit(위 "Owner 변경" 행의 CAS)은 authority row 자신의 identity — `SpotWide` User Spot 전체 이동이면 reservation
+id, 그리고 이 CAS가 어느 이동에 속하는지 식별하는 generation(`AuthorityOwnerGeneration`, target
 attempt) — 와 §6.1 `NewOwner` 조건(`StoreVersion`·target owner lease·수용 공간)만 검증한다.**
 Target node의 liveness와 descriptor lifecycle generation 검증은
 여기서 하지 않으며, 그 검증은 Restore 이전에 실행된 admission/join 경로(§7)의 책임이지 Store
