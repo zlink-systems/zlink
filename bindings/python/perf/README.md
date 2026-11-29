@@ -131,6 +131,24 @@ Runner output and saved reports include:
 - result files under `results/{single|multi}/report/`
 - filenames shaped as `perf_<lang>_<suite>_<platform>_YYYYMMDD_HHMMSS[_<tag>].txt`
 
+## Native extension
+
+Perf runs the source-tree package with an in-place native extension. Build it
+once per checkout, and again after changing `src/zlink/_native`. The commands
+below are for Linux x86_64:
+
+```bash
+export ZLINK_CORE_SOURCE=release
+export ZLINK_CORE_PACKAGE_PREFIX=/absolute/path/to/core/1.26.0/linux-x64
+mkdir -p src/zlink/native/linux-x86_64
+cp -a "$ZLINK_CORE_PACKAGE_PREFIX"/lib/libzlink.so* src/zlink/native/linux-x86_64/
+ZLINK_CORE_PREFIX="$ZLINK_CORE_PACKAGE_PREFIX" python3 setup.py build_ext --inplace --force
+```
+
+`setup.py` requires the Core runtime payload (`libzlink.so`, `libzlink.so.0`,
+`libzlink.so.<version>`) in `src/zlink/native/<platform>/`, the same layout the
+release workflow stages. Run these commands from `bindings/python`.
+
 ## Smoke
 
 Perf requires the approved Core or wheel runtime to be supplied explicitly.

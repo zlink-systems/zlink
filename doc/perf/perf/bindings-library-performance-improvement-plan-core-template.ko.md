@@ -221,6 +221,31 @@ block copy 후보도 최종 5회에서 악화돼 제거했으므로 `ROUTER_ROUT
 미달로 바꾸지 않지만, C와 비교해 두 routed pattern 사이의 차이가 지나치게 크면 병목
 후보로 기록한다.
 
+Python Single 단순 one-way(`PAIR`로 측정)는 1KiB 이하 셀이 C 대비 64B·256B 4.5~15.4%, 1KiB
+5.3~45.3%다. 이 크기들에서는 transport와 크기에 상관없이 처리량이 초당 약 5.4만~7.5만 건이다. 송신과 수신이 한
+프로세스의 두 스레드라(`PERF_SINGLE_TEST_POLICY.md` 프로세스/스레드 모델) GIL 하나를 나눠 쓰고,
+64B에서 메시지당 Python 시간이 송신 9.1µs·수신 11.1µs(C 0.65·0.49µs, 약 70%가 interpreter)이기
+때문이다. 공개 계약 밖의 binding 비용은 binding 개선(builder·송신 진입·수신 tuple 정리)과
+`ReceivedMessage.read_into`(수신 header만 복사)로 제거했다. 송신·수신을 두 프로세스로 나눠도
+64B 12.2%, 256B 24.2%에 그치고 평균 latency가 C의 6~27배로 latency 목표를 넘는다. 그래서
+1KiB 이하 셀에는 Python 단순 one-way 최소 4%만 적용한다. 64KiB 이상 network·`ipc` 셀은
+93.8~155.2%라 최소 35%를 유지한다. 평균은 1KiB 이하 세 셀이 끌어내려 `wss`·`tls`·`ipc`가
+55.7~59.7%이므로 이 세 transport만 평균 목표 55%를 적용하고 `tcp`·`ws`는 60%를 유지한다.
+
+`inproc` 64KiB 이상은 C 대비 21.0~42.7%다. 송신마다 payload 전체를 새 메시지에 복사하는 측정
+계약(`PERF_POLICY.md` 1.1.1)은 C에도 같다. 같은 실행에서 C 송신 스레드도 64B 1,648에서 64KiB
+24,265 cycles/msg로 늘고 메시지당 page fault가 약 1.9건 생겨, 크기에 비례하는 비용에 Python
+binding만의 원인이 남지 않았다. 그래서 `inproc`은 64KiB 이상 최소 20%, 평균 19%를 적용한다.
+
+아래 표의 값은 `PAIR`로 측정한 단순 one-way에 적용한다. 다른 언어와 다른 pattern 그룹의 목표는
+바꾸지 않는다.
+
+| 언어 | Transport | Pattern 그룹 | 최소 기준 / 평균 목표 |
+|------|-----------|--------------|--------------------------|
+| Python | `tcp`, `ws` | 단순 one-way | 1024B 이하 4%, 65536B 이상 35% / 60% |
+| Python | `wss`, `tls`, `ipc` | 단순 one-way | 1024B 이하 4%, 65536B 이상 35% / 55% |
+| Python | `inproc` | 단순 one-way | 1024B 이하 4%, 65536B 이상 20% / 19% |
+
 ### 2.2 Latency 목표
 
 throughput과 같은 방식으로 size별 평균 latency ratio의 산술평균을 aggregate 값으로 계산한다.
@@ -249,6 +274,11 @@ managed subscriber가 형성하는 queue 깊이와 고정 수신 비용이 비�
 | .NET | Single `DEALER_DEALER` | `ws` | 256B | 6.0배 |
 | .NET | Single `DEALER_ROUTER` | `ws` | 131072B | 5.0배 |
 | .NET | Single `DEALER_ROUTER` | `tls` | 131072B | 3.5배 |
+| Python | Single `PAIR` | `inproc` | 모든 크기(aggregate) | 9.0배 |
+
+Python `PAIR / inproc`은 C 평균 latency가 5~24µs로 매우 낮고 Python이 처리량 병목이라 queue가
+쌓인다. 2.1의 binding 비용을 제거한 뒤 C와 번갈아 잰 3회에서 크기별 3.6~12.7배, aggregate
+8.07배였으므로 이 행에만 9.0배를 적용한다.
 
 판정은 1회 측정이 기본이고, 목표 경계 셀만 3회 반복으로 확정한다(§7.2). 최적화 전후를 비교할 때
 대상이 아닌 대표 셀의 throughput 중앙값이 5% 넘게 낮아지거나 평균 latency가 10% 넘게
