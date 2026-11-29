@@ -44,24 +44,27 @@ void app_state_t::wait_relocation_cleanup ()
 
 void app_state_t::complete_termination (termination_result_t terminal)
 {
-    if (framework_options) {
-        const auto &options = framework_options->configure_dispatch ();
-        if (const auto registration = dispatch_options_access_t::telemetry_registration (options))
-            retire_process_telemetry (registration);
-    }
     std::vector<std::shared_ptr<termination_waiter_t>> waiters;
+    bool explicit_shutdown;
     {
         std::lock_guard lock (termination_operation.mutex);
-        if (!termination_operation.terminal) {
-            termination_operation.terminal = true;
-            termination_operation.result = terminal;
-            waiters = std::move (termination_operation.waiters);
-            termination_operation.waiters.clear ();
-        }
+        if (termination_operation.terminal)
+            return;
+        termination_operation.terminal = true;
+        termination_operation.result = terminal;
+        explicit_shutdown = termination_operation.deadline_at.has_value ();
+        waiters.swap (termination_operation.waiters);
         auto expected = framework_runtime_state_t::draining;
         (void) runtime_state.compare_exchange_strong (expected, framework_runtime_state_t::stopped,
                                                       std::memory_order_acq_rel);
     }
+    if (explicit_shutdown)
+        monitoring_runtime_t (monitoring)
+          .publish_drain (terminal.outcome == termination_outcome_t::force_stopped
+                            ? drain_state_t::force_stopping
+                            : drain_state_t::stopped);
+    if (framework_options)
+        dispatch_options_access_t::retire_telemetry (framework_options->configure_dispatch ());
     for (auto &waiter : waiters) {
         waiter->complete (terminal);
     }
@@ -978,17 +981,8 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
 void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
 {
     const auto deadline_at = state.delays.stop_deadline ().value ();
-    const auto registration = state.framework_options
-                                ? detail::dispatch_options_access_t::telemetry_registration (
-                                    state.framework_options->configure_dispatch ())
-                                : 0;
-    const detail::monitoring_runtime_t monitoring (state.monitoring);
-    auto emit_state = [&] (detail::drain_state_t drain_state) {
-        if (registration)
-            monitoring.publish_drain (registration, drain_state);
-    };
-
-    emit_state (detail::drain_state_t::draining);
+    auto monitoring = detail::monitoring_runtime_t (state.monitoring);
+    monitoring.publish_drain (detail::drain_state_t::draining);
 
     shutdown_progress_t result = shutdown_completed_t{};
     auto force = [&] (shutdown_force_reason_t reason) {
@@ -997,7 +991,6 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         result = shutdown_forced_t{reason};
         if (reason == shutdown_force_reason_t::deadline_exceeded)
             state.termination_operation.cleanup_cancellation.request_stop ();
-        emit_state (detail::drain_state_t::force_stopping);
     };
 
     while (std::chrono::steady_clock::now () < deadline_at) {
@@ -1221,9 +1214,6 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                 break;
         }
     }
-    if (terminal.outcome == termination_outcome_t::stopped)
-        emit_state (detail::drain_state_t::stopped);
-
     runtime::runtime_metrics_t metrics (state.monitoring);
     if (metrics.enabled ()) {
         metrics.histogram (

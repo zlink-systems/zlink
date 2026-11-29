@@ -3624,7 +3624,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${CMAKE_CURRENT_LIST_DIR}/connector/core/src
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   target_link_libraries(test_cpp_stream_control_contract PRIVATE zlink::stream_connector)
-  foreach(_control_case server server-core connector debug)
+  set(_control_cases server server-core connector debug slow-callback)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND _control_cases slow-file)
+  endif()
+  foreach(_control_case IN LISTS _control_cases)
     zlink_framework_cpp_add_test(
       NAME test_cpp_stream_control_${_control_case}
       COMMAND test_cpp_stream_control_contract ${_control_case}
