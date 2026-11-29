@@ -178,6 +178,7 @@ function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEnabled 
     }
   };
   const targetOptions = {
+    spotManager: () => undefined,
     registration: { messageSerializers: undefined },
     meshNode: () => targetNode,
     flowCreationEnabled: () => flowEnabled,

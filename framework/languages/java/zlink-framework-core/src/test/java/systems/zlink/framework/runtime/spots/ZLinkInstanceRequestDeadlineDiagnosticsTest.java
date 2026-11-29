@@ -48,6 +48,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
     private static final String CALLER_MARKER = "deadline callerFutureCompletedNanos: ";
     private static final int COMPLETION_WORKERS = 2;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(2);
+    // Activation and child JVM start-up are not the measured deadline; they only need to finish.
+    private static final Duration WARM_UP_TIMEOUT = Duration.ofSeconds(20);
+    private static final long CHILD_TIMEOUT_SECONDS = 60;
     // Covers thread wake-up and clock-read jitter after the measured occupation ends; it is not
     // a spec deadline (01-submit-and-completion.ko.md §10.1 allows the late visit itself).
     private static final long SCHEDULING_SLACK_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
@@ -150,7 +153,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         process.environment().put(FLAG, flag);
         var child = process.start();
         try {
-            if (!child.waitFor(20, TimeUnit.SECONDS)) {
+            if (!child.waitFor(CHILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 fail("child timed out: " + output + "\n" + Files.readString(output));
             }
             String log = Files.readString(output);
@@ -195,10 +198,10 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                             .requestToSpot("room-1", new Echo(false))
                             .instanceSpot("room")
                             .inMesh(MESH)
-                            .timeout(REQUEST_TIMEOUT)
+                            .timeout(WARM_UP_TIMEOUT)
                             .submit(Echo.class)
                             .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS));
+                            .get(WARM_UP_TIMEOUT.toSeconds(), TimeUnit.SECONDS));
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
             var registry =
                     ZLinkJavaRawMeshNodeTestAccess.operationRegistry(

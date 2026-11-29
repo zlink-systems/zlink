@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -29,6 +30,7 @@ import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -93,8 +95,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             .get())
                             .token();
             repository
-                    .updateMeshNode(
-                            targetDescriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get();
 
@@ -279,8 +280,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             .get())
                             .token();
             repository
-                    .updateMeshNode(
-                            targetDescriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get();
             var builder =
@@ -382,8 +382,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             .get())
                             .token();
             repository
-                    .updateMeshNode(
-                            targetDescriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get();
 
@@ -444,9 +443,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             },
                             null,
                             Duration.ZERO,
-                            request ->
-                                    ZLinkUserSpotRetireRuntime.normalizeTargetAuthority(
-                                            coordinator, request),
+                            preparedAuthority ->
+                                    coordinator.normalizePublished(preparedAuthority, NEVER),
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,
@@ -458,7 +456,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             nodeRegistration.entrySpotId(),
                             repository,
                             coordinator,
-                            unusedRelocationTarget()));
+                            ZLinkSpotRuntimeTestAccess.unusedRelocationTarget()));
             targetMachine.set(
                     new ZLinkCanonicalRelocationStateMachine(
                             targetTransport,
@@ -633,16 +631,36 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         return options;
     }
 
-    private static ZLinkMeshNodeDescriptor targetDescriptor(ZLinkLocationOwnerToken targetOwner) {
-        return ZLinkSealedSpotInventoryFixture.standaloneActorDescriptor(
+    private static ZLinkMeshNodeDescriptor descriptor(ZLinkLocationOwnerToken owner) {
+        return new ZLinkMeshNodeDescriptor(
                 MESH,
                 TARGET_RID,
                 9,
-                targetOwner,
-                ACTOR_TYPE,
+                1,
                 "inproc://actor-retire-target",
-                "actor-target-entry-00000000-0000-4000-8000-000000000001",
-                17);
+                Map.of(MESH, 100),
+                17,
+                List.of(
+                        new ZLinkObjectCapability(
+                                ZLinkPlacementObjectKind.ACTOR,
+                                ACTOR_TYPE,
+                                ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
+                                true,
+                                0)),
+                ZLinkMeshNodeObjectRole.SERVER,
+                Optional.of("actor-target-entry-00000000-0000-4000-8000-000000000001"),
+                100,
+                new ZLinkPlacementCapacity(
+                        new ZLinkCapacityUsage(0, 0, 64),
+                        new ZLinkCapacityUsage(0, 0, 64),
+                        List.of()),
+                new ZLinkActivationConcurrency(0, 64),
+                Optional.empty(),
+                ZLinkFrameworkRuntimeState.SERVING,
+                "security",
+                owner.ownerId(),
+                owner.leaseGeneration(),
+                Instant.now());
     }
 
     private static ZLinkRelocationTargetPolicy rollingToVersionOne() {
@@ -804,30 +822,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                         throw new UnsupportedOperationException(method.getName());
                             };
                         });
-    }
-
-    private static ZLinkSpotRetireControl.TargetEndpoint unusedRelocationTarget() {
-        return new ZLinkSpotRetireControl.TargetEndpoint() {
-            private CompletionStage<Void> unused() {
-                return CompletableFuture.failedFuture(
-                        new AssertionError("source owner must not run target relocation"));
-            }
-
-            @Override
-            public CompletionStage<Void> stage(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-
-            @Override
-            public CompletionStage<Void> publish(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-
-            @Override
-            public CompletionStage<Void> abort(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-        };
     }
 
     private static final class ActorTargetBackend

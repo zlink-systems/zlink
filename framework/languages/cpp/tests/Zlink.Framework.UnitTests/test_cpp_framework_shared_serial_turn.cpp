@@ -471,8 +471,10 @@ void verify_accepted_activation_shutdown ()
     const auto result =
       runtime
         .dispatch_instance_activation (spot_id_t ("instance"), "probe", "application/json", {}, {},
-                                       false, "diagnostic", services, serializers, [] {}, {}, {},
-                                       &accepted_terminal, {})
+                                       {.source_node_generation = 1,
+                                        .source_node_routing_id = {'p', 'r', 'o', 'b', 'e'},
+                                        .operation = {1, 1}},
+                                       services, serializers, [] {}, {}, {}, &accepted_terminal, {})
         .result ();
     // No handler is registered; its typed rejection must still release admission.
     const bool rejected = !result && result.error_kind () == framework_error_kind_t::not_found;

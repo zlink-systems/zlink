@@ -502,8 +502,6 @@ zlink_framework_options_t &app_t::add_zlink_framework ()
     _state->framework_hosted_service_position = _state->hosted_services.size ();
     detail::channel_runtime_t::from (_state->zlink.message_bus ())
       .bind_serializers (_state->serializers);
-    _state->monitoring->diagnostics_logger =
-      _state->logging.create_logger ("zlink.framework.runtime");
     if (!_state->services.contains (std::type_index (typeid (logger_factory_t)))) {
         _state->services.add_singleton<logger_factory_t> (
           std::make_unique<logger_factory_t> (_state->logging.factory ()));
@@ -541,6 +539,13 @@ zlink_framework_options_t &app_t::add_zlink_framework ()
     }
     _state->framework_options = std::make_unique<zlink_framework_options_t> (
       _state->services, _state->handlers, _state->serializers, _state->zlink);
+    // Runtime logs can be captured even when dispatch has no logging provider.
+    auto &dispatch = _state->framework_options->configure_dispatch ();
+    detail::dispatch_options_access_t::register_telemetry (dispatch);
+    auto &logger = _state->monitoring->diagnostics_logger;
+    logger = _state->logging.create_logger ("zlink.framework.runtime");
+    detail::diagnostic_event_sink_t::bind_log_registration (
+      logger, detail::dispatch_options_access_t::telemetry_registration (dispatch));
     return *_state->framework_options;
 }
 

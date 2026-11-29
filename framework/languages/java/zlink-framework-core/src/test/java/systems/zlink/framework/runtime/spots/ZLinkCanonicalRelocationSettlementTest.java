@@ -323,7 +323,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
             assertTrue(event.contains("mesh=mesh"), event);
             assertTrue(event.contains("source_rid=source-node"), event);
             assertTrue(event.contains("target_rid=target-node"), event);
-            assertTrue(event.contains("spot=spot-settlement"), event);
+            assertTrue(event.contains("actor=actor-settlement"), event);
             assertTrue(
                     event.contains(
                             "corr="

@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.time.*;
 import java.util.*;
@@ -311,7 +312,7 @@ final class ZLinkP4RuntimeRecoveryTest {
         RuntimeFixture(boolean provider) {
             f = new Fixture(provider);
             var adapter =
-                    new systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter() {
+                    new ZLinkLocationStoreTestAdapter() {
                         public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
                                 String owner, Duration ttl) {
                             return f.repository.claimOwnerLease(owner, ttl);

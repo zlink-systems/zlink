@@ -58,6 +58,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseWaitTracker;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.time.Clock;
@@ -71,6 +72,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.LongSupplier;
@@ -240,8 +242,31 @@ public final class ZLinkInMemoryLocationStore
 
     @Override
     public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
-        return authority.commitAggregate(fence, cancellation);
+            ZLinkAggregateFence fence,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation) {
+        return authority.commitAggregate(fence, acceptedReplies, cancellation);
+    }
+
+    @Override
+    public CompletionStage<ZLinkRelocationReplyRow> updateRelocationReply(
+            ZLinkRelocationReplyRow update, ZLinkStoreCancellation cancellation) {
+        return authority.updateRelocationReply(update);
+    }
+
+    @Override
+    public CompletionStage<Optional<ZLinkRelocationReplyRow>> readRelocationReply(
+            UUID relocationId,
+            ZLinkRelocationReplyRow.Source source,
+            String operationId,
+            ZLinkStoreCancellation cancellation) {
+        return authority.readRelocationReply(relocationId, source, operationId);
+    }
+
+    @Override
+    public CompletionStage<List<ZLinkRelocationReplyRow.Stored>> readActiveRelocationReplies(
+            UUID relocationId, ZLinkStoreCancellation cancellation) {
+        return authority.readActiveRelocationReplies(relocationId);
     }
 
     @Override
@@ -733,7 +758,10 @@ public final class ZLinkInMemoryLocationStore
                 && lease.expiresAt().isAfter(clock.instant());
     }
 
-    private ZLinkMeshNodeDescriptor findMeshNodeDescriptor(ZLinkMeshNodeDescriptorKey key) {
+    private ZLinkMeshNodeDescriptor findMeshNodeDescriptor(
+            ZLinkMeshNodeDescriptorKey key,
+            long lifecycleGeneration,
+            ZLinkLocationOwnerToken owner) {
         return meshNodes.rows.get(meshNodeKey(key));
     }
 
@@ -831,8 +859,8 @@ public final class ZLinkInMemoryLocationStore
 
     private ZLinkMeshNodeDescriptor projectCapacity(ZLinkMeshNodeDescriptor descriptor) {
         var key = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
-        long[] actors = authority.kindCapacity(key, true);
-        long[] spots = authority.kindCapacity(key, false);
+        long[] actors = authority.kindCapacity(key, descriptor.lifecycleGeneration(), true);
+        long[] spots = authority.kindCapacity(key, descriptor.lifecycleGeneration(), false);
         var spotTypes =
                 descriptor.objectCapabilities().stream()
                         .filter(
@@ -843,6 +871,7 @@ public final class ZLinkInMemoryLocationStore
                                     long[] usage =
                                             authority.typeCapacity(
                                                     key,
+                                                    descriptor.lifecycleGeneration(),
                                                     capability.objectKind(),
                                                     capability.stableType());
                                     return new ZLinkSpotTypeCapacity(

@@ -3329,6 +3329,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       };
       const authorityStore = relocationAuthorityStore(() => sourceAuthority)();
       const runtime = new ZLinkHostServiceRelocationRuntime({
+        spotManager: () => undefined,
         requests,
         meshNode: () => backend,
         registration: {

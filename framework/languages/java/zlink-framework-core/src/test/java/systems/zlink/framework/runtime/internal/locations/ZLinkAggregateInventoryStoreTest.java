@@ -17,10 +17,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
-import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,7 +31,7 @@ final class ZLinkAggregateInventoryStoreTest {
     private static final HexFormat HEX = HexFormat.of();
     private static final JsonNode GOLDEN = golden();
 
-    private static JsonNode golden() {
+    static JsonNode golden() {
         Path directory = Path.of("").toAbsolutePath();
         while (directory != null) {
             Path path =
@@ -51,65 +48,6 @@ final class ZLinkAggregateInventoryStoreTest {
             directory = directory.getParent();
         }
         throw new IllegalStateException("aggregate storage golden is missing");
-    }
-
-    @Test
-    void exportStandaloneActorCommitGolden() throws java.io.IOException {
-        var vector = GOLDEN.required("standaloneActorCommit");
-        var input = vector.required("input");
-        var source = input.required("source");
-        var entry = source.required("entrySpot");
-        String actorId = input.required("actorId").asText();
-        String stableType = input.required("stableType").asText();
-        String owner = source.required("ownerId").asText();
-        long lease = source.required("ownerLeaseGeneration").asLong();
-        String mesh = source.required("meshName").asText();
-        var node = RoutingId.from(HEX.parseHex(source.required("routingIdHex").asText()));
-        long generation = source.required("nodeGeneration").asLong();
-        byte[] payload =
-                new ZLinkActorAuthorityPayloadCodec()
-                        .encode(
-                                ZLinkActorAuthorityPayloadCodec.State.READY,
-                                stableType,
-                                actorId,
-                                entry.required("id").asText(),
-                                entry.required("generation").asLong(),
-                                ZLinkSpotKind.ENTRY.value(),
-                                owner,
-                                lease,
-                                mesh,
-                                node,
-                                generation);
-        var snapshot =
-                new ZLinkAuthoritySnapshot(
-                        input.required("expectedStoreVersion").asText(),
-                        payload,
-                        input.required("objectGeneration").asLong(),
-                        input.required("sourceAuthorityOwnerGeneration").asLong(),
-                        owner,
-                        lease,
-                        new ZLinkPlacementAllocation(
-                                ZLinkPlacementAllocationState.ACTIVE,
-                                systems.zlink.framework.locations.ZLinkPlacementObjectKind.ACTOR,
-                                stableType,
-                                new ZLinkMeshNodeDescriptorKey(mesh, node),
-                                generation,
-                                ZLinkPlacementCapacityBundle.actor(1)),
-                        java.time.Instant.EPOCH);
-        String digest =
-                ZLinkStandaloneActorInventoryTestAccess.digest(
-                        ZLinkAuthorityKeyCodec.actor(actorId), snapshot);
-        var mapper = new ObjectMapper();
-        var expected =
-                mapper.createObjectNode()
-                        .put("sourceAuthorityPayloadHex", HEX.formatHex(payload))
-                        .put("digestSha256", digest);
-        String output = System.getenv("ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT");
-        if (output == null) {
-            assertEquals(vector.required("expected"), expected);
-        } else {
-            mapper.writerWithDefaultPrettyPrinter().writeValue(Path.of(output).toFile(), expected);
-        }
     }
 
     static Stream<String> acceptedCases() {

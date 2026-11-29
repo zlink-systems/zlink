@@ -448,10 +448,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     ]),
                 ];
                 mesh.CompleteNativeApplicationRequest(pending, RequestResult.Ok, wire, physical);
-                Assert.All(
-                    wire,
-                    part => Assert.Throws<ObjectDisposedException>(() => _ = part.Size)
-                );
+                Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
             }
             else
                 Assert.Equal(SubmitResult.Ok, record.Reply([response]));
@@ -793,10 +790,12 @@ public sealed partial class EntrySpotActorDispatchTests
         using var captureFactory = LoggerFactory.Create(builder => builder.AddProvider(logs));
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
+            entrySpotType: typeof(OwnedDisconnectEntrySpot),
             loggerFactory: captureFactory
         );
         try
         {
+            var actor = RegisterProbeActor(runtime, actorRef);
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
             if (scenario != "absent")
                 state.BindSession(
@@ -810,7 +809,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     bindingGeneration: scenario == "other-binding-generation" ? 8UL : 7UL,
                     sessionOwnerNodeGeneration: scenario == "other-owner-generation" ? 3UL : 2UL
                 );
-            var endpoint = new DisconnectEndpoint(new ProbeActor(actorRef.ActorId));
+            var endpoint = new DisconnectEndpoint(actor);
             var replies = new List<byte[]>();
             var frame = new ZLinkSpotActorFrame(
                 ZLinkApplicationJobOrigin.Remote,
@@ -847,15 +846,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     return SubmitResult.Ok;
                 }
             );
-            await state.ExecuteDispatchAsync(
-                ct =>
-                    new ZLinkActorInboundPipeline(runtime, endpoint, "entry").DispatchAsync(
-                        new ZLinkSpotActorFrameBatch([frame]),
-                        ct
-                    ),
+            await new ZLinkActorInboundPipeline(runtime, endpoint, "entry").DispatchAsync(
+                new ZLinkSpotActorFrameBatch([frame]),
                 CancellationToken.None
             );
-            Assert.Equal(callbacks, endpoint.Calls);
+            Assert.Equal(callbacks, actor.OwnedDisconnectCalls);
             if (request)
             {
                 Assert.Collection(
@@ -897,18 +892,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class DisconnectEndpoint(IZLinkActor actor) : IZLinkActorInboundEndpoint
     {
-        public int Calls { get; private set; }
-
         public IZLinkActor? ResolveActor(ZLinkActorRuntimeState state) => actor;
-
-        public ValueTask NotifyDisconnectedAsync(
-            string actorId,
-            CancellationToken cancellationToken
-        )
-        {
-            Calls++;
-            return ValueTask.CompletedTask;
-        }
 
         public ValueTask DispatchAsync(
             IZLinkActor actor,
@@ -2790,7 +2774,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(0, Volatile.Read(ref directReplyCount));
             Assert.All(
                 requestMessages.Concat(sendMessages),
-                message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
+                message => Assert.True(MessageTestAssertions.IsDisposed(message))
             );
 
             var restored = state.Handoff.AbortCapture();
@@ -3184,12 +3168,14 @@ public sealed partial class EntrySpotActorDispatchTests
         TimeSpan? callbackTimeout = null,
         ZLinkUserSpotExecutionMode? userSpotMode = null,
         TimeProvider? callbackTime = null,
-        CapturingSpotNode? nodeOverride = null
+        CapturingSpotNode? nodeOverride = null,
+        ZLinkDiagnosticsLevel? messageFlowMode = null
     )
     {
         var node = nodeOverride ?? new CapturingSpotNode();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
+            messageFlowMode: messageFlowMode,
             meshResolverWrapper: resolver => new AdmittedPeerDescriptors(
                 resolver,
                 node,
@@ -7108,18 +7094,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = actorBody.AsReadOnlySpan();
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(actorBody),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -7162,7 +7137,12 @@ public sealed partial class EntrySpotActorDispatchTests
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.True(SpinWait.SpinUntil(() => IsDisposed(body), TimeSpan.FromSeconds(5)));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => MessageTestAssertions.IsDisposed(body),
+                TimeSpan.FromSeconds(5)
+            )
+        );
         Assert.True(
             SpinWait.SpinUntil(() => node.NoBindReplies.Count == 1, TimeSpan.FromSeconds(5))
         );
@@ -7232,7 +7212,7 @@ public sealed partial class EntrySpotActorDispatchTests
             )
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(IsDisposed(overflowBody));
+        Assert.False(MessageTestAssertions.IsDisposed(overflowBody));
         Assert.False(probe.ActorASecondStarted.Task.IsCompleted);
 
         await spot.RaiseDispatch(
@@ -7255,7 +7235,12 @@ public sealed partial class EntrySpotActorDispatchTests
 
         probe.ReleaseActorAFirst.TrySetResult();
         await probe.ActorASecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(SpinWait.SpinUntil(() => IsDisposed(overflowBody), TimeSpan.FromSeconds(5)));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => MessageTestAssertions.IsDisposed(overflowBody),
+                TimeSpan.FromSeconds(5)
+            )
+        );
         await runner.StopAsync();
         await runtime.StopAsync(CancellationToken.None);
     }
@@ -7324,7 +7309,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await probe.ActorASecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(
                 SpinWait.SpinUntil(
-                    () => IsDisposed(secondBatch[1].Message),
+                    () => MessageTestAssertions.IsDisposed(secondBatch[1].Message),
                     TimeSpan.FromSeconds(5)
                 )
             );
@@ -7382,7 +7367,12 @@ public sealed partial class EntrySpotActorDispatchTests
             await Submit(secondBatch);
             Assert.Equal(new[] { "actor-a:first:start" }, probe.Events.ToArray());
             probe.ReleaseActorAFirst.TrySetResult();
-            Assert.True(SpinWait.SpinUntil(() => bodies.All(IsDisposed), TimeSpan.FromSeconds(5)));
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () => bodies.All(MessageTestAssertions.IsDisposed),
+                    TimeSpan.FromSeconds(5)
+                )
+            );
             Assert.Equal(
                 new[]
                 {
@@ -7581,7 +7571,7 @@ public sealed partial class EntrySpotActorDispatchTests
         await dispatched.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         await drain.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new[] { "route:start", "route:end" }, probe.Events.ToArray());
-        Assert.Throws<ObjectDisposedException>(() => first.Parts[0].Size);
+        Assert.True(MessageTestAssertions.IsDisposed(first.Parts[0]));
         await runner.StopAsync();
     }
 
@@ -7624,8 +7614,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         Assert.False(probe.RouteStarted.Task.IsCompleted);
         Assert.Empty(runner.ActiveOnSupervisorLane);
-        Assert.Throws<ObjectDisposedException>(() => first.Parts[0].Size);
-        Assert.Throws<ObjectDisposedException>(() => second.Parts[0].Size);
+        Assert.True(MessageTestAssertions.IsDisposed(first.Parts[0]));
+        Assert.True(MessageTestAssertions.IsDisposed(second.Parts[0]));
         await runner.StopAsync();
     }
 
@@ -10246,7 +10236,7 @@ public sealed partial class EntrySpotActorDispatchTests
             node.DeliverLateActorReply();
 
             Assert.True(delivered is not null);
-            Assert.Throws<ObjectDisposedException>(() => delivered!.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(delivered!));
             Assert.False(rows.HasCachedActorRoute(key));
         }
         finally
@@ -10395,7 +10385,7 @@ public sealed partial class EntrySpotActorDispatchTests
             node.DeliverLateActorReply();
 
             Assert.True(delivered is not null);
-            Assert.Throws<ObjectDisposedException>(() => delivered!.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(delivered!));
             Assert.True(rows.HasCachedActorRoute(key));
             Assert.Equal(
                 oldRoute.ActorRef.ObjectGeneration + 1,
@@ -11037,8 +11027,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
             await DispatchEntryActorPartsAsync(runtime, parts, CancellationToken.None);
 
-            Assert.Throws<ObjectDisposedException>(() => badHeader.AsReadOnlySpan());
-            Assert.Throws<ObjectDisposedException>(() => badBody.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(badHeader));
+            Assert.True(MessageTestAssertions.IsDisposed(badBody));
             var reply = Assert.Single(node.NoBindReplies);
             var decoded = DecodeReplyFrame<ProbeReply>(Assert.Single(reply.Parts));
             Assert.Equal("ok:actor-a", decoded.Payload.Value);
@@ -11083,7 +11073,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
 
             Assert.Equal(ZLinkFrameworkErrorKind.NotFound, exception.Kind);
-            Assert.Throws<ObjectDisposedException>(() => leakedPart.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(leakedPart));
         }
         finally
         {
@@ -11616,7 +11606,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ),
                 [lateReply]
             );
-            Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(lateReply));
         }
         finally
         {
@@ -11674,7 +11664,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ),
                 [lateReply]
             );
-            Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+            Assert.True(MessageTestAssertions.IsDisposed(lateReply));
         }
         finally
         {
@@ -12057,10 +12047,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 node.ActorJoinSubmittedParts
             );
             Assert.NotEmpty(submitted);
-            Assert.All(
-                submitted,
-                part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-            );
+            Assert.All(submitted, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
         finally
         {
@@ -12102,10 +12089,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 node.ActorJoinSubmittedParts
             );
             Assert.NotEmpty(submitted);
-            Assert.All(
-                submitted,
-                part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-            );
+            Assert.All(submitted, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
         finally
         {
@@ -14441,19 +14425,6 @@ public sealed partial class EntrySpotActorDispatchTests
         RoutingId sourceNode
     ) => new("accepted-source-owner", 1, sourceNode, 1);
 
-    private static bool IsDisposed(Message message)
-    {
-        try
-        {
-            _ = message.Size;
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
-    }
-
     private static (ZlinkStreamHeader Header, T Payload) DecodeReplyFrame<T>(byte[] frame)
     {
         var headerSize = BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(0, 2));
@@ -14501,6 +14472,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class DispatchProbe
     {
+        public Exception? SecondSendFailure { get; init; }
+
         public ConcurrentQueue<string> Events { get; } = new();
 
         public TaskCompletionSource ActorAFirstStarted { get; } =
@@ -14514,6 +14487,33 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public TaskCompletionSource ReleaseActorAFirst { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask HandleSendAsync(
+            ProbeActor actor,
+            string message,
+            CancellationToken cancellationToken
+        )
+        {
+            Events.Enqueue($"{actor.ActorId}:{message}:start");
+
+            if (actor.ActorId == "actor-a" && message == "first")
+            {
+                ActorAFirstStarted.SetResult();
+                await ReleaseActorAFirst.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                Events.Enqueue($"{actor.ActorId}:{message}:end");
+                return;
+            }
+
+            if (actor.ActorId == "actor-a" && message == "second")
+            {
+                ActorASecondStarted.SetResult();
+                if (SecondSendFailure is { } failure)
+                    throw failure;
+            }
+
+            if (actor.ActorId == "actor-b")
+                ActorBStarted.SetResult();
+        }
     }
 
     internal class ProbeActor(string actorId, IZLinkActorContext? context = null) : IZLinkActor
@@ -15591,34 +15591,13 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class ProbeActorSendHandler(DispatchProbe probe)
         : IZLinkEntrySpotActorSendHandler<ProbeEntrySpot, ProbeActor, string>
     {
-        public async ValueTask HandleAsync(
+        public ValueTask HandleAsync(
             ProbeEntrySpot entrySpot,
             ProbeActor actor,
             IZLinkMessageContext context,
             string message,
             CancellationToken cancellationToken
-        )
-        {
-            _ = entrySpot;
-            _ = context;
-            probe.Events.Enqueue($"{actor.ActorId}:{message}:start");
-
-            if (actor.ActorId == "actor-a" && message == "first")
-            {
-                probe.ActorAFirstStarted.SetResult();
-                await probe
-                    .ReleaseActorAFirst.Task.WaitAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                probe.Events.Enqueue($"{actor.ActorId}:{message}:end");
-                return;
-            }
-
-            if (actor.ActorId == "actor-a" && message == "second")
-                probe.ActorASecondStarted.SetResult();
-
-            if (actor.ActorId == "actor-b")
-                probe.ActorBStarted.SetResult();
-        }
+        ) => probe.HandleSendAsync(actor, message, cancellationToken);
     }
 
     private sealed class ProbeActorRequestHandler
@@ -17620,12 +17599,11 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         private readonly ActivityListener _listener;
         private readonly ConcurrentQueue<ObservedMessageFlow> _events = new();
-        private readonly TaskCompletionSource<ObservedMessageFlow> _observed = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        private readonly Action<ObservedMessageFlow>? _onObserved;
 
-        public CapturingMessageFlowObserver()
+        public CapturingMessageFlowObserver(Action<ObservedMessageFlow>? onObserved = null)
         {
+            _onObserved = onObserved;
             _listener = new ActivityListener
             {
                 ShouldListenTo = source => source.Name == ZLinkTelemetry.ActivitySourceName,
@@ -17702,7 +17680,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 Tag("mesh_name")
             );
             _events.Enqueue(flow);
-            _observed.TrySetResult(flow);
+            _onObserved?.Invoke(flow);
         }
 
         private static string? Normalize(string? value) =>

@@ -3,45 +3,18 @@ package systems.zlink.framework.runtime.internal.locations;
 import java.util.Objects;
 
 /**
- * Writes an opaque payload after matching the exact StoreVersion and owner token. The source lease
- * may have expired.
+ * Restores a steady opaque payload after matching the exact store version and owner token. The
+ * owner's lease does not need to remain live.
  */
-public sealed interface ZLinkAuthorityRestore extends ZLinkAuthorityMutation
-        permits ZLinkAuthorityRestore.Payload, ZLinkAuthorityRestore.Prepared {
-    byte[] payload();
-
-    ZLinkLocationOwnerToken expectedOwner();
-
-    record Payload(byte[] payload, ZLinkLocationOwnerToken expectedOwner)
-            implements ZLinkAuthorityRestore {
-        public Payload {
-            payload = Objects.requireNonNull(payload, "payload").clone();
-            Objects.requireNonNull(expectedOwner, "expectedOwner");
-        }
-
-        @Override
-        public byte[] payload() {
-            return payload.clone();
-        }
+public record ZLinkAuthorityRestore(byte[] payload, ZLinkLocationOwnerToken expectedOwner)
+        implements ZLinkAuthorityMutation {
+    public ZLinkAuthorityRestore {
+        payload = Objects.requireNonNull(payload, "payload").clone();
+        Objects.requireNonNull(expectedOwner, "expectedOwner");
     }
 
-    /** Advances the representative's relocation to Prepared in the same CAS. */
-    record Prepared(
-            byte[] payload,
-            ZLinkLocationOwnerToken expectedOwner,
-            ZLinkAuthorityRelocation relocation)
-            implements ZLinkAuthorityRestore {
-        public Prepared {
-            payload = Objects.requireNonNull(payload, "payload").clone();
-            Objects.requireNonNull(expectedOwner, "expectedOwner");
-            if (!ZLinkAuthorityRelocation.PREPARED.equals(relocation.phase())) {
-                throw new IllegalArgumentException("Restore requires a prepared target");
-            }
-        }
-
-        @Override
-        public byte[] payload() {
-            return payload.clone();
-        }
+    @Override
+    public byte[] payload() {
+        return payload.clone();
     }
 }

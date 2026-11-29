@@ -151,7 +151,7 @@ trap 'print_total_time $?' EXIT
 prune_report_dir() {
   local report_dir="$1"
   local max_files="${2:-100}"
-  python3 - "${report_dir}" "${max_files}" <<'PY'
+  python3 - "${report_dir}" "${max_files}" "${REPORT_PREFIX}" <<'PY'
 import pathlib
 import sys
 
@@ -161,7 +161,7 @@ if max_files <= 0 or not report_dir.exists():
     raise SystemExit(0)
 
 files = sorted(
-    [p for p in report_dir.iterdir() if p.is_file()],
+    [p for p in report_dir.iterdir() if p.is_file() and p.name.startswith(sys.argv[3])],
     key=lambda p: p.name,
 )
 overflow = len(files) - max_files
@@ -1520,7 +1520,8 @@ mkdir -p "${RESULTS_ROOT}/multi/tmp" "${RESULTS_ROOT}/multi/report"
 
 platform="$(normalize_platform)"
 timestamp="$(date +%Y%m%d_%H%M%S)"
-report_base="perf_dotnet_multi_${platform}_${timestamp}"
+REPORT_PREFIX="perf_dotnet_"
+report_base="${REPORT_PREFIX}multi_${platform}_${timestamp}"
 if [[ -n "${RESULTS_TAG}" ]]; then
   report_base="${report_base}_${RESULTS_TAG}"
 fi
@@ -1655,7 +1656,6 @@ run_multi_process() {
 run_external_stream_client() {
   local endpoint="$1"
   local control_fifo="$2"
-  ensure_stream_client
   local stream_clients="${pattern_clients}"
   local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}"
   local cmd=(
@@ -1682,6 +1682,9 @@ run_external_stream_client() {
 
 ensure_build_output
 prepare_core_runtime
+if [[ ",${PATTERN}," == *,STREAM,* ]]; then
+  ensure_stream_client
+fi
 
 if ! PERF_BINARY="$(resolve_perf_binary "${PROJECT_DIR}" "Zlink.BindingBench.Multi")"; then
   echo "multi benchmark binary not found under ${PROJECT_DIR}/bin/${CONFIGURATION}/net8.0." >&2

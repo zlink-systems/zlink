@@ -203,6 +203,27 @@ test("standalone Actor inventory hashes the source authority payload", () => {
   assert(validators.root({ ...rootBody, digestSha256 }), JSON.stringify(validators.root.errors));
 });
 
+test("aggregate relocation seals source payloads and hashes the two-participant inventory", () => {
+  const { input, expected } = storageGolden.aggregateOwnerLocationCommit;
+  assert.notEqual(input.source.meshName, input.target.meshName);
+  assert.equal(input.participants.length, 2);
+  const entries = input.participants.map((participant, index) => {
+    const value = expected.participants[index];
+    assert.equal(value.membershipMutationHex, "5b5d");
+    assert.equal(value.authorityPayloadSha256, sha256(Buffer.from(value.sealAuthorityPayloadHex, "hex")));
+    assert.notEqual(value.sealAuthorityPayloadHex, value.commitAuthorityPayloadHex);
+    return { index, authorityKey: participant.authorityKey, expectedStoreVersion: participant.expectedStoreVersion,
+      ownerTransition: participant.ownerTransition, authorityPayloadSha256: value.authorityPayloadSha256,
+      membershipMutationSha256: sha256(Buffer.from(value.membershipMutationHex, "hex")) };
+  });
+  const page = { level: 0, index: 0, startIndex: 0, entryCount: entries.length, entries, children: [] };
+  assert(validators.page(page), JSON.stringify(validators.page.errors));
+  const body = { totalCount: entries.length, topLevel: 0, topPages: [
+    { level: 0, index: 0, startIndex: 0, entryCount: entries.length, sha256: sha256(jcsBytes(page)) },
+  ] };
+  assert.equal(expected.digestSha256, sha256(jcsBytes(body)));
+});
+
 test("aggregate storage generator reproduces the accepted and rejected fixture bytes", () => {
   assert(storageGolden.rejected, "aggregate storage fixture must include rejection vectors");
   assert.deepEqual(storageGolden.rejected.map(({ name }) => name), [

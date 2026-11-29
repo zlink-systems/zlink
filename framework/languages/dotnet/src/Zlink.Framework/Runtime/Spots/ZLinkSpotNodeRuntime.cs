@@ -3,6 +3,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -915,32 +916,39 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         _entrySpotActivation?.CancelActiveOperations();
     }
 
-    private async ValueTask CloseLifecycleAsync()
+    private async ValueTask CloseLifecycleAsync(DateTimeOffset deadline)
     {
-        await _spots.CloseLifecycleAsync().ConfigureAwait(false);
-        if (_entrySpotActivation is not { } activation)
-            return;
-
-        await activation.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+        var failures = new ZLinkFailureCollector();
+        await failures
+            .CaptureAsync(() => _spots.CloseLifecycleAsync(deadline))
+            .ConfigureAwait(false);
+        if (_entrySpotActivation is { } activation)
+            await failures
+                .CaptureAsync(() => activation.CloseAsync(deadline, CancellationToken.None))
+                .ConfigureAwait(false);
+        failures.ThrowIfAny();
     }
 
-    public ValueTask DisposeAsync() =>
-        new(
-            ZLinkRuntimeTaskRunner.RunDisposal(
-                ref _disposeTask,
-                () => DisposeCoreAsync(CancellationToken.None)
-            )
-        );
+    public ValueTask DisposeAsync() => DisposeWithDefaultDeadlineAsync(CancellationToken.None);
 
     internal ValueTask ForceStopAsync(CancellationToken cancellationToken) =>
+        DisposeWithDefaultDeadlineAsync(cancellationToken);
+
+    private ValueTask DisposeWithDefaultDeadlineAsync(CancellationToken forceStopToken) =>
+        DisposeAsync(
+            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            forceStopToken
+        );
+
+    internal ValueTask DisposeAsync(DateTimeOffset deadline, CancellationToken forceStopToken) =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
-                () => DisposeCoreAsync(cancellationToken)
+                () => DisposeCoreAsync(deadline, forceStopToken)
             )
         );
 
-    private async Task DisposeCoreAsync(CancellationToken forceStopToken)
+    private async Task DisposeCoreAsync(DateTimeOffset deadline, CancellationToken forceStopToken)
     {
         var failures = new ZLinkFailureCollector();
         failures.Capture(DetachManualConnections);
@@ -948,7 +956,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             {
                 try
                 {
-                    await CloseLifecycleAsync().ConfigureAwait(false);
+                    await CloseLifecycleAsync(deadline).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -959,7 +967,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         if (_entryDispatchPump is { } entryDispatchPump)
             await CaptureAsync(entryDispatchPump.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_taskRunner.StopAsync).ConfigureAwait(false);
-        await CaptureAsync(_spots.DisposeAsync).ConfigureAwait(false);
+        await CaptureAsync(() => _spots.DisposeAsync(deadline)).ConfigureAwait(false);
         await CaptureAsync(_bundles.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(DisposeEntrySpotAsync).ConfigureAwait(false);
         // The node owns terminal completion drain. An expired host deadline
@@ -1256,21 +1264,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         CancellationToken cancellationToken
     ) => _spots.CloseAsync(spotId, objectGeneration, cancellationToken);
 
-    internal ValueTask<ZLinkSpotDrainResult> TryDrainSpotsAsync(
-        bool relocate,
-        bool hostShutdown,
-        ZLinkRelocationTargetSelection selection,
-        CancellationToken cancellationToken
-    ) =>
-        TryDrainSpotsAsync(
-            relocate,
-            hostShutdown,
-            selection,
-            ZLinkSpotRelocationPhase.Aggregates,
-            DateTimeOffset.UtcNow + _frameworkRegistration.DefaultRequestTimeout,
-            cancellationToken
-        );
-
     internal async ValueTask<ZLinkSpotDrainResult> TryDrainSpotsAsync(
         bool relocate,
         bool hostShutdown,
@@ -1285,7 +1278,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 .TryRelocateForRetireAsync(selection, phase, cancellationToken, absoluteDeadline)
                 .ConfigureAwait(false);
         return new ZLinkSpotDrainResult(
-            await _spots.TryDrainAsync(hostShutdown, cancellationToken).ConfigureAwait(false),
+            await _spots
+                .TryDrainAsync(hostShutdown, absoluteDeadline, cancellationToken)
+                .ConfigureAwait(false),
             0,
             null,
             ZLinkRelocationCommitKnowledge.NotCommitted,

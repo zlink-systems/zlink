@@ -793,6 +793,7 @@ final class ZLinkEndedSpotRecreationTest {
                     .authority
                     .kindCapacity(
                             new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
+                            1,
                             actors)[0];
         }
         var provider =
@@ -1836,7 +1837,7 @@ final class ZLinkEndedSpotRecreationTest {
         assertEquals(
                 live ? ZLinkAggregateCommitResult.COMMITTED : ZLinkAggregateCommitResult.STALE,
                 fixture.store
-                        .commitAggregate(prepared.fence(), () -> false)
+                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
                         .toCompletableFuture()
                         .join());
     }
@@ -1939,7 +1940,7 @@ final class ZLinkEndedSpotRecreationTest {
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.store
-                        .commitAggregate(prepared.fence(), () -> false)
+                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
                         .toCompletableFuture()
                         .join());
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();

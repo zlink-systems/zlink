@@ -488,6 +488,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
   let ownerAvailable = true;
   const rejectedControls: Array<{ outcome: string; errorReason: string }> = [];
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime(),
     currentOwner: () =>
       ownerAvailable ? { ownerId: 'session-owner-id', leaseGeneration: 8n } : undefined,
@@ -707,6 +708,7 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
       release = resolve;
     });
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      spotManager: () => undefined,
       requests: fixtureRequestRuntime(),
       meshNode: () => ({})
     } as never);
@@ -797,6 +799,7 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
     consumeIdentityConflict: () => true
   };
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime(),
     meshNode: () => ({}),
     providerResolver: {
@@ -879,6 +882,7 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
   // cutover's boundaryRecordCount/boundaryChecksumCrc32c) must replace it as
   // a whole rather than being appended after it.
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime()
   } as never);
   const internals = runtime as unknown as {
@@ -927,6 +931,7 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
 test('cutover boundary reconciliation throws on an unordered-connection defect that no retransmission can explain', async () => {
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime()
   } as never);
   const internals = runtime as unknown as {
@@ -1428,6 +1433,7 @@ function createHostRelocationBatchHarness() {
   );
   const capacity = { limit: 0, active: 0, reserved: 0 };
   const roomType = { objectKind: 'user_spot', stableType: 'Room' };
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     registration: {
@@ -1443,6 +1449,7 @@ function createHostRelocationBatchHarness() {
       ])
     },
     spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
       relocationActivations: () => [activation],
       isSpotClosing: () => false,
       pendingSpotCloseDecision: () => undefined
@@ -1694,10 +1701,12 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
     },
     storeNow: new Date()
   } as ZLinkAuthoritySnapshot;
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     actorManager: () => ({ getState: () => ({ nativeActorRef: nativeRef }) }),
     spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
       async finalizeActorJoinRelocation(
         _meshName: string,
         _relocationId: string,

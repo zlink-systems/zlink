@@ -304,10 +304,6 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                                 .toList()));
     }
 
-    static boolean hasStandaloneAuthority(int rootKind, int participantCount) {
-        return participantCount == 1 && rootKind == ZLinkPlacementObjectKind.ACTOR.value();
-    }
-
     record Decoded(
             long objectGeneration,
             long expectedAuthorityOwnerGeneration,
