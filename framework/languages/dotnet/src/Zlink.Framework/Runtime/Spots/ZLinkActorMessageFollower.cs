@@ -68,6 +68,7 @@ internal sealed class ZLinkActorMessageFollower
         ReadOnlyMemory<byte> applicationMetadata = default
     )
     {
+        ZLinkMessageParts.ThrowIfClosedApplicationMessage(body, nameof(body));
         _runtime.ShutdownToken.ThrowIfCancellationRequested();
         MessageFollowFrame? frame = null;
         DirectReplyKey? directReplyKey = null;
@@ -315,6 +316,8 @@ internal sealed class ZLinkActorMessageFollower
         CancellationToken cancellationToken
     )
     {
+        for (var index = 0; index < parts.Count; index++)
+            ZLinkMessageParts.ThrowIfClosedApplicationMessage(parts[index], nameof(parts));
         if (flags != ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind)
             return false;
         var key = new DirectReplyKey(actorId, requestId, replyCapability);

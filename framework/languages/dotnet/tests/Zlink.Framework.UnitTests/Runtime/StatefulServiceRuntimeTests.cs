@@ -1283,7 +1283,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var duplicate = caller.TryCompleteRelocationReply(lateRelay, latePayload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, duplicate.State);
         Assert.Equal(requestSource, duplicate.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => latePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(latePayload[0]));
         await Task.Delay(50);
         Assert.DoesNotContain(
             DrainRecords(caller),
@@ -1369,7 +1369,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(follower.DisposedByHandler);
         Assert.All(
             follower.LastMessages,
-            message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
+            message => Assert.True(MessageTestAssertions.IsDisposed(message))
         );
         Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
 
@@ -1454,7 +1454,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal([213], follower.LastPayload);
         Assert.All(
             follower.LastMessages,
-            message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
+            message => Assert.True(MessageTestAssertions.IsDisposed(message))
         );
 
         await Task.Delay(50);
@@ -1530,10 +1530,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(metadata, follower.LastApplicationMetadata);
         Assert.Equal([2, 3, 5, 7], follower.LastPayload);
         Assert.True(follower.DisposedByHandler);
-        Assert.All(
-            messages,
-            message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
-        );
+        Assert.All(messages, message => Assert.True(MessageTestAssertions.IsDisposed(message)));
 
         var admissionCalls = 0;
         adapter.SetAdmission(_ =>
@@ -2334,7 +2331,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var duplicate = caller.TryCompleteRelocationReply(relay, duplicatePayload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, duplicate.State);
         Assert.Equal(requestSource, duplicate.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => duplicatePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(duplicatePayload[0]));
 
         Assert.Equal(
             SubmitResult.Ok,
@@ -2366,7 +2363,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, timedOutDuplicate.State);
         Assert.Equal(requestSource, timedOutDuplicate.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => timedOutPayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(timedOutPayload[0]));
     }
 
     [Fact]
@@ -2508,9 +2505,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 CancellationToken.None
             );
             Assert.Null(unauthenticatedAck);
-            Assert.Throws<ObjectDisposedException>(() =>
-                unauthenticatedPayload[0].AsReadOnlySpan()
-            );
+            Assert.True(MessageTestAssertions.IsDisposed(unauthenticatedPayload[0]));
 
             var firstAck = await target.RelayRelocationReplyAsync(
                 caller.RoutingId,

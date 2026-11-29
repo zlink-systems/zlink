@@ -166,6 +166,7 @@ final class PerfSocketReqRep {
                                         long activeEnd, Duration requestTimeout,
                                         int completionDrainTimeoutMs,
                                         long admissionWindow) {
+        byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
         AtomicLong outstanding = new AtomicLong();
         java.util.function.BiConsumer<List<Message>, Throwable> completion =
             (parts, error) -> {
@@ -204,7 +205,7 @@ final class PerfSocketReqRep {
                        && failure.get() == null
                        && outstanding.get() < admissionWindow) {
                     RequestSubmission submission = submitRequest(client,
-                        routedClient, config, requestTimeout, outstanding,
+                        routedClient, config, payloadBuffer, requestTimeout, outstanding,
                         completion);
                     SubmitResult result = submission.result();
                     if (result != SubmitResult.OK
@@ -239,11 +240,13 @@ final class PerfSocketReqRep {
 
     private static RequestSubmission submitRequest(
             Socket client, boolean routedClient, PerfUtil.Config config,
+            byte[] payloadBuffer,
             Duration timeout, AtomicLong outstanding,
             java.util.function.BiConsumer<List<Message>, Throwable> completion) {
         RequestSubmission submission;
-        try (Message request = PerfUtil.payload(config.size(),
-                 (byte) PerfUtil.PHASE_ACTIVE, System.nanoTime());
+        try (Message request = PerfUtil.payload(payloadBuffer, config.size(),
+                 (byte) PerfUtil.PHASE_ACTIVE, PerfUtil.nextSequence(),
+                 System.nanoTime());
              Message tail = PerfUtil.measurementPartCount() == 2
                  ? PerfUtil.measurementTail() : null) {
             if (routedClient) {

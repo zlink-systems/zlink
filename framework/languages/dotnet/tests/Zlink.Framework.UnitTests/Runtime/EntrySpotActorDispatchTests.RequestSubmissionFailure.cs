@@ -229,10 +229,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.Same(original, mapped.InnerException);
             }
             Assert.NotNull(submittedParts);
-            Assert.All(
-                submittedParts,
-                part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-            );
+            Assert.All(submittedParts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
         finally
         {

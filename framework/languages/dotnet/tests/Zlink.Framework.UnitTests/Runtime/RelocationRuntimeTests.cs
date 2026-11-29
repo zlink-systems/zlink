@@ -2514,7 +2514,7 @@ public sealed partial class RelocationRuntimeTests
 
         Assert.Same(failure, thrown);
         Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
-        Assert.ThrowsAny<Exception>(() => payload.ToArray());
+        Assert.True(MessageTestAssertions.IsDisposed(payload));
     }
 
     [Fact]
@@ -3688,7 +3688,7 @@ public sealed partial class RelocationRuntimeTests
         Assert.Throws<InvalidOperationException>(() =>
             ZLinkSpotAcceptedJournal.CaptureOrDispose(rejected, 45)
         );
-        Assert.Throws<ObjectDisposedException>(() => rejectedPart.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(rejectedPart));
 
         using var received = new ZLinkBackendRouteReceived(
             [Message.From(new byte[] { 2 })],

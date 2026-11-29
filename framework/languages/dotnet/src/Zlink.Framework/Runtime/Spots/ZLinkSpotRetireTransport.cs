@@ -504,7 +504,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     {
         _ = reservation;
         _ = held;
-        cancellationToken.ThrowIfCancellationRequested();
+        _ = cancellationToken;
         if (!_sourceAttempts.TryGetValue(relocation.Fence, out var prepare))
             return ValueTask.CompletedTask;
         _sourceAttempts.TryRemove(
