@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.OPEN;
 import static systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.STAGE_DEADLINE;
 import static systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionClient.Settlement.SOURCE_PRESERVED;
 import static systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionClient.Settlement.TARGET_COMMITTED;
@@ -16,9 +15,8 @@ import static systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionCli
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRelocation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fixture;
@@ -32,8 +30,7 @@ final class ZLinkCanonicalRelocationPreserveContractTest {
     @Test
     void preparedVersionChangeLeavesSourceClosed() throws Exception {
         var fixture = new Fixture(true);
-        fixture.stage();
-        publishPreparedRow(fixture);
+        stageAndObservePreparedRow(fixture);
 
         var settlement =
                 fixture.source
@@ -119,8 +116,7 @@ final class ZLinkCanonicalRelocationPreserveContractTest {
     @Test
     void lostPreserveReplyRequiresObservingTheDurableAbort() throws Exception {
         var fixture = new Fixture(true);
-        fixture.stage();
-        publishPreparedRow(fixture);
+        stageAndObservePreparedRow(fixture);
         fixture.preserveWrite =
                 write ->
                         write.get()
@@ -147,9 +143,20 @@ final class ZLinkCanonicalRelocationPreserveContractTest {
         assertEquals(0, fixture.endpoint.published.get());
     }
 
-    private static void publishPreparedRow(Fixture fixture) {
-        var captured = fixture.authority();
-        assertEquals("captured", captured.relocation().phase());
+    private static void stageAndObservePreparedRow(Fixture fixture) throws Exception {
+        fixture.prepareCompletion = new CompletableFuture<>();
+        var stage = fixture.startStage();
+        var write = fixture.prepareEntered.get(3, TimeUnit.SECONDS);
+        ZLinkAuthoritySnapshot captured;
+        try {
+            captured = fixture.authority();
+            assertEquals("captured", captured.relocation().phase());
+        } finally {
+            fixture.prepareCompletion.complete(null);
+        }
+        assertInstanceOf(
+                ZLinkAuthorityStored.class, write.toCompletableFuture().get(3, TimeUnit.SECONDS));
+        stage.get(3, TimeUnit.SECONDS);
 
         // A target can publish its Prepared phase without an aggregate transaction marker.
         var prepared = captured.relocation().json();
@@ -166,18 +173,8 @@ final class ZLinkCanonicalRelocationPreserveContractTest {
                 .put(
                         "attemptGeneration",
                         Long.toUnsignedString(fixture.targetAttemptGeneration.get()));
-        assertInstanceOf(
-                ZLinkAuthorityStored.class,
-                fixture.locations
-                        .compareExchange(
-                                fixture.authorityKey,
-                                new ZLinkAuthorityExpectFound(captured.storeVersion()),
-                                ZLinkAuthorityPut.relocation(
-                                        captured.payload(), new ZLinkAuthorityRelocation(prepared)),
-                                OPEN)
-                        .toCompletableFuture()
-                        .join());
         var current = fixture.authority();
+        assertEquals(new ZLinkAuthorityRelocation(prepared), current.relocation());
         assertNotEquals(captured.storeVersion(), current.storeVersion());
         assertEquals(captured.ownerId(), current.ownerId());
         assertEquals(captured.ownerLeaseGeneration(), current.ownerLeaseGeneration());
