@@ -2169,6 +2169,23 @@ final class ZLinkCanonicalRelocationStateMachine
                                 return failed(
                                         new IllegalStateException(
                                                 "Source relocation owner fence is stale"));
+                            long requestedAttempt = request.fence().aggregateGeneration();
+                            long previousAttempt =
+                                    ZLinkAuthorityRelocation.publication(snapshot, requestedAttempt)
+                                            .targetAttemptGeneration();
+                            if ((previousAttempt == 0 && requestedAttempt != 1)
+                                    || (previousAttempt != 0
+                                            && requestedAttempt != previousAttempt
+                                            && (previousAttempt == Long.MAX_VALUE
+                                                    || requestedAttempt != previousAttempt + 1))) {
+                                throw ZLinkRequestFailureMapping.receivedFailure(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "relocation target attempt does not follow authority state",
+                                        (int)
+                                                ServiceWireConstants
+                                                        .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                                        Map.of());
+                            }
                             var envelope =
                                     ZLinkServiceRelocationEnvelopeCodec.decode(
                                             request.relocationPayload());
