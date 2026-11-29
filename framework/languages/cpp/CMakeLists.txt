@@ -1029,6 +1029,9 @@ function(zlink_framework_cpp_add_test)
   endif()
   add_test(NAME "${ZLINK_TEST_NAME}" COMMAND ${ZLINK_TEST_COMMAND})
   set(test_environment ${ZLINK_TEST_ENVIRONMENT})
+  # Tests locate source fixtures through ZLINK_CPP_SOURCE_ROOT, never through __FILE__
+  # (ccache CCACHE_BASEDIR rewrites __FILE__ to a relative path).
+  list(APPEND test_environment "ZLINK_CPP_SOURCE_ROOT=${ZLINK_FRAMEWORK_CPP_DIR}")
   if(WIN32)
     set(test_path
       "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin;${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX}/bin")

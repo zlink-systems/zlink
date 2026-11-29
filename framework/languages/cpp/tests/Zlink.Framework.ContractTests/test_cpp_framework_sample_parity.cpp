@@ -27,6 +27,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <zlink/codecs/protobuf.hpp>
 
 #include <gtest/gtest.h>
@@ -53,16 +54,12 @@ using zlink::framework::tests::read_text_file;
 
 std::filesystem::path cpp_language_root ()
 {
-    auto path = std::filesystem::path (__FILE__).lexically_normal ();
-    while (!path.empty () && path.filename () != "cpp") {
-        path = path.parent_path ();
-    }
-    return path;
+    return zlink::framework::test::cpp_source_root ();
 }
 
 std::filesystem::path repository_root ()
 {
-    return cpp_language_root ().parent_path ().parent_path ().parent_path ();
+    return zlink::framework::test::repository_root ();
 }
 
 bool has_suffix (const std::filesystem::path &path, const std::string &suffix)
