@@ -117,7 +117,19 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     const activationDeadlineUnixMs = BigInt(
       Math.round(Date.now() + this.options.defaultRequestTimeoutMs)
     );
-    const resolution = await this.resolveExisting(spotId, undefined, call);
+    const deadline =
+      call.instanceSpot === true
+        ? createSendSpotAddressDeadline(Number(activationDeadlineUnixMs))
+        : undefined;
+    let resolution: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined;
+    try {
+      resolution = await this.resolveExisting(spotId, deadline?.signal, call);
+    } catch (error) {
+      if (deadline?.signal.aborted === true) throw deadline.error;
+      throw error;
+    } finally {
+      deadline?.close();
+    }
     const existing = resolution !== undefined && !('kind' in resolution) ? resolution : undefined;
     if (resolution !== undefined && 'kind' in resolution)
       call = this.reactivationCall(resolution, call);
@@ -815,6 +827,27 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       new Map()
     );
   }
+}
+
+function createSendSpotAddressDeadline(deadlineUnixMs: number): {
+  readonly signal: AbortSignal;
+  readonly error: ZLinkFrameworkException;
+  close(): void;
+} {
+  const controller = new AbortController();
+  const error = createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+    'Spot address operation exceeded its end-to-end deadline.',
+    true
+  );
+  const timer = setTimeout(() => controller.abort(error), deadlineUnixMs - Date.now());
+  return {
+    signal: controller.signal,
+    error,
+    close() {
+      clearTimeout(timer);
+    }
+  };
 }
 
 function missingInstanceRequestFailure(
