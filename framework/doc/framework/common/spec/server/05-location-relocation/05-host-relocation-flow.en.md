@@ -378,7 +378,6 @@ because the descriptor changed.
 |---|---|
 | Concurrent `Relocate` with the same mode and effective target version | Shares the deadline of the first operation. A later call doesn't change the deadline. |
 | Concurrent `Relocate` with a different mode or effective target version | `Blocked/OperationInProgress` without waiting. |
-| `Relocate` of an object whose previous relocation still has completion results to deliver (`pendingDeliveries` > 0) | `Blocked/OperationInProgress` without waiting. Recording the reason follows [Location runtime §9.3](01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed). |
 | `Relocate` again after `Blocked` | `Blocked` isn't stored, so host conditions are re-checked from the start. |
 | `Relocate` again in `Relocated` | Returns the first `Relocated/None`'s mode and effective target version. |
 | Concurrent `Shutdown` | Shares the same operation and stores the terminal result. |
@@ -683,7 +682,8 @@ Instance Spot not on the source from its first message.
 Entry Spot and `PerActor` User Spot Actor relocation isn't a join or leave requested by
 the application. So `OnActorJoin`, `OnJoinedActor`, and `OnLeaveActor` aren't
 called. The Framework moves Actor state, not-yet-executed queue, and timers, and
-changes only the current processing node.
+changes the current processing node. An Entry Spot Actor ends up in the target node's
+Entry Spot.
 
 A `SpotWide` User Spot also only changes the processing node without changing which
 Spot each Actor belongs to, so member Actors' join/joined/leave callbacks aren't
@@ -857,7 +857,7 @@ twice isn't a valid bounded teardown.
 
 | Operation confirmed first | Handling |
 |---|---|
-| `Shutdown`'s admission seal | Returns capacity secured on the target, and ends a pending Relocate call with `Blocked/ShutdownRequested`. |
+| `Shutdown`'s admission seal | Returns any capacity secured on the target (a whole `SpotWide` User Spot move), and ends a pending Relocate call with `Blocked/ShutdownRequested`. |
 | `Relocating` publication | Only confirms the current unit to a terminal state and doesn't start the rest. Preserves published authority; the waiter gets `Blocked/ShutdownRequested`. |
 
 `Shutdown` in `Relocated` only cleans up accepted work and infrastructure. Calling it
@@ -910,7 +910,7 @@ unsettled at the stop deadline isn't treated as an expired owner lease. The unit
 expired-owner cleanup runs for it (such as failing its pending backlog at once), and its Store authority isn't changed. The
 unit's next owner lookup decides the outcome from the Store authority. A Join caller waiting on that unit gets
 `Unavailable` (the node is stopping, so the caller should retry). After the stop deadline, the Store isn't called or retried
-again for that unit. A `Draining` source starts `Preserve` for an accepted
+again for that unit. When the Join caller gets `Unavailable`, the runtime creates one diagnostic record carrying that unit and the reason (authority unsettled at the stop deadline). **The host releases its telemetry lease only after handing every diagnostic record of terminal results decided at the stop deadline to the diagnostic delivery worker**: the order is settle the terminal result, hand over its diagnostic record, then release the telemetry lease, and a forced stop doesn't release the lease before settlement cancellation (dropping a stopping host's records under [Observability §1](../06-observability/README.en.md) applies only to records created after the lease is released). A `Draining` source starts `Preserve` for an accepted
 relocation no later than the stop deadline minus the time of one management request (or at the Restore deadline if that's
 earlier). It may start earlier (for example, as soon as shutdown is requested).
 Callback execution isn't guaranteed on hardware failure or `SIGKILL`. It doesn't

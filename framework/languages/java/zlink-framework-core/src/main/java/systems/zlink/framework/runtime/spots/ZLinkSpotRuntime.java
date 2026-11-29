@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -1357,23 +1360,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 Instant.ofEpochMilli(
                                                                         intent.orElseThrow()
                                                                                 .intent()
-                                                                                .deadlineUnixMs())))
-                        .exceptionallyCompose(
-                                failure -> {
-                                    Throwable cause = unwrapCompletion(failure);
-                                    return CompletableFuture.failedFuture(
-                                            cause
-                                                            instanceof
-                                                            systems.zlink.framework.runtime.internal
-                                                                            .backend
-                                                                            .ZLinkUserSpotOperationException
-                                                                    typed
-                                                    ? ZLinkRequestFailureMapping.userSpotFailure(
-                                                            typed.terminalResult(),
-                                                            typed.failureCode(),
-                                                            typed)
-                                                    : cause);
-                                });
+                                                                                .deadlineUnixMs())));
     }
 
     private record CloseIntent(
@@ -1462,7 +1449,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6AWireCodec.ApplicationPayload(
                                 "zlink.user-spot-create",
-                                "application/zlink-framework-json-v1",
+                                LEGACY_JSON_CONTENT_TYPE,
                                 applicationBytes));
         if (envelope.length > 1024 * 1024) {
             return CompletableFuture.failedFuture(
@@ -2294,144 +2281,37 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 acceptedRecord, received, spotId, objectGeneration);
     }
 
-    void bindCommittedRelocationReplies(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAuthorityOwnerGeneration) {
-        bindCommittedRelocationReplies(
-                journal,
-                targetNodeRid,
-                targetNodeGeneration,
-                Map.of("spot", targetAuthorityOwnerGeneration));
-    }
-
-    void bindCommittedRelocationReplies(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            Map<String, Long> targetAuthorityOwnerGenerations) {
-        List<byte[]> records =
-                journal.getOrDefault("spot", List.of()).stream()
-                        .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                        .toList();
-        relocationReplyRoutes.bindCommitted(
-                records,
-                targetNodeRid,
-                targetNodeGeneration,
-                targetAuthorityOwnerGenerations.getOrDefault("spot", 0L));
-        journal.forEach(
-                (lane, queued) -> {
-                    if (!lane.startsWith("actor:")) {
-                        return;
-                    }
-                    String actorId = lane.substring("actor:".length());
-                    long generation = targetAuthorityOwnerGenerations.getOrDefault(actorId, 0L);
-                    relocationReplyRoutes.bindActorCommitted(
-                            queued.stream()
-                                    .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                                    .toList(),
-                            targetNodeRid,
-                            targetNodeGeneration,
-                            generation);
-                });
-    }
-
     /** Expired-owner terminal of one relocated object's pending requests (spec 28 §4.4). */
     CompletionStage<Void> failRelocationRepliesUnavailable(
             boolean actor, String objectId, long objectGeneration) {
         return relocationReplyRoutes.failUnavailable(actor, objectId, objectGeneration);
     }
 
-    void bindCanonicalRelocationReplies(
+    CompletionStage<Void> bindRelocationRepliesAsync(
             Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
             RoutingId targetNodeRid,
             long targetNodeGeneration,
-            Map<String, ZLinkSpotRelocationReplyRoutes.CommittedFence> fences) {
-        forEachCanonicalReplyBinding(
+            long targetAttemptGeneration) {
+        return bindRelocationRepliesAsync(
                 journal,
-                fences,
-                (records, fence) ->
-                        relocationReplyRoutes.bindCommitted(
-                                records, targetNodeRid, targetNodeGeneration, fence),
-                (records, fence) ->
-                        relocationReplyRoutes.bindActorCommitted(
-                                records, targetNodeRid, targetNodeGeneration, fence));
+                new ZLinkSpotRelocationReplyRoutes.TargetFence(
+                        targetNodeRid, targetNodeGeneration, targetAttemptGeneration));
     }
 
-    CompletionStage<Void> bindCanonicalRelocationRepliesAsync(
+    CompletionStage<Void> bindRelocationRepliesAsync(
             Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            Map<String, ZLinkSpotRelocationReplyRoutes.CommittedFence> fences) {
-        List<CompletionStage<Void>> pending = new ArrayList<>();
-        forEachCanonicalReplyBinding(
-                journal,
-                fences,
-                (records, fence) ->
-                        pending.add(
-                                relocationReplyRoutes.bindCommittedAsync(
-                                        records, targetNodeRid, targetNodeGeneration, fence)),
-                (records, fence) ->
-                        pending.add(
-                                relocationReplyRoutes.bindActorCommittedAsync(
-                                        records, targetNodeRid, targetNodeGeneration, fence)));
-        return CompletableFuture.allOf(
-                pending.stream()
-                        .map(CompletionStage::toCompletableFuture)
-                        .toArray(CompletableFuture[]::new));
+            ZLinkSpotRelocationReplyRoutes.TargetFence target) {
+        return relocationReplyRoutes.bindCommittedAsync(journal, target);
     }
 
-    private void forEachCanonicalReplyBinding(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
-            Map<String, ZLinkSpotRelocationReplyRoutes.CommittedFence> fences,
-            java.util.function.BiConsumer<
-                            List<byte[]>, ZLinkSpotRelocationReplyRoutes.CommittedFence>
-                    spotBinding,
-            java.util.function.BiConsumer<
-                            List<byte[]>, ZLinkSpotRelocationReplyRoutes.CommittedFence>
-                    actorBinding) {
-        if (journal.containsKey("spot")) {
-            spotBinding.accept(
-                    journal.get("spot").stream()
-                            .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                            .toList(),
-                    Objects.requireNonNull(fences.get("spot"), "Spot canonical reply fence"));
-        }
-        journal.forEach(
-                (lane, queued) -> {
-                    if (!lane.startsWith("actor:")) {
-                        return;
-                    }
-                    String actorId = lane.substring("actor:".length());
-                    actorBinding.accept(
-                            queued.stream()
-                                    .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                                    .toList(),
-                            Objects.requireNonNull(
-                                    fences.get(actorId), "Actor canonical reply fence"));
-                });
+    CompletionStage<Void> clearRelocationRepliesAsync(
+            ZLinkSpotRelocationReplyRoutes.TargetFence target) {
+        return relocationReplyRoutes.clearCommittedAsync(target);
     }
 
     CompletionStage<ZLinkSpotRelocationReplyRoutes.Ack> relayRelocationReply(
             ZLinkSpotRelocationReplyRoutes.Relay relay, RoutingId transportSource) {
         return relocationReplyRoutes.relay(relay, transportSource);
-    }
-
-    ZLinkSpotRelocationReplyRoutes.CanonicalRoute canonicalRelocationReplyRoute(
-            systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec
-                            .ReplyRelay
-                    relay,
-            RoutingId transportSource) {
-        return relocationReplyRoutes.lookupCanonical(relay, transportSource);
-    }
-
-    CompletionStage<ZLinkSpotRelocationReplyRoutes.Ack> deliverCanonicalRelocationReply(
-            ZLinkSpotRelocationReplyRoutes.CanonicalRoute route,
-            List<byte[]> parts,
-            int terminalResult,
-            int failureCode) {
-        return relocationReplyRoutes.deliverCanonical(route, parts, terminalResult, failureCode);
     }
 
     public String userSpotMeshName(String spotId) {
@@ -4217,26 +4097,44 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 header,
                                 payload);
         Instant receivedAt = Instant.now();
-        return actorSessions
-                .dispatchLocalSession(
+        CompletableFuture<Void> admission =
+                header.requestSequence().isEmpty() ? new CompletableFuture<>() : null;
+        CompletionStage<Optional<LocalActorReply>> dispatched =
+                actorSessions.dispatchLocalSession(
                         actorRef,
                         acceptedRecord,
                         header,
                         payload,
+                        admission,
                         spotId -> spotSurfaceFor(spotId) != null,
-                        local ->
-                                dispatchLocalSessionActor(
-                                                actorRef, header, payload, local, receivedAt)
-                                        .thenApply(
-                                                reply -> {
-                                                    // Register the reply before the Actor turn
-                                                    // releases its gate.
-                                                    // The relay observes transport completion
-                                                    // outside this turn.
-                                                    reply.ifPresent(submitReply);
-                                                    return Optional.empty();
-                                                }))
-                .thenAccept(reply -> reply.ifPresent(submitReply));
+                        local -> {
+                            var execution =
+                                    dispatchLocalSessionActor(
+                                            actorRef, header, payload, local, receivedAt);
+                            // Register the reply before the Actor turn releases its gate.
+                            return execution.thenApply(
+                                    reply -> {
+                                        reply.ifPresent(submitReply);
+                                        return Optional.empty();
+                                    });
+                        });
+        CompletionStage<Void> terminal =
+                dispatched
+                        .thenAccept(reply -> reply.ifPresent(submitReply))
+                        .whenComplete((ignored, failure) -> payload.close());
+        if (admission == null) {
+            return terminal;
+        }
+        // Routing failures and routes that bypass the local mailbox settle from their own terminal.
+        terminal.whenComplete(
+                (ignored, failure) -> {
+                    if (failure == null) {
+                        admission.complete(null);
+                    } else {
+                        admission.completeExceptionally(failure);
+                    }
+                });
+        return admission;
     }
 
     private CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
@@ -4250,6 +4148,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 acceptedRecord,
                 header,
                 payload,
+                null,
                 spotId -> spotSurfaceFor(spotId) != null,
                 local -> dispatchLocalSessionActor(actorRef, header, payload, local, receivedAt));
     }
@@ -4716,7 +4615,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private CompletionStage<Void> deliverRelocatedActorReply(
             String actorId,
-            ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorRef actorRef,
             RoutingId sourceNodeRid,
             RoutingId sourceSessionRid,
@@ -4729,11 +4627,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     new IllegalArgumentException(
                             "relocated Actor reply requires one payload part"));
         }
-        byte[] frameBytes;
-        try (Message payload = Message.from(parts.getFirst());
-                Message frame = ActorPacketFrames.encodeReply(packetHeader, payload)) {
-            frameBytes = frame.toByteArray();
-        }
         return sendActorReplyFrame(
                 actorId,
                 actorRef,
@@ -4742,7 +4635,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 requestId,
                 flags,
                 noBindRequest,
-                frameBytes);
+                parts.getFirst());
     }
 
     /** Delivers an Actor request's error terminal on its original reply route. */
@@ -5177,7 +5070,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         payload,
                                         join,
                                         join.payload() == null
-                                                ? "application/octet-stream"
+                                                ? BINARY_CONTENT_TYPE
                                                 : join.payload().contentType())
                                 .whenComplete((ignored, error) -> payload.close());
                     } catch (RuntimeException error) {
@@ -5432,49 +5325,51 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String contentType,
             Map<String, String> metadata,
             Instant receivedAt) {
-        return registration.kind() == ZLinkScannedHandlerKind.ACTOR_REQUEST
-                ? invokeLocalActorRequestHandler(
-                        registration,
-                        spotSurface,
-                        actor,
-                        payload,
-                        contentType,
-                        metadata,
-                        receivedAt)
-                : invokeLocalActorSendHandler(
-                                registration,
-                                spotSurface,
-                                actor,
-                                payload,
-                                contentType,
-                                metadata,
-                                receivedAt)
-                        .thenApply(ignored -> Optional.empty());
-    }
-
-    private CompletionStage<Void> invokeLocalActorSendHandler(
-            SpotActorPacketHandlerRegistration registration,
-            Object spotSurface,
-            ZLinkActor actor,
-            Message payload,
-            String contentType,
-            Map<String, String> metadata,
-            Instant receivedAt) {
-        return admitApplicationJob(
-                () ->
-                        spotHandlerInvoker.invokeActorSend(
-                                registration,
-                                spotSurface,
-                                actor,
-                                payload,
-                                contentType,
-                                metadata,
-                                receivedAt,
-                                handlerType ->
-                                        systems.zlink.framework.runtime.internal.handlers
-                                                .ZLinkActorHandlerInstances.instance(
-                                                actor, handlerType),
-                                "failed to invoke local session actor send handler"));
+        if (registration.kind() == ZLinkScannedHandlerKind.ACTOR_REQUEST) {
+            return invokeLocalActorRequestHandler(
+                    registration, spotSurface, actor, payload, contentType, metadata, receivedAt);
+        }
+        CompletionStage<Void> send =
+                ZLinkHandlerStages.fromStageSupplier(
+                        () ->
+                                invokeActorSendHandler(
+                                        registration,
+                                        spotSurface,
+                                        actor,
+                                        payload,
+                                        contentType,
+                                        metadata,
+                                        receivedAt));
+        if (dispatchErrors.errorsEnabled()) {
+            var flow = ZLinkFlowContext.current();
+            send =
+                    send.whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null && dispatchErrors.errorsEnabled()) {
+                                    ZLinkFlowContext.run(
+                                            flow,
+                                            () ->
+                                                    reportDispatchError(
+                                                            DispatchFailureReport.of(
+                                                                            ZLinkDispatchErrorSurface
+                                                                                    .SPOT_ACTOR,
+                                                                            ZLinkDispatchMessageKind
+                                                                                    .ACTOR_SEND,
+                                                                            ZLinkDispatchErrorReason
+                                                                                    .HANDLER_EXCEPTION,
+                                                                            ZLinkDispatchErrorAction
+                                                                                    .DROP)
+                                                                    .packetName(
+                                                                            registration
+                                                                                    .packetName())
+                                                                    .actorId(
+                                                                            actor.context()
+                                                                                    .actorId())
+                                                                    .error(failure)));
+                                }
+                            });
+        }
+        return send.thenApply(ignored -> Optional.empty());
     }
 
     private CompletionStage<Optional<LocalActorReply>> invokeLocalActorRequestHandler(
@@ -7212,7 +7107,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     parts ->
                                             deliverRelocatedActorReply(
                                                     actor.context().actorId(),
-                                                    packetHeader,
                                                     headerCopy.actor(),
                                                     headerCopy.sourceNodeRid(),
                                                     headerCopy.sourceSessionRid(),

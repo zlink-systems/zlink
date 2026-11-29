@@ -291,6 +291,42 @@ static PyObject *native_parts_owner_to_bytes (native_parts_owner_t *owner, PyObj
     return PyBytes_FromStringAndSize ((const char *) data, (Py_ssize_t) size);
 }
 
+static PyObject *native_parts_owner_read_into (native_parts_owner_t *owner, PyObject *args)
+{
+    Py_ssize_t index = 0;
+    Py_ssize_t offset = 0;
+    Py_ssize_t count = 0;
+    Py_buffer view;
+    PyObject *index_obj = NULL;
+    PyObject *buffer = NULL;
+    const char *data = NULL;
+    Py_ssize_t size = 0;
+
+    if (!PyArg_ParseTuple (args, "OOn", &index_obj, &buffer, &offset))
+        return NULL;
+    if (native_parts_owner_index (owner, index_obj, &index) != 0)
+        return NULL;
+    if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
+        if (PyErr_ExceptionMatches (PyExc_BufferError)) {
+            PyErr_Clear ();
+            PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
+        }
+        return NULL;
+    }
+    data = zlink_msg_data (&owner->parts[index]);
+    size = (Py_ssize_t) zlink_msg_size (&owner->parts[index]);
+    if (offset < 0 || offset > size) {
+        PyBuffer_Release (&view);
+        PyErr_SetString (PyExc_ValueError, "offset is outside the message");
+        return NULL;
+    }
+    count = view.len < size - offset ? view.len : size - offset;
+    if (count > 0)
+        memcpy (view.buf, data + offset, (size_t) count);
+    PyBuffer_Release (&view);
+    return PyLong_FromSsize_t (count);
+}
+
 static int init_cloned_message (zlink_msg_t *destination,
                                 zlink_msg_t *source,
                                 int *err)
@@ -367,6 +403,8 @@ static PyMethodDef native_parts_owner_methods[] = {
   {"size", (PyCFunction) native_parts_owner_size, METH_O, "Return part size."},
   {"data", (PyCFunction) native_parts_owner_data, METH_O, "Return part memoryview."},
   {"to_bytes", (PyCFunction) native_parts_owner_to_bytes, METH_O, "Return part bytes."},
+  {"read_into", (PyCFunction) native_parts_owner_read_into, METH_VARARGS,
+   "Copy part bytes into a writable buffer."},
   {"_copy_native_to", (PyCFunction) native_parts_owner_copy_native_to, METH_VARARGS,
    "Initialize internal storage with a shared received part."},
   {"close_part", (PyCFunction) native_parts_owner_close_part, METH_O, "Close one part."},
@@ -1169,23 +1207,20 @@ static PyObject *py_publish_parts (PyObject *self, PyObject *args)
 }
 
 
-static PyObject *py_recv_owner (PyObject *self, PyObject *args)
+static int recv_owner (unsigned long long handle_value, int flags,
+                       int *result, int *internal_errno,
+                       PyObject **owner, PyObject **routing)
 {
-    unsigned long long handle_value = 0;
-    int flags = 0;
     int rc = ZLINK_RECV_OK;
     int err = 0;
     zlink_routing_id_t routing_copy;
     int has_routing = 0;
     received_parts_t received = {0};
 
-    (void) self;
     memset (&routing_copy, 0, sizeof (routing_copy));
-    if (!PyArg_ParseTuple (args, "Ki", &handle_value, &flags))
-        return NULL;
     if (ensure_received_capacity (&received, 1) != 0) {
         PyErr_NoMemory ();
-        return NULL;
+        return -1;
     }
 
     void *handle = (void *) (uintptr_t) handle_value;
@@ -1227,38 +1262,47 @@ static PyObject *py_recv_owner (PyObject *self, PyObject *args)
     if (release_gil)
         PyEval_RestoreThread (_save);
 
+    *result = rc;
+    *internal_errno = err;
     if (rc != ZLINK_RECV_OK) {
         close_received_parts (&received);
-        if ((flags & ZLINK_DONTWAIT) && is_recv_no_data_result (rc))
-            Py_RETURN_FALSE;
-        Py_INCREF (Py_None);
-        Py_INCREF (Py_None);
-        return Py_BuildValue ("iiNN", rc, err, Py_None, Py_None);
+        return 0;
     }
 
-    PyObject *routing_obj = Py_None;
-    PyObject *owner_obj = build_native_parts_owner (&received);
-    if (!owner_obj) {
+    *owner = build_native_parts_owner (&received);
+    if (!*owner) {
         close_received_parts (&received);
-        return NULL;
+        return -1;
     }
-    if (has_routing) {
-        routing_obj = PyBytes_FromStringAndSize ((const char *) routing_copy.data,
-                                                 (Py_ssize_t) routing_copy.size);
-        if (!routing_obj) {
-            Py_DECREF (owner_obj);
-            return NULL;
-        }
-    } else {
-        Py_INCREF (Py_None);
+    *routing = has_routing
+      ? PyBytes_FromStringAndSize ((const char *) routing_copy.data,
+                                   (Py_ssize_t) routing_copy.size)
+      : Py_NewRef (Py_None);
+    if (!*routing) {
+        Py_CLEAR (*owner);
+        return -1;
     }
-    return Py_BuildValue ("iiNN", rc, err, routing_obj, owner_obj);
+    return 0;
 }
 
-static PyObject *py_router_recv_owner (PyObject *self, PyObject *args)
+static PyObject *py_recv_owner (PyObject *self, PyObject *args)
 {
-    unsigned long long handle_value = 0;
-    int flags = 0;
+    unsigned long long handle;
+    int flags, rc, err;
+    PyObject *owner = NULL, *routing = NULL;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "Ki", &handle, &flags)
+        || recv_owner (handle, flags, &rc, &err, &owner, &routing) < 0)
+        return NULL;
+    if ((flags & ZLINK_DONTWAIT) && is_recv_no_data_result (rc))
+        Py_RETURN_FALSE;
+    if (rc != ZLINK_RECV_OK)
+        return Py_BuildValue ("iiOO", rc, err, Py_None, Py_None);
+    return Py_BuildValue ("iiNN", rc, err, routing, owner);
+}
+
+static PyObject *router_recv_owner (unsigned long long handle_value, int flags)
+{
     int rc = ZLINK_RECV_OK;
     int err = 0;
     zlink_routing_id_t routing_copy;
@@ -1266,10 +1310,7 @@ static PyObject *py_router_recv_owner (PyObject *self, PyObject *args)
     int has_routing = 0;
     received_parts_t received = {0};
 
-    (void) self;
     memset (&routing_copy, 0, sizeof (routing_copy));
-    if (!PyArg_ParseTuple (args, "Ki", &handle_value, &flags))
-        return NULL;
     if (ensure_received_capacity (&received, 1) != 0) {
         PyErr_NoMemory ();
         return NULL;
@@ -1362,73 +1403,16 @@ static PyObject *py_router_recv_owner (PyObject *self, PyObject *args)
                           generation_obj);
 }
 
-static PyObject *py_router_routes_snapshot (PyObject *self, PyObject *args)
+static PyObject *py_router_recv_owner (PyObject *self, PyObject *args)
 {
-    unsigned long long handle_value = 0;
+    unsigned long long handle;
+    int flags;
     (void) self;
-    if (!PyArg_ParseTuple (args, "K", &handle_value))
+    if (!PyArg_ParseTuple (args, "Ki", &handle, &flags))
         return NULL;
-    void *handle = (void *) (uintptr_t) handle_value;
-
-    size_t capacity = 16;
-    zlink_router_route_t *routes =
-      (zlink_router_route_t *) PyMem_Malloc (capacity * sizeof (zlink_router_route_t));
-    if (!routes) {
-        PyErr_NoMemory ();
-        return NULL;
-    }
-    zlink_config_result_t rc;
-    size_t count = 0;
-    for (;;) {
-        rc = zlink_router_routes_snapshot (handle, routes, capacity, &count);
-        if (rc != ZLINK_CONFIG_BUFFER_TOO_SMALL || count <= capacity)
-            break;
-        /* Core keeps POLLROUTE readiness on this result; retry with the
-         * count it reported (the set can grow again before the retry). */
-        zlink_router_route_t *grown = (zlink_router_route_t *) PyMem_Realloc (
-          routes, count * sizeof (zlink_router_route_t));
-        if (!grown) {
-            PyMem_Free (routes);
-            PyErr_NoMemory ();
-            return NULL;
-        }
-        routes = grown;
-        capacity = count;
-    }
-
-    const int err = rc == ZLINK_CONFIG_OK ? 0 : zlink_errno ();
-    if (rc != ZLINK_CONFIG_OK) {
-        PyMem_Free (routes);
-        Py_INCREF (Py_None);
-        return Py_BuildValue ("iiN", (int) rc, err, Py_None);
-    }
-
-    PyObject *rows = PyList_New ((Py_ssize_t) count);
-    if (!rows) {
-        PyMem_Free (routes);
-        return NULL;
-    }
-    for (size_t index = 0; index < count; ++index) {
-        PyObject *rid = PyBytes_FromStringAndSize (
-          (const char *) routes[index].rid.data, (Py_ssize_t) routes[index].rid.size);
-        PyObject *generation =
-          rid ? PyLong_FromUnsignedLongLong (routes[index].route_generation) : NULL;
-        PyObject *row = generation ? PyTuple_Pack (2, rid, generation) : NULL;
-        Py_XDECREF (rid);
-        Py_XDECREF (generation);
-        if (!row) {
-            PyMem_Free (routes);
-            Py_DECREF (rows);
-            return NULL;
-        }
-        PyList_SET_ITEM (rows, (Py_ssize_t) index, row);
-    }
-    PyMem_Free (routes);
-    return Py_BuildValue ("iiN", (int) rc, err, rows);
+    return router_recv_owner (handle, flags);
 }
 
-/* The Python receiver owns topic growth for native and ctypes paths. Call it
- * only after the native short-topic receive reports insufficient capacity. */
 static PyObject *call_topic_receive_helper (unsigned long long handle_value,
                                             int flags)
 {
@@ -1456,10 +1440,8 @@ static PyObject *call_topic_receive_helper (unsigned long long handle_value,
     return result;
 }
 
-static PyObject *py_subscribe_owner (PyObject *self, PyObject *args)
+static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
 {
-    unsigned long long handle_value = 0;
-    int flags = 0;
     int rc = ZLINK_RECV_OK;
     int err = 0;
     zlink_routing_id_t routing_copy;
@@ -1468,9 +1450,6 @@ static PyObject *py_subscribe_owner (PyObject *self, PyObject *args)
     size_t topic_len = 0;
     received_parts_t received = {0};
 
-    (void) self;
-    if (!PyArg_ParseTuple (args, "Ki", &handle_value, &flags))
-        return NULL;
     memset (&routing_copy, 0, sizeof (routing_copy));
     memset (topic, 0, sizeof (topic));
     if (ensure_received_capacity (&received, 1) != 0) {
@@ -1545,6 +1524,16 @@ static PyObject *py_subscribe_owner (PyObject *self, PyObject *args)
     return Py_BuildValue ("iiNNN", rc, err, routing_obj, topic_obj, owner_obj);
 }
 
+static PyObject *py_subscribe_owner (PyObject *self, PyObject *args)
+{
+    unsigned long long handle;
+    int flags;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "Ki", &handle, &flags))
+        return NULL;
+    return subscribe_owner (handle, flags);
+}
+
 /* Single-message storage operations. No socket call or multipart staging lives
  * here; Python retains the storage and the existing completion owner. */
 static PyObject *py_msg_init_buffer (PyObject *self, PyObject *args)
@@ -1614,7 +1603,6 @@ static PyObject *py_msg_bytes (PyObject *self, PyObject *arg)
 static PyMethodDef zlink_native_methods[] = {
   {"message_data", py_message_data, METH_VARARGS, "Build the writable ctypes-backed Message view."},
   {"msg_close", py_msg_close, METH_O, "Close one native message."},
-  {"start_request", py_start_request, METH_VARARGS, "Materialize, submit and register one managed request."},
   {"start_send", py_start_send, METH_VARARGS, "Materialize, submit and register one managed send."},
   {"completion_messages", py_completion_messages, METH_VARARGS, "Clone completion payload into independent Messages."},
   {"install_owner_methods", py_install_owner_methods, METH_O, "Install the native completion drain loop."},
@@ -1623,6 +1611,8 @@ static PyMethodDef zlink_native_methods[] = {
   {"subscribe_into", py_subscribe_into, METH_VARARGS, "Receive a topic into public storage."},
   {"install_entry_methods", py_install_entry_methods, METH_VARARGS, "Install native completion entry operations."},
   {"materialize_parts", py_materialize_parts, METH_VARARGS, "Build independently owned native parts."},
+  {"submit_payload_sync", py_submit_payload_sync, METH_VARARGS,
+   "Build and submit native parts in one blocking call."},
   {"submit_storage", py_submit_storage, METH_VARARGS, "Submit stable native part storage."},
   {"build_received_parts", py_build_received_parts, METH_VARARGS, "Build fresh received message wrappers."},
   {"msg_init_buffer", py_msg_init_buffer, METH_VARARGS, "Initialize one copied message."},
@@ -1643,8 +1633,6 @@ static PyMethodDef zlink_native_methods[] = {
    "Receive multipart payload parts as a native owner."},
   {"router_recv_owner", py_router_recv_owner, METH_VARARGS,
    "Receive routed multipart payload parts as a native owner."},
-  {"router_routes_snapshot", py_router_routes_snapshot, METH_VARARGS,
-   "Read the ROUTER selected-route snapshot."},
   {"subscribe_owner", py_subscribe_owner, METH_VARARGS,
    "Receive topic multipart payload parts through the shared receiver."},
   {NULL, NULL, 0, NULL},

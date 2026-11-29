@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URLDecoder;

@@ -290,7 +290,8 @@ def enforce_file_retention(report_dir: str) -> None:
             (
                 p
                 for p in os.listdir(report_dir)
-                if os.path.isfile(os.path.join(report_dir, p))
+                if p.startswith(f"perf_{RESULT_LANG}_")
+                and os.path.isfile(os.path.join(report_dir, p))
             )
         )
     except OSError:

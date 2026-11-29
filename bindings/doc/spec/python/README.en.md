@@ -175,7 +175,8 @@ gauges, rebases both peaks to current, clears epoch counters, and increments
 - `Message.from_(value)` creates a native message independent of the caller's value. After a successful send submit, native ownership of the message part moves to the Core send path.
 - `Message.copy()` returns a message that can be closed independently of the source.
 - `Received` is a receive storage the caller creates. On a successful `recv_into(received)`, the parts and routing metadata are recorded into `Received`; native parts are released on `close()` or context-manager exit.
-- The native view `Received`'s `parts` provides is valid only while its owner stays open. If it must outlive that, copy the value with `to_bytes()` or `to_bytes_list()`.
+- For each part of `Received`, `data` returns a Python-owned snapshot `memoryview` and `to_bytes()`/`to_bytes_list()` return `bytes` copies. These values stay valid after `Received` is closed or reused for the next receive.
+- `ReceivedMessage.read_into(buffer, offset=0) -> int` copies `min(len(buffer), size - offset)` bytes of the part payload, starting at `offset`, into the caller's writable `buffer` and returns that count. A non-writable or non-buffer-protocol object raises `TypeError`; `offset < 0` or `offset > size` raises `ValueError`. It allocates no new payload storage, and the C extension path creates no Python object either. The copied bytes live in the caller's buffer, so they have the same snapshot meaning as `to_bytes()` and are unaffected by a later `close()`. A call after the part is closed raises the same error as `to_bytes()`.
 
 
 `Received` and `TopicMessage` preserve native parts, routing ID, reply token, topic, and
@@ -215,6 +216,21 @@ diagnostic values for verifying the returned layout. The
 [common MonitorEvent contract](../README.en.md#monitorevent) defines the meaning and native layout of the
 `MonitorEvent` fields `event`, `value`, `routing_id`, `local_addr`, `remote_addr`, `connection_id`,
 `transport_lane`, `flags`.
+
+## Time units
+
+Socket and context options take Core option values as integer milliseconds. A request `timeout` takes
+seconds as a `float`, following Python convention. APIs whose names lack an `_ms` suffix are shown in **bold**.
+
+| API | Unit | Type | Note |
+|---|---|---|---|
+| `CommonSocketOptions.linger_ms`, `send_timeout_ms`, `receive_timeout_ms`, `connect_timeout_ms` | milliseconds | `int` | Core option value as is (`-1` means infinite, per Core) |
+| `CommonSocketOptions.reconnect_interval_ms`, `reconnect_interval_max_ms`, `submit_retry_timeout_ms` | milliseconds | `int` | Core option value as is |
+| `DealerSocketOptions.request_timeout_ms`, `RouterSocketOptions.request_timeout_ms` | milliseconds | `int` | Core option value as is |
+| **`ContextOptions.auto_hwm_recalc_debounce`** | milliseconds | `int` | Core `AUTO_HWM_RECALC_DEBOUNCE_MS` |
+| **`RequestOp.timeout(timeout)`** | seconds | `float` | `None` or `0` uses the socket's `request_timeout_ms` (Core `timeout_ms == 0`). A value beyond Core's `uint32` millisecond range raises `ValueError` |
+| `Poller.wait(events, timeout_ms)` | milliseconds | `int` | |
+| `Timer.start(interval_ns, repeat_count)` | nanoseconds | `int` | |
 
 ## Receive flow state
 
@@ -412,6 +428,18 @@ item maps to one contract test.
   before the native call.
 - `recv_packet_into()` fills the output after success and leaves it empty on no-data or error. The output
   can be reused after `close()`.
+
+**Received part copy**
+
+- `ReceivedMessage.read_into()` raises `TypeError` for a read-only buffer and for an object without the
+  buffer protocol.
+- `offset < 0` and `offset > size` raise `ValueError`.
+- The copy count is `min(len(buffer), size - offset)`: `len(buffer)` bytes from `offset` when
+  `size - offset` is larger than `len(buffer)`, `size - offset` bytes when it is smaller, and 0 when
+  `offset == size`.
+- The copied contents stay intact after `Received.close()`, and a call on a closed part raises the same
+  error as `to_bytes()`.
+- Repeated calls do not increase the number of Python allocated blocks (C extension path).
 
 **Pull eventing**
 

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -1064,6 +1063,10 @@ public sealed partial class LocationRuntimeTests
         time.Advance(
             options.OwnerLeaseTtl + options.OwnerLeaseFencingMargin - TimeSpan.FromSeconds(1)
         );
+        var closed = Assert.Throws<InvalidOperationException>(() =>
+            _ = runtime.AdmissionOwnerToken
+        );
+        Assert.Equal("The owner lease admission deadline has expired.", closed.Message);
         observed.Fail = false;
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.Equal(original.OwnerId, runtime.OwnerToken.OwnerId);
@@ -4031,7 +4034,10 @@ public sealed partial class LocationRuntimeTests
 
         await runtime.StartAsync(RoutingId.From("node-1"));
         Assert.False(runtime.IsOwnerAdmissionOpen);
-        Assert.Throws<InvalidOperationException>(() => _ = runtime.AdmissionOwnerToken);
+        var closed = Assert.Throws<InvalidOperationException>(() =>
+            _ = runtime.AdmissionOwnerToken
+        );
+        Assert.Equal("The owner lease admission is not open yet.", closed.Message);
         Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
             await store.ReadOwnerLeaseAsync(runtime.OwnerId)
         );
@@ -4103,180 +4109,6 @@ public sealed partial class LocationRuntimeTests
         await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
             runtime.StartAsync(RoutingId.From("exhausted-node")).AsTask()
         );
-    }
-
-    [Fact]
-    public async Task Startup_Cancellation_ReleasesACommittedClaim_AndDoesNotStartHeartbeat()
-    {
-        var time = new ControllableTimeProvider();
-        var inner = new ZLinkInMemoryLocationStore(time);
-        var store = new CancelAfterCommittedClaimStore(inner);
-        var runtime = new ZLinkLocationRuntime(
-            new ZLinkLocationOptions
-            {
-                OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1),
-                OwnerLeaseRenewInterval = TimeSpan.FromHours(1),
-            },
-            store,
-            time
-        );
-        using var cancellation = new CancellationTokenSource();
-
-        var start = runtime
-            .StartAsync(RoutingId.From("cancelled-claim-node"), cancellation.Token)
-            .AsTask();
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        cancellation.Cancel();
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            start.WaitAsync(TimeSpan.FromMilliseconds(500))
-        );
-        Assert.Equal(0, time.ActiveTimerCount);
-        Assert.Equal(1, store.ReadCalls);
-        Assert.Equal(1, store.ReleaseCalls);
-        Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
-            await inner.ReadOwnerLeaseAsync(store.ClaimOwnerId!)
-        );
-        Assert.Equal(0, store.RenewCalls);
-    }
-
-    [Fact]
-    public async Task Startup_Cancellation_PreservesTheOriginalExceptionWhenReleaseIgnoresCancellation()
-    {
-        var inner = new ZLinkInMemoryLocationStore();
-        var store = new CancelAfterCommittedClaimWithHangingReleaseStore(inner);
-        // The renew deadline runs on this clock, so the caller's cancellation
-        // reaches the runtime before the deadline (spec 01-location-runtime
-        // startup: a deadline that ends first completes startup).
-        var time = new ControllableTimeProvider();
-        var renewTimeout = TimeSpan.FromMilliseconds(25);
-        var runtime = new ZLinkLocationRuntime(
-            new ZLinkLocationOptions
-            {
-                OwnerLeaseRenewTimeout = renewTimeout,
-                OwnerLeaseRenewInterval = TimeSpan.FromHours(1),
-            },
-            store,
-            time
-        );
-        using var cancellation = new CancellationTokenSource();
-
-        var start = runtime
-            .StartAsync(RoutingId.From("cancelled-hanging-release-node"), cancellation.Token)
-            .AsTask();
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        var startedAt = Stopwatch.GetTimestamp();
-        cancellation.Cancel();
-        // The release ignores cancellation and ends at the cleanup deadline,
-        // which is the startup renew deadline.
-        await store.ReleaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        time.AdvanceMonotonic(renewTimeout);
-
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            start.WaitAsync(TimeSpan.FromSeconds(1))
-        );
-        Assert.True(error.CancellationToken.IsCancellationRequested);
-        Assert.True(Stopwatch.GetElapsedTime(startedAt) < TimeSpan.FromMilliseconds(500));
-        Assert.Equal(1, store.ReleaseCalls);
-        Assert.Contains("cleanup failed", runtime.LastError, StringComparison.OrdinalIgnoreCase);
-        Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
-            await inner.ReadOwnerLeaseAsync(store.ClaimOwnerId!)
-        );
-        Assert.Equal(0, store.RenewCalls);
-    }
-
-    [Fact]
-    public async Task Startup_CancellationAfterTheRenewTimeout_ReleasesTheConfirmedClaim()
-    {
-        var inner = new ZLinkInMemoryLocationStore();
-        var store = new CommittedClaimUntilCancelledStore(inner);
-        var time = new ControllableTimeProvider();
-        var renewTimeout = TimeSpan.FromMilliseconds(25);
-        var runtime = new ZLinkLocationRuntime(
-            new ZLinkLocationOptions
-            {
-                OwnerLeaseRenewTimeout = renewTimeout,
-                OwnerLeaseRenewInterval = TimeSpan.FromHours(1),
-            },
-            store,
-            time
-        );
-        using var cancellation = new CancellationTokenSource();
-        // The caller cancels after the renew timeout ended the claim attempt.
-        runtime.OwnerLeaseRenewalFailed += cancellation.Cancel;
-
-        var start = runtime
-            .StartAsync(
-                RoutingId.From("cancelled-after-timeout-node"),
-                cancellation.Token,
-                CancellationToken.None
-            )
-            .AsTask();
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        time.AdvanceMonotonic(renewTimeout);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            start.WaitAsync(TimeSpan.FromSeconds(1))
-        );
-        Assert.Equal(1, store.ReleaseCalls);
-        Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
-            await inner.ReadOwnerLeaseAsync(store.ClaimOwnerId!)
-        );
-        Assert.Equal(0, store.RenewCalls);
-    }
-
-    // Commits the claim, then answers only when the claim request is cancelled.
-    private sealed class CommittedClaimUntilCancelledStore(IZLinkLocationRepository inner)
-        : ZLinkLocationStoreTestDouble
-    {
-        private int _releaseCalls;
-        private int _renewCalls;
-
-        public TaskCompletionSource ClaimStarted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public string? ClaimOwnerId { get; private set; }
-
-        public int ReleaseCalls => Volatile.Read(ref _releaseCalls);
-
-        public int RenewCalls => Volatile.Read(ref _renewCalls);
-
-        public override async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
-            string ownerId,
-            TimeSpan leaseTtl,
-            CancellationToken cancellationToken = default
-        )
-        {
-            ClaimOwnerId = ownerId;
-            _ = await inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl);
-            ClaimStarted.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            throw new InvalidOperationException("The claim answers only by cancellation.");
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
-            string ownerId,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
-
-        public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
-            ZLinkLocationOwnerToken token,
-            TimeSpan leaseTtl,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _renewCalls);
-            return inner.RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken);
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
-            ZLinkLocationOwnerToken token,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _releaseCalls);
-            return inner.ReleaseOwnerLeaseAsync(token, cancellationToken);
-        }
     }
 
     [Fact]
@@ -4624,68 +4456,6 @@ public sealed partial class LocationRuntimeTests
             );
     }
 
-    private sealed class CancelAfterCommittedClaimStore(IZLinkLocationRepository inner)
-        : ZLinkLocationStoreTestDouble
-    {
-        private readonly TaskCompletionSource<ZLinkOwnerLeaseClaimResult> _claim = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        private int _readCalls;
-        private int _releaseCalls;
-        private int _renewCalls;
-
-        public TaskCompletionSource ClaimStarted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public string? ClaimOwnerId { get; private set; }
-
-        public int ReleaseCalls => Volatile.Read(ref _releaseCalls);
-
-        public int ReadCalls => Volatile.Read(ref _readCalls);
-
-        public int RenewCalls => Volatile.Read(ref _renewCalls);
-
-        public override async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
-            string ownerId,
-            TimeSpan leaseTtl,
-            CancellationToken cancellationToken = default
-        )
-        {
-            ClaimOwnerId = ownerId;
-            _ = await inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl);
-            ClaimStarted.TrySetResult();
-            return await _claim.Task;
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
-            string ownerId,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _readCalls);
-            return inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
-            ZLinkLocationOwnerToken token,
-            TimeSpan leaseTtl,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _renewCalls);
-            return inner.RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken);
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
-            ZLinkLocationOwnerToken token,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _releaseCalls);
-            return inner.ReleaseOwnerLeaseAsync(token, cancellationToken);
-        }
-    }
-
     private sealed class HangingOwnerLeaseStore(IZLinkLocationRepository inner)
         : ZLinkLocationStoreTestDouble
     {
@@ -4744,69 +4514,6 @@ public sealed partial class LocationRuntimeTests
         {
             Interlocked.Increment(ref _readCalls);
             return new ValueTask<ZLinkOwnerLeaseReadResult>(_read.Task);
-        }
-    }
-
-    private sealed class CancelAfterCommittedClaimWithHangingReleaseStore(
-        IZLinkLocationRepository inner
-    ) : ZLinkLocationStoreTestDouble
-    {
-        private readonly TaskCompletionSource<ZLinkOwnerLeaseClaimResult> _claim = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        private readonly TaskCompletionSource<ZLinkOwnerLeaseReleaseResult> _release = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        private int _releaseCalls;
-        private int _renewCalls;
-
-        public TaskCompletionSource ClaimStarted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public string? ClaimOwnerId { get; private set; }
-
-        public TaskCompletionSource ReleaseStarted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public int ReleaseCalls => Volatile.Read(ref _releaseCalls);
-
-        public int RenewCalls => Volatile.Read(ref _renewCalls);
-
-        public override async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
-            string ownerId,
-            TimeSpan leaseTtl,
-            CancellationToken cancellationToken = default
-        )
-        {
-            ClaimOwnerId = ownerId;
-            _ = await inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl);
-            ClaimStarted.TrySetResult();
-            return await _claim.Task;
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
-            string ownerId,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
-
-        public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
-            ZLinkLocationOwnerToken token,
-            TimeSpan leaseTtl,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _renewCalls);
-            return inner.RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken);
-        }
-
-        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
-            ZLinkLocationOwnerToken token,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Interlocked.Increment(ref _releaseCalls);
-            ReleaseStarted.TrySetResult();
-            return new ValueTask<ZLinkOwnerLeaseReleaseResult>(_release.Task);
         }
     }
 

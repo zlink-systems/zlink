@@ -1,5 +1,8 @@
 package systems.zlink.framework.locations.etcd;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
+
 import com.google.protobuf.ByteString;
 
 import systems.zlink.framework.locationprovider.*;
@@ -212,7 +215,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             }
         }
         conditions.addAll(mutations);
-        if (conditions.size() > 2048 || size > EtcdEncoding.MAX_PAGE_BYTES)
+        if (conditions.size() > MAXIMUM_BATCH_KEYS || size > MAXIMUM_ENCODED_BATCH_BYTES)
             throw new IllegalArgumentException("Store batch exceeds its bound.");
     }
 

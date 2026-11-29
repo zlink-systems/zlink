@@ -1044,7 +1044,7 @@ run_benchmarks_multi.sh / .ps1                         # 공식 multi entrypoint
 | `--pattern-transition-ms N` | pattern 전환 cooldown(ms) | 3000 |
 | `--server-ready-timeout-ms N` | server READY 대기 타임아웃(ms) | 10000 |
 | `--connect-ready-timeout-ms N` | 연결 준비 대기 타임아웃(ms) | 10000 |
-| `--monitor-hwm N` | 모니터 큐 HWM(byte). C/Go runner의 동등 옵션은 `--monitor-hwm-bytes`다 | 4,096,000 |
+| `--monitor-hwm-bytes BYTES` | 모니터 큐 HWM(byte) | 4,096,000 |
 | `--server-shutdown-timeout-ms N` | server 종료 대기 타임아웃(ms) | 5000 |
 | `--server-bind-port N` | server 바인드 포트 (0=자동 할당) | 0 |
 | `--auto-hwm-profile NAME` | context auto-HWM profile (`compact`, `low_latency`, `balanced`, `throughput`) | `balanced` |
@@ -1322,7 +1322,7 @@ bindings/c/perf/run_benchmarks_multi.sh --pattern STREAM --transports tcp --msg-
 | `PERF_MULTI_SNDBUF` | debug 전용 송신 OS buffer override. allow flag가 켜진 경우에만 사용 | 비활성 |
 | `PERF_MULTI_RCVBUF` | debug 전용 수신 OS buffer override. allow flag가 켜진 경우에만 사용 | 비활성 |
 | `PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES` | 수동 HWM/SNDBUF/RCVBUF override 허용 플래그 | 0 |
-| `PERF_MULTI_MONITOR_HWM` | 모니터 큐 HWM(byte). C/Go는 단위가 명시된 `PERF_MULTI_MONITOR_HWM_BYTES`를 사용한다 | 4,096,000 |
+| `PERF_MULTI_MONITOR_HWM_BYTES` | 모니터 큐 HWM(byte) | 4,096,000 |
 | `PERF_MULTI_PUBSUB_XPUB_NODROP` | PUBSUB 서버의 `ZLINK_XPUB_NODROP` 진단 override | 0 |
 | `PERF_MULTI_PRINT_AUTO_HWM_DETAIL` | auto-HWM detail 출력 여부. `0`이면 출력하지 않는다 | 1 |
 
@@ -1396,7 +1396,8 @@ server/client I/O thread 수는 `1`이며, Effective Options에 실제 값을
 | 카운터/통계 | `std::atomic<int64_t>`, bounded SPSC queue의 경량 event | active 구간마다 heap 할당이 필요한 동적 컨테이너 push |
 
 - active phase 이전(setup/connect)과 active 이후(결과 출력/정리)에서는 할당/복사에 제한이 없다.
-- `zlink_msg_data()` 반환 포인터를 직접 참조하여 불필요한 복사를 피한다.
+- 수신 측은 `zlink_msg_data()` 반환 포인터를 직접 참조해 metric header를 읽고, 수신 payload를 별도 버퍼로 복사하지 않는다.
+  송신 측의 메시지 생성은 [PERF_POLICY.md §1.1.1](PERF_POLICY.md#111-metric-header-wire-format)이 정한다.
 - Multi의 대량 클라이언트(1000~10000) 환경에서는 per-client 버퍼도 setup 시 사전 할당하고, duration 내에서 재사용한다.
 
 ### 13.2 연결 준비 확인: C 기준 start contract 전용
@@ -1411,7 +1412,7 @@ pattern별 공식 start contract 를 사용한다.
 | `STREAM` server start gate | runner의 `START` 뒤 target `CONNECTION_READY` 수 확인, context auto-HWM 재계산, connected snapshot 수집, `SERVER_START_READY` 출력 |
 | 대기 방식 | app thread에서 타임아웃 기반 bounded wait — busy-wait/sleep 금지 |
 | 타임아웃 | `PERF_MULTI_CONNECT_READY_TIMEOUT_MS` (기본 10000ms) 초과 시 run 실패 처리 |
-| Monitor HWM | raw monitor 사용 시 4,096,000 byte. C/Go는 `PERF_MULTI_MONITOR_HWM_BYTES`, 나머지 binding은 `PERF_MULTI_MONITOR_HWM`을 사용한다 |
+| Monitor HWM | raw monitor 사용 시 4,096,000 byte. `PERF_MULTI_MONITOR_HWM_BYTES`로 설정한다 |
 
 - raw socket client pattern이 monitor lifecycle을 소유한다. configured open은 공용
   helper로 감쌀 수 있으며, ready gate는 expected client 수 `CONNECTION_READY`

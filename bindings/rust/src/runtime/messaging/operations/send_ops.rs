@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 
 use crate::contracts::errors::errors::{SubmitError, SubmitResult};
 use crate::contracts::messaging::operations::{
-    Empty, PublishOp, PublishOpStorage, SendOp, SendOpStorage, SendSubmission,
+    Empty, PublishOp, PublishOpStorage, SendOp, SendOpStorage, SendSubmission, SendTarget, Targeted,
 };
 use crate::internal::MessageParts;
 use crate::internal::{CompletionEntry, CompletionOwner, RoutedHandle};
@@ -16,6 +16,7 @@ use crate::runtime::errors::native_errors::submit_error_from_rc;
 use crate::runtime::native::ffi;
 
 impl crate::internal::SocketStorage {
+    #[inline]
     pub(crate) fn socket_send_op(&self) -> SendOp<Empty> {
         let handle = self.handle;
         let completion_owner = self
@@ -24,13 +25,13 @@ impl crate::internal::SocketStorage {
             .expect("socket completion owner")
             .clone();
         SendOp {
-            inner: SendOpStorage {
+            inner: Ok(SendOpStorage {
                 handle,
                 routed: None,
                 completion_owner,
-                target: None,
+                target: (),
                 parts: MessageParts::default(),
-            },
+            }),
             _state: std::marker::PhantomData,
         }
     }
@@ -45,51 +46,49 @@ impl crate::internal::SocketStorage {
             .expect("DEALER completion owner")
             .clone();
         SendOp {
-            inner: SendOpStorage {
+            inner: Ok(SendOpStorage {
                 handle: routed.handle(),
                 routed: Some(routed),
                 completion_owner,
-                target: None,
+                target: (),
                 parts: MessageParts::default(),
-            },
+            }),
             _state: std::marker::PhantomData,
         }
     }
 }
 
-impl SendOpStorage {
+impl SendOpStorage<Targeted> {
     pub(crate) fn routed_send_op(
         routed: Arc<RoutedHandle>,
         completion_owner: Arc<CompletionOwner>,
         target: crate::RoutingId,
-    ) -> SendOp<Empty> {
+    ) -> SendOp<Empty, Targeted> {
         SendOp {
-            inner: SendOpStorage {
+            inner: Ok(SendOpStorage {
                 handle: routed.handle(),
                 routed: Some(routed),
                 completion_owner,
-                target: Some(target),
+                target,
                 parts: MessageParts::default(),
-            },
+            }),
             _state: std::marker::PhantomData,
         }
     }
-}
 
-impl SendOpStorage {
     pub(crate) fn stream_send_to_op(
         handle: *mut c_void,
         completion_owner: Arc<CompletionOwner>,
         target: crate::RoutingId,
-    ) -> SendOp<Empty> {
+    ) -> SendOp<Empty, Targeted> {
         SendOp {
-            inner: SendOpStorage {
+            inner: Ok(SendOpStorage {
                 handle,
                 routed: None,
                 completion_owner,
-                target: Some(target),
+                target,
                 parts: MessageParts::default(),
-            },
+            }),
             _state: std::marker::PhantomData,
         }
     }
@@ -134,7 +133,7 @@ impl PublishOpStorage {
     }
 }
 
-impl SendOpStorage {
+impl<Target: SendTarget> SendOpStorage<Target> {
     pub(crate) fn submit_send(self) -> Result<SendSubmission, SubmitError> {
         let mut op = self;
         if op.parts.is_empty() {
@@ -191,39 +190,21 @@ impl SendOpStorage {
             }
         }
     }
-}
 
-impl SendOpStorage {
-    pub(crate) fn submit_send_blocking(self) -> Result<(), SubmitError> {
-        let mut op = self;
-        let owner = Arc::clone(&op.completion_owner);
-        owner.ensure_open()?;
-        let handle = live_handle(&op)?;
-        let target: *const ffi::zlink_routing_id_t = op
-            .target
-            .as_ref()
-            .map_or(std::ptr::null(), |rid| rid.as_raw() as *const _);
-        let (rc, errno) = submit_owned_message(&mut op.parts, |parts, count| unsafe {
-            if target.is_null() {
-                ffi::zlink_send(
-                    handle,
-                    parts,
-                    count,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            } else {
-                ffi::zlink_send_rid(
-                    handle,
-                    target,
-                    parts,
-                    count,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            }
+    pub(crate) fn submit_send_blocking(&mut self) -> Result<(), SubmitError> {
+        self.completion_owner.ensure_open()?;
+        let handle = live_handle(self)?;
+        let target = &self.target;
+        let (rc, errno) = submit_owned_message(&mut self.parts, |parts, count| unsafe {
+            submit_native_send::<Target>(
+                target,
+                handle,
+                parts,
+                count,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
         })?;
         check_submit_result(rc, errno)
     }
@@ -236,17 +217,17 @@ impl SendOpStorage {
 /// socket's completion owner and the Future parks until the WRITABLE record
 /// for exactly that token (same context, same routed target) is drained by the
 /// public poller that owns the queue.
-struct SendFuture {
-    operation: Option<SendOpStorage>,
+struct SendFuture<Target: SendTarget> {
+    operation: Option<SendOpStorage<Target>>,
     context: *mut c_void,
     entry: Option<Arc<CompletionEntry>>,
     waiting_for_writable: bool,
     finished: bool,
 }
 
-unsafe impl Send for SendFuture {}
+unsafe impl<Target: SendTarget> Send for SendFuture<Target> {}
 
-impl Future for SendFuture {
+impl<Target: SendTarget> Future for SendFuture<Target> {
     type Output = Result<(), SubmitError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -278,7 +259,7 @@ impl Future for SendFuture {
     }
 }
 
-impl SendFuture {
+impl<Target: SendTarget> SendFuture<Target> {
     /// Retries the native submit. The entry stays registered under the stable
     /// context, so a record pulled before the retry returns joins the token
     /// published here.
@@ -354,7 +335,7 @@ impl SendFuture {
     }
 }
 
-impl Drop for SendFuture {
+impl<Target: SendTarget> Drop for SendFuture<Target> {
     fn drop(&mut self) {
         if !self.finished {
             self.detach_entry();
@@ -474,37 +455,23 @@ pub(super) fn is_writable_wait(rc: i32, errno: i32, completion_id: u64) -> bool 
     rc == SubmitResult::Backpressured as i32 && errno == libc::EAGAIN && completion_id != 0
 }
 
-fn submit_send_attempt(
-    op: &mut SendOpStorage,
+fn submit_send_attempt<Target: SendTarget>(
+    op: &mut SendOpStorage<Target>,
     user_context: *mut c_void,
 ) -> Result<SendAttempt, SendAttemptError> {
-    let target: *const ffi::zlink_routing_id_t = op
-        .target
-        .as_ref()
-        .map_or(std::ptr::null(), |rid| rid.as_raw() as *const _);
+    let target = &op.target;
     let mut completion_id = 0;
     let handle = live_handle(op).map_err(SendAttemptError::without_token)?;
     let (rc, errno) = submit_shared_message(&mut op.parts, |parts, count| unsafe {
-        if target.is_null() {
-            ffi::zlink_send(
-                handle,
-                parts,
-                count,
-                ffi::ZLINK_DONTWAIT,
-                user_context,
-                &mut completion_id,
-            )
-        } else {
-            ffi::zlink_send_rid(
-                handle,
-                target,
-                parts,
-                count,
-                ffi::ZLINK_DONTWAIT,
-                user_context,
-                &mut completion_id,
-            )
-        }
+        submit_native_send::<Target>(
+            target,
+            handle,
+            parts,
+            count,
+            ffi::ZLINK_DONTWAIT,
+            user_context,
+            &mut completion_id,
+        )
     })
     .map_err(SendAttemptError::without_token)?;
     if rc == 0 {
@@ -519,10 +486,10 @@ fn submit_send_attempt(
     if is_writable_wait(rc, errno, completion_id) {
         return Ok(SendAttempt::Waiting(completion_id));
     }
-    if completion_id != 0 || rc == SubmitResult::Backpressured as i32 {
+    if completion_id != 0 {
         return Err(SendAttemptError {
             error: SubmitError::new(SubmitResult::InternalError, libc::EPROTO),
-            live_token: (completion_id != 0).then_some(completion_id),
+            live_token: Some(completion_id),
         });
     }
     Err(SendAttemptError::without_token(submit_error_from_rc(
@@ -530,16 +497,42 @@ fn submit_send_attempt(
     )))
 }
 
-fn live_handle(op: &SendOpStorage) -> Result<*mut c_void, SubmitError> {
+#[inline]
+unsafe fn submit_native_send<Target: SendTarget>(
+    target: &Target::Storage,
+    handle: *mut c_void,
+    parts: *mut ffi::zlink_msg_t,
+    count: usize,
+    flags: ffi::zlink_send_flags_t,
+    user_context: *mut c_void,
+    completion_id: *mut ffi::zlink_completion_id_t,
+) -> i32 {
+    let target = Target::raw_target(target);
+    // Each specialization supplies either a constant null or a live reference.
+    unsafe {
+        if target.is_null() {
+            ffi::zlink_send(handle, parts, count, flags, user_context, completion_id)
+        } else {
+            ffi::zlink_send_rid(
+                handle,
+                target,
+                parts,
+                count,
+                flags,
+                user_context,
+                completion_id,
+            )
+        }
+    }
+}
+
+fn live_handle<Target: SendTarget>(op: &SendOpStorage<Target>) -> Result<*mut c_void, SubmitError> {
     let handle = op
         .routed
         .as_ref()
         .map_or(op.handle, |routed| routed.handle());
     if handle.is_null() {
-        Err(SubmitError::new(
-            SubmitResult::InternalError,
-            libc::ECANCELED,
-        ))
+        Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN))
     } else {
         Ok(handle)
     }

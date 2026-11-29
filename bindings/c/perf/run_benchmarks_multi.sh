@@ -977,7 +977,6 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       COMMON_IO_THREADS="${2}"
-      SCRIPT_ARGS+=( "$1" "$2" )
       shift 2
       ;;
     --server-io-threads)
@@ -1330,6 +1329,9 @@ if [[ -n "${STREAM_MSG_SIZES}" ]]; then
 fi
 if [[ -n "${PUBSUB_XPUB_NODROP}" ]]; then
   RUN_ENV+=(PERF_MULTI_PUBSUB_XPUB_NODROP="${PUBSUB_XPUB_NODROP}")
+fi
+if [[ -n "${COMMON_IO_THREADS}" ]]; then
+  RUN_ENV+=(PERF_IO_THREADS="${COMMON_IO_THREADS}")
 fi
 if [[ -n "${SERVER_IO_THREADS}" ]]; then
   RUN_ENV+=(PERF_MULTI_SERVER_IO_THREADS="${SERVER_IO_THREADS}")

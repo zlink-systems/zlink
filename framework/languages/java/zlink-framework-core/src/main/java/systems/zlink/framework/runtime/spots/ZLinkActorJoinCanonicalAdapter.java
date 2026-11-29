@@ -16,8 +16,11 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAc
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -100,6 +103,80 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         prepared -> executeSource(lane, goal, timeout, restoreDeadline, prepared));
     }
 
+    @Override
+    public CompletionStage<Void> awaitTargetPublication(
+            ZLinkBackendActorRef actor, long deadlineNanos) {
+        Lane lane = lanes.get(actor.nodeRid());
+        return lane == null
+                ? CompletableFuture.completedFuture(null)
+                : awaitTargetPublication(lane, actor, deadlineNanos, null);
+    }
+
+    private CompletionStage<Void> awaitTargetPublication(
+            Lane lane, ZLinkBackendActorRef actor, long deadlineNanos, UUID missingAttempt) {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            "Prior relocation publication did not settle before the Join deadline."));
+        }
+        return lane.source()
+                .readActorAuthority(actor.actorId(), () -> System.nanoTime() - deadlineNanos >= 0)
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
+                                    || snapshot.objectGeneration() != actor.generation()
+                                    || !snapshot.allocation()
+                                            .descriptor()
+                                            .rid()
+                                            .equals(actor.nodeRid())
+                                    || snapshot.relocation() == null
+                                    || !snapshot.relocation().targetPublicationPending()) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            var relocationId = snapshot.relocation().relocationId();
+                            if (relocationId.equals(missingAttempt)) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                "Prior relocation has no local publication attempt."));
+                            }
+                            var terminal = lane.client().targetPublication(relocationId);
+                            CompletionStage<Void> wait =
+                                    terminal.map(
+                                                    signal ->
+                                                            waitForPublication(
+                                                                    signal, deadlineNanos))
+                                            .orElseGet(
+                                                    () -> CompletableFuture.completedFuture(null));
+                            return wait.thenCompose(
+                                    ignored ->
+                                            awaitTargetPublication(
+                                                    lane, actor, deadlineNanos, relocationId));
+                        });
+    }
+
+    private static CompletableFuture<Void> waitForPublication(
+            CompletableFuture<Void> signal, long deadlineNanos) {
+        return signal.copy()
+                .orTimeout(
+                        Math.max(0L, deadlineNanos - System.nanoTime()),
+                        java.util.concurrent.TimeUnit.NANOSECONDS)
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause = unwrap(failure);
+                            if (cause instanceof java.util.concurrent.TimeoutException) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                "Prior relocation publication did not settle before the Join deadline.",
+                                                cause));
+                            }
+                            return CompletableFuture.failedFuture(cause);
+                        });
+    }
+
     private CompletionStage<Submission> executeSource(
             Lane lane,
             Goal goal,
@@ -131,7 +208,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                 prepared.relayCapturedIngress(lane.client(), timeout, settlement),
                         timeout,
                         restoreDeadline,
-                        prepared.metrics)
+                        prepared.metrics,
+                        failure -> reportStopDeadline(goal, prepared.stageRequest(), failure))
                 .handle(
                         (settlement, failure) -> {
                             if (failure != null) return abortSource(attempt, unwrap(failure), null);
@@ -153,6 +231,32 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                             cleanup));
                         })
                 .thenCompose(outcome -> outcome);
+    }
+
+    private void reportStopDeadline(
+            Goal goal,
+            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkAuthorityUnsettledAtStopException failure) {
+        var trace = spots.dispatchErrors.flow().beginDispatchError();
+        if (trace == null) return;
+        var fence = request.fence();
+        trace.trace(
+                ZLinkMessageFlowEvent.dispatchError(
+                        ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                        ZLinkDispatchMessageKind.ACTOR_REQUEST,
+                        "JoinSpot",
+                        null,
+                        null,
+                        fence.aggregateId() + "/attempt/" + fence.aggregateGeneration(),
+                        request.sourceNodeRid().toString(),
+                        goal.targetSpotId().toString(),
+                        goal.sourceActor().actorId(),
+                        request.meshName(),
+                        request.targetNodeRid().toString(),
+                        ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                        ZLinkDispatchErrorAction.REPLY_ERROR,
+                        failure.kind().name(),
+                        failure.getMessage()));
     }
 
     @Override
@@ -362,6 +466,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         .map(prewarm::discard)
                         .map(CompletionStage::toCompletableFuture)
                         .toArray(CompletableFuture[]::new));
+    }
+
+    CompletionStage<Void> discardUnclaimedForShutdown() {
+        return prewarm.discardUnclaimedForShutdown();
     }
 
     CompletionStage<Void> beginTarget(

@@ -3,7 +3,7 @@
 mod common;
 mod one_way;
 
-use zlink::{SocketMonitor, SubmitResult};
+use zlink::SubmitResult;
 
 fn main() {
     let config = common::PerfConfig::from_env_and_args();
@@ -14,8 +14,8 @@ fn main() {
     };
 
     let ctx = common::perf_context();
-    let receiver = ctx.pair_socket().expect("receiver");
-    let sender = ctx.pair_socket().expect("sender");
+    let receiver = ctx.create_pair_socket().expect("receiver");
+    let sender = ctx.create_pair_socket().expect("sender");
     // Match C perf: the context message unit follows the payload size, while
     // numeric socket HWM remains behind the manual-override gate.
     common::apply_single_hwm(&receiver);
@@ -26,8 +26,8 @@ fn main() {
         common::setup_raw_tls_client(&sender, &tls).expect("sender tls");
     }
 
-    let mut receiver_mon = SocketMonitor::open(&receiver).expect("receiver monitor");
-    let mut mon = SocketMonitor::open(&sender).expect("monitor");
+    let mut receiver_mon = common::open_ready_monitor(&receiver).expect("receiver monitor");
+    let mut mon = common::open_ready_monitor(&sender).expect("monitor");
     if let Err(err) = receiver.bind(&bind_endpoint) {
         if common::handle_transport_setup_error("PAIR", &config.transport, "bind", err) {
             return;
@@ -44,6 +44,8 @@ fn main() {
     let ready_timeout = common::resolve_single_ready_timeout();
     common::wait_monitor_ready(&mut receiver_mon, ready_timeout, "pair receiver");
     common::wait_monitor_ready(&mut mon, ready_timeout, "pair sender");
+    receiver_mon.close().expect("close receiver_mon monitor");
+    mon.close().expect("close mon monitor");
     let collector = common::MetricCollector::new();
     let stats = collector.shared();
 
@@ -53,7 +55,6 @@ fn main() {
     let active = std::time::Duration::from_secs(config.duration_seconds);
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&sender);
         common::send_loop(
             active_deadline,
             config.size,
@@ -68,7 +69,7 @@ fn main() {
         common::send_stop_token(|msg| {
             // Match C perf: the phase terminator must be queued after every
             // accepted payload even when the data path has reached its HWM.
-            common::submit_now(sender.send().message(msg).submit()).map(|()| true)
+            sender.send().message(msg).submit_sync().map(|()| true)
         });
         sender
     });
