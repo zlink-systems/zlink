@@ -371,9 +371,15 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 stopError = await Record.ExceptionAsync(() => stop);
             }
-            // Direct Stop surfaces the closing deadline as cancellation.
-            Assert.IsAssignableFrom<OperationCanceledException>(stopError);
-            Assert.IsNotType<TaskCanceledException>(stopError);
+            // The spec does not yet fix whether a direct Stop whose Actor turn ends inside the
+            // deadline completes or reports cancellation (#5996), so either result is accepted.
+            if (stopError is not null)
+            {
+                Assert.IsAssignableFrom<OperationCanceledException>(stopError);
+                // TaskCanceledException was the #6163 defect: the serial work item re-judged the
+                // closing with the activation token and canceled it (ZLinkSerialWorkItem.cs).
+                Assert.IsNotType<TaskCanceledException>(stopError);
+            }
             await binding.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(RequestResult.Ok, Assert.Single(replies).Result);
             Assert.Empty(failures);
