@@ -1765,6 +1765,15 @@ std::size_t spot_node_runtime_t::cleanup_expired_actor_admissions_at (
       .value ();
 }
 
+task_t<void> spot_node_runtime_t::discard_unclaimed_actor_admissions_async ()
+{
+    const auto state = _state;
+    auto discarded =
+      co_await state->actor_transfer_coordinator->discard_unclaimed_admissions_async ();
+    for (auto &entry : discarded)
+        co_await fail_handoff_backlog (state, std::move (entry.discarded_backlog));
+}
+
 task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_async (
   std::chrono::steady_clock::time_point now, std::function<void ()> after_coordinator_snapshot)
 {
@@ -1808,8 +1817,10 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
                                         entry.transfer_id, entry.admission.target_spot_id);
     }
     std::size_t removed = snapshot.expired_admissions.size () + abandoned_leaves;
-    for (auto &entry : snapshot.expired_admissions)
-        fail_handoff_backlog (state, std::move (entry.discarded_backlog));
+    for (auto &entry : snapshot.expired_admissions) {
+        auto terminal = fail_handoff_backlog (state, std::move (entry.discarded_backlog));
+        detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
+    }
     auto sweep = co_await state->lane.run_task ([state, now, &identities, &snapshot] {
         sweep_result_t result;
         for (auto pending = state->pending_handoff_requests.begin ();
@@ -2127,7 +2138,11 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
 {
     /* graceful-drain-handoff §4-2/§5.2: a draining node rejects new actor
     * admission and joins; already-admitted transfer commits stay accepted. */
-    if (_state->lane.run ([&] { return _state->host_draining (); }).get ()) {
+    const auto [bound_seal, native_node] =
+      _state->lane.run ([&] { return std::pair{_state->drain_flag, _state->native_node}; }).get ();
+    const auto native = native_node.lock ();
+    const auto admission_seal = native ? native->_options.mesh.shutdown_admission_seal : bound_seal;
+    if (admission_seal && admission_seal->load (std::memory_order_acquire)) {
         return task_t<spot_actor_join_result_t> (result_t<spot_actor_join_result_t>::failure (
           framework_error_kind_t::shutting_down,
           "spot node is draining and rejects new actor admission"));
@@ -2236,12 +2251,8 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
     /* The admission callback is user code on the target Spot's lifecycle
      * lane; its item completes this task. A caller that holds that turn runs
      * it inline. The state lane is not held across it. */
-    struct admission_outcome_t
-    {
-        spot_actor_join_result_t response;
-        bool admission_conflict = false;
-    };
-    auto outcome = std::make_shared<admission_outcome_t> ();
+    auto outcome = std::make_shared<result_t<spot_actor_join_result_t>> (
+      result_t<spot_actor_join_result_t>::success ({}));
     auto admitted = std::make_shared<task_completion_source_t<spot_actor_join_result_t>> ();
     auto result = admitted->task ();
     auto state = _state;
@@ -2253,38 +2264,40 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
        transfer_id, store_actor, source_spot_id, target_spot_id, admission_timeout,
        target_spot_generation, target_spot_authority_owner_generation,
        actor_authority_owner_generation, actor_node_generation, expected_owner_lease_generation,
-       completion_operation_id_high, completion_operation_id_low] {
+       completion_operation_id_high, completion_operation_id_low, admission_seal] {
           auto &target = *target_state;
-          auto &response = outcome->response;
+          auto &response = outcome->value ();
           response = target.is_entry_spot () ? spot_actor_join_result_t{true, {}}
                                              : admission.join (target.spot_instance.get (),
                                                                actor_id, request, *serializers);
-          if (response.accepted
-              && !state->actor_transfer_coordinator->try_add_admission (
-                transfer_id,
-                pending_actor_admission_t{
-                  .actor_key = actor_key (store_actor),
-                  .source_actor = store_actor,
-                  .source_spot_id = source_spot_id,
-                  .target_spot_id = target_spot_id,
-                  .canonical_application_join =
-                    actor_type_from_authority_only && !target.is_instance_spot (),
-                  .deadline = std::chrono::steady_clock::now () + admission_timeout,
-                  .completion_operation_id_high = completion_operation_id_high,
-                  .completion_operation_id_low = completion_operation_id_low,
-                  .reservation_token = transfer_id,
-                  .reserved_payload_bytes = runtime::protocol::actor_join_reserved_payload_bytes (
-                    request.size (), actor_factory.relocation.kind
-                                         == detail::factory_relocation_kind_t::preserve_state
-                                       ? runtime::protocol::actor_join_snapshot_content_type
-                                       : runtime::protocol::actor_join_recreate_content_type),
-                  .target_spot_generation = target_spot_generation,
-                  .target_spot_authority_owner_generation = target_spot_authority_owner_generation,
-                  .source_actor_authority_owner_generation = actor_authority_owner_generation,
-                  .source_node_generation = actor_node_generation,
-                  .source_owner_lease_generation = expected_owner_lease_generation,
-                  .admission_reply = response.reply})) {
-              outcome->admission_conflict = true;
+          if (response.accepted) {
+              pending_actor_admission_t reservation{
+                .actor_key = actor_key (store_actor),
+                .source_actor = store_actor,
+                .source_spot_id = source_spot_id,
+                .target_spot_id = target_spot_id,
+                .canonical_application_join =
+                  actor_type_from_authority_only && !target.is_instance_spot (),
+                .deadline = std::chrono::steady_clock::now () + admission_timeout,
+                .completion_operation_id_high = completion_operation_id_high,
+                .completion_operation_id_low = completion_operation_id_low,
+                .reservation_token = transfer_id,
+                .reserved_payload_bytes = runtime::protocol::actor_join_reserved_payload_bytes (
+                  request.size (),
+                  actor_factory.relocation.kind == detail::factory_relocation_kind_t::preserve_state
+                    ? runtime::protocol::actor_join_snapshot_content_type
+                    : runtime::protocol::actor_join_recreate_content_type),
+                .target_spot_generation = target_spot_generation,
+                .target_spot_authority_owner_generation = target_spot_authority_owner_generation,
+                .source_actor_authority_owner_generation = actor_authority_owner_generation,
+                .source_node_generation = actor_node_generation,
+                .source_owner_lease_generation = expected_owner_lease_generation,
+                .admission_reply = response.reply};
+              const auto reserved = state->actor_transfer_coordinator->try_add_admission (
+                transfer_id, std::move (reservation), admission_seal.get ());
+              if (!reserved)
+                  *outcome = detail::propagate_failure<spot_actor_join_result_t> (
+                    reserved, "remote actor reservation failed");
           }
           return task_t<void> (result_t<void>::success ());
       },
@@ -2295,13 +2308,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                 ran, "remote actor admission failed"));
               return;
           }
-          if (outcome->admission_conflict) {
-              admitted->complete (result_t<spot_actor_join_result_t>::failure (
-                framework_error_kind_t::unavailable,
-                "remote actor admission conflicts with the current membership"));
-              return;
-          }
-          if (outcome->response.accepted
+          if (*outcome && outcome->value ().accepted
               && ((completion_operation_id_high == 0 && completion_operation_id_low == 0)
                   || actor_authority_owner_generation == 0
                   || actor_authority_owner_generation
@@ -2313,8 +2320,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                 "remote Actor Join completion identity is invalid"));
               return;
           }
-          admitted->complete (
-            result_t<spot_actor_join_result_t>::success (std::move (outcome->response)));
+          admitted->complete (std::move (*outcome));
       });
     return result;
 }

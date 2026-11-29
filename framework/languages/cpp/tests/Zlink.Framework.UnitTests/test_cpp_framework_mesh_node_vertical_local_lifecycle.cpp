@@ -85,7 +85,7 @@ void LocalLifecycleIgnoresStaleStoreResult ()
             assert (event_ready.wait_for (lock, 2s, [&] { return !received.empty (); }));
             assert (received.back ().status.is_ready);
         }
-        node->request_stop ();
+        fw::detail::mesh_node_runtime_t::request_stop (node);
         node->native_node ().transport ().publish_draining ().result ().value ();
         const auto assert_draining = [] (const fw::mesh_node_snapshot_t &snapshot) {
             assert (snapshot.state == fw::topology_state_t::stopping);

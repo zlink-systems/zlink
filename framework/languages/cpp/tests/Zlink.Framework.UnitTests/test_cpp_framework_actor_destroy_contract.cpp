@@ -4,9 +4,11 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_record_fields.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 
@@ -14,6 +16,34 @@ namespace zlink::framework::test::actor_maintenance_join
 {
 namespace
 {
+struct write_gate_t
+{
+    fw::task_t<void> hold ()
+    {
+        reached.complete (fw::result_t<void>::success ());
+        return released.task ();
+    }
+
+    void release () { released.complete (fw::result_t<void>::success ()); }
+
+    fw::task_completion_source_t<void> reached;
+    fw::task_completion_source_t<void> released;
+};
+
+struct release_gate_t
+{
+    fw::task_completion_source_t<void> &released;
+
+    ~release_gate_t () { released.complete (fw::result_t<void>::success ()); }
+};
+
+fw::store_key_t owner_lease_key (const std::string &owner_id)
+{
+    return {std::string ("owner-lease") + '\0' + owner_id};
+}
+
+const auto mesh_descriptor_prefix = std::string ("mesh-node") + '\0' + mesh_name + '\0';
+
 class actor_destroy_store_t final : public fw::location_store_t
 {
   public:
@@ -30,10 +60,8 @@ class actor_destroy_store_t final : public fw::location_store_t
               const auto *put = std::get_if<fw::store_put_t> (&mutation);
               return put && put->key.value == authority->value;
           });
-        if (authority_put && hold_next_authority_put.exchange (false)) {
-            put_held.complete (fw::result_t<void>::success ());
-            co_await put_proceed.task ();
-        }
+        if (authority_put && hold_next_authority_put.exchange (false))
+            co_await authority_put_gate.hold ();
         if (authority_put && reject_next_authority_put.exchange (false))
             co_return fw::store_write_corrupt_t{};
         if (authority && !pass_authority_deletes
@@ -41,18 +69,37 @@ class actor_destroy_store_t final : public fw::location_store_t
                    const auto *remove = std::get_if<fw::store_delete_t> (&mutation);
                    return remove && remove->key.value == authority->value;
                })) {
-            deleting.complete (fw::result_t<void>::success ());
-            co_await proceed.task ();
+            co_await authority_delete_gate.hold ();
             if (reject_delete)
                 co_return fw::store_write_corrupt_t{};
+        }
+        if (const auto owner = republishing_owner.load ()) {
+            static const auto descriptor_key =
+              mesh_descriptor_prefix + zlink::routing_id_t::from (first_rid).to_hex ();
+            for (const auto &mutation : request.mutations) {
+                const auto *put = std::get_if<fw::store_put_t> (&mutation);
+                if (!put)
+                    continue;
+                if (put->key.value == descriptor_key) {
+                    namespace fields = fw::runtime::location_record_fields;
+                    const auto record = nlohmann::json::parse (put->bytes);
+                    if (record.at (fields::ownerId) == owner->owner_id
+                        && record.at (fields::leaseGeneration)
+                             != std::to_string (owner->lease_generation))
+                        co_await descriptor_gate.hold ();
+                }
+                // The next heartbeat reaches this write after the publication has settled.
+                if (descriptor_gate.released.task ().await_ready ()
+                    && put->key.value == owner_lease_key (owner->owner_id).value)
+                    owner_renewing.complete (fw::result_t<void>::success ());
+            }
         }
         co_return co_await inner->write (std::move (request));
     }
 
     fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
     {
-        static const auto mesh_prefix = std::string ("mesh-node") + '\0' + mesh_name + '\0';
-        if (hide_mesh_descriptors && request.prefix == mesh_prefix)
+        if (hide_mesh_descriptors && request.prefix == mesh_descriptor_prefix)
             co_return fw::store_scan_page_t{};
         co_return co_await inner->scan (std::move (request));
     }
@@ -65,17 +112,11 @@ class actor_destroy_store_t final : public fw::location_store_t
     std::atomic<bool> reject_next_authority_put{false};
     std::atomic<bool> pass_authority_deletes{false};
     std::atomic<bool> reject_delete{false};
-    fw::task_completion_source_t<void> put_held;
-    fw::task_completion_source_t<void> put_proceed;
-    fw::task_completion_source_t<void> deleting;
-    fw::task_completion_source_t<void> proceed;
-};
-
-struct release_destroy_t
-{
-    fw::task_completion_source_t<void> &gate;
-
-    ~release_destroy_t () { gate.complete (fw::result_t<void>::success ()); }
+    std::atomic<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
+    write_gate_t authority_put_gate;
+    write_gate_t authority_delete_gate;
+    write_gate_t descriptor_gate;
+    fw::task_completion_source_t<void> owner_renewing;
 };
 
 class ActorDestroyContract : public testing::Test
@@ -120,6 +161,25 @@ class ActorDestroyContract : public testing::Test
         ASSERT_TRUE (store->authority_key.load ());
     }
 
+    fw::task_t<fw::store_write_result_t> end_owner_lease ()
+    {
+        return store->inner->write (
+          {{}, {fw::store_delete_t{owner_lease_key (before_destroy.owner.owner_id)}}});
+    }
+
+    void expect_authority_missing_in_store ()
+    {
+        const auto key = store->authority_key.load ();
+        const auto read = store->inner->read (*key).result_for (wait_budget);
+        ASSERT_TRUE (read.has_value ()) << "Authority Store read did not finish";
+        ASSERT_TRUE (*read) << "Authority Store read failed (error kind "
+                            << static_cast<int> (read->error_kind ()) << ") "
+                            << read->error ()->what ();
+        EXPECT_TRUE (std::holds_alternative<fw::store_missing_t> (read->value ()))
+          << "Authority key " << testing::PrintToString (key->value) << " remains at StoreVersion "
+          << std::get<fw::store_found_t> (read->value ()).value.version.value;
+    }
+
     std::shared_ptr<actor_destroy_store_t> store = std::make_shared<actor_destroy_store_t> ();
     host_t owner;
     std::optional<fw::service_provider_t> services;
@@ -132,12 +192,12 @@ class ActorDestroyContract : public testing::Test
 
 TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
 {
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
     const auto creating = manager.get_or_create (fw::actor_id_t (actor_id), actor_type).async ();
     EXPECT_FALSE (creating.result_for (100ms).has_value ());
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto destroyed = destroying.result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
     const auto created = creating.result_for (wait_budget);
@@ -149,9 +209,9 @@ TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
 
 TEST_F (ActorDestroyContract, FindOmitsClosingAuthority)
 {
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
     const auto authority = services->get_required<fw::location_repository_t> ()
                              .read_authority (fw::runtime::actor_authority_key (actor_id))
                              .result ()
@@ -166,14 +226,14 @@ TEST_F (ActorDestroyContract, FindOmitsClosingAuthority)
     const auto found = manager.find (fw::actor_id_t (actor_id)).result_for (wait_budget);
     ASSERT_TRUE (found && *found);
     EXPECT_FALSE (found->value ().has_value ());
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto destroyed = destroying.result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
 }
 
 TEST_F (ActorDestroyContract, ClosingCasFailureRestoresActorAndAllowsDestroy)
 {
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     // After Entry handoff, the first Put on this authority is the Closing CAS.
     store->reject_next_authority_put = true;
     const auto failed = manager.destroy (actor ()).result_for (wait_budget);
@@ -197,20 +257,20 @@ TEST_F (ActorDestroyContract, ClosingCasFailureRestoresActorAndAllowsDestroy)
                          .result_for (wait_budget);
     EXPECT_TRUE (probe && *probe && probe->value ().value == 23);
 
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
 }
 
 TEST_F (ActorDestroyContract, RequestDuringClosingCasIsUnavailableAndServedAfterCasFailure)
 {
-    release_destroy_t release{store->proceed};
-    release_destroy_t release_put{store->put_proceed};
+    release_gate_t release{store->authority_delete_gate.released};
+    release_gate_t release_put{store->authority_put_gate.released};
     // After Entry handoff, the first Put on this authority is the Closing CAS.
     store->hold_next_authority_put = true;
     store->reject_next_authority_put = true;
     const auto destroying = manager.destroy (actor ());
-    ASSERT_TRUE (store->put_held.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
 
     auto &client = services->get_required<fw::actor_client_t> ();
     const auto during =
@@ -219,7 +279,7 @@ TEST_F (ActorDestroyContract, RequestDuringClosingCasIsUnavailableAndServedAfter
     ASSERT_FALSE (*during);
     EXPECT_EQ (during->error_kind (), fw::framework_error_kind_t::unavailable);
 
-    store->put_proceed.complete (fw::result_t<void>::success ());
+    store->authority_put_gate.release ();
     const auto failed = destroying.result_for (wait_budget);
     ASSERT_TRUE (failed && !*failed);
     const auto after =
@@ -230,12 +290,12 @@ TEST_F (ActorDestroyContract, RequestDuringClosingCasIsUnavailableAndServedAfter
 
 TEST_F (ActorDestroyContract, OwnerDestroyJoinsTerminal)
 {
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     const auto first = manager.destroy (actor ());
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
     const auto second = manager.destroy (actor ());
     EXPECT_FALSE (second.result_for (100ms).has_value ());
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto first_result = first.result_for (wait_budget);
     const auto second_result = second.result_for (wait_budget);
     ASSERT_TRUE (first_result && *first_result && first_result->value ());
@@ -244,13 +304,13 @@ TEST_F (ActorDestroyContract, OwnerDestroyJoinsTerminal)
 
 TEST_F (ActorDestroyContract, OwnerDestroyJoinsFailedTerminal)
 {
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     store->reject_delete = true;
     const auto first = manager.destroy (actor ());
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
     const auto second = manager.destroy (actor ());
     EXPECT_FALSE (second.result_for (100ms).has_value ());
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto failed = first.result_for (wait_budget);
     const auto joined = second.result_for (wait_budget);
     const auto later = manager.destroy (actor ()).result_for (wait_budget);
@@ -270,8 +330,8 @@ TEST_F (ActorDestroyContract, OwnTurnReturnsAfterClosingAndOwnerJoinsTerminal)
       fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ()).front ();
     const auto returned = fw::detail::make_task_completion_source<void> ();
     const auto finish_turn = fw::detail::make_task_completion_source<void> ();
-    release_destroy_t release_turn{*finish_turn};
-    release_destroy_t release_delete{store->proceed};
+    release_gate_t release_turn{*finish_turn};
+    release_gate_t release_delete{store->authority_delete_gate.released};
     const auto turn =
       fw::detail::spot_node_runtime_t (registration->spot_state)
         .run_actor_turn (
@@ -287,15 +347,15 @@ TEST_F (ActorDestroyContract, OwnTurnReturnsAfterClosingAndOwnerJoinsTerminal)
     const auto found = manager.find (fw::actor_id_t (actor_id)).result_for (wait_budget);
     ASSERT_TRUE (found && *found);
     EXPECT_FALSE (found->value ().has_value ());
-    EXPECT_FALSE (store->deleting.task ().await_ready ());
+    EXPECT_FALSE (store->authority_delete_gate.reached.task ().await_ready ());
     const auto second = manager.destroy (actor ());
     EXPECT_FALSE (second.result_for (100ms).has_value ());
     finish_turn->complete (fw::result_t<void>::success ());
     const auto turn_result = turn.result_for (wait_budget);
     ASSERT_TRUE (turn_result && *turn_result && turn_result->value ()
                  && turn_result->value ().value ());
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
-    store->proceed.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
+    store->authority_delete_gate.release ();
     const auto second_result = second.result_for (wait_budget);
     ASSERT_TRUE (second_result && *second_result && second_result->value ());
 }
@@ -310,15 +370,15 @@ TEST_F (ActorDestroyContract, RemoteDestroyWaitsForOwnerAuthorityRemoval)
     auto caller_services = caller.app.advanced ().services ().build_provider ();
     ASSERT_TRUE (peer_ready (caller_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
     auto &remote = caller_services.get_required<fw::actor_manager_t> ();
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     const auto pending = remote.destroy (actor ());
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
     const auto found = manager.find (fw::actor_id_t (actor_id)).result_for (wait_budget);
     ASSERT_TRUE (found && *found);
     EXPECT_FALSE (found->value ().has_value ());
     const auto owner_destroy = manager.destroy (actor ());
     EXPECT_FALSE (owner_destroy.result_for (100ms).has_value ());
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto removed = pending.result_for (wait_budget);
     const auto owner_result = owner_destroy.result_for (wait_budget);
     ASSERT_TRUE (removed && *removed && removed->value ());
@@ -335,27 +395,62 @@ TEST_F (ActorDestroyContract, RemoteDestroyReleasesClosingAfterOwnerLeaseEnds)
     auto caller_services = caller.app.advanced ().services ().build_provider ();
     ASSERT_TRUE (peer_ready (caller_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
     auto &remote = caller_services.get_required<fw::actor_manager_t> ();
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     const auto pending = remote.destroy (actor ());
     // The owner published Closing and stops before removing the authority.
-    ASSERT_TRUE (store->deleting.task ().result_for (wait_budget));
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
     store->pass_authority_deletes = true;
     // End the owner lease as if the owner process stopped.
-    const auto ended =
-      store->inner
-        ->write ({{},
-                  {fw::store_delete_t{fw::store_key_t{std::string ("owner-lease") + '\0'
-                                                      + before_destroy.owner.owner_id}}}})
-        .result_for (wait_budget);
+    const auto ended = end_owner_lease ().result_for (wait_budget);
     ASSERT_TRUE (ended && *ended);
 
     const auto removed = pending.result_for (wait_budget);
     ASSERT_TRUE (removed && *removed && removed->value ());
-    const auto authority = services->get_required<fw::location_repository_t> ()
-                             .read_authority (fw::runtime::actor_authority_key (actor_id))
-                             .result_for (wait_budget);
-    ASSERT_TRUE (authority && *authority);
-    EXPECT_EQ (std::get_if<fw::authority_snapshot_t> (&authority->value ()), nullptr);
+    expect_authority_missing_in_store ();
+}
+
+TEST_F (ActorDestroyContract, OwnerDescriptorRepublicationDoesNotHideAuthorityRemoval)
+{
+    host_t caller;
+    configure (caller, std::make_shared<observations_t> (), second_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    caller.start ();
+    ASSERT_TRUE (ready (caller));
+    auto caller_services = caller.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (caller_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+    auto &remote = caller_services.get_required<fw::actor_manager_t> ();
+    release_gate_t release_delete{store->authority_delete_gate.released};
+    release_gate_t release_descriptor{store->descriptor_gate.released};
+    const auto pending = remote.destroy (actor ());
+    ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
+
+    store->pass_authority_deletes = true;
+    store->republishing_owner.store (
+      std::make_shared<const fw::location_owner_token_t> (before_destroy.owner));
+    const auto ended = end_owner_lease ().result_for (wait_budget);
+    ASSERT_TRUE (ended && *ended);
+    ASSERT_TRUE (std::holds_alternative<fw::store_write_applied_t> (ended->value ()));
+    ASSERT_TRUE (store->descriptor_gate.reached.task ().result_for (wait_budget));
+    const auto removed = pending.result_for (wait_budget);
+    ASSERT_TRUE (removed && *removed && removed->value ());
+
+    auto &repository = services->get_required<fw::location_repository_t> ();
+    const auto key = fw::runtime::actor_authority_key (actor_id);
+    const auto closed = repository.read_authority (key).result_for (wait_budget);
+    ASSERT_TRUE (closed.has_value ());
+    ASSERT_FALSE (*closed);
+    EXPECT_EQ (closed->error_kind (), fw::framework_error_kind_t::unavailable);
+    ASSERT_NE (closed->error (), nullptr);
+    expect_authority_missing_in_store ();
+
+    store->descriptor_gate.release ();
+    ASSERT_TRUE (store->owner_renewing.task ().result_for (wait_budget));
+    const auto reopened = repository.read_authority (key).result_for (wait_budget);
+    ASSERT_TRUE (reopened.has_value ());
+    ASSERT_TRUE (*reopened) << "Authority read after republication failed (error kind "
+                            << static_cast<int> (reopened->error_kind ()) << ") "
+                            << reopened->error ()->what ();
+    EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (reopened->value ()));
 }
 
 TEST_F (ActorDestroyContract, RemoteDestroyWithoutAdmittedOwnerIsUnavailable)
@@ -380,7 +475,7 @@ TEST_F (ActorDestroyContract, RemoteDestroyWithoutAdmittedOwnerIsUnavailable)
     auto &routes = caller_services.get_required<fw::route_mesh_runtime_t> ();
     ASSERT_EQ (routes.snapshot (mesh_name).ready_peer_count, 0u);
 
-    release_destroy_t release{store->proceed};
+    release_gate_t release{store->authority_delete_gate.released};
     auto &remote = caller_services.get_required<fw::actor_manager_t> ();
     const auto deadline = std::chrono::steady_clock::now () + wait_budget;
     const auto destroyed = remote.destroy (actor ()).result_for (wait_budget);
@@ -409,7 +504,7 @@ TEST_F (ActorDestroyContract, RemoteDestroyWithoutAdmittedOwnerIsUnavailable)
 
 TEST_F (ActorDestroyContract, StaleRefCannotDestroyReplacement)
 {
-    store->proceed.complete (fw::result_t<void>::success ());
+    store->authority_delete_gate.release ();
     const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
     const auto missing = manager.destroy (actor ()).result_for (wait_budget);

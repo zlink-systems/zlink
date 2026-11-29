@@ -2379,6 +2379,7 @@ class spot_node_runtime_t
     task_t<std::size_t> cleanup_expired_actor_admissions_at_async (
       std::chrono::steady_clock::time_point now,
       std::function<void ()> after_coordinator_snapshot = {});
+    task_t<void> discard_unclaimed_actor_admissions_async ();
     bool stage_session_relocation_route (const std::string &transfer_id,
                                          std::vector<std::uint8_t> route,
                                          std::string actor_type,

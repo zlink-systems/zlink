@@ -51,8 +51,6 @@ app_state_t::app_state_t () :
 }
 app_state_t::~app_state_t ()
 {
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     delays.stop_and_join ();
     wait_relocation_cleanup ();
     if (application_job_queue)
@@ -61,6 +59,8 @@ app_state_t::~app_state_t ()
         relocation_operation.worker.join ();
     if (termination_operation.worker.joinable ())
         termination_operation.worker.join ();
+    if (framework_options)
+        dispatch_options_access_t::retire_telemetry (framework_options->configure_dispatch ());
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
@@ -118,8 +118,6 @@ app_state_t::enter_serving_after_publication (std::shared_ptr<app_state_access_t
 
 void app_state_t::close_framework_resources (service_provider_t &provider) noexcept
 {
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->dispatch_options ());
     const auto &failures = monitoring->runtime_failures;
     failures->capture ([&] { channel_runtime_t::from (zlink.message_bus ()).shutdown (); });
     failures->capture ([&] { drain_zlink_builder_runtime (zlink); });
@@ -202,6 +200,15 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
 task_t<bool> detail::app_test_access_t::startup_publication (app_t &app)
 {
     return app._state->startup_publication ();
+}
+
+bool detail::app_test_access_t::telemetry_registered (const app_t &app) noexcept
+{
+    if (!app._state->framework_options)
+        return false;
+    const auto registration = dispatch_options_access_t::telemetry_registration (
+      app._state->framework_options->configure_dispatch ());
+    return registration && process_telemetry_registered_for_tests (registration);
 }
 
 const std::atomic_bool &detail::app_test_access_t::stop_requested (app_t &app)

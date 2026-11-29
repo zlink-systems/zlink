@@ -1063,37 +1063,39 @@ final class ZLinkUserSpotRetireSourceBuilder {
         if (cancellation.isCancellationRequested()) {
             return cancelled();
         }
-        return locations
-                .read(key, cancellation)
-                .thenCompose(
-                        read -> {
-                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                    || snapshot.allocation().state()
-                                            != ZLinkPlacementAllocationState.ACTIVE
-                                    || snapshot.allocation().objectKind() != kind
-                                    || !snapshot.allocation()
-                                            .descriptor()
-                                            .meshName()
-                                            .equals(meshName)
-                                    || !snapshot.allocation()
-                                            .descriptor()
-                                            .rid()
-                                            .equals(localNodeRid)
-                                    || snapshot.allocation().descriptorLifecycleGeneration()
-                                            != localNodeGeneration) {
-                                return failed(
-                                        new IllegalStateException(
-                                                "relocation authority is not Ready on the source: "
-                                                        + key));
-                            }
-                            return CompletableFuture.completedFuture(
-                                    new Owned(
-                                            key,
-                                            id,
-                                            snapshot.allocation().stableType(),
-                                            snapshot,
-                                            null));
-                        });
+        var owned =
+                locations
+                        .read(key, cancellation)
+                        .<Owned>thenCompose(
+                                read -> {
+                                    if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
+                                            || snapshot.allocation().state()
+                                                    != ZLinkPlacementAllocationState.ACTIVE
+                                            || snapshot.allocation().objectKind() != kind
+                                            || !snapshot.allocation()
+                                                    .descriptor()
+                                                    .meshName()
+                                                    .equals(meshName)
+                                            || !snapshot.allocation()
+                                                    .descriptor()
+                                                    .rid()
+                                                    .equals(localNodeRid)
+                                            || snapshot.allocation().descriptorLifecycleGeneration()
+                                                    != localNodeGeneration) {
+                                        return failed(
+                                                new IllegalStateException(
+                                                        "relocation authority is not Ready on the source: "
+                                                                + key));
+                                    }
+                                    return CompletableFuture.completedFuture(
+                                            new Owned(
+                                                    key,
+                                                    id,
+                                                    snapshot.allocation().stableType(),
+                                                    snapshot,
+                                                    null));
+                                });
+        return ZLinkUserSpotRetireRuntime.readHostRelocationSource(owned, Owned::snapshot);
     }
 
     private Owned withPolicy(Owned owned) {
@@ -1341,11 +1343,10 @@ final class ZLinkUserSpotRetireSourceBuilder {
         private final UnresolvedPreparations unresolved;
         private final ZLinkSpotRetireControl.StageRequest stageRequest;
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
-        private Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> finalJournal = Map.of();
         private ZLinkUserSpotRelocationBarrier.RelocationCommit relocationCommit;
         private CompletableFuture<ZLinkUserSpotRelocationBarrier.RelocationCommit>
                 relocationCommitClaim;
-        private boolean captureFinished;
+        private ZLinkSpotRelocationReplyRoutes.TargetFence capturedReplyFence;
         private boolean sourceCommitted;
         private boolean terminal;
 
@@ -1488,12 +1489,27 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             cut -> {
                                 Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> relayed =
                                         cut.committed().heldIngress();
+                                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> requests =
+                                        new LinkedHashMap<>(captured.staging().acceptedJournal());
+                                relayed.forEach(
+                                        (lane, records) ->
+                                                requests.merge(
+                                                        lane,
+                                                        records,
+                                                        (saved, held) ->
+                                                                Stream.concat(
+                                                                                saved.stream(),
+                                                                                held.stream())
+                                                                        .toList()));
+                                var target =
+                                        new ZLinkSpotRelocationReplyRoutes.TargetFence(
+                                                stageRequest.targetNodeRid(),
+                                                stageRequest.targetNodeGeneration(),
+                                                stageRequest.fence().aggregateGeneration());
                                 CompletionStage<Void> chain =
-                                        stateLane.runAsync(
-                                                () -> {
-                                                    finalJournal = relayed;
-                                                    captureFinished = true;
-                                                });
+                                        bindCommittedReplies(requests, target)
+                                                .thenCompose(
+                                                        ignored -> recordBoundReplyFence(target));
                                 for (List<ZLinkSerialExecutionQueue.QueuedRecord> lane :
                                         relayed.values()) {
                                     for (ZLinkSerialExecutionQueue.QueuedRecord record : lane) {
@@ -1512,6 +1528,30 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             });
         }
 
+        private CompletionStage<Void> recordBoundReplyFence(
+                ZLinkSpotRelocationReplyRoutes.TargetFence target) {
+            return stateLane
+                    .runAsync(
+                            () -> {
+                                if (terminal) {
+                                    return false;
+                                }
+                                capturedReplyFence = target;
+                                return true;
+                            })
+                    .thenCompose(
+                            recorded ->
+                                    recorded
+                                            ? CompletableFuture.completedFuture(null)
+                                            : relocationReplies
+                                                    .clearRelocationRepliesAsync(target)
+                                                    .thenCompose(
+                                                            ignored ->
+                                                                    failed(
+                                                                            new IllegalStateException(
+                                                                                    "source relocation relay boundary is terminal"))));
+        }
+
         private void installExpectedRelocationForwards() {
             if (relocationReplies == null) {
                 throw new IllegalStateException("relocation reply runtime is unavailable");
@@ -1522,7 +1562,6 @@ final class ZLinkUserSpotRetireSourceBuilder {
                         participant.authorityKey(), participant.sourceAuthorityOwnerGeneration());
             }
             installRelocationForwards(targetOwnerGenerations);
-            bindCommittedReplies(targetOwnerGenerations);
         }
 
         private void installRelocationForwards(Map<String, Long> targetOwnerGenerations) {
@@ -1575,30 +1614,13 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             : actor.snapshot().ownerLeaseGeneration());
         }
 
-        private void bindCommittedReplies(Map<String, Long> targetOwnerGenerations) {
-            Map<String, ZLinkSpotRelocationReplyRoutes.CommittedFence> replyFences =
-                    new LinkedHashMap<>();
-            for (int index = 0; index < stageRequest.participants().size(); index++) {
-                var participant = stageRequest.participants().get(index);
-                replyFences.put(
-                        participant.objectId().equals(stageRequest.spotId())
-                                ? "spot"
-                                : participant.objectId(),
-                        new ZLinkSpotRelocationReplyRoutes.CommittedFence(
-                                participant.authorityKey(),
-                                index + 1L,
-                                stageRequest.fence().aggregateGeneration()));
-            }
+        private CompletionStage<Void> bindCommittedReplies(
+                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+                ZLinkSpotRelocationReplyRoutes.TargetFence target) {
             if (relocationReplies == null) {
                 throw new IllegalStateException("relocation reply runtime is unavailable");
             }
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal =
-                    inStateLane(() -> finalJournal);
-            relocationReplies.bindCanonicalRelocationReplies(
-                    journal,
-                    stageRequest.targetNodeRid(),
-                    stageRequest.targetNodeGeneration(),
-                    Map.copyOf(replyFences));
+            return relocationReplies.bindRelocationRepliesAsync(journal, target);
         }
 
         CompletionStage<Void> completeSourceBarrierCommit() {
@@ -1610,7 +1632,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                     inStateLane(
                             () -> {
                                 if (relocationCommit == null
-                                        || !sourceCommitted && !captureFinished) {
+                                        || !sourceCommitted && capturedReplyFence == null) {
                                     throw new IllegalStateException(
                                             "source relocation barrier is not durably committed");
                                 }
@@ -1698,11 +1720,25 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                                     + " cannot be"
                                                                                     + " restored"));
                                                         }
-                                                        inStateLane(
-                                                                () -> {
-                                                                    terminal = true;
-                                                                    return null;
-                                                                });
+                                                        var target =
+                                                                inStateLane(
+                                                                        () -> {
+                                                                            terminal = true;
+                                                                            var bound =
+                                                                                    capturedReplyFence;
+                                                                            capturedReplyFence =
+                                                                                    null;
+                                                                            return bound;
+                                                                        });
+                                                        return target == null
+                                                                ? CompletableFuture
+                                                                        .<Void>completedFuture(null)
+                                                                : relocationReplies
+                                                                        .clearRelocationRepliesAsync(
+                                                                                target);
+                                                    })
+                                            .thenRun(
+                                                    () -> {
                                                         forgetUnresolved(unresolved, seal);
                                                         if (relocationReplies != null) {
                                                             captured.inventory()
@@ -1711,8 +1747,6 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                             relocationReplies
                                                                                     ::resumeActorTimersAfterRelocationAbort);
                                                         }
-                                                        return CompletableFuture
-                                                                .<Void>completedFuture(null);
                                                     });
                                 }
                                 return barrier.abortAsync(

@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpoint.OPEN;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
@@ -17,9 +18,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -43,6 +43,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -72,6 +73,21 @@ public final class ZLinkUserSpotRetireRuntime {
         public ZLinkFrameworkRelocationReason reason() {
             return reason;
         }
+    }
+
+    static <T> CompletionStage<T> readHostRelocationSource(
+            CompletionStage<T> owned, Function<T, ZLinkAuthoritySnapshot> authority) {
+        return owned.thenApply(
+                source -> {
+                    var relocation = authority.apply(source).relocation();
+                    if (relocation != null && relocation.targetPublicationPending()) {
+                        throw new RelocationBlockedException(
+                                ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS,
+                                "Authority has an in-progress relocation publication: "
+                                        + relocation.relocationId());
+                    }
+                    return source;
+                });
     }
 
     /**
@@ -216,35 +232,13 @@ public final class ZLinkUserSpotRetireRuntime {
             var peerClient = new ZLinkSessionRelocationPeerClient(node);
             var relocationReplyClient = ZLinkSpotRetireControl.client(node);
             java.util.function.Function<Object, CompletionStage<Void>> normalize =
-                    value -> {
-                        ZLinkSpotRetireControl.StageRequest request =
-                                (ZLinkSpotRetireControl.StageRequest) value;
-                        return coordinator.normalizePublishedAggregate(
-                                request.participants().stream()
-                                        .map(
-                                                participant ->
-                                                        new ZLinkAggregateRelocationCoordinator
-                                                                .ExpectedParticipant(
-                                                                participant.authorityKey(),
-                                                                participant.objectGeneration(),
-                                                                participant
-                                                                        .sourceAuthorityOwnerGeneration()))
-                                        .toList(),
-                                new ZLinkAggregateFence(
-                                        request.fence().aggregateId(),
-                                        request.fence().aggregateGeneration()),
-                                new ZLinkLocationOwnerToken(
-                                        request.targetOwnerId(),
-                                        request.targetOwnerLeaseGeneration()),
-                                () -> false);
-                    };
+                    value ->
+                            coordinator.normalizePublished(
+                                    (ZLinkAggregateRelocationCoordinator.Prepared) value, OPEN);
             var normalized =
                     targetNormalizerDecorator == null
                             ? normalize
                             : targetNormalizerDecorator.apply(normalize);
-            var normalizer =
-                    (ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer)
-                            request -> normalized.apply(request);
             var target =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             node.status().routingId(),
@@ -262,7 +256,7 @@ public final class ZLinkUserSpotRetireRuntime {
                             null,
                             peerClient,
                             CONTROL_TIMEOUT,
-                            normalizer,
+                            normalized::apply,
                             spots,
                             relocationReplyClient,
                             locations,
@@ -289,7 +283,6 @@ public final class ZLinkUserSpotRetireRuntime {
                             spots.dispatchErrors);
             machines.add(relocationClient);
             new ZLinkCanonicalRelocationTransitionOwner(relocationClient).install(node);
-            node.setRelocationReplyRelayHandler(target::relayCanonicalReply);
             node.spotNode().setRelocationStagingIngressHandler(target);
             if (relocatesSpots) {
                 configured.put(
@@ -380,6 +373,13 @@ public final class ZLinkUserSpotRetireRuntime {
                             .toCompletableFuture());
         }
         return CompletableFuture.allOf(installed.toArray(CompletableFuture[]::new));
+    }
+
+    public CompletionStage<Void> renewReplyRows(Instant storeNow) {
+        return CompletableFuture.allOf(
+                stateMachines.stream()
+                        .map(machine -> machine.renewReplyRows(storeNow).toCompletableFuture())
+                        .toArray(CompletableFuture[]::new));
     }
 
     /**

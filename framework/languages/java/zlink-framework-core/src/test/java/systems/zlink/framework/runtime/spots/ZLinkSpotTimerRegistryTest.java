@@ -206,14 +206,22 @@ final class ZLinkSpotTimerRegistryTest {
                 lane);
     }
 
+    /** A successful inline claim proves the lane is idle: no owner, empty mailbox, released. */
+    private static void awaitIdleLane(ZLinkStateLane lane) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lane.tryRunNow(() -> null) == null) {
+            assertTrue(System.nanoTime() < deadline, "state lane never became idle");
+            Thread.onSpinWait();
+        }
+    }
+
     @Test
     void idleStateLaneTurnRunsOnTheFiringThreadWithoutAHop() throws Exception {
         var executor = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
         var pausedOn = new AtomicReference<Thread>();
         var calls = new ArrayList<ZLinkTimerTick>();
-        var registry =
-                laneProbeRegistry(
-                        executor, new ZLinkStateLane(), pausedOn, calls, new CountDownLatch(1));
+        var lane = new ZLinkStateLane();
+        var registry = laneProbeRegistry(executor, lane, pausedOn, calls, new CountDownLatch(1));
         try {
             registry.setSpot(new TestSpot());
             registry.add(
@@ -225,6 +233,7 @@ final class ZLinkSpotTimerRegistryTest {
                     .join();
             var due = executor.due.poll(2, TimeUnit.SECONDS);
             assertNotNull(due);
+            awaitIdleLane(lane);
             due.run();
             assertSame(
                     Thread.currentThread(),

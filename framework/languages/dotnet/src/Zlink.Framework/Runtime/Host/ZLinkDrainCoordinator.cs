@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -415,7 +416,10 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
         {
             result = new DrainBlocked(blocked.Reason);
         }
-        catch (OperationCanceledException)
+        catch (Exception error)
+            when (error is OperationCanceledException
+                || ZLinkSpotClosingInvocation.IsDeadlineExceeded(error)
+            )
         {
             result = await ForceStopAsync(
                     ZLinkDrainForceReason.DeadlineExceeded,

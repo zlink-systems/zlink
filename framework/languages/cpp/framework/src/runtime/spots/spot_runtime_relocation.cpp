@@ -1108,10 +1108,12 @@ spot_node_runtime_t::discard_actor_join_recovery_async (std::string stable_type,
         if (target.kind != runtime::stateful::object_kind_t::actor || stable_type.empty ()
             || target.key.empty ())
             co_return;
-        const auto discarded =
+        auto discarded =
           co_await discard_actor_join_recovery_on_node_async (node, stable_type + ":" + target.key);
-        if (discarded)
-            fail_handoff_backlog (node, std::move (*discarded));
+        if (discarded) {
+            auto terminal = fail_handoff_backlog (node, std::move (*discarded));
+            detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
+        }
     };
     return discard (_state, std::move (stable_type), std::move (target));
 }

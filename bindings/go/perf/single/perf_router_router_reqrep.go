@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
@@ -40,7 +38,10 @@ func runRouterRouterReqRep(cfg benchmarkConfig) perfcommon.Result {
 	perfcommon.ApplySingleBenchmarkSocketOptions(requester, cfg.transport)
 	perfcommon.WaitConnectedWithActivity(
 		perfcommon.SingleReadyTimeout(), replier, replierMon, requesterMon)
-	targetID := waitRouterRouterRouteReady(replier, requester, replierID)
+	completionPoller := perfcommon.NewSocketPoller(requester, zlink.PollCompletion)
+	completionEvents := make([]zlink.PollEvent, 1)
+	targetID := waitRouterRouterRouteReady(replier, requester, replierID, completionPoller, completionEvents)
+	completionPoller.Close()
 
 	result := runSingleReqRep(
 		cfg,
@@ -48,8 +49,8 @@ func runRouterRouterReqRep(cfg benchmarkConfig) perfcommon.Result {
 		requesterMon,
 		replier,
 		func() zlink.RequestOp { return requester.Request(targetID) },
-		func(message *zlink.Message) (bool, error) {
-			err := perfcommon.SubmitSend(context.Background(), requester.SendTo(targetID).MoveMessage(message))
+		func(poller *zlink.Poller, events []zlink.PollEvent, message *zlink.Message) (bool, error) {
+			err := perfcommon.SubmitSend(poller, events, requester.SendTo(targetID).MoveMessage(message))
 			return err == nil, err
 		},
 	)

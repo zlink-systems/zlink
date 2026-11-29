@@ -45,10 +45,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
@@ -578,38 +577,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             },
                             targetSessionClient,
                             TIMEOUT,
-                            request -> {
+                            prepared -> {
                                 EVENTS.add("target.normalize");
-                                return coordinator
-                                        .normalizePublishedAggregate(
-                                                request.participants().stream()
-                                                        .map(
-                                                                value ->
-                                                                        new ZLinkAggregateRelocationCoordinator
-                                                                                .ExpectedParticipant(
-                                                                                value
-                                                                                        .authorityKey(),
-                                                                                value
-                                                                                        .objectGeneration(),
-                                                                                value
-                                                                                        .sourceAuthorityOwnerGeneration()))
-                                                        .toList(),
-                                                new ZLinkAggregateFence(
-                                                        request.fence().aggregateId(),
-                                                        request.fence().aggregateGeneration()),
-                                                new ZLinkLocationOwnerToken(
-                                                        request.targetOwnerId(),
-                                                        request.targetOwnerLeaseGeneration()),
-                                                OPEN)
-                                        .whenComplete(
-                                                (ignored, failure) -> {
-                                                    if (failure == null) {
-                                                        link.targetCompletion.complete(null);
-                                                    } else {
-                                                        link.targetCompletion.completeExceptionally(
-                                                                failure);
-                                                    }
-                                                });
+                                return coordinator.normalizePublished(prepared, OPEN);
                             },
                             null,
                             null,
@@ -653,7 +623,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                     })
                                     : observed,
                             coordinator,
-                            unusedRelocationTarget());
+                            ZLinkSpotRuntimeTestAccess.unusedRelocationTarget());
             ZLinkSpotRetireControl.TargetEndpoint observedEndpoint =
                     new ZLinkSpotRetireControl.TargetEndpoint() {
                         @Override
@@ -698,9 +668,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         @Override
                         public CompletionStage<Void> stage(
                                 ZLinkSpotRetireControl.StageRequest request) {
+                            return stage(request, null);
+                        }
+
+                        @Override
+                        public CompletionStage<Void> stage(
+                                ZLinkSpotRetireControl.StageRequest request,
+                                ZLinkAggregateRelocationCoordinator.TargetIngressAuthority
+                                        authority) {
                             link.targetRequest.set(request);
                             EVENTS.add("target.stage.enter");
-                            return endpoint.stage(request)
+                            return endpoint.stage(request, authority)
                                     .whenComplete(
                                             (ignored, failure) ->
                                                     EVENTS.add(
@@ -712,12 +690,23 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         }
 
                         @Override
+                        public ZLinkTargetRelocationReplies prepareCompletions(
+                                ZLinkSpotRetireControl.StageRequest request,
+                                List<byte[]> verifiedBatch,
+                                java.util.function.Consumer<Runnable> resubmit) {
+                            return endpoint.prepareCompletions(request, verifiedBatch, resubmit);
+                        }
+
+                        @Override
                         public CompletionStage<Void> publish(
-                                ZLinkSpotRetireControl.StageRequest request) {
-                            return endpoint.publish(request)
+                                ZLinkSpotRetireControl.StageRequest request,
+                                ZLinkTargetRelocationReplies completions) {
+                            return endpoint.publish(request, completions)
                                     .whenComplete(
                                             (ignored, failure) -> {
-                                                if (failure != null) {
+                                                if (failure == null) {
+                                                    link.targetCompletion.complete(null);
+                                                } else {
                                                     link.targetCompletion.completeExceptionally(
                                                             failure);
                                                 }
@@ -1093,6 +1082,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 assertEquals(1, targetCommits.get(), "postcommit failure must preserve authority");
                 assertEquals(1, EVENTS.stream().filter("target.completion"::equals).count());
                 assertFalse(EVENTS.contains("target.open"), "failure must keep dispatch sealed");
+                assertFalse(
+                        EVENTS.contains("target.normalize"),
+                        "failure must keep the committed relocation record");
                 assertFalse(EVENTS.stream().anyMatch(value -> value.startsWith("replay:")));
                 assertFalse(EVENTS.contains("command44"));
                 return;
@@ -1131,7 +1123,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             if (scenario.leaveMode() != LeaveMode.PENDING) {
                 assertFalse(
                         link.targetCompletion.isDone(),
-                        "target normalization must wait for the client push terminal");
+                        "target publication must wait for the client push terminal");
                 PUSH_TERMINAL.get().complete(null);
             }
 
@@ -1209,6 +1201,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     1, targetCommits.get(), "only the target canonical owner may commit authority");
             link.targetCompletion.get(4, TimeUnit.SECONDS);
+            assertBefore("target.normalize", "target.accepted");
             if (scenario.leaveMode() == LeaveMode.PENDING) {
                 assertInstanceOf(
                         ZLinkActorJoinCompletion.Accepted.class, COMPLETION.get().getNow(null));
@@ -1246,12 +1239,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertBefore("target.accepted", "client.push.submitted");
             assertBefore("target.accepted", "target.open");
             assertBefore("target.open", "replay:B1");
-            assertBefore("target.normalize", "target.open");
             assertBefore("prefix.admitted", "target.joined");
             assertBefore("prefix.admitted", "target.open");
             assertBefore("prefix.admitted", "command44");
             assertBefore("command44", "client.push.terminal");
-            assertBefore("client.push.terminal", "target.normalize");
             link.checkCanonicalBindingRetries().toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertTrue(EVENTS.contains("route.duplicate.noop"));
             assertTrue(EVENTS.contains("route.changed.conflict"));
@@ -1478,10 +1469,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         ZLinkLocationRepository.class.getClassLoader(),
                         new Class<?>[] {ZLinkLocationRepository.class},
                         (proxy, method, arguments) -> {
-                            if (method.getName().equals("commitAggregate")) {
+                            if (ZLinkAggregateRelocationCoordinatorTestAccess.isStandaloneCommit(
+                                    method, arguments)) {
                                 commits.incrementAndGet();
                                 firstCommitNanos.compareAndSet(0L, System.nanoTime());
-                            } else if (method.getName().equals("prepareAggregate")) {
+                            } else if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                    .isStandalonePrepare(method, arguments)) {
                                 EVENTS.add("authority.prepare");
                             }
                             try {
@@ -1675,30 +1668,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         return CompletableFuture.completedFuture(null);
                     }
                 });
-    }
-
-    private static ZLinkSpotRetireControl.TargetEndpoint unusedRelocationTarget() {
-        return new ZLinkSpotRetireControl.TargetEndpoint() {
-            private CompletionStage<Void> unused() {
-                return CompletableFuture.failedFuture(
-                        new AssertionError("source must not act as target"));
-            }
-
-            @Override
-            public CompletionStage<Void> stage(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-
-            @Override
-            public CompletionStage<Void> publish(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-
-            @Override
-            public CompletionStage<Void> abort(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-        };
     }
 
     // Session-Actor binding §4: the SpotNode binding record owns the Session owner identity taken
