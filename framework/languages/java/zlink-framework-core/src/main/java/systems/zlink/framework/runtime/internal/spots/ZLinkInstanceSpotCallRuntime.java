@@ -2,8 +2,8 @@ package systems.zlink.framework.runtime.internal.spots;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,7 +37,8 @@ public interface ZLinkInstanceSpotCallRuntime {
             Optional<String> packetName,
             String contentType,
             Map<String, String> metadata,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             SpotTransportAddress readyRoute,
             SpotTransportAddressResolver resolver,
             CompletableFuture<Void> requestAdmission);

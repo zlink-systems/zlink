@@ -6,9 +6,12 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 
@@ -18,6 +21,35 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
 
     public static ZLinkServiceOperationRegistry operationRegistry(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).operationRegistry();
+    }
+
+    public static CompletionStage<List<Message>> requestInstanceSpot(
+            ZLinkInternalMeshNode node,
+            ZLinkServiceM6BWireCodec.InstanceRoute route,
+            String stableType,
+            String sourceSpotId,
+            byte[] metadata,
+            List<Message> parts,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission) {
+        var owner = operationRegistry(node);
+        var operation =
+                ZLinkServiceOperationRegistry.<List<Message>>prepareRequestOperation(
+                        ZLinkServiceOperationIds.next());
+        return owner.submit(
+                operation,
+                timeout,
+                () ->
+                        node.requestInstanceSpot(
+                                route,
+                                stableType,
+                                sourceSpotId,
+                                metadata,
+                                parts,
+                                owner,
+                                operation,
+                                requestAdmission),
+                Message::closeAll);
     }
 
     public static List<byte[]> instanceSpotFollowFrames(

@@ -125,10 +125,8 @@ final class InstanceIntentAuthorityFollowTest {
                                 }
                             };
                     pending =
-                            (systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
-                                            .spots(runtime))
-                                    .instanceSpotCalls()
-                                    .request(
+                            ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                            runtime,
                                             spotId,
                                             "room",
                                             "mesh",
@@ -206,12 +204,7 @@ final class InstanceIntentAuthorityFollowTest {
                                     (proxy, method, args) -> {
                                         if (method.getName().equals("requestToSpot")) {
                                             attempts.incrementAndGet();
-                                            return operations.submit(
-                                                    systems.zlink.framework.runtime.internal.service
-                                                            .ZLinkServiceOperationIds.next(),
-                                                    Duration.ofSeconds(2),
-                                                    () -> CompletableFuture.failedFuture(terminal),
-                                                    ZLinkBackendReceived::close);
+                                            return CompletableFuture.failedFuture(terminal);
                                         }
                                         if (method.getReturnType() == void.class) return null;
                                         throw new AssertionError(
@@ -237,6 +230,7 @@ final class InstanceIntentAuthorityFollowTest {
                             direct,
                             null,
                             null,
+                            operations,
                             false,
                             Duration.ofSeconds(2),
                             () -> probe,
@@ -323,11 +317,23 @@ final class InstanceIntentAuthorityFollowTest {
                                         int attempt = attempts.incrementAndGet();
                                         if (originalParts == null) {
                                             originalParts = args[4];
-                                            originalAdmission = args[6];
+                                            originalAdmission = args[7];
                                         }
                                         assertSame(originalParts, args[4]);
-                                        assertSame(originalAdmission, args[6]);
-                                        Duration timeout = (Duration) args[5];
+                                        assertSame(originalAdmission, args[7]);
+                                        Duration timeout =
+                                                ((systems.zlink.framework.runtime.internal.service
+                                                                        .ZLinkServiceOperationRegistry)
+                                                                args[5])
+                                                        .remainingTimeout(
+                                                                ((systems.zlink.framework.runtime
+                                                                                                .internal
+                                                                                                .service
+                                                                                                .ZLinkServiceOperationRegistry
+                                                                                                .Operation<
+                                                                                        ?>)
+                                                                                args[6])
+                                                                        .id());
                                         if (previousTimeout != null)
                                             assertTrue(timeout.compareTo(previousTimeout) <= 0);
                                         previousTimeout = timeout;
@@ -345,7 +351,7 @@ final class InstanceIntentAuthorityFollowTest {
                                                             .targetNodeRid());
                                         if (scenario.path("refusals").asInt() < 0
                                                 || attempt <= scenario.path("refusals").asInt()) {
-                                            ((CompletableFuture<?>) args[6]).complete(null);
+                                            ((CompletableFuture<?>) args[7]).complete(null);
                                             return CompletableFuture.failedFuture(
                                                     ZLinkRequestFailureMapping.receivedFailure(
                                                             scenario.path("failureCode").asInt()

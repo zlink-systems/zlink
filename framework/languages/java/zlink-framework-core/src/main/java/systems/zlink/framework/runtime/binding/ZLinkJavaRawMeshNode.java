@@ -647,7 +647,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             java.util.function.Supplier<CompletionStage<T>> submission) {
         if (transportStateLane.isOnLane()) return submission.get();
         var flow = ZLinkFlowContext.current();
-        if (!ZLinkBlockingCalls.isRuntimeExecutionContext()) {
+        if (ZLinkBlockingCalls.mayWaitForLaneTurn()) {
             return transportStateLane.awaitResult(() -> ZLinkFlowContext.call(flow, submission));
         }
         return transportStateLane
@@ -2839,34 +2839,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission) {
-        return requestSpot(
-                sourceSpotId,
-                targetNodeRid,
-                targetSpotId,
-                targetSpotGeneration,
-                targetNodeGeneration,
-                metadata,
-                parts,
-                timeout,
-                operations,
-                ZLinkServiceOperationIds.next(),
-                requestAdmission);
-    }
-
-    CompletionStage<ZLinkBackendReceived> requestSpot(
-            String sourceSpotId,
-            RoutingId targetNodeRid,
-            String targetSpotId,
-            long targetSpotGeneration,
-            long targetNodeGeneration,
-            byte[] metadata,
-            List<Message> parts,
-            Duration timeout,
             ZLinkServiceOperationRegistry operationOwner,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
+        UUID operationId = operation.id();
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
         long authorityOwnerGeneration =
                 spots.spotAuthorityOwnerGeneration(
@@ -2908,16 +2884,21 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 frames.add(Message.from(metadata));
             }
             frames.add(applicationFrame);
-            var completion = operationOwner.<ZLinkBackendReceived>prepareOperation(operationId);
-            operationOwner
-                    .submitTerminal(
-                            operationId,
-                            timeout,
-                            terminal ->
+            var completion = new CompletableFuture<ZLinkBackendReceived>();
+            ZLinkCompletionBridge.forwardCancellation(operation.completion(), completion);
+            BiConsumer<ZLinkBackendReceived, Throwable> terminal =
+                    (reply, failure) -> {
+                        if (failure != null) completion.completeExceptionally(failure);
+                        else
+                            ZLinkCompletionBridge.completeOrDiscard(
+                                    completion, reply, ZLinkBackendReceived::close);
+                    };
+            runAdmissionTurn(
+                            () ->
                                     admitRequest(
                                             targetNodeRid,
                                             operationOwner,
-                                            completion,
+                                            operation,
                                             terminal,
                                             frames,
                                             requestAdmission,
@@ -2945,12 +2926,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                             terminal,
                                                             null,
                                                             requestAdmission),
-                                            targetNodeGeneration),
-                            ZLinkBackendReceived::close,
-                            completion)
+                                            targetNodeGeneration))
                     .whenComplete(
-                            (accepted, failure) -> {
-                                if (failure != null || !accepted) Message.closeAll(frames);
+                            (ignored, failure) -> {
+                                if (failure != null) {
+                                    Message.closeAll(frames);
+                                    completion.completeExceptionally(failure);
+                                }
                             });
             return completion;
         } catch (RuntimeException | Error failure) {
@@ -3506,7 +3488,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         Objects.requireNonNull(parts, "parts");
         if (route.targetNodeRid().equals(routingId)) {
             return dispatchLocalInstanceSpot(
-                            route, stableType, sourceSpotId, metadata, parts, false, 0, null)
+                            route,
+                            stableType,
+                            sourceSpotId,
+                            metadata,
+                            parts,
+                            null,
+                            null,
+                            null,
+                            null)
                     .thenAccept(replyParts -> replyParts.forEach(Message::close));
         }
         return sendInstanceSpot(route, stableType, sourceSpotId, metadata, parts);
@@ -3519,24 +3509,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             String sourceSpotId,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         Objects.requireNonNull(route, "route");
         Objects.requireNonNull(parts, "parts");
-        Objects.requireNonNull(timeout, "timeout");
-        long deadlineNanos = addDeadlineNanos(timeout);
-        return dispatchInstanceSpotRequest(
-                route, stableType, sourceSpotId, metadata, parts, deadlineNanos, requestAdmission);
-    }
-
-    private CompletionStage<List<Message>> dispatchInstanceSpotRequest(
-            ZLinkServiceM6BWireCodec.InstanceRoute route,
-            String stableType,
-            String sourceSpotId,
-            byte[] metadata,
-            List<Message> parts,
-            long deadlineNanos,
-            CompletableFuture<Void> requestAdmission) {
+        Objects.requireNonNull(operation, "operation");
+        var completion = new CompletableFuture<List<Message>>();
+        operation.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) completion.completeExceptionally(failure);
+                });
         if (route.targetNodeRid().equals(routingId)) {
             return dispatchLocalInstanceSpot(
                     route,
@@ -3544,29 +3527,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     sourceSpotId,
                     metadata,
                     parts,
-                    true,
-                    deadlineNanos,
+                    operationOwner,
+                    operation,
+                    completion,
                     requestAdmission);
         }
         byte[] encodedPayload = wire.encodeFrameworkMultipartFrame(parts);
         byte[] ownedMetadata = metadata == null ? null : metadata.clone();
         return inSourceTurn(
                 () -> {
-                    long remainingNanos = deadlineNanos - System.nanoTime();
-                    if (remainingNanos <= 0 || logicalClose.get() != null) {
+                    if (logicalClose.get() != null) {
                         return CompletableFuture.failedFuture(
                                 ZLinkFrameworkErrorOrigin.framework(
-                                        (logicalClose.get() != null
-                                                        ? ZLinkBackendRequestResult.TERMINATED
-                                                        : ZLinkBackendRequestResult.TIMED_OUT)
-                                                .toFrameworkErrorKind(),
+                                        ZLinkBackendRequestResult.TERMINATED.toFrameworkErrorKind(),
                                         "remote Instance Spot request cannot start"));
                     }
-                    Duration remainingTimeout = Duration.ofNanos(remainingNanos);
                     long correlation = allocateCorrelation();
-                    ZLinkServiceOperationRegistry.Operation<List<Message>> operation =
-                            operations.registerInstanceRequestOnOwner(
-                                    remainingTimeout,
+                    operation
+                            .requestProgress()
+                            .routeSelected(
                                     meshName,
                                     route.targetNodeRid(),
                                     correlation,
@@ -3575,12 +3554,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     UUID operationId = operation.id();
                     admitRequest(
                             route.targetNodeRid(),
-                            operations,
+                            operationOwner,
                             operation,
-                            (reply, failure) -> {
-                                if (failure != null)
-                                    operations.completeExceptionally(operationId, failure);
-                                else operations.complete(operationId, reply);
+                            (List<Message> reply, Throwable failure) -> {
+                                if (failure != null) completion.completeExceptionally(failure);
+                                else
+                                    ZLinkCompletionBridge.completeOrDiscard(
+                                            completion, reply, Message::closeAll);
                             },
                             List.of(),
                             requestAdmission,
@@ -3588,7 +3568,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 BiConsumer<List<byte[]>, Throwable> finished =
                                         (replyFrames, failure) ->
                                                 finishInstanceSpotRequest(
-                                                        operation,
+                                                        completion,
                                                         correlation,
                                                         replyFrames,
                                                         failure);
@@ -3634,21 +3614,19 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 return submitted;
                             },
                             route.targetNodeGeneration());
-                    return operation.completion();
+                    return completion;
                 });
     }
 
     private void finishInstanceSpotRequest(
-            ZLinkServiceOperationRegistry.Operation<List<Message>> operation,
+            CompletableFuture<List<Message>> completion,
             long correlation,
             List<byte[]> replyFrames,
             Throwable failure) {
-        UUID operationId = operation.id();
         RequestResult result = requestTerminal(failure);
         List<byte[]> replies = replyFrames == null ? List.of() : replyFrames;
         if (result != RequestResult.OK || replies.isEmpty()) {
-            operations.completeExceptionally(
-                    operationId,
+            completion.completeExceptionally(
                     ZLinkFrameworkErrorOrigin.framework(
                             ZLinkBackendRequestResult.fromWireTerminal(result.value())
                                     .toFrameworkErrorKind(),
@@ -3699,24 +3677,21 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             }
             var payload = wire.decodeApplicationPayload(replies.get(1));
             List<Message> replyParts = decodeApplicationMessages(payload);
-            if (!operations.complete(operationId, replyParts)) {
-                replyParts.forEach(Message::close);
-            }
+            ZLinkCompletionBridge.completeOrDiscard(completion, replyParts, Message::closeAll);
         } catch (ZLinkFrameworkException decodeFailure) {
-            operations.completeExceptionally(operationId, decodeFailure);
+            completion.completeExceptionally(decodeFailure);
         } catch (IllegalArgumentException decodeFailure) {
             //  A codec/malformed-wire failure (ZLinkServiceWireException and
             //  friends derive from IllegalArgumentException) means the reply
             //  can't be processed -> ProtocolError
             //  (spec 32-framework-error-model:91-92).
-            operations.completeExceptionally(
-                    operationId,
+            completion.completeExceptionally(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                             "remote Instance Spot request reply could not" + " be processed",
                             decodeFailure));
         } catch (RuntimeException decodeFailure) {
-            operations.completeExceptionally(operationId, decodeFailure);
+            completion.completeExceptionally(decodeFailure);
         }
     }
 
@@ -3732,8 +3707,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             String sourceSpotId,
             byte[] metadata,
             List<Message> parts,
-            boolean request,
-            long deadlineNanos,
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
+            CompletableFuture<List<Message>> completion,
             CompletableFuture<Void> requestAdmission) {
         if (logicalClose.get() != null
                 || localDescriptor == null
@@ -3746,8 +3722,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         sourceSpotId,
                         metadata,
                         parts,
-                        request,
-                        deadlineNanos,
+                        operationOwner,
+                        operation,
+                        completion,
                         requestAdmission)
                 .submit();
     }
@@ -3757,7 +3734,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         private final ZLinkServiceM6BWireCodec.InstanceRoute route;
         private final String sourceSpotId;
         private final boolean request;
-        private final long deadlineNanos;
+        private final ZLinkServiceOperationRegistry operationOwner;
+        private final ZLinkServiceOperationRegistry.Operation<?> operation;
+        private final CompletableFuture<List<Message>> completion;
         private final CompletableFuture<Void> requestAdmission;
         private final int flags;
         private final long correlation;
@@ -3771,13 +3750,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 String sourceSpotId,
                 byte[] metadata,
                 List<Message> parts,
-                boolean request,
-                long deadlineNanos,
+                ZLinkServiceOperationRegistry operationOwner,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
+                CompletableFuture<List<Message>> completion,
                 CompletableFuture<Void> requestAdmission) {
             this.route = route;
             this.sourceSpotId = sourceSpotId;
-            this.request = request;
-            this.deadlineNanos = deadlineNanos;
+            this.request = operation != null;
+            this.operationOwner = operationOwner;
+            this.operation = operation;
+            this.completion = completion;
             this.requestAdmission = requestAdmission;
             this.flags =
                     metadata == null || metadata.length == 0
@@ -3817,26 +3799,26 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
         @Override
         public CompletionStage<CompletionStage<List<Message>>> get() {
-            long remainingNanos = deadlineNanos - System.nanoTime();
-            if (request && remainingNanos <= 0) {
+            if (request && operationOwner.remainingTimeout(operation.id()).isZero()) {
                 return CompletableFuture.failedFuture(
                         new TimeoutException("Instance Spot request deadline expired"));
             }
-            ZLinkServiceOperationRegistry.Operation<List<Message>> operation =
-                    request
-                            ? operations.registerInstanceRequestOnOwner(
-                                    Duration.ofNanos(remainingNanos),
-                                    meshName,
-                                    route.targetNodeRid(),
-                                    correlation,
-                                    route.targetNodeGeneration(),
-                                    true)
-                            : null;
             UUID identity;
             InstanceReply reply;
             if (operation != null) {
                 identity = operation.id();
-                reply = operation.requestProgress().localReply(operations, identity);
+                var progress = operation.requestProgress();
+                progress.routeSelected(
+                        meshName,
+                        route.targetNodeRid(),
+                        correlation,
+                        route.targetNodeGeneration(),
+                        true);
+                reply =
+                        progress.localReply(
+                                parts ->
+                                        ZLinkCompletionBridge.completeOrDiscard(
+                                                completion, parts, Message::closeAll));
             } else {
                 identity =
                         route instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation
@@ -3858,9 +3840,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             request ? correlation : null);
             CompletionStage<CompletionStage<List<Message>>> acceptedSubmission =
                     CompletableFuture.completedFuture(
-                            request
-                                    ? operation.completion()
-                                    : CompletableFuture.completedFuture(List.of()));
+                            request ? completion : CompletableFuture.completedFuture(List.of()));
             boolean accepted;
             try {
                 accepted =
@@ -3883,12 +3863,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                             ? ZLinkDispatchErrorAction.FAIL_CALLER
                                                             : ZLinkDispatchErrorAction.DROP,
                                                     activationFlow);
-                                            if (operation != null)
-                                                operations.completeExceptionally(
-                                                        operation.id(), unwrap(failure));
+                                            if (request)
+                                                completion.completeExceptionally(unwrap(failure));
                                         });
             } catch (RuntimeException failure) {
-                if (operation != null) operations.completeExceptionally(operation.id(), failure);
                 return CompletableFuture.failedFuture(failure);
             }
             if (!accepted) {
@@ -3906,24 +3884,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 ? ZLinkDispatchErrorAction.FAIL_CALLER
                                 : ZLinkDispatchErrorAction.DROP,
                         activationFlow);
-                if (operation != null) operations.completeExceptionally(operation.id(), failure);
                 return CompletableFuture.failedFuture(failure);
             }
             if (requestAdmission != null) requestAdmission.complete(null);
             return acceptedSubmission;
         }
-    }
-
-    private long addDeadlineNanos(Duration timeout) {
-        long now = System.nanoTime();
-        long duration = timeout.toNanos();
-        if (duration <= 0) {
-            return now;
-        }
-        if (Long.MAX_VALUE - now < duration) {
-            return Long.MAX_VALUE;
-        }
-        return now + duration;
     }
 
     CompletionStage<List<Message>> requestExactActor(

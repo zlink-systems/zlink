@@ -13,6 +13,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -4377,45 +4378,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission) {
-        if (!routingId().equals(targetNodeRid)) {
-            return owner.requestSpot(
-                    source.spotId(),
-                    targetNodeRid,
-                    targetSpotId,
-                    targetGeneration,
-                    targetNodeGeneration,
-                    metadata,
-                    parts,
-                    timeout,
-                    requestAdmission);
-        }
-        return requestToLocalSpot(
-                source,
-                targetNodeRid,
-                targetSpotId,
-                targetGeneration,
-                targetNodeGeneration,
-                metadata,
-                parts,
-                timeout,
-                null,
-                null,
-                requestAdmission);
-    }
-
-    CompletionStage<ZLinkBackendReceived> requestToSpot(
-            ZLinkJavaRawSpot source,
-            RoutingId targetNodeRid,
-            String targetSpotId,
-            long targetGeneration,
-            long targetNodeGeneration,
-            byte[] metadata,
-            List<Message> parts,
-            Duration timeout,
             ZLinkServiceOperationRegistry operations,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         if (!routingId().equals(targetNodeRid)) {
             return owner.requestSpot(
@@ -4426,9 +4390,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     targetNodeGeneration,
                     metadata,
                     parts,
-                    timeout,
                     operations,
-                    operationId,
+                    operation,
                     requestAdmission);
         }
         return requestToLocalSpot(
@@ -4439,9 +4402,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 targetNodeGeneration,
                 metadata,
                 parts,
-                timeout,
-                operations,
-                operationId,
+                operation,
                 requestAdmission);
     }
 
@@ -4453,9 +4414,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
-            ZLinkServiceOperationRegistry operations,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         long sequence = nextRequestSequence.getAndIncrement();
         var header =
@@ -4486,112 +4445,76 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         ZLinkJavaRawSpot.copy(parts),
                         reply -> {
                             if (!terminal.tryWin(ZLinkTerminalWinner.Cause.RESPONSE)) return;
-                            completion.complete(
+                            ZLinkCompletionBridge.completeOrDiscard(
+                                    completion,
                                     new ZLinkBackendReceived(
                                             systems.zlink.framework.runtime.internal.backend
                                                     .ZLinkBackendRequestResult.OK,
                                             Optional.of(targetNodeRid),
                                             Optional.of(targetSpotId),
                                             Optional.of(sequence),
-                                            ZLinkJavaRawSpot.copy(reply)));
+                                            ZLinkJavaRawSpot.copy(reply)),
+                                    ZLinkBackendReceived::close);
                         },
                         () -> {},
                         ZLinkChannelContentTypeFrame.decode(parts));
-        // The local ingress takes the prepared record; rejected registration
-        // leaves that ownership here. Payload preparation stays outside E3.
-        Supplier<CompletionStage<ZLinkBackendReceived>> enqueue =
-                () -> {
-                    Consumer<Throwable> fail =
-                            failure -> {
-                                if (terminal.tryWin(ZLinkTerminalWinner.Cause.FAILURE)) {
-                                    if (requestAdmission != null)
-                                        requestAdmission.completeExceptionally(failure);
-                                    completion.completeExceptionally(failure);
-                                }
-                            };
-                    var staging = relocationStagingIngressHandler;
-                    var local = owner.localAuthorityFence();
-                    if (staging != null
-                            && header != null
-                            && local != null
-                            && header.target().targetNodeGeneration() == targetNodeGeneration
-                            && staging.handleSpot(
-                                    local,
-                                    header,
-                                    metadata,
-                                    () -> acceptedRecord,
-                                    acceptedRecord.length,
-                                    request.parts(),
-                                    request.contentType(),
-                                    replies -> {
-                                        try {
-                                            request.reply(replies);
-                                        } finally {
-                                            Message.closeAll(replies);
-                                        }
-                                    },
-                                    fail,
-                                    requestAdmission == null
-                                            ? null
-                                            : () -> requestAdmission.complete(null))) {
-                        return completion;
+        ZLinkCompletionBridge.forwardCancellation(operation.completion(), completion);
+        Consumer<Throwable> fail =
+                failure -> {
+                    if (terminal.tryWin(ZLinkTerminalWinner.Cause.FAILURE)) {
+                        if (requestAdmission != null)
+                            requestAdmission.completeExceptionally(failure);
+                        completion.completeExceptionally(failure);
                     }
-                    var target = localSpot(targetNodeRid, targetSpotId, targetGeneration);
-                    if (target == null) {
-                        request.close();
-                        var resolver = spotAdmissionResolver;
-                        if (resolver == null) {
-                            fail.accept(new ZlinkRequestException(RequestResult.NOT_FOUND));
-                        } else {
-                            resolver.resolve(targetSpotId, 0, false, false, null)
-                                    .whenComplete(
-                                            (rejection, error) ->
-                                                    fail.accept(error == null ? rejection : error));
-                        }
-                        return completion;
-                    }
-                    var dispatched = enqueueLocalSpot(target, true, request, requestAdmission);
-                    dispatched.whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null) fail.accept(failure);
-                            });
-                    systems.zlink.framework.runtime.internal.ZLinkCompletionBridge
-                            .forwardCancellation(completion, dispatched);
-
-                    return completion;
                 };
-        if (operations != null) {
-            var registered = operations.<ZLinkBackendReceived>prepareOperation(operationId);
-            systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
-                    registered, completion);
-            operations
-                    .submitTerminal(
-                            operationId,
-                            timeout,
-                            terminalResult -> {
-                                var submitted = enqueue.get();
-                                submitted.whenComplete(terminalResult);
-                                return submitted;
-                            },
-                            ZLinkBackendReceived::close,
-                            registered)
-                    .whenComplete(
-                            (accepted, failure) -> {
-                                if (failure != null || !accepted) request.close();
-                            });
-            return registered;
+        var staging = relocationStagingIngressHandler;
+        var local = owner.localAuthorityFence();
+        if (staging != null
+                && header != null
+                && local != null
+                && header.target().targetNodeGeneration() == targetNodeGeneration
+                && staging.handleSpot(
+                        local,
+                        header,
+                        metadata,
+                        () -> acceptedRecord,
+                        acceptedRecord.length,
+                        request.parts(),
+                        request.contentType(),
+                        replies -> {
+                            try {
+                                request.reply(replies);
+                            } finally {
+                                Message.closeAll(replies);
+                            }
+                        },
+                        fail,
+                        requestAdmission == null ? null : () -> requestAdmission.complete(null))) {
+            return completion;
         }
-        if (timeout != null && !timeout.isNegative() && !timeout.isZero()) {
-            CompletableFuture.delayedExecutor(timeout.toNanos(), TimeUnit.NANOSECONDS)
-                    .execute(
-                            () -> {
-                                if (terminal.tryWin(ZLinkTerminalWinner.Cause.TIMEOUT)) {
-                                    completion.completeExceptionally(
-                                            new ZlinkRequestException(RequestResult.TIMED_OUT));
-                                }
-                            });
+        var target = localSpot(targetNodeRid, targetSpotId, targetGeneration);
+        if (target == null) {
+            request.close();
+            var resolver = spotAdmissionResolver;
+            if (resolver == null) {
+                fail.accept(new ZlinkRequestException(RequestResult.NOT_FOUND));
+            } else {
+                resolver.resolve(targetSpotId, 0, false, false, null)
+                        .whenComplete(
+                                (rejection, error) ->
+                                        fail.accept(error == null ? rejection : error));
+            }
+            return completion;
         }
-        return enqueue.get();
+        var dispatched = enqueueLocalSpot(target, true, request, requestAdmission);
+        dispatched.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) fail.accept(failure);
+                });
+        systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
+                completion, dispatched);
+
+        return completion;
     }
 
     private ZLinkJavaRawSpot localSpot(

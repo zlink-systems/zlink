@@ -6,10 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
-import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress.InstanceReply;
@@ -199,10 +200,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                             .submit(Echo.class)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS));
-            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
             var registry =
-                    ZLinkJavaRawMeshNodeTestAccess.operationRegistry(
-                            spots.routeMeshNodesByName.get(MESH));
+                    ZLinkFrameworkRuntimeTestAccess.channels(runtime).spotRequestOperations();
             try {
                 var pending =
                         runtime.route()
@@ -434,20 +433,35 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
 
                                                 @Override
                                                 public ZLinkBackendReceived get() {
+                                                    var id = ZLinkServiceOperationIds.next();
                                                     var operation =
                                                             observed
-                                                                    ? registry
-                                                                            .registerInstanceRequestOnOwner(
-                                                                                    timeout, MESH,
-                                                                                    rid, 1, 1, true)
-                                                                    : registry.registerOnOwner(
-                                                                            timeout);
+                                                                    ? ZLinkServiceOperationRegistry
+                                                                            .<List<Message>>
+                                                                                    prepareRequestOperation(
+                                                                                            id)
+                                                                    : ZLinkServiceOperationRegistry
+                                                                            .<List<Message>>
+                                                                                    prepareOperation(
+                                                                                            id);
+                                                    registry.<List<Message>>submitTerminal(
+                                                            id,
+                                                            timeout,
+                                                            terminal -> null,
+                                                            Message::closeAll,
+                                                            operation);
                                                     var progress = operation.requestProgress();
                                                     ZLinkBackendReceived received;
                                                     if (observed) {
+                                                        progress.routeSelected(
+                                                                MESH, rid, 1, 1, true);
                                                         var reply =
                                                                 progress.localReply(
-                                                                        registry, operation.id());
+                                                                        parts ->
+                                                                                registry.complete(
+                                                                                        operation
+                                                                                                .id(),
+                                                                                        parts));
                                                         received =
                                                                 reply.progress()
                                                                         .receiveInstance(

@@ -11,9 +11,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
-import java.time.Duration;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -67,9 +65,8 @@ final class ZLinkSpotRouterNodeDispatcher {
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> spotParts,
-            Duration timeout,
             ZLinkServiceOperationRegistry operations,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         CompletableFuture<List<Message>> result = new CompletableFuture<>();
         var entrySpot = node.entrySpot();
@@ -88,9 +85,8 @@ final class ZLinkSpotRouterNodeDispatcher {
                         targetNodeGeneration,
                         new byte[0],
                         spotParts,
-                        timeout,
                         operations,
-                        operationId,
+                        operation,
                         requestAdmission);
         systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
                 result, submitted);

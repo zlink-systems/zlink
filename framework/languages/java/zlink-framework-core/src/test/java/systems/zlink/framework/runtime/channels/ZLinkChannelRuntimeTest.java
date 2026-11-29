@@ -48,6 +48,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServe
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
@@ -82,6 +83,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 final class ZLinkChannelRuntimeTest {
     private static volatile CompletableFuture<Void> closeHandlerEntered;
@@ -112,6 +114,33 @@ final class ZLinkChannelRuntimeTest {
 
     private static ZLinkHandlerActivator handlers(SpotTransportAddressResolver resolver) {
         return ZLinkHandlerActivator.services().add(SpotTransportAddressResolver.class, resolver);
+    }
+
+    static ZLinkChannelRuntime spotRequestRuntime(
+            String channel,
+            SpotTransportAddressResolver resolver,
+            Message reply,
+            LongSupplier nanoTime) {
+        var options = new DefaultZLinkFrameworkOptions();
+        var backend = new FakeChannelBackendAdapter();
+        backend.spotNode.entrySpot.requestReplyParts = List.of(reply);
+        var runtime =
+                new ZLinkChannelRuntime(
+                        backend,
+                        backend.createContext(),
+                        true,
+                        null,
+                        null,
+                        options.registration(),
+                        new ZLinkJsonMessageSerializer(),
+                        handlers(resolver),
+                        null,
+                        ZLinkTestAdmissionFactory.create(),
+                        nanoTime,
+                        null,
+                        null);
+        runtime.registerSpotRouterNode(channel, backend.spotNode);
+        return runtime;
     }
 
     private static ZLinkChannelDispatchRegistry dispatchRegistry(ZLinkChannelRuntime runtime)
@@ -1066,7 +1095,8 @@ final class ZLinkChannelRuntimeTest {
                                 Optional<String> packetName,
                                 String contentType,
                                 Map<String, String> metadata,
-                                Duration timeout,
+                                ZLinkServiceOperationRegistry operationOwner,
+                                ZLinkServiceOperationRegistry.Operation<?> operation,
                                 SpotTransportAddress readyRoute,
                                 SpotTransportAddressResolver resolver,
                                 CompletableFuture<Void> requestAdmission) {
@@ -1557,7 +1587,8 @@ final class ZLinkChannelRuntimeTest {
                                 Optional<String> packetName,
                                 String contentType,
                                 Map<String, String> metadata,
-                                Duration timeout,
+                                ZLinkServiceOperationRegistry operationOwner,
+                                ZLinkServiceOperationRegistry.Operation<?> operation,
                                 SpotTransportAddress readyRoute,
                                 SpotTransportAddressResolver resolver,
                                 CompletableFuture<Void> requestAdmission) {
@@ -1680,7 +1711,8 @@ final class ZLinkChannelRuntimeTest {
                                 Optional<String> packetName,
                                 String contentType,
                                 Map<String, String> metadata,
-                                Duration timeout,
+                                ZLinkServiceOperationRegistry operationOwner,
+                                ZLinkServiceOperationRegistry.Operation<?> operation,
                                 SpotTransportAddress readyRoute,
                                 SpotTransportAddressResolver resolver,
                                 CompletableFuture<Void> requestAdmission) {
@@ -3297,8 +3329,7 @@ final class ZLinkChannelRuntimeTest {
                 byte[] metadata,
                 List<Message> parts,
                 Duration timeout,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
-                        operations,
+                ZLinkServiceOperationRegistry operations,
                 java.util.UUID operationId,
                 CompletableFuture<Void> requestAdmission) {
             if (submissionFailure != null) {
@@ -3546,42 +3577,8 @@ final class ZLinkChannelRuntimeTest {
                 long targetNodeGeneration,
                 byte[] metadata,
                 List<Message> parts,
-                Duration timeout,
-                CompletableFuture<Void> requestAdmission) {
-            lastSpotGeneration = spotGeneration;
-            requestAttempts++;
-            lastRequestFlags = SendFlags.NONE;
-            if (requestFailuresRemaining > 0) {
-                requestFailuresRemaining--;
-                return ZLinkTestAdmissionFactory.acceptedRequest(
-                        CompletableFuture.<ZLinkBackendReceived>failedFuture(
-                                new ZlinkSubmitException(requestFailureResult)),
-                        requestAdmission);
-            }
-            ZLinkBackendRequestResult result =
-                    requestResults.isEmpty() ? requestResult : requestResults.removeFirst();
-            return ZLinkTestAdmissionFactory.acceptedRequest(
-                    CompletableFuture.completedFuture(
-                            new ZLinkBackendReceived(
-                                    result,
-                                    Optional.empty(),
-                                    Optional.of(spotId),
-                                    Optional.empty(),
-                                    requestReplyParts.stream().map(Message::from).toList())),
-                    requestAdmission);
-        }
-
-        public CompletionStage<ZLinkBackendReceived> requestToSpot(
-                RoutingId targetNodeRid,
-                String spotId,
-                long spotGeneration,
-                long targetNodeGeneration,
-                byte[] metadata,
-                List<Message> parts,
-                Duration timeout,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
-                        operations,
-                java.util.UUID operationId,
+                ZLinkServiceOperationRegistry operations,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission) {
             lastSpotGeneration = spotGeneration;
             requestAttempts++;

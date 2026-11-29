@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
@@ -51,6 +52,7 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
     private final ZLinkSpotDirectOutbound direct;
     private final ZLinkSpotPublisherRuntime publishers;
     private final ZLinkChannelRuntime channels;
+    private final ZLinkServiceOperationRegistry spotOperations;
     private final boolean routeMeshEnabled;
     private final Duration defaultRequestTimeout;
     private final Supplier<SpotTransportAddressResolver> spotAddressResolver;
@@ -66,6 +68,7 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
             ZLinkSpotDirectOutbound direct,
             ZLinkSpotPublisherRuntime publishers,
             ZLinkChannelRuntime channels,
+            ZLinkServiceOperationRegistry spotOperations,
             boolean routeMeshEnabled,
             Duration defaultRequestTimeout,
             Supplier<SpotTransportAddressResolver> spotAddressResolver,
@@ -81,6 +84,7 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
         this.direct = direct;
         this.publishers = publishers;
         this.channels = channels;
+        this.spotOperations = spotOperations;
         this.routeMeshEnabled = routeMeshEnabled;
         this.defaultRequestTimeout = defaultRequestTimeout;
         this.spotAddressResolver = spotAddressResolver;
@@ -644,19 +648,20 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                         instanceIntent,
                         timeout == null ? defaultRequestTimeout : timeout,
                         System::nanoTime,
-                        channels == null ? null : channels.spotRequestOperations(),
+                        spotOperations,
                         stage,
-                        (address, remaining) -> {
+                        (address, operation) -> {
                             if (instanceIntent) {
                                 return instanceSpots == null
                                         ? CompletableFuture.failedFuture(
                                                 new ZLinkConfigurationException(
                                                         "Instance Spot runtime is not configured"))
-                                        : activateRequest(replyType, resolver, address, remaining);
+                                        : activateRequest(replyType, resolver, address, operation);
                             }
                             return resolver.observeTerminal(
-                                    target, requestExisting(address, replyType, remaining));
-                        });
+                                    target, requestExisting(address, replyType, operation));
+                        },
+                        ignored -> {});
             } catch (RuntimeException | Error failure) {
                 payload.close();
                 ZLinkRequestMetrics.complete(
@@ -685,7 +690,7 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                 Class<TReply> replyType,
                 SpotTransportAddressResolver resolver,
                 SpotTransportAddress readyRoute,
-                Duration remaining) {
+                ZLinkServiceOperationRegistry.Operation<?> operation) {
             return instanceSpots
                     .request(
                             target,
@@ -695,7 +700,8 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                             packetName,
                             contentType,
                             metadata.values(),
-                            remaining,
+                            spotOperations,
+                            operation,
                             readyRoute,
                             resolver,
                             requestAdmission)
@@ -710,7 +716,9 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
         }
 
         private <TReply> CompletionStage<TReply> requestExisting(
-                SpotTransportAddress address, Class<TReply> replyType, Duration remaining) {
+                SpotTransportAddress address,
+                Class<TReply> replyType,
+                ZLinkServiceOperationRegistry.Operation<?> operation) {
             backendSpot.rememberSpotAuthority(
                     address.targetNodeRid(),
                     address.spotId(),
@@ -730,7 +738,8 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                                 packetName,
                                 contentType,
                                 metadata,
-                                remaining,
+                                spotOperations,
+                                operation,
                                 replyType,
                                 requestAdmission)
                         : direct.submitRequest(
@@ -743,7 +752,8 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                                 packetName,
                                 contentType,
                                 metadata,
-                                remaining,
+                                spotOperations,
+                                operation,
                                 replyType,
                                 requestAdmission);
             } catch (RuntimeException failure) {

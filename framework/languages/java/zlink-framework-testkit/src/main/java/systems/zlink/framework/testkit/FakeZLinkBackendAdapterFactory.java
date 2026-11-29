@@ -57,6 +57,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.ReadyRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.ReceiveRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -597,7 +598,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                         String sourceSpotId,
                         byte[] metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
-                        java.time.Duration timeout,
+                        ZLinkServiceOperationRegistry operationOwner,
+                        ZLinkServiceOperationRegistry.Operation<?> operation,
                         CompletableFuture<Void> requestAdmission) {
             return requestReply(
                     CompletableFuture.failedFuture(
@@ -1521,35 +1523,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     }
 
     private static final class FakeSpot extends FakeBackendObject implements ZLinkBackendSpot {
-        @Override
-        public CompletionStage<ZLinkBackendReceived> requestToSpot(
-                RoutingId targetNodeRid,
-                String spotId,
-                long spotGeneration,
-                long targetNodeGeneration,
-                byte[] metadata,
-                List<Message> parts,
-                Duration timeout,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
-                        operations,
-                java.util.UUID operationId,
-                CompletableFuture<Void> requestAdmission) {
-            return operations.submit(
-                    operationId,
-                    timeout,
-                    () ->
-                            requestToSpot(
-                                    targetNodeRid,
-                                    spotId,
-                                    spotGeneration,
-                                    targetNodeGeneration,
-                                    metadata,
-                                    parts,
-                                    timeout,
-                                    requestAdmission),
-                    ZLinkBackendReceived::close);
-        }
-
         private final FakeZLinkBackendAdapterFactory owner;
         private String routingId;
         private final Deque<ZLinkBackendActorJoinRequest> actorJoins = new ArrayDeque<>();
@@ -1797,7 +1770,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 long targetNodeGeneration,
                 byte[] metadata,
                 List<Message> parts,
-                Duration timeout,
+                ZLinkServiceOperationRegistry operations,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission) {
             owner.captureApplicationMetadata(metadata);
 

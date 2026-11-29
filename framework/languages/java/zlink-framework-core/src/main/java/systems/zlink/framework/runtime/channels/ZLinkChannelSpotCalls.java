@@ -12,7 +12,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
@@ -743,18 +743,19 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         runtime::nanoTime,
                         runtime.operations,
                         result,
-                        (address, remaining) -> {
+                        (address, operation) -> {
                             if (instanceIntent) {
                                 return activation == null
                                         ? CompletableFuture.failedFuture(
                                                 new ZLinkConfigurationException(
                                                         "Instance Spot runtime is not configured"))
                                         : activateRequest(
-                                                activation, replyType, address, remaining);
+                                                activation, replyType, address, operation);
                             }
                             return resolver.observeTerminal(
-                                    target, submitExisting(address, replyType, remaining));
-                        });
+                                    target, submitExisting(address, replyType, operation));
+                        },
+                        ignored -> {});
             } catch (RuntimeException | Error failure) {
                 ZLinkRequestMetrics.complete(
                         metric,
@@ -778,7 +779,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
             ZLinkInstanceSpotCallRuntime activation,
             Class<TReply> replyType,
             SpotTransportAddress readyRoute,
-            Duration remaining) {
+            ZLinkServiceOperationRegistry.Operation<?> operation) {
         return activation
                 .request(
                         target,
@@ -788,7 +789,8 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         packetName,
                         contentType,
                         metadata.values(),
-                        remaining,
+                        runtime.operations,
+                        operation,
                         readyRoute,
                         resolver,
                         requestAdmission)
@@ -803,8 +805,10 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
     }
 
     private <TReply> CompletionStage<TReply> submitExisting(
-            SpotTransportAddress address, Class<TReply> replyType, Duration remaining) {
-        UUID operationId = ZLinkServiceOperationIds.next();
+            SpotTransportAddress address,
+            Class<TReply> replyType,
+            ZLinkServiceOperationRegistry.Operation<?> operation) {
+        UUID operationId = operation.id();
         List<Message> requestParts =
                 runtime.registeredEnvelopeParts(
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.KIND_REQUEST,
@@ -826,8 +830,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         address.authorityOwnerGeneration(),
                         address.ownerLeaseGeneration(),
                         requestParts,
-                        remaining,
-                        operationId,
+                        operation,
                         requestAdmission);
         var decoded =
                 request.handle(

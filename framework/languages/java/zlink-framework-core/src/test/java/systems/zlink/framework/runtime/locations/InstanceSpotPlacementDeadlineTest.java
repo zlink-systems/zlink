@@ -87,8 +87,8 @@ final class InstanceSpotPlacementDeadlineTest {
         try (var fixture = new Fixture();
                 var payload = Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
             var request =
-                    fixture.calls
-                            .request(
+                    ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                    fixture.runtime,
                                     SPOT,
                                     TYPE,
                                     MESH,

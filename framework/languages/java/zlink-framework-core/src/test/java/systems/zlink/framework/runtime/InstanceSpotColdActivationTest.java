@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -383,8 +384,17 @@ final class InstanceSpotColdActivationTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void remoteTargetCreatesAndRepliesWhileSourceNeverReserves() throws Exception {
+        checkRemoteRequest(false);
+    }
+
+    @Test
+    void remoteInstanceRequestKeepsOneSourceEntryThroughReply() throws Exception {
+        checkRemoteRequest(true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void checkRemoteRequest(boolean checkSourceEntries) throws Exception {
         initialized = new AtomicInteger();
         echoHandled = new CompletableFuture<>();
         echoRelease = new CompletableFuture<>();
@@ -470,6 +480,13 @@ final class InstanceSpotColdActivationTest {
                                 .submit(Echo.class)
                                 .toCompletableFuture();
                 echoHandled.get(4, TimeUnit.SECONDS);
+                var sourceOperations =
+                        ZLinkFrameworkRuntimeTestAccess.channels(source).spotRequestOperations();
+                var meshOperations = ZLinkJavaRawMeshNodeTestAccess.operationRegistry(node);
+                if (checkSourceEntries) {
+                    assertEquals(1, sourceOperations.pendingCount());
+                    assertEquals(0, meshOperations.pendingCount());
+                }
                 try (var permit =
                         applicationJobQueue
                                 .acquire(
@@ -485,6 +502,10 @@ final class InstanceSpotColdActivationTest {
                     assertEquals(1, applicationJobQueue.snapshot().permitsInUse());
                 }
                 assertEquals(1, initialized.get());
+                if (checkSourceEntries) {
+                    assertEquals(0, sourceOperations.pendingCount());
+                    assertEquals(0, meshOperations.pendingCount());
+                }
             } finally {
                 echoRelease.complete(null);
             }
@@ -704,7 +725,8 @@ final class InstanceSpotColdActivationTest {
                                     java.nio.ByteBuffer.wrap(envelope.applicationPayloadFrame()));
             try {
                 var second =
-                        node.requestInstanceSpot(
+                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                        node,
                                         new systems.zlink.framework.runtime.internal.service
                                                 .ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                                 envelope.targetNodeRid(),

@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
@@ -231,22 +230,6 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         return registerOnOwner(nanoTime.getAsLong() + timeoutNanos(timeout), null, Kind.REQUEST);
     }
 
-    /** Registers an Instance Spot request for an already selected route. */
-    public <T> Operation<T> registerInstanceRequestOnOwner(
-            Duration timeout,
-            String meshName,
-            RoutingId target,
-            long correlation,
-            long generation,
-            boolean local) {
-        if (!owner.isOnLane())
-            throw new IllegalStateException("registration requires its owner turn");
-        long deadline = nanoTime.getAsLong() + timeoutNanos(timeout);
-        Operation<T> operation = prepareRequestOperation(ZLinkServiceOperationIds.next());
-        operation.requestProgress().routeSelected(meshName, target, correlation, generation, local);
-        return registerOnOwner(deadline, Kind.REQUEST, operation);
-    }
-
     /** Registers a backpressured send before observing its binding admission terminal. */
     public CompletionStage<Void> submitSend(Supplier<CompletionStage<Void>> admitted) {
         Objects.requireNonNull(admitted, "admitted");
@@ -297,7 +280,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             }
         }
         var flow = ZLinkFlowContext.current();
-        if (submission && !ZLinkBlockingCalls.isRuntimeExecutionContext()) {
+        if (submission && ZLinkBlockingCalls.mayWaitForLaneTurn()) {
             try {
                 return CompletableFuture.completedFuture(
                         owner.awaitResult(() -> ZLinkFlowContext.call(flow, work)));
@@ -317,16 +300,32 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                 id, nanoTime.getAsLong() + timeoutNanos(timeout), submission, discardValue);
     }
 
+    public <T> CompletableFuture<T> submit(
+            Operation<T> operation,
+            Duration timeout,
+            Supplier<? extends CompletionStage<T>> submission,
+            Consumer<? super T> discardValue) {
+        return submitUntil(
+                operation, nanoTime.getAsLong() + timeoutNanos(timeout), submission, discardValue);
+    }
+
     /** Uses the absolute deadline already established before asynchronous preparation. */
     public <T> CompletableFuture<T> submitUntil(
             UUID id,
             long deadline,
             Supplier<? extends CompletionStage<T>> submission,
             Consumer<? super T> discardValue) {
+        return submitUntil(prepareOperation(id), deadline, submission, discardValue);
+    }
+
+    private <T> CompletableFuture<T> submitUntil(
+            Operation<T> completion,
+            long deadline,
+            Supplier<? extends CompletionStage<T>> submission,
+            Consumer<? super T> discardValue) {
         Objects.requireNonNull(submission, "submission");
-        Operation<T> completion = prepareOperation(id);
         submitTerminal(
-                id,
+                completion.id(),
                 deadline,
                 terminal -> {
                     CompletionStage<T> submitted =
@@ -374,7 +373,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                 completion);
     }
 
-    private <T> CompletionStage<Boolean> submitTerminal(
+    public <T> CompletionStage<Boolean> submitTerminal(
             UUID id,
             long deadline,
             Function<BiConsumer<T, Throwable>, CompletionStage<?>> submission,
