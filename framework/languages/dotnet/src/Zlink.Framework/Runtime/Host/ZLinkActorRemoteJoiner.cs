@@ -349,7 +349,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                                             "Source Preserve did not return confirmed authority."
                                         ),
                                     sourceAuthority,
-                                    actorRef
+                                    actorRef,
+                                    runtime.ForceStopToken
                                 )
                                 .ConfigureAwait(false);
                         relocationMetric.CompleteSource(settlement.Outcome);
@@ -410,7 +411,8 @@ internal sealed class ZLinkActorRemoteJoiner(
         IZLinkLocationRepository authorityStore,
         ZLinkAuthoritySnapshot sourceAuthoritySnapshot,
         ZLinkActorAuthorityPayload sourceAuthority,
-        ZLinkBackendActorRef sourceActorRef
+        ZLinkBackendActorRef sourceActorRef,
+        CancellationToken stopDeadline = default
     )
     {
         if (sourceCaptureStarted)
@@ -428,9 +430,23 @@ internal sealed class ZLinkActorRemoteJoiner(
                 )
             )
             {
-                var restored = await precommit
-                    .AbortSourceAsync(key, relocationId, CancellationToken.None)
-                    .ConfigureAwait(false);
+                ZLinkAuthoritySnapshot restored;
+                try
+                {
+                    restored = await precommit
+                        .AbortSourceAsync(key, relocationId, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception error)
+                    when (stopDeadline.IsCancellationRequested
+                        && ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None)
+                    )
+                {
+                    throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                        sourcePreserved: true,
+                        error: error
+                    );
+                }
                 if (
                     !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
                         new ZLinkAuthorityReadResult.Found(restored),

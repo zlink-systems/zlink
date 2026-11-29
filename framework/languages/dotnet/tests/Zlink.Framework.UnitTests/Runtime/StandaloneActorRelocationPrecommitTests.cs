@@ -86,10 +86,16 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
             .Token;
         var alternateTargetOwner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
-                await store.ClaimOwnerLeaseAsync("precommit-alternate-target", TimeSpan.FromMinutes(1))
+                await store.ClaimOwnerLeaseAsync(
+                    "precommit-alternate-target",
+                    TimeSpan.FromMinutes(1)
+                )
             )
             .Token;
-        var alternateTarget = Descriptor(RoutingId.From("precommit-alternate-target"), alternateTargetOwner);
+        var alternateTarget = Descriptor(
+            RoutingId.From("precommit-alternate-target"),
+            alternateTargetOwner
+        );
         await store.UpdateMeshNodeAsync(alternateTarget, ZLinkLocationWriteIntent.NewClaim);
         var source = Descriptor(RoutingId.From("precommit-source"), sourceOwner);
         var target = Descriptor(RoutingId.From("precommit-target"), targetOwner);
