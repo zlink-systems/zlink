@@ -2193,6 +2193,8 @@ final class ZLinkStreamRuntimeIngressTest {
     // Session creation and first dispatch are set-up, not the asserted race; they only need to
     // finish.
     private static final long SETUP_WAIT_SECONDS = 30;
+    // A shorter idle timeout lets this connection's close reach the next test's closed-metric sink.
+    private static final long LIVENESS_IDLE_SECONDS = 30;
 
     @org.junit.jupiter.api.RepeatedTest(DISCONNECT_SHUTDOWN_STRESS_ITERATIONS)
     void clientDisposeImmediatelyFollowedByDrainDoesNotSubmitActorUnbound() throws Exception {
@@ -3703,13 +3705,15 @@ final class ZLinkStreamRuntimeIngressTest {
                             registration -> {
                                 if (expectedReason.equals("idle_timeout"))
                                     StreamBuilders.streamNode(registration.streamNodes().getFirst())
-                                            .idleTimeout(Duration.ofSeconds(3));
+                                            .idleTimeout(Duration.ofSeconds(LIVENESS_IDLE_SECONDS));
                             });
             runtimes.add(runtime);
 
             TestSession session = awaitSession();
             assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
-            assertTrue(stream.sessionClosingSendsLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(
+                    stream.sessionClosingSendsLatch.await(
+                            LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
             runtime.closeAsync().toCompletableFuture().join();
 
             assertEquals(List.of(expectedReason), closeReasons);
