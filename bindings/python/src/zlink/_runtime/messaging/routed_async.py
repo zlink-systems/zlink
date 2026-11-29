@@ -38,7 +38,11 @@ from ..handles.native_support import (
     _native_extension,
 )
 from .message_materializer import Message
-from .native_parts import _consume_submitted_messages, _materialize_native_parts
+from .native_parts import (
+    _consume_submitted_messages,
+    _materialize_native_parts,
+    _submit_native_payload_sync,
+)
 
 
 _completion_contexts = count(1)
@@ -1039,8 +1043,14 @@ class CompletionOwner:
         return self._finish_initial_submit(entry, payload, outcome), entry.admitted
 
     def submit_send_sync(self, target, payload):
-        native_parts = _materialize_native_parts(payload)
-        rc, internal_errno, completion_id = self._submit_parts(target, native_parts, 0)
+        if _native_extension is not None:
+            rc, internal_errno = _submit_native_payload_sync(
+                self._socket._handle, target, payload
+            )
+            completion_id = 0
+        else:
+            native_parts = _materialize_native_parts(payload)
+            rc, internal_errno, completion_id = self._submit_parts(target, native_parts, 0)
         _consume_submitted_messages(payload, rc)
         if rc != int(SubmitResult.OK):
             _raise_result_error(SubmitError, SubmitResult, rc, internal_errno)
