@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.locations;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -13,11 +14,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +54,93 @@ final class ZLinkAggregateInventoryStoreTest {
             directory = directory.getParent();
         }
         throw new IllegalStateException("aggregate storage golden is missing");
+    }
+
+    @Test
+    void exportStandaloneActorCommitGolden() throws java.io.IOException {
+        var vector = GOLDEN.required("standaloneActorCommit");
+        var input = vector.required("input");
+        var target = input.required("target");
+        var approved = target.required("approvedUserSpot");
+        String actorId = input.required("actorId").asText();
+        String stableType = input.required("stableType").asText();
+        String owner = target.required("ownerId").asText();
+        long lease = target.required("ownerLeaseGeneration").asLong();
+        String mesh = target.required("meshName").asText();
+        var node = RoutingId.from(HEX.parseHex(target.required("routingIdHex").asText()));
+        long generation = target.required("nodeGeneration").asLong();
+        byte[] payload =
+                new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                stableType,
+                                actorId,
+                                approved.required("id").asText(),
+                                approved.required("generation").asLong(),
+                                ZLinkSpotKind.USER.value(),
+                                owner,
+                                lease,
+                                mesh,
+                                node,
+                                generation);
+        var participant =
+                new ZLinkAggregateParticipant(
+                        ZLinkAuthorityKeyCodec.actor(actorId),
+                        input.required("objectGeneration").asLong(),
+                        input.required("sourceAuthorityOwnerGeneration").asLong(),
+                        input.required("expectedStoreVersion").asText(),
+                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                        payload,
+                        "[]".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String digest = HEX.formatHex(ZLinkAggregateInventoryStore.digest(List.of(participant)));
+        var mapper = new ObjectMapper();
+        var expected =
+                mapper.createObjectNode()
+                        .put("targetAuthorityPayloadHex", HEX.formatHex(payload))
+                        .put("digestSha256", digest);
+        String output = System.getenv("ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT");
+        if (output == null) {
+            assertEquals(vector.required("expected"), expected);
+        } else {
+            mapper.writerWithDefaultPrettyPrinter().writeValue(Path.of(output).toFile(), expected);
+        }
+    }
+
+    @Test
+    void missingSealedAggregateRootRejectsInventoryLoad() {
+        var vector = nodes(GOLDEN.required("cases")).findFirst().orElseThrow();
+        var request = goldenRequest(vector);
+        var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkAggregateInventoryStore(provider);
+        store.store(request, () -> false).toCompletableFuture().join();
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStoreDelete(
+                                                providerKey(
+                                                        vector.required("root")
+                                                                .required("key")
+                                                                .asText())))),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                store.load(
+                                                fence,
+                                                request.participants().size(),
+                                                request.inventoryDigest(),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
+                failure.getCause());
     }
 
     static Stream<String> acceptedCases() {

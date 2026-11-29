@@ -12,9 +12,21 @@ import java.util.function.IntFunction;
 public final class ZLinkCapacityCounters {
     private final Map<ZLinkStoreKey, Long> deltas = new LinkedHashMap<>();
 
+    public record Identity(ZLinkMeshNodeDescriptorKey descriptor, String dimension) {}
+
+    public static Identity identity(ZLinkMeshNodeDescriptorKey descriptor, String dimension) {
+        return new Identity(descriptor, dimension);
+    }
+
     static ZLinkStoreKey key(
             ZLinkMeshNodeDescriptorKey descriptor, String dimension, String state) {
-        return new ZLinkStoreKey(prefix(descriptor) + dimension + '\0' + state);
+        Identity identity = identity(descriptor, dimension);
+        return key(identity, state);
+    }
+
+    private static ZLinkStoreKey key(Identity identity, String state) {
+        return new ZLinkStoreKey(
+                prefix(identity.descriptor()) + identity.dimension() + '\0' + state);
     }
 
     static String prefix(ZLinkMeshNodeDescriptorKey descriptor) {
@@ -26,7 +38,7 @@ public final class ZLinkCapacityCounters {
                 + '\0';
     }
 
-    static String spotType(ZLinkPlacementObjectKind kind, String stableType) {
+    public static String spotType(ZLinkPlacementObjectKind kind, String stableType) {
         return "spot-type\0"
                 + switch (kind) {
                     case USER_SPOT -> "userSpot";
