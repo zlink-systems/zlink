@@ -1713,10 +1713,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             ZLinkObjectCreationDeadline.exceeded(
                                                                     null));
                                                 }
-                                                return CompletableFuture.supplyAsync(
-                                                                () -> null,
-                                                                CompletableFuture.delayedExecutor(
-                                                                        10, TimeUnit.MILLISECONDS))
+                                                return delayForAuthorityPoll(deadline)
                                                         .thenCompose(
                                                                 ignored ->
                                                                         observeUserSpotAuthority(
@@ -1729,6 +1726,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 selectTarget));
                                             });
                         });
+    }
+
+    private static CompletionStage<Void> delayForAuthorityPoll(long deadline) {
+        if (System.currentTimeMillis() >= deadline) {
+            return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
+        }
+        return CompletableFuture.runAsync(
+                () -> {}, CompletableFuture.delayedExecutor(10, TimeUnit.MILLISECONDS));
     }
 
     private ZLinkObjectReservationRequest userSpotReservationRequest(
@@ -2825,70 +2830,152 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         String key = systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId);
         return store.read(key, () -> false)
                 .thenCompose(
-                        current -> {
-                            if (current instanceof ZLinkAuthoritySnapshot existing) {
-                                var authority =
-                                        userSpotAuthorities
-                                                .decode(existing.payload())
-                                                .orElseThrow();
-                                requireInstanceSpotType(
-                                        authority.instance().isPresent(),
-                                        authority.stableType(),
-                                        requestedType);
-                                if (existing.allocation().state()
-                                        == systems.zlink.framework.runtime.internal.locations
-                                                .ZLinkPlacementAllocationState.ACTIVE) {
-                                    return systems.zlink.framework.runtime.internal.spots
-                                            .SpotTransportAddressResolver.resolveForCall(
-                                                    userSpotLocationResolvers
-                                                            .resolveReadySpot(spotId, existing)
-                                                            .thenApply(
-                                                                    route ->
-                                                                            Optional.ofNullable(
-                                                                                            route)
-                                                                                    .map(
-                                                                                            systems
-                                                                                                            .zlink
-                                                                                                            .framework
-                                                                                                            .runtime
-                                                                                                            .internal
-                                                                                                            .spots
-                                                                                                            .SpotTransportAddress
-                                                                                                    ::fromRoute)),
-                                                    true)
-                                            .thenCompose(
-                                                    route ->
-                                                            route == null
-                                                                    ? coldInstanceActivation(
-                                                                            authority.meshName(),
-                                                                            authority.stableType(),
-                                                                            spotId,
-                                                                            activationDeadline,
-                                                                            requestDeadline)
-                                                                    : resolveInstanceSpotRoute(
-                                                                            spotId,
-                                                                            requestedType,
-                                                                            requestedMesh,
-                                                                            activationDeadline,
-                                                                            requestDeadline,
-                                                                            route));
-                                }
-                                return coldInstanceActivation(
-                                        authority.meshName(),
-                                        authority.stableType(),
+                        current ->
+                                resolveInstanceSpotAuthority(
                                         spotId,
+                                        requestedType,
+                                        requestedMesh,
                                         activationDeadline,
-                                        requestDeadline);
-                            }
-                            requireAcceptingNewState();
-                            String meshName = resolveObjectMesh(requestedMesh);
-                            return coldInstanceActivation(
-                                    meshName,
-                                    requestedType,
-                                    spotId,
-                                    activationDeadline,
-                                    requestDeadline);
-                        });
+                                        requestDeadline,
+                                        store,
+                                        key,
+                                        current));
+    }
+
+    private CompletionStage<InstanceActivation> resolveInstanceSpotAuthority(
+            String spotId,
+            String requestedType,
+            String requestedMesh,
+            long activationDeadline,
+            OptionalLong requestDeadline,
+            ZLinkLocationRepository store,
+            String key,
+            ZLinkAuthorityReadResult current) {
+        if (current instanceof ZLinkAuthoritySnapshot existing) {
+            var authority = userSpotAuthorities.decode(existing.payload()).orElseThrow();
+            requireInstanceSpotType(
+                    authority.instance().isPresent(), authority.stableType(), requestedType);
+            if (existing.allocation().state()
+                    == systems.zlink.framework.runtime.internal.locations
+                            .ZLinkPlacementAllocationState.ACTIVE) {
+                return systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver
+                        .resolveForCall(
+                                userSpotLocationResolvers
+                                        .resolveReadySpot(spotId, existing)
+                                        .thenApply(
+                                                route ->
+                                                        Optional.ofNullable(route)
+                                                                .map(
+                                                                        systems.zlink.framework
+                                                                                        .runtime
+                                                                                        .internal
+                                                                                        .spots
+                                                                                        .SpotTransportAddress
+                                                                                ::fromRoute)),
+                                true)
+                        .thenCompose(
+                                route ->
+                                        route == null
+                                                ? coldInstanceActivation(
+                                                        authority.meshName(),
+                                                        authority.stableType(),
+                                                        spotId,
+                                                        activationDeadline,
+                                                        requestDeadline)
+                                                : resolveInstanceSpotRoute(
+                                                        spotId,
+                                                        requestedType,
+                                                        requestedMesh,
+                                                        activationDeadline,
+                                                        requestDeadline,
+                                                        route));
+            }
+            if (existing.allocation().state()
+                    == systems.zlink.framework.runtime.internal.locations
+                            .ZLinkPlacementAllocationState.PENDING) {
+                long deadline = requestDeadline.orElse(activationDeadline);
+                return userSpotLocationResolvers
+                        .listLiveMeshNodes(authority.meshName())
+                        .thenCompose(
+                                descriptors -> {
+                                    var allocation = existing.allocation();
+                                    var target =
+                                            descriptors.stream()
+                                                    .filter(
+                                                            descriptor ->
+                                                                    descriptor
+                                                                                    .rid()
+                                                                                    .equals(
+                                                                                            allocation
+                                                                                                    .descriptor()
+                                                                                                    .rid())
+                                                                            && descriptor
+                                                                                            .lifecycleGeneration()
+                                                                                    == allocation
+                                                                                            .descriptorLifecycleGeneration())
+                                                    .findFirst();
+                                    if (target.isPresent()) {
+                                        return CompletableFuture.completedFuture(
+                                                coldInstanceActivation(
+                                                        authority.meshName(),
+                                                        spotId,
+                                                        activationDeadline,
+                                                        new InstanceTarget(
+                                                                authority.stableType(),
+                                                                target.orElseThrow())));
+                                    }
+                                    return awaitAuthorityChange(
+                                                    store, key, existing.storeVersion(), deadline)
+                                            .thenCompose(
+                                                    changed ->
+                                                            resolveInstanceSpotAuthority(
+                                                                    spotId,
+                                                                    requestedType,
+                                                                    requestedMesh,
+                                                                    activationDeadline,
+                                                                    requestDeadline,
+                                                                    store,
+                                                                    key,
+                                                                    changed));
+                                });
+            }
+            return coldInstanceActivation(
+                    authority.meshName(),
+                    authority.stableType(),
+                    spotId,
+                    activationDeadline,
+                    requestDeadline);
+        }
+        requireAcceptingNewState();
+        String meshName = resolveObjectMesh(requestedMesh);
+        return coldInstanceActivation(
+                meshName, requestedType, spotId, activationDeadline, requestDeadline);
+    }
+
+    private static CompletionStage<ZLinkAuthorityReadResult> awaitAuthorityChange(
+            ZLinkLocationRepository locations, String key, String observedVersion, long deadline) {
+        ZLinkStoreCancellation cancellation = () -> System.currentTimeMillis() >= deadline;
+        return delayForAuthorityPoll(deadline)
+                .thenCompose(
+                        ignored ->
+                                ZLinkObjectCreationDeadline.classify(
+                                                locations.read(key, cancellation), deadline)
+                                        .thenCompose(
+                                                current -> {
+                                                    if (!(current
+                                                                    instanceof
+                                                                    ZLinkAuthoritySnapshot snapshot)
+                                                            || !snapshot.storeVersion()
+                                                                    .equals(observedVersion)) {
+                                                        return CompletableFuture.completedFuture(
+                                                                current);
+                                                    }
+                                                    return awaitAuthorityChange(
+                                                            locations,
+                                                            key,
+                                                            observedVersion,
+                                                            deadline);
+                                                }));
     }
 
     private static void requireInstanceSpotType(
@@ -2909,19 +2996,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return selectInstanceSpotTarget(meshName, stableType, requestDeadline)
                 .thenApply(
                         target ->
-                                new InstanceActivation(
-                                        routeMeshNodesByName.get(meshName),
-                                        new systems.zlink.framework.runtime.internal.service
-                                                .ZLinkServiceM6BWireCodec.InstanceColdActivation(
-                                                target.descriptor().rid(),
-                                                target.descriptor().lifecycleGeneration(),
-                                                spotId,
-                                                meshName,
-                                                target.stableType(),
-                                                Long.toString(
-                                                        target.descriptor().descriptorRevision()),
-                                                activationDeadline),
-                                        target.stableType()));
+                                coldInstanceActivation(
+                                        meshName, spotId, activationDeadline, target));
+    }
+
+    private InstanceActivation coldInstanceActivation(
+            String meshName, String spotId, long activationDeadline, InstanceTarget target) {
+        requireAcceptingNewState();
+        return new InstanceActivation(
+                routeMeshNodesByName.get(meshName),
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                        .InstanceColdActivation(
+                        target.descriptor().rid(),
+                        target.descriptor().lifecycleGeneration(),
+                        spotId,
+                        meshName,
+                        target.stableType(),
+                        Long.toString(target.descriptor().descriptorRevision()),
+                        activationDeadline),
+                target.stableType());
     }
 
     CompletionStage<String> resolveInstanceType(String meshName, String requestedType) {
