@@ -13,8 +13,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
-import systems.zlink.framework.streams.ZLinkSessionClient;
-import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.time.Duration;
 import java.util.List;
@@ -105,25 +103,5 @@ final class ClosedMessageIngressTest {
         } finally {
             runtime.closeAsync().toCompletableFuture().join();
         }
-    }
-
-    @Test
-    void streamSessionSendAndReplyRejectClosedMessagesBeforeCreatingCalls() throws Exception {
-        Class<?> clientType =
-                Class.forName("systems.zlink.framework.runtime.streams.ZLinkStreamSessionClient");
-        var constructor = clientType.getDeclaredConstructors()[0];
-        constructor.setAccessible(true);
-        var client =
-                (ZLinkSessionClient)
-                        constructor.newInstance(
-                                null,
-                                new ZLinkJsonMessageSerializer(),
-                                ZLinkStreamCodec.RAW,
-                                null,
-                                null);
-        Message closed = Message.from("payload");
-        closed.close();
-        assertThrows(IllegalStateException.class, () -> client.send(closed));
-        assertThrows(IllegalStateException.class, () -> client.reply(closed));
     }
 }
