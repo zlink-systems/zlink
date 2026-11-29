@@ -66,7 +66,7 @@ TEST_P (StandaloneActorInventory, SealedDigestMatchesPublishedAuthority)
                        .value ());
     ASSERT_TRUE (authority.record_target_prepared (source, prepare).result ().value ());
     const auto published =
-      authority.publish (source, target, placement.owner, placement, "root", 1, {}, {},
+      authority.publish (source, target, placement.owner, placement, "root", 1, {},
                          prepare.coordinator.expected_authority_store_version, prepare.relocation,
                          {"source-owner", 1}, &prepare, spot);
     ASSERT_EQ (published.status, authority_publish_status_t::published);

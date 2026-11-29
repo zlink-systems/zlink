@@ -49,6 +49,14 @@ namespace mesh_endpoint_notation = zlink::framework::runtime::transport;
 
 namespace zlink::framework::detail
 {
+framework_error_kind_t classify_remote_actor_join_target_failure (
+  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept
+{
+    return failure_code ? runtime::host::classify_relocation_failure_code (
+                            static_cast<std::uint32_t> (*failure_code))
+                        : framework_error_kind_t::internal_failure;
+}
+
 namespace
 {
 task_t<bool>
@@ -501,11 +509,11 @@ host::actor_join_operation_result_t actor_join_typed_terminal (framework_error_k
     return result;
 }
 
-host::actor_join_operation_result_t
-admit_wire_actor_join (const std::shared_ptr<spot_node_builder_state_t> &spot_state,
-                       const zlink::routing_id_t &local_node_rid,
-                       const runtime::protocol::actor_join_request_t &request,
-                       const std::optional<runtime::protocol::application_payload_t> &payload,
+task_t<host::actor_join_operation_result_t>
+admit_wire_actor_join (std::shared_ptr<spot_node_builder_state_t> spot_state,
+                       zlink::routing_id_t local_node_rid,
+                       runtime::protocol::actor_join_request_t request,
+                       std::optional<runtime::protocol::application_payload_t> payload,
                        serializer_registry_t *serializers)
 {
     host::actor_join_operation_result_t rejected;
@@ -522,15 +530,12 @@ admit_wire_actor_join (const std::shared_ptr<spot_node_builder_state_t> &spot_st
         if (!detail::is_valid_actor_id (request.actor.actor_id)
             || !valid_identifier (request.actor.actor_id)
             || !valid_identifier (request.target_spot.spot_id)) {
-            return actor_join_typed_terminal (framework_error_kind_t::protocol_error);
+            co_return actor_join_typed_terminal (framework_error_kind_t::protocol_error);
         }
         const auto target =
-          spot.resolve_wire_actor_join_target (request.target_spot, request.entry);
-        if (!target)
-            return actor_join_typed_terminal (target.error_kind (),
-                                              detail::failure_code (*target.error ()));
+          co_await spot.resolve_wire_actor_join_target_async (request.target_spot, request.entry);
         if (request.target_spot.target_node_routing_id != local_node_rid.to_bytes ())
-            return actor_join_typed_terminal (framework_error_kind_t::protocol_error);
+            co_return actor_join_typed_terminal (framework_error_kind_t::protocol_error);
         // The actor fence's node coordinates name the CURRENT owner — the
         // source node originating this proposal.
         // actorJoin(28) supplies no type; the empty marker is intentional.
@@ -543,17 +548,7 @@ admit_wire_actor_join (const std::shared_ptr<spot_node_builder_state_t> &spot_st
           {}, request.actor.actor_id, request.actor.object_generation);
         const auto payload_message =
           payload ? zlink::message_t::from (payload->payload_bytes ()) : zlink::message_t{};
-        spot_id_t target_spot_id;
-        if (request.entry) {
-            const auto entry_spot_id = spot.resolve_entry_spot_id ();
-            if (!entry_spot_id)
-                return actor_join_typed_terminal (framework_error_kind_t::not_found);
-            target_spot_id = *entry_spot_id;
-        } else {
-            target_spot_id = spot_id_t (request.target_spot.spot_id);
-        }
-        if (target_spot_id != request.target_spot.spot_id)
-            return actor_join_typed_terminal (framework_error_kind_t::protocol_error);
+        const auto target_spot_id = spot_id_t (request.target_spot.spot_id);
         std::optional<runtime::protocol::application_payload_t> result_application_reply;
         {
             // Approval-only admission (spec 15 §478-527): run the
@@ -573,44 +568,40 @@ admit_wire_actor_join (const std::shared_ptr<spot_node_builder_state_t> &spot_st
               request.correlation);
             // This runs in the target Spot's admission lifecycle item
             // (dispatch_wire_actor_join_admission), so the admission is inline.
-            const auto admitted =
-              spot
-                .admit_remote_actor_to_spot (
-                  std::move (transfer_id), actor_ref, spot_id_t{}, target_spot_id, payload_message,
-                  request.actor.target_node_generation, request.correlation,
-                  request.actor.authority_owner_generation, request.actor.target_node_generation,
-                  request.actor.owner_lease_generation, true, request.target_spot.object_generation,
-                  request.target_spot.authority_owner_generation)
-                .result ();
+            const auto admitted = co_await spot.admit_remote_actor_to_spot (
+              std::move (transfer_id), actor_ref, spot_id_t{}, target_spot_id, payload_message,
+              request.actor.target_node_generation, request.correlation,
+              request.actor.authority_owner_generation, request.actor.target_node_generation,
+              request.actor.owner_lease_generation, true, request.target_spot.object_generation,
+              request.target_spot.authority_owner_generation);
             auto application_reply =
-              canonical_actor_join_application_reply (admitted.value ().reply, serializers);
-            if (!admitted.value ().accepted) {
+              canonical_actor_join_application_reply (admitted.reply, serializers);
+            if (!admitted.accepted) {
                 rejected.application_reply = std::move (application_reply.value ());
-                return rejected;
+                co_return rejected;
             }
             result_application_reply = std::move (application_reply.value ());
         }
         host::actor_join_operation_result_t result;
         result.join_result = runtime::protocol::actor_join_result_t::accepted;
-        result.spot =
-          runtime::protocol::actor_join_reply_spot_ref_t{target_spot_id, target.value ()};
+        result.spot = runtime::protocol::actor_join_reply_spot_ref_t{target_spot_id, target};
         // Approval-only: membership has not moved yet, so the accepted
         // reply carries the PROPOSED membership epoch (current + 1 — the
         // analog of java's admission-reply coreMembershipEpoch + 1). The
         // target CAS later in the transfer sequence is what actually
         // advances membership.
         result.membership_epoch =
-          spot.resolve_actor_membership_epoch (request.actor.actor_id).value_or (0) + 1;
+          (co_await spot.resolve_actor_membership_epoch (request.actor.actor_id)).value_or (0) + 1;
         result.receive_chunk_limit_bytes =
           static_cast<std::uint32_t> (detail::spot_actor_join_advertised_receive_chunk_limit_bytes);
         result.application_reply = std::move (result_application_reply);
-        return result;
+        co_return result;
     }
     catch (const framework_exception_t &error) {
-        return actor_join_typed_terminal (error.kind (), detail::failure_code (error));
+        co_return actor_join_typed_terminal (error.kind (), detail::failure_code (error));
     }
     catch (...) {
-        return actor_join_typed_terminal (framework_error_kind_t::internal_failure);
+        co_return actor_join_typed_terminal (framework_error_kind_t::internal_failure);
     }
 }
 
@@ -858,10 +849,11 @@ task_t<void> mesh_node_runtime_t::start (
           spot_node_runtime_t spot (spot_state);
           spot.dispatch_wire_actor_join_admission (
             spot_id_t (request.target_spot.spot_id), request.actor.actor_id,
-            [spot_state, routing_id, request, payload = std::move (payload), serializers,
-             completion] () -> task_t<void> {
-                completion (
-                  admit_wire_actor_join (spot_state, routing_id, request, payload, serializers));
+            [spot_state = spot_state, routing_id, request = request, payload = std::move (payload),
+             serializers, completion] () mutable -> task_t<void> {
+                completion (co_await admit_wire_actor_join (std::move (spot_state), routing_id,
+                                                            std::move (request),
+                                                            std::move (payload), serializers));
                 co_return;
             },
             [completion] (result_t<void> rejected) {
@@ -876,16 +868,19 @@ task_t<void> mesh_node_runtime_t::start (
       },
       [spot_state] (runtime::stateful::frozen_object_state_t &frozen,
                     const runtime::stateful::object_ref_t &target,
+                    const runtime::protocol::relocation_prepare_t &prepare,
+                    std::chrono::steady_clock::time_point deadline, std::stop_token cancellation) {
+          return spot_node_runtime_t (spot_state)
+            .consume_actor_join_recovery_async (frozen, target, prepare, deadline, cancellation);
+      },
+      [spot_state] (const runtime::stateful::object_ref_t &target,
                     const runtime::protocol::relocation_prepare_t &prepare) {
-          return spot_node_runtime_t (spot_state)
-            .consume_actor_join_recovery_async (frozen, target, prepare);
+          return spot_node_runtime_t (spot_state).actor_relocation_target_spot (target, prepare);
       },
-      [spot_state] (const runtime::stateful::object_ref_t &target) {
-          return spot_node_runtime_t (spot_state).actor_relocation_target_spot (target);
-      },
-      [spot_state] (const std::string &stable_type, const runtime::stateful::object_ref_t &target) {
+      [spot_state] (const std::string &stable_type, const runtime::stateful::object_ref_t &target,
+                    const std::string &handoff_id) {
           return spot_node_runtime_t (spot_state)
-            .discard_actor_join_recovery_async (stable_type, target);
+            .discard_actor_join_recovery_async (stable_type, target, handoff_id);
       },
       [spot_state] (const runtime::stateful::object_ref_t &target,
                     std::uint64_t target_node_generation,
@@ -1388,7 +1383,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
                          relocation, coordinator, deadline_unix_ms] (
                           const std::vector<runtime::stateful::frozen_object_state_t> &,
                           const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           runtime::protocol::relocation_object_kind_t kind;
           switch (source.kind) {
               case runtime::stateful::object_kind_t::actor:
@@ -1401,9 +1396,10 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
                   kind = runtime::protocol::relocation_object_kind_t::instance_spot;
                   break;
               default:
-                  co_return runtime::stateful::relocation_reason_t::restore_failed;
+                  co_return runtime::stateful::relocation_prepare_result_t{
+                    runtime::stateful::relocation_reason_t::restore_failed};
           }
-          co_return co_await _node->prepare_relocation_remote (
+          const auto prepared = co_await _node->prepare_relocation_remote (
             target.rid,
             runtime::protocol::relocation_prepare_t{
               relocation,
@@ -1422,6 +1418,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
               static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
               deadline_unix_ms},
             std::chrono::seconds (5));
+          co_return prepared;
       },
       .send_state_chunk =
         [this, target] (const runtime::protocol::relocation_state_t &chunk) -> task_t<bool> {
@@ -1609,7 +1606,7 @@ mesh_node_runtime_t::relocate_application_unit (
         [this, target, status, sources, stable_types, principal_index, relocation, coordinator,
          deadline_unix_ms] (const std::vector<frozen_object_state_t> &,
                             const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           runtime::protocol::relocation_object_kind_t kind;
           switch (sources[principal_index].kind) {
               case object_kind_t::actor:
@@ -1622,9 +1619,10 @@ mesh_node_runtime_t::relocate_application_unit (
                   kind = runtime::protocol::relocation_object_kind_t::instance_spot;
                   break;
               default:
-                  co_return runtime::stateful::relocation_reason_t::restore_failed;
+                  co_return runtime::stateful::relocation_prepare_result_t{
+                    runtime::stateful::relocation_reason_t::restore_failed};
           }
-          co_return co_await _node->prepare_relocation_remote (
+          const auto prepared = co_await _node->prepare_relocation_remote (
             target.rid,
             runtime::protocol::relocation_prepare_t{
               relocation,
@@ -1644,6 +1642,7 @@ mesh_node_runtime_t::relocate_application_unit (
               static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
               deadline_unix_ms},
             std::chrono::seconds (5));
+          co_return prepared;
       },
       .send_state_chunk =
         [this, target] (const runtime::protocol::relocation_state_t &chunk) -> task_t<bool> {
@@ -3431,7 +3430,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       .prepare_target = [this, s,
                          object] (const std::vector<runtime::stateful::frozen_object_state_t> &,
                                   const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           co_return co_await _node->prepare_relocation_remote (
             s->target.node_rid,
             runtime::protocol::relocation_prepare_t{
@@ -3588,9 +3587,10 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
         }
         (void) co_await abort_remote_actor_join_seal (s);
         throw framework_exception_t (
-          data_lost        ? framework_error_kind_t::data_lost
-          : authority_lost ? framework_error_kind_t::unavailable
-                           : framework_error_kind_t::internal_failure,
+          data_lost ? framework_error_kind_t::data_lost
+          : authority_lost
+            ? framework_error_kind_t::unavailable
+            : classify_remote_actor_join_target_failure (relocated.target_failure_code),
           "canonical Actor Join relocation did not complete (terminal="
             + std::to_string (static_cast<int> (relocated.terminal))
             + ", reason=" + std::to_string (static_cast<int> (relocated.reason)) + ")"

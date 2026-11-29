@@ -103,12 +103,12 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
              std::string relocation_reference,
              std::uint32_t checksum_crc32c,
              inventory_digest_t inventory_digest,
-             std::vector<std::byte> target_application_payload = {},
              std::string expected_store_version = {},
              protocol::relocation_id_t relocation = {},
              location_owner_token_t source_owner = {},
              const protocol::relocation_prepare_t *prepare = nullptr,
-             const std::optional<actor_relocation_spot_t> &target_spot = {}) override
+             const std::optional<actor_relocation_spot_t> &target_spot = {},
+             std::vector<std::byte> target_application_payload = {}) override
     {
         if (target.kind != source.kind || target.key != source.key
             || target.object_generation != source.object_generation

@@ -2,6 +2,7 @@
 
 #include "actor_maintenance_join_host_access.hpp"
 #include "stateful_object_lane_test_access.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include <gtest/gtest.h>
 #include <utility>
@@ -107,19 +108,22 @@ void public_host_runtime_test_access_t::lifecycle_turn (public_host_runtime_t &h
     host._lifecycle_configuration_lane.run (std::move (work)).get ();
 }
 
-void public_host_runtime_test_access_t::observe_entry_join (
+void public_host_runtime_test_access_t::observe_remote_join (
   public_host_runtime_t &host,
   std::string actor_id,
+  bool entry,
   std::function<void ()> dispatched,
   std::function<void (const actor_join_operation_result_t &)> replied,
-  std::function<void ()> prepared)
+  std::function<void ()> prepared,
+  std::function<void ()> restoring,
+  std::function<void ()> recovery_observed)
 {
     lifecycle_turn (host, [&] {
-        host._actor_join_target = [target = std::move (host._actor_join_target), actor_id,
+        host._actor_join_target = [target = std::move (host._actor_join_target), actor_id, entry,
                                    dispatched = std::move (dispatched),
                                    replied = std::move (replied)] (const auto &request,
                                                                    auto payload, auto complete) {
-            if (!request.entry || request.actor.actor_id != actor_id) {
+            if (request.entry != entry || request.actor.actor_id != actor_id) {
                 target (request, std::move (payload), std::move (complete));
                 return;
             }
@@ -131,12 +135,32 @@ void public_host_runtime_test_access_t::observe_entry_join (
             dispatched ();
         };
         host._actor_join_relocation_prepare_validator =
-          [validate = std::move (host._actor_join_relocation_prepare_validator),
-           actor_id = std::move (actor_id), prepared = std::move (prepared)] (const auto &prepare) {
+          [validate = std::move (host._actor_join_relocation_prepare_validator), actor_id,
+           prepared = std::move (prepared)] (const auto &prepare) {
               if (prepare.object.kind == protocol::relocation_object_kind_t::actor
                   && prepare.object.object_id == actor_id)
                   prepared ();
               return validate (prepare);
+          };
+        host._actor_join_recovery_consumer =
+          [consume = std::move (host._actor_join_recovery_consumer),
+           actor_id = std::move (actor_id), restoring = std::move (restoring),
+           recovery_observed = std::move (recovery_observed)] (auto &frozen, const auto &target,
+                                                               const auto &prepare, auto deadline,
+                                                               auto cancellation) {
+              auto result = consume (frozen, target, prepare, deadline, cancellation);
+              if (target.key != actor_id)
+                  return result;
+              restoring ();
+              if (!recovery_observed)
+                  return result;
+              const auto observe = [] (auto pending,
+                                       std::function<void ()> observed) -> decltype (pending) {
+                  auto ready = co_await runtime::await_result (std::move (pending));
+                  observed ();
+                  co_return ready;
+              };
+              return observe (std::move (result), recovery_observed);
           };
     });
 }
@@ -219,8 +243,7 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
     staging->targets.push_back (target);
     staging->wire_objects.push_back ({});
     staging->restore_identity.reference = "accepted-source-boundary";
-    return host.restore_relocation_assembly (pending, staging,
-                                             host.actor_relocation_target_spot (target));
+    return host.restore_relocation_assembly (pending, staging, std::nullopt);
 }
 
 task_t<bool> public_host_runtime_test_access_t::activate_stale_actor_attempt (

@@ -87,8 +87,8 @@ void verify_actor_commit_is_replayable_until_deadline ()
     return_admission.source_spot_id = "spot-b";
     return_admission.target_spot_id = "spot-a";
     assert (coordinator.try_add_admission ("transfer-return", return_admission));
-    assert (coordinator.phase ("player:actor-commit-replay")
-            == spots::actor_move_phase_t::target_pending);
+    assert (!coordinator.phase ("player:actor-commit-replay"));
+    assert (coordinator.is_current ("player:actor-commit-replay", "transfer-return"));
     coordinator.fail_commit ("transfer-return", false);
     assert (!coordinator.phase ("player:actor-commit-replay"));
 
@@ -457,15 +457,12 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
           return std::nullopt;
       },
       [] (stateful::frozen_object_state_t &, const stateful::object_ref_t &,
-          const protocol::relocation_prepare_t &) -> zlink::framework::task_t<bool> {
-          co_return true;
-      },
-      [] (const stateful::object_ref_t &) -> std::optional<stateful::actor_relocation_spot_t> {
-          return std::nullopt;
-      },
-      [] (const std::string &, const stateful::object_ref_t &) -> zlink::framework::task_t<void> {
-          co_return;
-      },
+          const protocol::relocation_prepare_t &, std::chrono::steady_clock::time_point,
+          std::stop_token) -> zlink::framework::task_t<bool> { co_return true; },
+      [] (const stateful::object_ref_t &, const protocol::relocation_prepare_t &)
+        -> std::optional<stateful::actor_relocation_spot_t> { return std::nullopt; },
+      [] (const std::string &, const stateful::object_ref_t &,
+          const std::string &) -> zlink::framework::task_t<void> { co_return; },
       [] (const stateful::object_ref_t &, std::uint64_t, std::uint64_t) { return true; });
     source->start ();
     target->start ();

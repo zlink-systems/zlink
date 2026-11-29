@@ -264,14 +264,14 @@ class authority_relocation_port_t
              std::string relocation_reference,
              std::uint32_t checksum_crc32c,
              inventory_digest_t inventory_digest,
-             std::vector<std::byte> target_application_payload = {},
              /* The StoreVersion the relocation NewOwner CAS expects (the source
               * fence); empty for a publish that is not a relocation CAS. */
              std::string expected_store_version = {},
              protocol::relocation_id_t relocation = {},
              location_owner_token_t source_owner = {},
              const protocol::relocation_prepare_t *prepare = nullptr,
-             const std::optional<actor_relocation_spot_t> &target_spot = {}) = 0;
+             const std::optional<actor_relocation_spot_t> &target_spot = {},
+             std::vector<std::byte> target_application_payload = {}) = 0;
     virtual task_t<std::optional<std::string>>
     begin_source_capture (const std::vector<object_ref_t> &,
                           const relocation_authority_fence_t &fence,
@@ -379,6 +379,16 @@ struct relocation_unit_t
 
 enum class relocation_reason_t;
 
+struct relocation_prepare_result_t
+{
+    relocation_reason_t reason;
+    std::optional<protocol::framework_error_code> failure_code;
+
+    relocation_prepare_result_t (
+      relocation_reason_t reason,
+      std::optional<protocol::framework_error_code> failure_code = std::nullopt) noexcept;
+};
+
 struct eligible_relocation_unit_t
 {
     relocation_unit_t unit;
@@ -409,8 +419,8 @@ struct eligible_relocation_unit_t
          * once the target's relay-ready reply arrives (after the target
          * assembled, verified, and restored the payload). Sealed Session
          * identities are carried in the canonical envelope. */
-        std::function<task_t<relocation_reason_t> (const std::vector<frozen_object_state_t> &,
-                                                   const relocation_payload_manifest_t &)>
+        std::function<task_t<relocation_prepare_result_t> (
+          const std::vector<frozen_object_state_t> &, const relocation_payload_manifest_t &)>
           prepare_target;
         /* Sends one relocationState chunk on the same ordered mesh
          * connection as the Restore request and the relay lane. */
@@ -512,6 +522,13 @@ enum class relocation_reason_t
     authority_missing
 };
 
+inline relocation_prepare_result_t::relocation_prepare_result_t (
+  relocation_reason_t reason_value,
+  std::optional<protocol::framework_error_code> failure_code_value) noexcept :
+    reason (reason_value), failure_code (failure_code_value)
+{
+}
+
 struct target_only_cas_t
 {
     std::vector<object_ref_t> sources;
@@ -534,6 +551,7 @@ struct relocation_result_t
      * source clock. Zero when the unit never reached the seal. */
     std::chrono::steady_clock::duration source_stall{};
     source_relocation_settlement_t settlement;
+    std::optional<protocol::framework_error_code> target_failure_code;
 };
 
 // Readiness transfers Join completion; the continuation owns source settlement only.
@@ -756,7 +774,7 @@ class maintenance_runtime_t
                                      std::span<const object_ref_t> before_capture = {});
     task_t<stateful_error_t>
     resume_preserved_source (const std::shared_ptr<relocation_terminal_state_t> &state);
-    task_t<relocation_reason_t>
+    task_t<relocation_prepare_result_t>
     prepare_target (const eligible_relocation_unit_t::canonical_wire_context_t &context,
                     const std::vector<frozen_object_state_t> &participants,
                     const relocation_payload_manifest_t &manifest);

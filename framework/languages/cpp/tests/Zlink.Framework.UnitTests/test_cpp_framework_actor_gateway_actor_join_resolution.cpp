@@ -147,22 +147,29 @@ int remote_actor_join_resolves_store_type_and_reports_typed_terminals ()
             spots.bind_service_provider (provider);
         }
 
+        constexpr auto actor_key = "StoreActor:store-resolved-actor";
         const auto wire_actor = test_actor_ref (
           "actor-owner", scenario == scenario_t::forged ? "ForgedActor" : "StoreActor",
           "store-resolved-actor", 17);
         if (scenario == scenario_t::reject_while_source_remote
             || scenario == scenario_t::accept_while_source_remote) {
             if (!node->actor_transfer_coordinator->try_begin_source_remote (
-                  "StoreActor:store-resolved-actor", "previous-source-transfer"))
+                  actor_key, "previous-source-transfer"))
                 return result_t<spot_actor_join_result_t>::failure (
                   framework_error_kind_t::internal_failure, "source transfer setup failed");
         }
+        const auto transfer_id = "store-resolution-" + std::to_string (static_cast<int> (scenario));
         const auto result =
           spots
-            .admit_remote_actor_to_spot (
-              "store-resolution-" + std::to_string (static_cast<int> (scenario)), wire_actor,
-              spot_id_t ("source-spot"), spot->spot_id, zlink::message_t{}, 1, 2, 23, 19, 29)
+            .admit_remote_actor_to_spot (transfer_id, wire_actor, spot_id_t ("source-spot"),
+                                         spot->spot_id, zlink::message_t{}, 1, 2, 23, 19, 29)
             .result ();
+        if (scenario == scenario_t::accept_while_source_remote
+            && (!node->actor_transfer_coordinator->is_current (actor_key, transfer_id)
+                || node->actor_transfer_coordinator->phase (actor_key)
+                     != actor_move_phase_t::source_remote))
+            return result_t<spot_actor_join_result_t>::failure (
+              framework_error_kind_t::internal_failure, "approval replaced the source slot");
         spots.release_native_handles ();
         return result;
     };
@@ -204,10 +211,9 @@ int remote_actor_join_resolves_store_type_and_reports_typed_terminals ()
     const auto rejected = run (scenario_t::reject_while_source_remote, admission_calls);
     if (!rejected || rejected.value ().accepted)
         return 9;
-    if (const auto conflict = expect_terminal (scenario_t::accept_while_source_remote,
-                                               framework_error_kind_t::unavailable, 10);
-        conflict != 0)
-        return conflict;
+    const auto accepted = run (scenario_t::accept_while_source_remote, admission_calls);
+    if (!accepted || !accepted.value ().accepted)
+        return 10;
     return admission_calls.load () == 3 ? 0 : 8;
 }
 } // namespace zlink::framework::test::actor_gateway

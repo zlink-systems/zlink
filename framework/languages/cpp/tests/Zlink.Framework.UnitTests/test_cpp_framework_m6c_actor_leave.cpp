@@ -319,8 +319,18 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
     {
     };
 
-    const auto run_case = [&] (bool remote, bool decline_source = false, bool cancel_source = false,
-                               bool cleanup_before_cancel = false) {
+    enum class leave_mode_t
+    {
+        normal,
+        declined,
+        cancelled,
+        expired_while_queued,
+        notification_missing
+    };
+    const auto run_case = [&] (bool remote, leave_mode_t mode = leave_mode_t::normal) {
+        const bool cancel_source =
+          mode == leave_mode_t::cancelled || mode == leave_mode_t::expired_while_queued;
+        const bool sweep_before_cancel = mode == leave_mode_t::expired_while_queued;
         // The observer can outlive this scope, so it owns its state.
         struct leave_diagnostics_t
         {
@@ -409,7 +419,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
         source->actor_count = 1;
 
         detail::spot_node_runtime_t spot_runtime (node);
-        if (decline_source) {
+        if (mode != leave_mode_t::normal) {
             constexpr auto transfer_id = "entry-return-declined-leave";
             auto leave_logs = std::make_shared<
               zlink::framework::test::telemetry_observations_t<zlink::framework::log_record_t>> ();
@@ -420,7 +430,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
               node->dispatch, logging.create_logger ("declined-leave"));
             node->dispatch.message_flow (zlink::framework::message_flow_log_mode_t::errors);
             detail::dispatch_options_access_t::set_observer_for_tests (
-              node->dispatch, [diagnostics, cleanup_before_cancel,
+              node->dispatch, [diagnostics, source_id,
                                transfer_id] (const zlink::framework::message_flow_event_t &event) {
                   if (event.packet_name == "spot_actor_leave"
                       && event.result == zlink::framework::message_flow_result_t::failed
@@ -431,7 +441,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
                       ++diagnostics->failed;
                       if (!(event.correlation_id == transfer_id))
                           ++diagnostics->wrong_correlation;
-                      if (cleanup_before_cancel && (event.spot_id || event.actor_id))
+                      if (event.spot_id != source_id || event.actor_id != "actor-1")
                           ++diagnostics->borrowed_context;
                   }
               });
@@ -473,6 +483,25 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
                                     target_fence.owner_lease_generation},
                 .not_before = cleanup_boundary,
                 .leave_deadline = cleanup_boundary + node->message_follow_duration});
+            if (mode == leave_mode_t::notification_missing) {
+                // One other membership remains on the source Spot.
+                source->actor_count = 2;
+                const auto deadline = node->pending_remote_source_cleanups.front ().leave_deadline;
+                spot_runtime.cleanup_expired_actor_admissions_at (deadline);
+                spot_runtime.cleanup_expired_actor_admissions_at (deadline);
+                test.require (!node->actor_instances.contains (key)
+                                && node->pending_remote_source_cleanups.empty (),
+                              "expired source cleanup must retire the local Actor");
+                test.require (source->actor_count == 1,
+                              "expired source cleanup must release one source Spot membership");
+                test.require (leave_callbacks.load (std::memory_order_acquire) == 0,
+                              "missing leave notification must not invoke OnLeave");
+                spot_runtime.request_stop ();
+                spot_runtime.cancel_pending_dispatch ();
+                spot_runtime.cancel_pending_work ();
+                spot_runtime.release_native_handles ();
+                return;
+            }
             std::optional<runtime::serial_execution_queue_t::async_completion_t> blocker;
             if (cancel_source) {
                 std::promise<runtime::serial_execution_queue_t::async_completion_t> entered;
@@ -494,21 +523,19 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
                                      .result ()
                                      .value ();
             if (cancel_source) {
-                if (cleanup_before_cancel) {
+                if (sweep_before_cancel) {
                     spot_runtime.cleanup_expired_actor_admissions_at (
                       node->pending_remote_source_cleanups.front ().leave_deadline);
-                    test.require (!node->actor_instances.contains (key)
-                                    && node->pending_remote_source_cleanups.empty (),
-                                  "fixture must remove the source record at its existing deadline");
+                    test.require (node->actor_instances.contains (key)
+                                    && node->pending_remote_source_cleanups.size () == 1,
+                                  "sweep removed the source before the submitted leave settled");
                 }
                 source->serial_queue->cancel_pending ();
                 (*blocker) ([] {});
                 source->serial_queue->drain ();
             }
-            test.require (submitted
-                            && (cleanup_before_cancel
-                                  ? node->pending_remote_source_cleanups.empty ()
-                                  : node->pending_remote_source_cleanups.front ().leave_completed),
+            test.require (submitted && !node->pending_remote_source_cleanups.empty ()
+                            && node->pending_remote_source_cleanups.front ().leave_completed,
                           cancel_source
                             ? "source leave canceled before activation must finish retirement"
                             : "source leave declined before activation must finish retirement");
@@ -540,7 +567,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
             test.require (diagnostics->wrong_correlation == 0,
                           "source leave failure must retain its transfer correlation");
             test.require (diagnostics->borrowed_context == 0,
-                          "removed source record must diagnose without borrowed context");
+                          "source leave failure retained an invalid diagnostic context");
             test.require (!node->actor_instances.contains (key)
                             && node->pending_remote_source_cleanups.empty ()
                             && leave_callbacks.load (std::memory_order_acquire) == 0
@@ -589,9 +616,10 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
 
     run_case (false);
     run_case (true);
-    run_case (false, true);
-    run_case (false, true, true);
-    run_case (false, true, true, true);
+    run_case (false, leave_mode_t::declined);
+    run_case (false, leave_mode_t::cancelled);
+    run_case (false, leave_mode_t::expired_while_queued);
+    run_case (false, leave_mode_t::notification_missing);
 }
 
 } // namespace m6c_test

@@ -90,7 +90,7 @@ bool public_host_runtime_test_access_t::restore_saved (
     }
     const auto spot = staging->targets.empty ()
                         ? std::nullopt
-                        : host.actor_relocation_target_spot (staging->targets.front ());
+                        : host.actor_relocation_target_spot (staging->targets.front (), prepare);
     return host.restore_relocation_assembly (pending, staging, spot).result ().value ();
 }
 

@@ -143,12 +143,12 @@ authority_publish_result_t settlement_authority_t::publish (
   std::string,
   std::uint32_t,
   inventory_digest_t,
-  std::vector<std::byte>,
   std::string,
   zlink::framework::runtime::protocol::relocation_id_t,
   zlink::framework::location_owner_token_t,
   const zlink::framework::runtime::protocol::relocation_prepare_t *,
-  const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> &)
+  const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> &,
+  std::vector<std::byte>)
 {
     return {};
 }

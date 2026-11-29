@@ -34,6 +34,15 @@ namespace zlink::framework::test::actor_maintenance_join
 {
 using zlink::framework::test::begin_reserved_object;
 
+TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
+{
+    const auto explicit_not_found = fw::detail::classify_remote_actor_join_target_failure (
+      fw::runtime::protocol::framework_error_code::spotRouteNotFound);
+    EXPECT_EQ (explicit_not_found, fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (fw::detail::classify_remote_actor_join_target_failure (std::nullopt),
+               fw::framework_error_kind_t::internal_failure);
+}
+
 TEST (ActorMaintenanceJoin, ActiveInventoryExcludesCreatingRecoveringAndFinalizedSource)
 {
     namespace stateful = fw::runtime::stateful;
@@ -296,17 +305,17 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
                        std::string relocation_reference,
                        std::uint32_t checksum,
                        digest inventory,
-                       std::vector<std::byte> payload,
                        std::string version,
                        fw::runtime::protocol::relocation_id_t relocation,
                        fw::location_owner_token_t source_owner,
                        const fw::runtime::protocol::relocation_prepare_t *prepare,
-                       const std::optional<actor_spot> &spot) override
+                       const std::optional<actor_spot> &spot,
+                       std::vector<std::byte> payload) override
     {
         return _inner.publish (source, target, std::move (owner), std::move (placement),
                                std::move (relocation_reference), checksum, inventory,
-                               std::move (payload), std::move (version), relocation,
-                               std::move (source_owner), prepare, spot);
+                               std::move (version), relocation, std::move (source_owner), prepare,
+                               spot, std::move (payload));
     }
     bool finish_relocation (const object &target,
                             const fw::runtime::protocol::relocation_prepare_t &prepare) override

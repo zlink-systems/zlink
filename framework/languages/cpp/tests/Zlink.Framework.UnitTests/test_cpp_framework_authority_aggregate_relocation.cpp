@@ -18,6 +18,8 @@ namespace
 using namespace zlink::framework::test::opaque_store;
 using namespace zlink::framework::runtime::stateful;
 using stateful_relocation_reason_t = zlink::framework::runtime::stateful::relocation_reason_t;
+using stateful_relocation_prepare_result_t =
+  zlink::framework::runtime::stateful::relocation_prepare_result_t;
 
 nlohmann::ordered_json golden_records ()
 {
@@ -364,8 +366,8 @@ class ActorAuthorityRelocation : public ::testing::Test
                 .target_node_routing_id = {'t'},
                 .target_node_generation = 4,
                 .application_version = 1,
-                .prepare_target = [this] (const auto &,
-                                          const auto &) -> task_t<stateful_relocation_reason_t> {
+                .prepare_target = [this] (const auto &, const auto &)
+                  -> task_t<stateful_relocation_prepare_result_t> {
                     ++prepares;
                     co_return stateful_relocation_reason_t::none;
                 },
@@ -398,8 +400,8 @@ class ActorAuthorityRelocation : public ::testing::Test
         auto placed = actor;
         placed.node_id = "t";
         return authority->publish (actor, placed, target.owner, target, "direct-test", 0, {},
-                                   payload_for (target), original.store_version, attempt.relocation,
-                                   source.owner, &attempt);
+                                   original.store_version, attempt.relocation, source.owner,
+                                   &attempt, {}, payload_for (target));
     }
 
     void capture_until (bool fail)
@@ -715,7 +717,7 @@ TEST_F (ActorAuthorityRelocation, PreparedTargetFenceControlsCommit)
     auto context = wire ();
     const auto prepare = target_prepare (context);
     context.prepare_target = [&] (const auto &,
-                                  const auto &) -> task_t<stateful_relocation_reason_t> {
+                                  const auto &) -> task_t<stateful_relocation_prepare_result_t> {
         ++prepares;
         const auto captured = read ();
         if (!captured.aggregate || !captured.aggregate->relocation) {
@@ -795,7 +797,7 @@ TEST_F (ActorAuthorityRelocation, FailedReadyPreservesPreparedSource)
     auto context = wire ();
     const auto prepare = target_prepare (context);
     context.prepare_target = [&] (const auto &,
-                                  const auto &) -> task_t<stateful_relocation_reason_t> {
+                                  const auto &) -> task_t<stateful_relocation_prepare_result_t> {
         ++prepares;
         const auto written = co_await authority->record_target_prepared (actor, prepare);
         EXPECT_TRUE (written);
