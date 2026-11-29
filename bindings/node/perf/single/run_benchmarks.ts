@@ -22,6 +22,7 @@ const {
   singleTableSeparatorLine,
   singleTableRowLine
 } = require('../common/perf_c_emitter');
+const { retainLatestReports } = require('../common/perf_report');
 const {
   autoHwmDetailTableLines,
   parseAutoHwmDetailLine
@@ -592,6 +593,7 @@ async function main() {
   emit(`Saved result file: ${resultFile} (status=${status})`);
 
   fs.writeFileSync(resultFile, `${out.join('\n')}\n`, 'utf8');
+  retainLatestReports(reportDir, 'node', 'single');
   if (options.output) {
     fs.writeFileSync(options.output, `${out.join('\n')}\n`, 'utf8');
   }
