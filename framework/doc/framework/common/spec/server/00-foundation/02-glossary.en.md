@@ -545,7 +545,7 @@ result of an attempt that started earlier.
 ### Reservation ID
 
 An identifier the Location Store uses to distinguish the admitted capacity and
-progress record reserved for creation or relocation. Creation IDs and relocation IDs
+progress record reserved for creation or a whole `SpotWide` User Spot relocation. Creation IDs and relocation IDs
 use separate namespaces. Resending the same request with the same ID returns the
 previously issued result. Sending a request with different content under the same ID
 is a `Conflict`.

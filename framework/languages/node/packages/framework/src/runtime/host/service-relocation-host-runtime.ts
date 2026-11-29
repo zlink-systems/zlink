@@ -699,7 +699,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.disposed = true;
     const errors: unknown[] = [];
     try {
-      await this.drainTargetAttempts();
+      await this.drainTargetAttempts().finally(() => this.discardUnclaimedTargetAdmissions());
     } catch (error) {
       errors.push(error);
     }
@@ -788,6 +788,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, 'Relocation target drain failed.');
+  }
+
+  /** Releases admissions that completed while the sealed host was draining. */
+  discardUnclaimedTargetAdmissions(): void {
+    if (this.relocationStopping()) {
+      this.options.spotManager()?.formalRemoteActorAdmissions.discardUnclaimedAccepted();
+    }
   }
 
   /** Spec 28 §4.4: the target owner alone orders shutdown seal and verified cutover. */

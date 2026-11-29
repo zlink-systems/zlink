@@ -309,7 +309,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         registration.codecs().freeze();
         ZLinkMessageSerializer serializer = callSerializer;
         ZLinkBackendAdapterOptions adapterOptions =
-                new ZLinkBackendAdapterOptions(options.defaultRequestTimeout());
+                new ZLinkBackendAdapterOptions(options.defaultRequestTimeout(), telemetryHost);
         ZLinkStreamCodec defaultStreamCodec = defaultStreamCodec(options);
         ZLinkHandlerActivator.MutableServices runtimeHandlers =
                 ZLinkHandlerActivator.services(handlerFactory);
@@ -531,6 +531,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     ? store
                                     : null,
                             this.meshNodes.nodesByName(),
+                            this.meshDrains,
                             this.startupReady);
             ZLinkActorRuntime actors = actorSubsystem.actors();
             if (actors != null)
@@ -622,7 +623,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                             systems.zlink.framework.runtime.internal.locations
                                                             .ZLinkLocationRepository
                                                     locationStore
-                                    && this.registration.relocationStore() != null
                             ? construction
                                     .spotRetireRuntimeFactory()
                                     .create(
@@ -817,14 +817,34 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 return CompletableFuture.completedFuture(null);
             }
             if (admissionWasOpen && state != ZLinkFrameworkRuntimeState.PREPARING) {
-                return state == ZLinkFrameworkRuntimeState.SERVING && this.objectDescriptors != null
-                        ? publishRecordedOptionChange()
-                        : CompletableFuture.completedFuture(null);
+                var publication =
+                        state == ZLinkFrameworkRuntimeState.SERVING
+                                        && this.objectDescriptors != null
+                                ? publishRecordedOptionChange()
+                                : CompletableFuture.<Void>completedFuture(null);
+                if (spotRetire != null) {
+                    publication.thenRun(this::renewReplyRowsAfterLeasePublication);
+                }
+                return publication;
             }
             return state == ZLinkFrameworkRuntimeState.PREPARING
                     ? preparing.get()
                     : recoverOwnerLeaseDescriptors(state);
         };
+    }
+
+    private void renewReplyRowsAfterLeasePublication() {
+        CompletableFuture.completedFuture(locationRuntime.ownerLeaseRenewedAt())
+                .thenCompose(spotRetire::renewReplyRows)
+                .exceptionally(
+                        failure -> {
+                            Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                    .log(
+                                            java.util.logging.Level.WARNING,
+                                            "Relocation reply row retention renewal failed",
+                                            unwrapCompletionFailure(failure));
+                            return null;
+                        });
     }
 
     /** An unconfirmed publication leaves the change recorded for the next renewal. */
@@ -2549,10 +2569,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 systems.zlink.framework.runtime.internal.backend
                                                 .ZLinkInternalMeshNode
                                         ::markServiceDraining);
+                CompletionStage<Void> meshBarrier = meshDrains.awaitAllZero();
                 CompletionStage<Void> acceptedTargetRelocations =
                         spotRetire == null
                                 ? CompletableFuture.completedFuture(null)
-                                : spotRetire.sealAcceptedTargetRelocations();
+                                : spotRetire.drainAcceptedTargetRelocations(meshBarrier);
                 if (streams != null) {
                     streams.beginDrain();
                 }
@@ -2563,7 +2584,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     actors().beginDrain();
                 }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
-                runDrain(acceptedTargetRelocations);
+                runDrain(meshBarrier, acceptedTargetRelocations);
                 long remaining =
                         Math.max(
                                 0L,
@@ -2598,7 +2619,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return locationRuntime.renewOwnerLeaseOnce();
     }
 
-    private void runDrain(CompletionStage<Void> acceptedTargetRelocations) {
+    private void runDrain(
+            CompletionStage<Void> meshBarrier, CompletionStage<Void> acceptedTargetRelocations) {
         RelocationOperation sourceRelocation = activeRelocation.get();
         // Only a published Relocation can have accepted source units. Publication rollback
         // can itself await Shutdown.
@@ -2620,10 +2642,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         "draining_publication", publishFailure));
                         return;
                     }
-                    CompletionStage<Void> meshBarrier =
-                            traceDrainStage("mesh", meshDrains.awaitAllZero());
                     CompletionStage<Void> applicationBarrier =
-                            meshBarrier
+                            traceDrainStage("mesh", meshBarrier)
                                     .thenCompose(
                                             barrierStep ->
                                                     traceDrainStage(

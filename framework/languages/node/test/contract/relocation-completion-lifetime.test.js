@@ -81,6 +81,7 @@ function runtimeAtDelivery(f, observeActorAuthorityVersion) {
     }
   };
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     registration: { messageSerializers: [] },
     relocationStore: f.store,
     observeActorAuthorityVersion,

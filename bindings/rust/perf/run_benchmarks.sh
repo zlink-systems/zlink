@@ -223,7 +223,8 @@ if [[ -n "${RESULTS_TAG}" ]]; then
     TAG_SUFFIX="_${RESULTS_TAG}"
 fi
 REPORT_DIR="${RESULTS_ROOT}/single/report"
-RESULTS_FILE="${REPORT_DIR}/perf_rust_single_${PLATFORM}_${TIMESTAMP}${TAG_SUFFIX}.txt"
+REPORT_PREFIX="perf_rust_"
+RESULTS_FILE="${REPORT_DIR}/${REPORT_PREFIX}single_${PLATFORM}_${TIMESTAMP}${TAG_SUFFIX}.txt"
 if [[ "${SMOKE}" -eq 0 ]]; then
     mkdir -p "${REPORT_DIR}"
 fi
@@ -231,11 +232,11 @@ fi
 prune_reports() {
     local report_dir="$1"
     local count
-    count="$(find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' | wc -l | tr -d ' ')"
+    count="$(find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" | wc -l | tr -d ' ')"
     if [[ -z "${count}" || "${count}" -le 100 ]]; then
         return
     fi
-    find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' -printf '%f\n' \
+    find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" -printf '%f\n' \
         | sort \
         | head -n "$((count - 100))" \
         | while read -r old_file; do
