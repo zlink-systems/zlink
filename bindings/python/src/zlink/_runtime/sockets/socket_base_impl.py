@@ -152,14 +152,11 @@ class _ManagedSendOp:
         if self._submitted:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         if self._parts is not None:
-            if isinstance(self._parts, tuple):
-                self._parts = [*self._parts, payload]
-            else:
-                self._parts.append(payload)
+            self._parts = (*self._parts, payload)
         elif self._payload is _NO_PAYLOAD:
             self._payload = payload
         else:
-            self._parts = [self._payload, payload]
+            self._parts = (self._payload, payload)
             self._payload = _NO_PAYLOAD
         return self
 
@@ -169,17 +166,14 @@ class _ManagedSendOp:
         if not payloads:
             return self
         if self._parts is not None:
-            if isinstance(self._parts, tuple):
-                self._parts = [*self._parts, *payloads]
-            else:
-                self._parts.extend(payloads)
+            self._parts = (*self._parts, *payloads)
         elif self._payload is _NO_PAYLOAD:
             if len(payloads) == 1:
                 self._payload = payloads[0]
             else:
                 self._parts = payloads
         else:
-            self._parts = [self._payload, *payloads]
+            self._parts = (self._payload, *payloads)
             self._payload = _NO_PAYLOAD
         return self
 
