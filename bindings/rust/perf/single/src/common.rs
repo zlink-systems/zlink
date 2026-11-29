@@ -4,14 +4,15 @@ use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::Path;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use zlink::{
-    Context, DealerSocket, Message, PairSocket, PubSocket, RequestResult, RouterSocket,
-    SocketMonitor, SubSocket, SubmitError, SubmitResult, ZlinkError,
+    Context, DealerSocket, Message, Monitorable, PairSocket, PubSocket, RequestResult,
+    RouterSocket, SocketMonitor, SocketMonitorEventMask, SocketMonitorOpenOptions, SubSocket,
+    SubmitError, SubmitResult, ZlinkError,
 };
 
 // -- Metric header (29 bytes) ------------------------------------------------
@@ -26,6 +27,9 @@ use zlink::{
 // Wire-level stop token used by sender threads to signal phase end to a
 // receiver waiting on a poller. PERF_SINGLE_TEST_POLICY § 1.4 mandates this
 // pattern instead of `AtomicBool sender_done` + short polling.
+// Progress completions once every this many submissions while submitting continuously
+// (C bindings/c/perf/single/common/perf_single_reqrep.hpp:431).
+const REQREP_PROGRESS_EVERY: usize = 64;
 const DEFAULT_TIMEOUT_MS: u64 = 200;
 
 pub const STOP_TOKEN: &[u8] = b"__zlink_perf_stop__";
@@ -124,15 +128,11 @@ macro_rules! perf_submit_measurement {
     ($operation:expr, $payload:expr) => {{
         let operation = $operation.message($payload);
         if $crate::common::measurement_part_count() == 2 {
-            $crate::common::submit_now(
-                operation
-                    .message(
-                        zlink::Message::try_from(&[] as &[u8]).expect("empty measurement tail"),
-                    )
-                    .submit(),
-            )
+            operation
+                .message(zlink::Message::try_from(&[] as &[u8]).expect("empty measurement tail"))
+                .submit_sync()
         } else {
-            $crate::common::submit_now(operation.submit())
+            operation.submit_sync()
         }
     }};
 }
@@ -147,62 +147,6 @@ impl std::task::Wake for ThreadWake {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.unpark();
     }
-}
-
-thread_local! {
-    static SENDER_WAKER: Waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
-    static SENDER_POLLER: std::cell::RefCell<Option<zlink::Poller>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Registers the sender socket with a public `Poller` owned by this thread so
-/// `submit_now` drives parked SEND admission stages from that poller's `wait()`.
-pub fn drive_sends_with_poller(socket: &dyn zlink::Pollable) {
-    let poller = zlink::Poller::new().expect("sender poller");
-    poller
-        .add_socket(socket, zlink::POLLCOMPLETION, 0)
-        .expect("sender poller registration");
-    SENDER_POLLER.with(|slot| *slot.borrow_mut() = Some(poller));
-}
-
-fn wait_for_send_progress() {
-    let waited = SENDER_POLLER.with(|slot| {
-        let slot = slot.borrow();
-        let Some(poller) = slot.as_ref() else {
-            return false;
-        };
-        let mut events = [zlink::PollEvent::default()];
-        match poller.wait(&mut events, -1) {
-            Ok(_) => true,
-            Err(error) if error.internal_errno() == libc::EINTR => true,
-            Err(error) => panic!("sender poller wait: {error}"),
-        }
-    });
-    if !waited {
-        std::thread::park();
-    }
-}
-
-pub fn submit_now(
-    submission: Result<zlink::SendSubmission, SubmitError>,
-) -> Result<(), SubmitError> {
-    let submission = submission?;
-    if submission.result == zlink::SubmitResult::Ok {
-        return Ok(());
-    }
-    let mut future = pin!(submission.admitted);
-    SENDER_WAKER.with(|waker| {
-        let mut context = TaskContext::from_waker(waker);
-        loop {
-            match future.as_mut().poll(&mut context) {
-                Poll::Ready(result) => return result,
-                // Preserve this exact packet and token until WRITABLE drives
-                // its retry: this thread's public poller pulls the completion
-                // and wakes the Future.
-                Poll::Pending => wait_for_send_progress(),
-            }
-        }
-    })
 }
 
 pub fn now_ns() -> u64 {
@@ -383,6 +327,16 @@ where
     false
 }
 
+pub fn open_ready_monitor(socket: &dyn Monitorable) -> Result<SocketMonitor, zlink::ConfigError> {
+    SocketMonitor::open_with_options(
+        socket,
+        SocketMonitorOpenOptions {
+            events: SocketMonitorEventMask::CONNECTION_READY,
+            ..Default::default()
+        },
+    )
+}
+
 pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
     let deadline = Instant::now() + timeout;
     loop {
@@ -406,15 +360,15 @@ pub fn poll_idle(timeout: Duration) {
 pub fn perf_context() -> Context {
     let ctx = Context::new().expect("context");
     ctx.options().set_blocky(false).expect("set blocky");
-    if let Ok(value) = std::env::var("PERF_IO_THREADS") {
-        if let Ok(io_threads) = value.parse::<i32>() {
-            if io_threads > 0 {
-                ctx.options()
-                    .set_io_threads(io_threads)
-                    .expect("set io threads");
-            }
-        }
-    }
+    // PERF_SINGLE_TEST_POLICY.md section 7: single default I/O threads is 1.
+    let io_threads = std::env::var("PERF_IO_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1);
+    ctx.options()
+        .set_io_threads(io_threads)
+        .expect("set io threads");
     ctx
 }
 
@@ -692,21 +646,19 @@ where
 }
 
 // -- Send loop ---------------------------------------------------------------
-// One-way sends use the managed Future in the sender thread. Each packet stays
-// owned by that Future across WRITABLE and is retried before the next sequence.
 
 /// One-way send loop: active only.
-/// `send_fn` returns false when nonblocking send cannot accept a message yet.
+/// `send_fn` returns false when a transient error prevents admission.
 pub fn send_loop<S>(active_deadline_ns: u64, msg_size: usize, phase: u8, mut send_fn: S)
 where
     S: FnMut(Message) -> bool,
 {
     let mut seq: u64 = 0;
-    let payload_size = msg_size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; msg_size.max(HEADER_SIZE)];
 
     while now_ns() < active_deadline_ns {
-        let mut msg = Message::with_size(payload_size).expect("msg");
-        encode_header(msg.data_mut(), phase, msg_size as u32, seq);
+        encode_header(&mut payload, phase, msg_size as u32, seq);
+        let msg = Message::try_from(payload.as_slice()).expect("msg");
         if send_fn(msg) {
             seq += 1;
             // Read once because this branch is on every admitted-message path.
@@ -827,6 +779,7 @@ where
         (request_timeout.as_millis().saturating_mul(4).max(1_000)) as u64,
     ));
     let payload_size = config.size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; payload_size];
     let active_ns = config.duration_seconds.max(1).saturating_mul(1_000_000_000);
     let active_deadline_ns = now_ns().saturating_add(active_ns);
     let mut stats = LatencyStats::new();
@@ -840,28 +793,46 @@ where
     let mut events = [zlink::PollEvent::default()];
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
     let mut task_context = TaskContext::from_waker(&waker);
+    let mut submitted_since_progress = 0usize;
 
     while now_ns() < active_deadline_ns {
         let mut progressed = false;
         if admission.is_none() {
             while now_ns() < active_deadline_ns {
-                let mut payload =
-                    Message::with_size(payload_size).map_err(|error| error.to_string())?;
                 encode_header(
-                    payload.data_mut(),
+                    &mut payload,
                     PHASE_ACTIVE,
                     config.size as u32,
                     sequence,
                 );
+                let message =
+                    Message::try_from(payload.as_slice()).map_err(|error| error.to_string())?;
                 sequence = sequence.wrapping_add(1);
                 let submission =
-                    submit(payload, request_timeout).map_err(|error| error.to_string())?;
+                    submit(message, request_timeout).map_err(|error| error.to_string())?;
                 progressed = true;
                 if submission.result == SubmitResult::Backpressured {
                     admission = Some(submission);
                     break;
                 }
                 requests.push(submission.reply);
+                submitted_since_progress += 1;
+                if submitted_since_progress == REQREP_PROGRESS_EVERY {
+                    submitted_since_progress = 0;
+                    if poller
+                        .wait(&mut events, 0)
+                        .map_err(|error| error.to_string())?
+                        != 0
+                    {
+                        drain_reqrep_completions(
+                            &mut requests,
+                            &mut task_context,
+                            &mut stats,
+                            config.size,
+                            active_deadline_ns,
+                        )?;
+                    }
+                }
             }
         }
 
@@ -1122,10 +1093,12 @@ pub fn resolve_single_idle_drain_ms() -> u64 {
     env_or_u64("PERF_SINGLE_RCVTIMEO_MS", DEFAULT_TIMEOUT_MS)
 }
 
-pub fn resolve_single_send_timeout() -> i32 {
-    env_or_u64("PERF_SINGLE_SNDTIMEO_MS", DEFAULT_TIMEOUT_MS)
+pub fn resolve_single_send_timeout() -> Option<std::time::Duration> {
+    let ms = env_or_u64("PERF_SINGLE_SNDTIMEO_MS", DEFAULT_TIMEOUT_MS);
+    let _: i32 = ms
         .try_into()
-        .expect("PERF_SINGLE_SNDTIMEO_MS exceeds Core milliseconds")
+        .expect("PERF_SINGLE_SNDTIMEO_MS exceeds Core milliseconds");
+    Some(std::time::Duration::from_millis(ms))
 }
 
 pub fn is_single_send_retry_error(err: &SubmitError) -> bool {

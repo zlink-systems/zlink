@@ -375,11 +375,12 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         Func<CancellationToken, ValueTask>? drain;
         lock (_admissionGate)
         {
-            if (Interlocked.Exchange(ref _completed, 1) != 0)
+            if (_completed != 0)
                 return;
             // Close follows the mailbox across placement changes, just like
             // terminal controls. Its terminal release participates in drain.
             CommitControlUnderLock(CloseOnGate);
+            Volatile.Write(ref _completed, 1);
             drain = ReserveDrainUnderLock();
         }
         PublishDrain(drain);
@@ -1294,10 +1295,11 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     internal async ValueTask RunLifecycleAsync(
         Func<CancellationToken, ValueTask> callback,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
-        var completion = RunLifecycleAsync(callback, cancellationToken, out var drain);
+        var completion = RunLifecycleAsync(callback, cancellationToken, out var drain, initialize);
         PublishDrain(drain);
         await completion.ConfigureAwait(false);
     }
@@ -1305,7 +1307,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     internal ValueTask RunLifecycleAsync(
         Func<CancellationToken, ValueTask> callback,
         CancellationToken cancellationToken,
-        out Func<CancellationToken, ValueTask>? drain
+        out Func<CancellationToken, ValueTask>? drain,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1315,7 +1318,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             0,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out var item,
-            out drain
+            out drain,
+            initialize
         );
         if (admission != ZLinkSerialPostAdmission.Accepted)
             throw CreateAdmissionException("lifecycle", admission);
@@ -1557,7 +1561,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 );
                 var result = await item.InvokeAsync(
                         mailbox._reportHandlerException,
-                        mailbox._executionToken,
+                        mailbox.GetExecutionToken(item),
                         turn
                     )
                     .ConfigureAwait(false);
@@ -1703,7 +1707,11 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                     _reportHandlerException,
                     item
                 );
-                var result = await item.InvokeAsync(_reportHandlerException, _executionToken, turn)
+                var result = await item.InvokeAsync(
+                        _reportHandlerException,
+                        GetExecutionToken(item),
+                        turn
+                    )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
                     RestorePausedApplication(item);
@@ -2236,8 +2244,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private void TrySignalDrained()
     {
         if (
-            Volatile.Read(ref _pendingCount) == 0
-            && Volatile.Read(ref _completed) != 0
+            Volatile.Read(ref _completed) != 0
+            && Volatile.Read(ref _pendingCount) == 0
             && (
                 _sharedOwner is not null && _readyItem is not null
                 || Volatile.Read(ref _drainScheduled) == 0
@@ -2267,7 +2275,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 reservationHeld: false,
                 executionAllowed: () =>
                     !turn.Item.IsTerminalReleased
-                    && GetResumeAdmission(turn) == ZLinkSerialPostAdmission.Paused
+                    && GetResumeAdmission(turn, GetExecutionToken(turn.Item))
+                        == ZLinkSerialPostAdmission.Paused
                         ? ZLinkObjectExecutionStatus.Paused
                         : ZLinkObjectExecutionStatus.Allowed
             )
@@ -2312,18 +2321,19 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             return ZLinkSerialWorkItemResult.Completed;
         }
 
-        var admission = GetResumeAdmission(turn);
+        var executionToken = GetExecutionToken(turn.Item);
+        var admission = GetResumeAdmission(turn, executionToken);
         if (admission == ZLinkSerialPostAdmission.Paused)
             return ZLinkSerialWorkItemResult.Paused;
 
         turn.ResetSuspension();
         switch (admission)
         {
-            case ZLinkSerialPostAdmission.Accepted when !_executionToken.IsCancellationRequested:
+            case ZLinkSerialPostAdmission.Accepted when !executionToken.IsCancellationRequested:
                 resume.TrySetResult();
                 break;
             case ZLinkSerialPostAdmission.Accepted:
-                resume.TrySetCanceled(_executionToken);
+                resume.TrySetCanceled(executionToken);
                 break;
             default:
                 resume.TrySetException(
@@ -2349,7 +2359,13 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         return ZLinkSerialWorkItemResult.Completed;
     }
 
-    private ZLinkSerialPostAdmission GetResumeAdmission(ZLinkSerialTurn turn)
+    private CancellationToken GetExecutionToken(ZLinkSerialWorkItem item) =>
+        item.ExecutionToken ?? _executionToken;
+
+    private ZLinkSerialPostAdmission GetResumeAdmission(
+        ZLinkSerialTurn turn,
+        CancellationToken executionToken
+    )
     {
         if (Volatile.Read(ref _completed) != 0)
             return ZLinkSerialPostAdmission.Closed;
@@ -2376,7 +2392,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (queueStatus == ZLinkObjectExecutionStatus.Stopped)
             return ZLinkSerialPostAdmission.Closed;
         if (
-            !_executionToken.IsCancellationRequested
+            !executionToken.IsCancellationRequested
             && (
                 queueStatus == ZLinkObjectExecutionStatus.Paused
                 || recordStatus == ZLinkObjectExecutionStatus.Paused

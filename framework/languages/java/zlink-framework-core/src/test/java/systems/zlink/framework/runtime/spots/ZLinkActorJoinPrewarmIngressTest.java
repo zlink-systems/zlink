@@ -407,7 +407,12 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             .prepare(storeRequest, OPEN)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
-            endpoint.stage(request).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            endpoint.stage(
+                            request,
+                            new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                    () -> prepared, () -> null))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             coordinator.commit(prepared, OPEN).toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
 
@@ -507,7 +512,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            byte[] record,
+                            java.util.function.Supplier<byte[]> record,
+                            long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {
                         var failure =

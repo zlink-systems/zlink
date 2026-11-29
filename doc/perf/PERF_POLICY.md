@@ -78,9 +78,16 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
 
 ### PUBSUB multi latency
 
-- catch-up은 paced 시작 뒤 `max(1, target_rate × 1 ms)` 이하의 추정 in-flight가
-  연속 0.5초 유지된 시각으로 판정한다. 추정 in-flight는 목표 송신 일정의 누적 수에서
-  최소 수신 subscriber의 누적 수를 뺀 값이며, 음수는 0으로 취급한다.
+- catch-up은 적체가 더 늘지 않는 상태로 판정한다. paced 시작 뒤 0.5초 창에서 추정 in-flight의
+  최댓값이 그 창 시작 값 이하이고, 그 창에서 최소 수신 subscriber의 수신율이 목표 송신률 이상이면
+  그 창의 끝을 catch-up 시각으로 본다. 추정 in-flight는 목표 송신 일정의 누적 수에서 최소 수신
+  subscriber의 누적 수를 뺀 값이며, 음수는 0으로 취급한다. 전송 중인 메시지도 in-flight에 들어가므로
+  정상 상태의 in-flight는 목표율 × 단방향 지연이다. 그래서 in-flight의 절대 크기로 판정하지 않는다
+  (그렇게 하면 지연 상한을 묻게 되어 fanout이 큰 작은 메시지에서 항상 실패한다). 지연은 catch-up 뒤
+  표본으로 따로 보고한다. 판정은 C `perf_multi_measurement`의 catch-up tracker 한 곳이 소유한다.
+  수신율은 같은 창에서 목표 일정이 예정한 송신 개수와 개수로 비교한다(목표율 × 경과 시간을 실수로 비교하지 않는다).
+  관측 시점이 두 도착 사이에 걸릴 수 있으므로 subscriber마다 1건 부족까지는 목표 이상으로 본다. 이 허용값은
+  tracker의 상수 하나(`receive_quantum`)가 소유한다.
   catch-up은 기존 latency duration 동안 허용하고, 도달 뒤 같은 시간만큼 표본을 수집한다.
   deadline까지 도달하지 못하면 `latency`, `latency_p95`, `latency_p99`를
   `invalid:<reason>`으로 기록하고 throughput은 유효한 측정값을 유지한다.
@@ -361,6 +368,12 @@ total: 29 bytes (고정)
 - payload가 29바이트 미만이면 metric header를 포함할 수 없으므로 perf 최소
   메시지 크기는 29바이트 이상이어야 한다. 실제 정책 기본값은 64바이트부터 시작.
 - header 이후 나머지 바이트는 패딩(0 또는 임의값)이며 측정에 사용하지 않는다.
+- sender는 C perf와 같이 payload 크기의 application 버퍼를 송신 loop 밖에서 미리 채워 둔다.
+  송신마다 그 버퍼에 header를 기록한 뒤, 버퍼 전체(header와 패딩)를 새 payload part
+  메시지에 복사해 보낸다. C는 `zlink_msg_init_size`와 `memcpy`로, bindings는 public
+  송신 API의 바이트 입력이나 메시지 생성 API로 복사한다. 메시지 할당과 전체 복사는
+  측정 비용에 포함하며, send timestamp는 복사 전에 기록한다. 메시지를 직접 할당해
+  header만 쓰고 패딩을 채우지 않는 방식은 공식 측정에 쓰지 않는다.
 - 수신 측은 `magic` 필드로 유효 perf 메시지를 판별하고, `phase == 1`(active)인
   메시지만 throughput/latency 집계에 포함한다.
 

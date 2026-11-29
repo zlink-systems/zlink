@@ -443,26 +443,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             },
                             null,
                             Duration.ZERO,
-                            request ->
-                                    coordinator.normalizePublishedAggregate(
-                                            request.participants().stream()
-                                                    .map(
-                                                            value ->
-                                                                    new ZLinkAggregateRelocationCoordinator
-                                                                            .ExpectedParticipant(
-                                                                            value.authorityKey(),
-                                                                            value
-                                                                                    .objectGeneration(),
-                                                                            value
-                                                                                    .sourceAuthorityOwnerGeneration()))
-                                                    .toList(),
-                                            new ZLinkAggregateFence(
-                                                    request.fence().aggregateId(),
-                                                    request.fence().aggregateGeneration()),
-                                            new ZLinkLocationOwnerToken(
-                                                    request.targetOwnerId(),
-                                                    request.targetOwnerLeaseGeneration()),
-                                            NEVER),
+                            preparedAuthority ->
+                                    coordinator.normalizePublished(preparedAuthority, NEVER),
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,
@@ -703,7 +685,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            byte[] record,
+                            java.util.function.Supplier<byte[]> record,
+                            long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {
                         var failure =

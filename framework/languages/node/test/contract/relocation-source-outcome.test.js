@@ -3,6 +3,9 @@ const { MessageChannel } = require('node:worker_threads');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
+const {
   createFrameworkRegistrationWithBuilder,
   ZLinkFrameworkRuntimeHost,
   ZLinkFrameworkTerminationOutcome,
@@ -174,6 +177,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       const restoreDeadlineAtMs = performance.now() + 10_000;
       let shutdown;
       let preserveWrites = 0;
+      const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
       const runtimeOptions = {
         metrics,
         sourceQuiescenceChanged: () => {
@@ -207,6 +211,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
           }
         }),
         spotManager: () => ({
+          formalRemoteActorAdmissions: admissions,
           isSpotClosing: () => false,
           pendingSpotCloseDecision: () => undefined,
           completeRelocationSource: async () => {}

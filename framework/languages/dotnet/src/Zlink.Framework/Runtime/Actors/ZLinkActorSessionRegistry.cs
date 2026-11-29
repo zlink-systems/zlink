@@ -79,7 +79,8 @@ internal sealed class ZLinkActorSessionRegistry(
 
     public async ValueTask ResetGenerationAsync(
         CancellationToken cancellationToken = default,
-        Action<Exception>? detachedCleanupFailure = null
+        Action<Exception>? detachedCleanupFailure = null,
+        Func<Task, ValueTask>? join = null
     )
     {
         // The reset call itself is the force-stop admission boundary. Fence
@@ -100,6 +101,11 @@ internal sealed class ZLinkActorSessionRegistry(
                 state.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask()
             )
         );
+        if (join is not null)
+        {
+            await join(cleanup).ConfigureAwait(false);
+            return;
+        }
         if (!cancellationToken.CanBeCanceled)
         {
             await cleanup.ConfigureAwait(false);

@@ -235,7 +235,34 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 sessionPeer,
                                 Duration.ofSeconds(3),
                                 ignored -> CompletableFuture.completedFuture(null));
-                var controlTarget = ZLinkSpotRetireControl.install(peer, endpoint);
+                var targetPreparation =
+                        new AtomicReference<ZLinkAggregateRelocationCoordinator.Prepared>();
+                var controlTarget =
+                        ZLinkSpotRetireControl.install(
+                                peer,
+                                new ZLinkSpotRetireControl.TargetEndpoint() {
+                                    @Override
+                                    public CompletionStage<Void> stage(
+                                            ZLinkSpotRetireControl.StageRequest stage) {
+                                        return endpoint.stage(
+                                                stage,
+                                                new ZLinkAggregateRelocationCoordinator
+                                                        .TargetIngressAuthority(
+                                                        targetPreparation::get, () -> null));
+                                    }
+
+                                    @Override
+                                    public CompletionStage<Void> publish(
+                                            ZLinkSpotRetireControl.StageRequest stage) {
+                                        return endpoint.publish(stage);
+                                    }
+
+                                    @Override
+                                    public CompletionStage<Void> abort(
+                                            ZLinkSpotRetireControl.StageRequest stage) {
+                                        return endpoint.abort(stage);
+                                    }
+                                });
                 byte[] ready =
                         controlTarget
                                 .handle(
@@ -256,6 +283,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .prepare(targetRequest, NEVER)
                                 .toCompletableFuture()
                                 .get(10, TimeUnit.SECONDS);
+                targetPreparation.set(targetPrepared);
                 targetCoordinator
                         .commit(targetPrepared, NEVER)
                         .toCompletableFuture()
@@ -404,7 +432,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         var representative = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
         var inventory =
                 coordinator
-                        .readSealedInventory(fence, representative, NEVER)
+                        .readCapturedAuthority(fence.aggregateId(), representative, NEVER)
+                        .thenCompose(
+                                primary -> coordinator.readSealedInventory(fence, primary, NEVER))
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
         var participants =
@@ -629,7 +659,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                 List<systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn>
                         dispatches,
                 String laneId,
-                byte[] record,
+                java.util.function.Supplier<byte[]> record,
+                long recordSizeHint,
                 java.util.function.Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {
             return CompletableFuture.completedFuture(null);

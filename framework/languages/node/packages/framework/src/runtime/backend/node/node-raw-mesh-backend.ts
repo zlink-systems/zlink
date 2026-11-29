@@ -266,7 +266,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     runtimeDependencies?: {
       readonly raw?: RawServiceMeshRuntime;
       readonly stateful?: ServiceStatefulRuntime;
-    }
+    },
+    private readonly diagnosticLease?: import('../../diagnostics/message-flow-delivery').ZLinkTelemetryLease
   ) {
     if (meshName.length === 0) throw new TypeError('MeshName must be non-empty.');
     if (routingId === undefined || routingId.length === 0) {
@@ -433,6 +434,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       throw new Error('MeshNode bind endpoint is not configured.');
     const descriptor = { ...this.createDescriptor(), state: serviceState };
     const runtime = new RawServiceMeshRuntime({
+      diagnosticLease: this.diagnosticLease,
       requests: this.requests,
       onPendingOperationsChanged: this.onPendingOperationsChanged,
       descriptor,
@@ -1664,11 +1666,17 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   leaveActor(
     actor: ZLinkBackendActorRef,
     expectedMembershipEpoch: bigint,
+    expectedAuthorityOwnerGeneration: bigint,
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
   ): MeshOperationId {
     return this.observeStateful(
       OperationKind.ActorLeave,
-      this.requireStateful().leaveActor(actor, expectedMembershipEpoch, timeoutMs)
+      this.requireStateful().leaveActor(
+        actor,
+        expectedMembershipEpoch,
+        expectedAuthorityOwnerGeneration,
+        timeoutMs
+      )
     );
   }
 
@@ -2780,7 +2788,8 @@ function replyActorJoinNotSupported(): SubmitResultValue {
 
 export function decodeRelocatedInstanceSpotRecord(
   frozen: import('../../foundation/service-stateful-wire-codec').ServiceWireFrozenRecord,
-  reply: NonNullable<ServiceStatefulMailboxData['reply']>
+  reply: NonNullable<ServiceStatefulMailboxData['reply']>,
+  spotTargetAdmission: NonNullable<ServiceStatefulMailboxData['spotTargetAdmission']>
 ): ReceiveRecord {
   const record = frozen.instanceSpot!;
   const payload = frozen.applicationPayload!;
@@ -2799,6 +2808,7 @@ export function decodeRelocatedInstanceSpotRecord(
         operationKind: frozen.operationKind,
         sourceSpotId: record.sourceSpotId,
         activationRecord: record,
+        spotTargetAdmission,
         applicationMetadata: frozen.metadataFrame,
         ...(record.replyRouteId === undefined ? {} : { reply })
       },

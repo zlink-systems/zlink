@@ -22,9 +22,12 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityWriteResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
@@ -58,6 +61,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Shared relocation settlement harness: a source and a target state machine over one in-memory
@@ -105,6 +110,11 @@ final class ZLinkRelocationSettlementFixture {
         final ZLinkCanonicalRelocationStateMachine source;
         final ZLinkCanonicalRelocationStateMachine target;
 
+        Function<
+                        Supplier<CompletionStage<ZLinkAuthorityWriteResult>>,
+                        CompletionStage<ZLinkAuthorityWriteResult>>
+                preserveWrite = Supplier::get;
+
         final AtomicBoolean ambiguousCommit = new AtomicBoolean();
         final CompletableFuture<Void> reconciliationEntered = new CompletableFuture<>();
         final CompletableFuture<Void> reconciliationRelease = new CompletableFuture<>();
@@ -114,7 +124,7 @@ final class ZLinkRelocationSettlementFixture {
         final AtomicLong targetAttemptGeneration = new AtomicLong();
         final List<Long> failedFailureCodes = new CopyOnWriteArrayList<>();
         CompletableFuture<Void> prepareCompletion = CompletableFuture.completedFuture(null);
-        final CompletableFuture<Void> prepareEntered = new CompletableFuture<>();
+        final CompletableFuture<CompletionStage<?>> prepareEntered = new CompletableFuture<>();
 
         Fixture() {
             this(false, null);
@@ -206,22 +216,41 @@ final class ZLinkRelocationSettlementFixture {
                                                 && authorityKey.equals(args[0]))
                                             return CompletableFuture.completedFuture(
                                                     authorityRead.get());
-                                        if (method.getName().equals("prepareAggregate")) {
-                                            prepareEntered.complete(null);
-                                            return prepareCompletion.thenCompose(
-                                                    ignored -> {
-                                                        try {
-                                                            return (CompletionStage<?>)
-                                                                    method.invoke(locations, args);
-                                                        } catch (
-                                                                ReflectiveOperationException
-                                                                        failure) {
-                                                            return CompletableFuture.failedFuture(
-                                                                    failure);
-                                                        }
-                                                    });
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                        .isStandaloneAbort(method, args)
+                                                && authorityKey.equals(args[0])) {
+                                            return preserveWrite.apply(
+                                                    () ->
+                                                            locations.compareExchange(
+                                                                    authorityKey,
+                                                                    (ZLinkAuthorityExpectation)
+                                                                            args[1],
+                                                                    (ZLinkAuthorityPut) args[2],
+                                                                    (ZLinkStoreCancellation)
+                                                                            args[3]));
                                         }
-                                        if (method.getName().equals("commitAggregate")) {
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandalonePrepare(method, args)) {
+                                            var write =
+                                                    prepareCompletion.thenCompose(
+                                                            ignored -> {
+                                                                try {
+                                                                    return (CompletionStage<?>)
+                                                                            method.invoke(
+                                                                                    locations,
+                                                                                    args);
+                                                                } catch (
+                                                                        ReflectiveOperationException
+                                                                                failure) {
+                                                                    return CompletableFuture
+                                                                            .failedFuture(failure);
+                                                                }
+                                                            });
+                                            prepareEntered.complete(write);
+                                            return write;
+                                        }
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandaloneCommit(method, args)) {
                                             commits.incrementAndGet();
                                             if (ambiguousCommit.get()) {
                                                 return ((CompletionStage<?>)
@@ -235,16 +264,13 @@ final class ZLinkRelocationSettlementFixture {
                                                                                                         + " lost")));
                                             }
                                         }
-                                        if (method.getName().equals("readAggregateProgress")
+                                        if (method.getName().equals("read")
+                                                && authorityKey.equals(args[0])
                                                 && ambiguousCommit.get()
-                                                && commits.get() != 0) {
-                                            reconciliationEntered.complete(null);
+                                                && commits.get() != 0
+                                                && reconciliationEntered.complete(null)) {
                                             return reconciliationRelease.thenCompose(
-                                                    ignored ->
-                                                            locations.readAggregateProgress(
-                                                                    (ZLinkAggregateFence) args[0],
-                                                                    (ZLinkStoreCancellation)
-                                                                            args[1]));
+                                                    ignored -> locations.read(authorityKey, OPEN));
                                         }
                                         try {
                                             return method.invoke(locations, args);

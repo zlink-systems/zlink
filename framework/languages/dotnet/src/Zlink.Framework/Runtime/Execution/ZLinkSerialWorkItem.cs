@@ -118,6 +118,7 @@ internal sealed class ZLinkSerialWorkItem
         QueuedAdmission is { } scope && Volatile.Read(ref scope.Lease) is not { IsReleased: false };
 
     internal Action<Exception>? ErrorReporter { get; set; }
+    internal CancellationToken? ExecutionToken { get; set; }
     internal bool IsReady => Ready?.Invoke() != false && Preparation?.IsReady != false;
 
     internal void BindTerminalRelease(ZLinkSerialExecutionQueue release)

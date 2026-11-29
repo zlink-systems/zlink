@@ -3171,12 +3171,14 @@ public sealed partial class EntrySpotActorDispatchTests
         TimeSpan? callbackTimeout = null,
         ZLinkUserSpotExecutionMode? userSpotMode = null,
         TimeProvider? callbackTime = null,
-        CapturingSpotNode? nodeOverride = null
+        CapturingSpotNode? nodeOverride = null,
+        ZLinkDiagnosticsLevel? messageFlowMode = null
     )
     {
         var node = nodeOverride ?? new CapturingSpotNode();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
+            messageFlowMode: messageFlowMode,
             meshResolverWrapper: resolver => new AdmittedPeerDescriptors(
                 resolver,
                 node,

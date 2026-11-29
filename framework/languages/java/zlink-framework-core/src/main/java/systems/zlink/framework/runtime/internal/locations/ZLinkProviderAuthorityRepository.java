@@ -415,6 +415,16 @@ final class ZLinkProviderAuthorityRepository {
                             conditions.add(
                                     new ZLinkStoreVersionCondition(
                                             rowKey, found.value().version()));
+                            if (mutation instanceof ZLinkAuthorityNewOwner move) {
+                                return moveStandaloneActor(
+                                        key,
+                                        rowKey,
+                                        found,
+                                        current,
+                                        move,
+                                        conditions,
+                                        opaqueCancellation);
+                            }
                             if (mutation instanceof ZLinkAuthorityDelete) {
                                 var descriptor = current.allocation().descriptor();
                                 var descriptorKey =
@@ -626,6 +636,111 @@ final class ZLinkProviderAuthorityRepository {
                                                         cancellation,
                                                         key,
                                                         mutation);
+                                            });
+                        });
+    }
+
+    private CompletionStage<ZLinkAuthorityWriteResult> moveStandaloneActor(
+            String key,
+            ZLinkStoreKey rowKey,
+            ZLinkStoreReadFound found,
+            AuthorityRecord current,
+            ZLinkAuthorityNewOwner move,
+            List<ZLinkStoreCondition> conditions,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        var snapshot = snapshot(found.value());
+        if (!move.matches(snapshot)) return completed(new ZLinkAuthorityConflict(snapshot));
+        var target = move.targetDescriptor();
+        var allocation = current.allocation();
+        return descriptors
+                .readMeshNode(target, conditions, cancellation)
+                .thenCompose(
+                        descriptor -> {
+                            if (descriptor.isEmpty()
+                                    || !descriptorMatchesTarget(
+                                            descriptor.get(),
+                                            target,
+                                            move.targetDescriptorLifecycleGeneration(),
+                                            move.targetOwner())
+                                    || (!allocation.descriptor().equals(target)
+                                            && !ZLinkCapacityCounters.requireRoom(
+                                                    descriptor.get(),
+                                                    target,
+                                                    allocation.capacityBundle(),
+                                                    conditions))) {
+                                return completed(false);
+                            }
+                            return requireLiveOwner(move.targetOwner(), conditions, cancellation);
+                        })
+                .thenCompose(
+                        live -> {
+                            if (!live) return completed(new ZLinkAuthorityConflict(snapshot));
+                            return spotMembershipFailure(
+                                            current.payload(),
+                                            move.payload(),
+                                            conditions,
+                                            cancellation)
+                                    .thenCompose(
+                                            failure -> {
+                                                if (failure != null)
+                                                    return completed(
+                                                            new ZLinkAuthorityConflict(
+                                                                    snapshot, failure));
+                                                return nextAuthorityOwner(
+                                                                key, conditions, cancellation)
+                                                        .thenCompose(
+                                                                generation -> {
+                                                                    if (generation.exhausted())
+                                                                        return completed(
+                                                                                new ZLinkAuthorityGenerationExhausted());
+                                                                    var next =
+                                                                            current.relocatedTo(
+                                                                                    move.payload(),
+                                                                                    generation
+                                                                                            .value(),
+                                                                                    move
+                                                                                            .targetOwner(),
+                                                                                    target,
+                                                                                    move
+                                                                                            .targetDescriptorLifecycleGeneration());
+                                                                    var deltas =
+                                                                            new ZLinkCapacityCounters();
+                                                                    deltas.moveActive(
+                                                                            allocation, target);
+                                                                    var mutations =
+                                                                            new ArrayList<>(
+                                                                                    generation
+                                                                                            .mutations());
+                                                                    deltas.appendTo(mutations);
+                                                                    mutations.add(
+                                                                            new ZLinkStorePut(
+                                                                                    rowKey,
+                                                                                    encode(next),
+                                                                                    null));
+                                                                    return write(
+                                                                                    new ZLinkStoreWriteRequest(
+                                                                                            conditions,
+                                                                                            mutations),
+                                                                                    cancellation)
+                                                                            .thenCompose(
+                                                                                    result ->
+                                                                                            result
+                                                                                                            instanceof
+                                                                                                            ZLinkStoreWriteApplied
+                                                                                                                    applied
+                                                                                                    ? completed(
+                                                                                                            stored(
+                                                                                                                    next,
+                                                                                                                    applied.putVersions()
+                                                                                                                            .get(
+                                                                                                                                    rowKey)
+                                                                                                                            .value(),
+                                                                                                                    applied
+                                                                                                                            .storeNow()))
+                                                                                                    : readAuthorityConflict(
+                                                                                                            rowKey,
+                                                                                                            cancellation));
+                                                                });
                                             });
                         });
     }
@@ -2500,8 +2615,7 @@ final class ZLinkProviderAuthorityRepository {
             if (request.participants().get(index).ownerTransition()
                     != ZLinkAuthorityGenerationTransition.NEW_OWNER) continue;
             var allocation = decode(rows.get(index).value().bytes()).allocation();
-            deltas.change(allocation.descriptor(), allocation.capacityBundle(), 0, -1);
-            deltas.change(target, allocation.capacityBundle(), 0, 1);
+            deltas.moveActive(allocation, target);
         }
         List<ZLinkStoreMutation> mutations = new ArrayList<>();
         deltas.appendTo(mutations);
@@ -3353,43 +3467,18 @@ final class ZLinkProviderAuthorityRepository {
                                                         marker.ownerTransition()
                                                                 == ZLinkAuthorityGenerationTransition
                                                                         .NEW_OWNER;
-                                                ZLinkPlacementAllocation allocation =
+                                                AuthorityRecord next =
                                                         moves
-                                                                ? new ZLinkPlacementAllocation(
-                                                                        ZLinkPlacementAllocationState
-                                                                                .ACTIVE,
-                                                                        current.allocation()
-                                                                                .objectKind(),
-                                                                        current.allocation()
-                                                                                .stableType(),
+                                                                ? current.relocatedTo(
+                                                                        payload,
+                                                                        marker
+                                                                                .targetAuthorityOwnerGeneration(),
+                                                                        request.targetOwner(),
                                                                         request.targetDescriptor(),
                                                                         request
-                                                                                .targetDescriptorLifecycleGeneration(),
-                                                                        current.allocation()
-                                                                                .capacityBundle())
-                                                                : current.allocation();
-                                                AuthorityRecord next =
-                                                        new AuthorityRecord(
-                                                                        payload,
-                                                                        current.objectGeneration(),
-                                                                        moves
-                                                                                ? marker
-                                                                                        .targetAuthorityOwnerGeneration()
-                                                                                : current
-                                                                                        .authorityOwnerGeneration(),
-                                                                        moves
-                                                                                ? request.targetOwner()
-                                                                                        .ownerId()
-                                                                                : current.ownerId(),
-                                                                        moves
-                                                                                ? request.targetOwner()
-                                                                                        .leaseGeneration()
-                                                                                : current
-                                                                                        .ownerLeaseGeneration(),
-                                                                        allocation,
-                                                                        Optional.empty())
-                                                                .withCommittedRelocation(
-                                                                        current.relocation());
+                                                                                .targetDescriptorLifecycleGeneration())
+                                                                : current.normalizePreserved(
+                                                                        payload, Optional.empty());
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         List.of(
@@ -3541,11 +3630,8 @@ final class ZLinkProviderAuthorityRepository {
                                                 }
                                                 CompletionStage<Counter> generation =
                                                         newOwner
-                                                                ? nextCounter(
-                                                                        generationKey(
-                                                                                "authority-owner-counter",
-                                                                                participant
-                                                                                        .authorityKey()),
+                                                                ? nextAuthorityOwner(
+                                                                        participant.authorityKey(),
                                                                         conditions,
                                                                         cancellation)
                                                                 : completed(
@@ -4250,6 +4336,13 @@ final class ZLinkProviderAuthorityRepository {
                                                 }));
     }
 
+    private CompletionStage<Counter> nextAuthorityOwner(
+            String key,
+            List<ZLinkStoreCondition> conditions,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return nextCounter(generationKey("authority-owner-counter", key), conditions, cancellation);
+    }
+
     private CompletionStage<Counter> nextCounter(
             ZLinkStoreKey key,
             List<ZLinkStoreCondition> conditions,
@@ -4357,44 +4450,18 @@ final class ZLinkProviderAuthorityRepository {
                                                         marker.ownerTransition()
                                                                         == ZLinkAuthorityGenerationTransition
                                                                                 .NEW_OWNER
-                                                                ? new AuthorityRecord(
+                                                                ? record.relocatedTo(
                                                                         payload,
-                                                                        record.objectGeneration(),
                                                                         marker
                                                                                 .targetAuthorityOwnerGeneration(),
+                                                                        aggregate.targetOwner(),
                                                                         aggregate
-                                                                                .targetOwner()
-                                                                                .ownerId(),
+                                                                                .targetDescriptor(),
                                                                         aggregate
-                                                                                .targetOwner()
-                                                                                .leaseGeneration(),
-                                                                        new ZLinkPlacementAllocation(
-                                                                                ZLinkPlacementAllocationState
-                                                                                        .ACTIVE,
-                                                                                record.allocation()
-                                                                                        .objectKind(),
-                                                                                record.allocation()
-                                                                                        .stableType(),
-                                                                                aggregate
-                                                                                        .targetDescriptor(),
-                                                                                aggregate
-                                                                                        .targetDescriptorLifecycleGeneration(),
-                                                                                record.allocation()
-                                                                                        .capacityBundle()),
-                                                                        Optional.empty())
-                                                                : new AuthorityRecord(
+                                                                                .targetDescriptorLifecycleGeneration())
+                                                                : record.normalizePreserved(
                                                                         payload,
-                                                                        record.objectGeneration(),
-                                                                        record
-                                                                                .authorityOwnerGeneration(),
-                                                                        record.ownerId(),
-                                                                        record
-                                                                                .ownerLeaseGeneration(),
-                                                                        record.allocation(),
                                                                         record.pendingCreation());
-                                                projected =
-                                                        projected.withCommittedRelocation(
-                                                                record.relocation());
                                                 return snapshot(
                                                         projected,
                                                         found.value().version().value(),
@@ -5020,6 +5087,38 @@ final class ZLinkProviderAuthorityRepository {
 
         AuthorityRecord {
             payload = payload.clone();
+        }
+
+        AuthorityRecord relocatedTo(
+                byte[] payload,
+                long generation,
+                ZLinkLocationOwnerToken owner,
+                ZLinkMeshNodeDescriptorKey target,
+                long targetLifecycleGeneration) {
+            return new AuthorityRecord(
+                            payload,
+                            objectGeneration,
+                            generation,
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            allocation.moveTo(target, targetLifecycleGeneration),
+                            Optional.empty())
+                    .withCommittedRelocation(relocation);
+        }
+
+        AuthorityRecord normalizePreserved(
+                byte[] next, Optional<ZLinkPendingObjectCreation> nextPendingCreation) {
+            return new AuthorityRecord(
+                    next,
+                    objectGeneration,
+                    authorityOwnerGeneration,
+                    ownerId,
+                    ownerLeaseGeneration,
+                    allocation,
+                    nextPendingCreation,
+                    null,
+                    null,
+                    relocation == null ? null : relocation.phase("committed"));
         }
 
         AuthorityRecord withCommittedRelocation(ZLinkAuthorityRelocation value) {

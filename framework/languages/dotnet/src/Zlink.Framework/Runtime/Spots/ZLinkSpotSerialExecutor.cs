@@ -462,7 +462,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     public async ValueTask ExecuteLifecycleAsync(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         if (_isDisposed())
@@ -491,7 +492,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                             ),
                         transferred,
                         onSkipped: null,
-                        _queue
+                        _queue,
+                        initialize
                     );
                 },
                 gateTurn: IsTargetPreparing
@@ -562,7 +564,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<CancellationToken, ValueTask> callback,
         bool transferred,
         Action? onSkipped,
-        ZLinkSerialExecutionQueue lane
+        ZLinkSerialExecutionQueue lane,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         var admission = LifecycleAdmission;
@@ -588,7 +591,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             payloadBytes: 0,
             metadataBytes: 0,
             transferred,
-            out var postedItem
+            out var postedItem,
+            initialize
         );
         return posted == ZLinkSerialPostAdmission.Accepted
             ? (ZLinkAcceptedWorkAdmission.Accepted, postedItem)
@@ -670,7 +674,10 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             await ExecuteLifecycleAsync(
                     async (activation, ct) =>
                         result = await operation(activation, ct).ConfigureAwait(false),
-                    cancellationToken
+                    cancellationToken,
+                    closeReason == ZLinkSpotCloseReason.HostShutdown
+                        ? ZLinkSpotClosingInvocation.PrepareWorkItem
+                        : null
                 )
                 .ConfigureAwait(false);
             if (!result)
@@ -743,9 +750,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     // records behind Close while started continuations retain their turn.
     internal async ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken)
     {
-        // A later lifecycle record may join the same incarnation's Close transaction.
-        if (Volatile.Read(ref _relocationBarrier) is { Kind: ZLinkExecutionSealKind.Close })
-            return;
         var barrier = await TryBeginRelocationBarrierAsync(
                 ZLinkExecutionSealKind.Close,
                 allowActorClaims: false
@@ -803,7 +807,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal void AbortCloseBoundary()
     {
-        // Closing authority is irreversible; a joining record cannot reopen it.
+        // Closing authority is irreversible.
         if (_activation is { HasCommittedClose: true })
             return;
         if (Volatile.Read(ref _relocationBarrier) is { Kind: ZLinkExecutionSealKind.Close } barrier)

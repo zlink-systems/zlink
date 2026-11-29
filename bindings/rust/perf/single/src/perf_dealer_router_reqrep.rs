@@ -2,7 +2,7 @@
 
 mod common;
 
-use zlink::{Message, Received, RoutingId, SocketMonitor};
+use zlink::{Message, Received, RoutingId};
 
 fn main() {
     let config = common::PerfConfig::from_env_and_args();
@@ -16,8 +16,8 @@ fn main() {
     };
 
     let ctx = common::perf_context();
-    let replier = ctx.router_socket().expect("replier");
-    let requester = ctx.dealer_socket().expect("requester");
+    let replier = ctx.create_router_socket().expect("replier");
+    let requester = ctx.create_dealer_socket().expect("requester");
     requester
         .set_routing_id(&RoutingId::from(b"DEALER-REQ"))
         .expect("set requester routing id");
@@ -34,8 +34,8 @@ fn main() {
         common::setup_raw_tls_client(&requester, &tls).expect("requester tls");
     }
 
-    let mut replier_monitor = SocketMonitor::open(&replier).expect("replier monitor");
-    let mut requester_monitor = SocketMonitor::open(&requester).expect("requester monitor");
+    let mut replier_monitor = common::open_ready_monitor(&replier).expect("replier monitor");
+    let mut requester_monitor = common::open_ready_monitor(&requester).expect("requester monitor");
     if let Err(error) = replier.bind(&bind_endpoint) {
         if common::handle_transport_setup_error(pattern, &config.transport, "bind", error) {
             return;
@@ -52,6 +52,8 @@ fn main() {
     let ready_timeout = common::resolve_single_ready_timeout();
     common::wait_monitor_ready(&mut replier_monitor, ready_timeout, "reqrep replier");
     common::wait_monitor_ready(&mut requester_monitor, ready_timeout, "reqrep requester");
+    replier_monitor.close().expect("close replier monitor");
+    requester_monitor.close().expect("close requester monitor");
 
     requester
         .send()
