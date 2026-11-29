@@ -59,6 +59,7 @@ NODE_EXTRA = (
     "Run Node M6C runtime gate",
     "Run Node M6A runtime gate",
     "Run Node M5 foundation gate",
+    "Run Node context type contract",
     "Run the tutorial StreamClient receiving check",
     "Verify packed Node packages in clean consumers",
     "Build and test Node framework perf",
