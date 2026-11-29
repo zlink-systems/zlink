@@ -39,9 +39,19 @@ export type ZLinkAuthoritySnapshot = AuthorityContract.ZLinkAuthoritySnapshot & 
 };
 export type ZLinkAuthorityReadResult =
   { readonly kind: 'missing'; readonly storeNow: Date } | ZLinkAuthoritySnapshot;
-export type ZLinkAuthorityMutation = AuthorityContract.ZLinkAuthorityMutation & {
-  readonly relocation?: AuthorityRelocation | null;
+type ZLinkAuthorityNewOwnerMutation = {
+  readonly kind: 'newOwner';
+  readonly payload: Uint8Array;
+  readonly relocationId: string;
+  readonly targetAttemptGeneration: bigint;
+  readonly acceptedRequests: bigint;
 };
+
+export type ZLinkAuthorityMutation =
+  | (AuthorityContract.ZLinkAuthorityMutation & {
+      readonly relocation?: AuthorityRelocation | null;
+    })
+  | ZLinkAuthorityNewOwnerMutation;
 export type ZLinkAuthorityCompareExchangeResult =
   | ({ readonly kind: 'stored' } & Omit<ZLinkAuthoritySnapshot, 'kind'>)
   | Exclude<

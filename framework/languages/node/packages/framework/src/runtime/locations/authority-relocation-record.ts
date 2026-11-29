@@ -1,3 +1,11 @@
+import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
+import { decodeRoutingId, routingIdsEqual } from '../routing-id';
+import { encodeAuthorityKey } from './authority-key-codec';
+import type {
+  ZLinkAuthorityKey,
+  ZLinkAuthorityMutation,
+  ZLinkAuthoritySnapshot
+} from './internal-location-contracts';
 import { ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
 import { completionDataLost } from './relocation-completion-record';
 
@@ -66,6 +74,55 @@ export function commitAuthorityRelocation(
     ...relocation,
     phase: 'committed',
     completion: initialRelocationCompletion(acceptedRequests)
+  };
+}
+
+/** NewOwner validates the prepared identity and the payload published for it. */
+export function standaloneActorOwnerChange(
+  key: ZLinkAuthorityKey,
+  current: Pick<ZLinkAuthoritySnapshot, 'allocation' | 'relocation'>,
+  mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>
+) {
+  if (current.allocation.objectKind !== 'actor') return undefined;
+  const relocation = commitAuthorityRelocation(
+    current.relocation,
+    mutation.relocationId,
+    mutation.acceptedRequests
+  );
+  const target = relocation?.target;
+  if (
+    relocation === undefined ||
+    target == null ||
+    target.attemptGeneration !== mutation.targetAttemptGeneration
+  )
+    return undefined;
+  const owner = { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration };
+  const descriptor = {
+    meshName: current.allocation.descriptor.meshName,
+    rid: decodeRoutingId('', target.nodeRid)
+  };
+  const actor = decodeActorAuthorityPayload(mutation.payload);
+  if (
+    actor === undefined ||
+    actor.ownerId !== owner.ownerId ||
+    actor.ownerLeaseGeneration !== owner.leaseGeneration ||
+    actor.meshName !== descriptor.meshName ||
+    !routingIdsEqual(actor.nodeRid, descriptor.rid) ||
+    actor.nodeGeneration !== target.nodeGeneration ||
+    encodeAuthorityKey('actor', actor.actorId).value !== key.value ||
+    actor.stableType !== current.allocation.stableType
+  )
+    return undefined;
+
+  return {
+    actor,
+    owner,
+    relocation,
+    allocation: {
+      ...current.allocation,
+      descriptor,
+      descriptorLifecycleGeneration: target.nodeGeneration
+    }
   };
 }
 
