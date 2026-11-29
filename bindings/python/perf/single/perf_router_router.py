@@ -21,8 +21,8 @@ from perf_common import (
     resolve_single_endpoint,
     resolve_single_connect_ready_timeout_ms,
     single_routing_probe,
-    send_routed_sync,
-    stamp_payload,
+    stamp_single_payload,
+    send_one_way_sync,
     wait_monitor_event,
 )
 
@@ -57,13 +57,12 @@ def main(argv=None):
 
     def send_loop(router, active_end):
         # Core owns blocking HWM admission on this dedicated sender thread.
-        stamp = stamp_payload
+        stamp = stamp_single_payload
+        perf_counter = time.perf_counter
         seq = 1
-        while time.perf_counter() < active_end:
-            sent = send_routed_sync(
-                router,
-                stamp(payload, phase=1, run_id=run_id, seq=seq),
-                routing_id=b"SERVER",
+        while perf_counter() < active_end:
+            sent = send_one_way_sync(
+                router, stamp(payload, run_id, seq), routing_id=b"SERVER"
             )
             if sent:
                 seq += 1

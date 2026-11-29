@@ -17,11 +17,11 @@ from perf_common import (
     print_result_lines,
     new_single_latency_sampler,
     run_one_way_receiver_public_recv,
-    send_routed_sync,
     result_metrics,
     resolve_single_endpoint,
     resolve_single_connect_ready_timeout_ms,
-    stamp_payload,
+    stamp_single_payload,
+    send_one_way_sync,
     wait_monitor_event,
 )
 
@@ -53,10 +53,10 @@ def main(argv=None):
     def send_loop(client, active_end):
         # Core owns blocking HWM admission on this dedicated sender thread.
         seq = 1
-        while time.perf_counter() < active_end:
-            sent = send_routed_sync(
-                client, stamp_payload(payload, phase=1, run_id=run_id, seq=seq)
-            )
+        perf_counter = time.perf_counter
+        stamp = stamp_single_payload
+        while perf_counter() < active_end:
+            sent = send_one_way_sync(client, stamp(payload, run_id, seq))
             if sent:
                 seq += 1
         # PERF_SINGLE_TEST_POLICY § 1.4: wire stop token instead of
