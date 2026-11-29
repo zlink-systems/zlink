@@ -375,11 +375,12 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         Func<CancellationToken, ValueTask>? drain;
         lock (_admissionGate)
         {
-            if (Interlocked.Exchange(ref _completed, 1) != 0)
+            if (_completed != 0)
                 return;
             // Close follows the mailbox across placement changes, just like
             // terminal controls. Its terminal release participates in drain.
             CommitControlUnderLock(CloseOnGate);
+            Volatile.Write(ref _completed, 1);
             drain = ReserveDrainUnderLock();
         }
         PublishDrain(drain);
@@ -2236,8 +2237,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private void TrySignalDrained()
     {
         if (
-            Volatile.Read(ref _pendingCount) == 0
-            && Volatile.Read(ref _completed) != 0
+            Volatile.Read(ref _completed) != 0
+            && Volatile.Read(ref _pendingCount) == 0
             && (
                 _sharedOwner is not null && _readyItem is not null
                 || Volatile.Read(ref _drainScheduled) == 0
