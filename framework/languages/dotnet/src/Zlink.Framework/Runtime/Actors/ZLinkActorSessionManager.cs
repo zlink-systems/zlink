@@ -393,11 +393,12 @@ internal sealed partial class ZLinkActorSessionManager(
         string actorId,
         ZlinkStreamHeader header,
         Message payload,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken,
+        Action? releaseIngress
     )
     {
         await DispatchRouter
-            .SubmitByIdAsync(actorId, header, payload, cancellationToken)
+            .SubmitByIdAsync(actorId, header, payload, cancellationToken, releaseIngress)
             .ConfigureAwait(false);
     }
 
@@ -562,10 +563,11 @@ internal sealed partial class ZLinkActorSessionManager(
 
     internal ValueTask ResetGenerationAsync(
         CancellationToken cancellationToken = default,
-        Action<Exception>? detachedCleanupFailure = null
+        Action<Exception>? detachedCleanupFailure = null,
+        Func<Task, ValueTask>? join = null
     )
     {
-        return _actorSessions.ResetGenerationAsync(cancellationToken, detachedCleanupFailure);
+        return _actorSessions.ResetGenerationAsync(cancellationToken, detachedCleanupFailure, join);
     }
 
     internal ValueTask ResetBoundSessionGenerationAsync() => boundSessionService.ResetAsync();

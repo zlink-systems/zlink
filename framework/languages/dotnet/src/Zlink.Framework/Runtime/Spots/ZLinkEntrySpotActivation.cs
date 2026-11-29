@@ -374,10 +374,10 @@ internal sealed partial class ZLinkEntrySpotActivation
         );
     }
 
-    public async ValueTask CloseAsync(CancellationToken cancellationToken)
+    public async ValueTask CloseAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
     {
-        await ExecuteAsync(
-                static async (activation, ct) =>
+        await ExecuteLifecycleAsync(
+                async (activation, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(
                         null,
@@ -389,11 +389,12 @@ internal sealed partial class ZLinkEntrySpotActivation
                         .InvokeAsync(
                             activation.EntrySpot.OnClosingAsync,
                             ZLinkSpotCloseReason.HostShutdown,
-                            DateTimeOffset.UtcNow + activation.DefaultRequestTimeout
+                            deadline
                         )
                         .ConfigureAwait(false);
                 },
-                cancellationToken
+                cancellationToken,
+                ZLinkSpotClosingInvocation.PrepareWorkItem
             )
             .ConfigureAwait(false);
     }

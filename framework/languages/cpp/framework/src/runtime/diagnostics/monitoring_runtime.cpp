@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "monitoring_runtime.hpp"
+#include "runtime/diagnostics/process_telemetry_delivery.hpp"
 
 #include <opentelemetry/metrics/provider.h>
 #include <opentelemetry/metrics/sync_instruments.h>
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace
@@ -141,8 +144,6 @@ const char *actor_event_name (actor_event_kind_t event) noexcept
 const char *drain_state_name (drain_state_t state) noexcept
 {
     switch (state) {
-        case drain_state_t::serving:
-            return "serving";
         case drain_state_t::draining:
             return "draining";
         case drain_state_t::stopped:
@@ -422,10 +423,25 @@ void monitoring_runtime_t::publish_unfinished_join_deliveries (std::size_t count
          {{"pending_count", std::to_string (count)}, {"deliveries", std::move (deliveries)}});
 }
 
-void monitoring_runtime_t::publish_drain (drain_event_t event) const
+void monitoring_runtime_t::publish_drain (std::uint64_t registration,
+                                          drain_state_t state) const noexcept
 {
-    log (log_level_t::info, "zlink.runtime.host.termination_changed",
-         {{monitoring_field::state, drain_state_name (event.state)}});
+    if (!_state)
+        return;
+    try {
+        telemetry_record_t record;
+        record.logger = _state->diagnostics_logger;
+        record.event = log_record_t{log_level_t::info,
+                                    record.logger->category (),
+                                    "zlink.runtime.host.termination_changed",
+                                    {{monitoring_field::state, drain_state_name (state)}},
+                                    std::chrono::system_clock::now (),
+                                    std::this_thread::get_id ()};
+        submit_process_telemetry (registration, std::move (record));
+    }
+    catch (...) {
+        telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
+    }
 }
 
 } // namespace zlink::framework::detail

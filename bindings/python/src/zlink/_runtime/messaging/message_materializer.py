@@ -2,6 +2,7 @@
 
 import errno
 import ctypes
+import operator
 from typing import Optional
 
 from ...contracts.core.routing_id import RoutingId
@@ -100,6 +101,24 @@ class ReceivedMessage:
         if self._owner is not None:
             return self._owner.to_bytes(self._index)
         return _msg_to_bytes(self._native_msg())
+
+    def read_into(self, buffer, offset=0):
+        if self._owner is not None:
+            return self._owner.read_into(self._index, buffer, offset)
+
+        native = self._native_msg()
+        view = memoryview(buffer)
+        if view.readonly:
+            raise TypeError("read_into requires a writable buffer")
+        offset = operator.index(offset)
+        size = _msg_size(native)
+        if offset < 0 or offset > size:
+            raise ValueError("offset is outside the message")
+        count = min(view.nbytes, size - offset)
+        if count:
+            destination = ctypes.addressof(ctypes.c_char.from_buffer(view))
+            ctypes.memmove(destination, _msg_data_ptr(native) + offset, count)
+        return count
 
     def close(self):
         if self._closed:

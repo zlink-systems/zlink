@@ -411,7 +411,7 @@ def enforce_file_retention(
     excluded = set(exclude_names or [])
     files: List[Tuple[str, str]] = []
     for name in os.listdir(directory):
-        if name in excluded:
+        if name in excluded or not name.startswith(f"perf_{RESULT_LANG}_"):
             continue
         path = os.path.join(directory, name)
         if not os.path.isfile(path):

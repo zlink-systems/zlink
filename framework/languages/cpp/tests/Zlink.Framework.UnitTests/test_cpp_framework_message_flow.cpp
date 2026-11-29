@@ -15,6 +15,7 @@
 #include "runtime/diagnostics/dispatch_diagnostics_names.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include <zlink/framework/contracts/configuration/app.hpp>
@@ -531,7 +532,86 @@ int blocked_public_provider (bool reporter = false)
     return entered && progressed ? 0 : 81;
 }
 
-int bounded_process_delivery (bool retire_first, int waiting = 8192)
+int retired_process_delivery ()
+{
+    using access = detail::dispatch_options_access_t;
+    using namespace std::chrono_literals;
+    struct state_t
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool entered = false, release = false;
+    };
+    auto state = std::make_shared<state_t> ();
+    dispatch_options_t blocker;
+    blocker.message_flow (message_flow_log_mode_t::normal);
+    access::set_observer_for_tests (blocker, [state] (const message_flow_event_t &) {
+        std::unique_lock lock (state->mutex);
+        state->entered = true;
+        state->changed.notify_all ();
+        state->changed.wait (lock, [&] { return state->release; });
+    });
+    message_flow_tracer_t (blocker).trace (flow_event (message_flow_outcome_t::received));
+
+    auto delivered = std::make_shared<test::telemetry_observations_t<std::string>> ();
+    const auto dropped_before = message_flow_tracer_t::observer_dropped ();
+    dispatch_options_t survivor;
+    {
+        release_provider_t release{state};
+        {
+            std::unique_lock lock (state->mutex);
+            if (!state->changed.wait_for (lock, 500ms, [&] { return state->entered; })) {
+                std::cerr << "telemetry worker did not enter the blocking observer\n";
+                return 83;
+            }
+        }
+
+        logging_builder_t logging;
+        logging.disable_record_capture ().use_provider (
+          "retired-process-delivery", [delivered] (const log_record_t &record) {
+              for (const auto &field : record.fields) {
+                  if (field.key == "corr" && field.value == "surviving-B") {
+                      delivered->record (field.value);
+                      return;
+                  }
+              }
+              delivered->record (record.message);
+          });
+        dispatch_options_t options;
+        options.message_flow (message_flow_log_mode_t::normal);
+        auto monitoring = std::make_shared<detail::monitoring_runtime_state_t> ();
+        monitoring->diagnostics_logger = logging.create_logger ("retired");
+        access::set_logger (options, monitoring->diagnostics_logger);
+        survivor.message_flow (message_flow_log_mode_t::normal);
+        access::set_logger (survivor, monitoring->diagnostics_logger);
+
+        message_flow_tracer_t (options).trace (flow_event (message_flow_outcome_t::received));
+        dispatch_error_reporter_t (options).report (error_event ());
+        const auto registration = access::telemetry_registration (options);
+        detail::monitoring_runtime_t (monitoring)
+          .publish_drain (registration, detail::drain_state_t::force_stopping);
+        access::retire_telemetry (options);
+        access::retire_telemetry (options);
+        message_flow_tracer_t (options).trace (flow_event (message_flow_outcome_t::received));
+        auto surviving_event = flow_event (message_flow_outcome_t::received);
+        surviving_event.correlation_id = "surviving-B";
+        message_flow_tracer_t (survivor).trace (std::move (surviving_event));
+    }
+    acknowledge_delivery (std::chrono::steady_clock::now () + 2s);
+
+    const auto records = delivered->snapshot ();
+    const std::vector<std::string> expected{
+      "message flow", "dispatch error", "zlink.runtime.host.termination_changed", "surviving-B"};
+    const bool passed =
+      records == expected && message_flow_tracer_t::observer_dropped () == dropped_before;
+    std::cout << "retired_process_delivery delivered=" << records.size ()
+              << " expected=" << expected.size () << " passed=" << passed << '\n';
+    for (const auto &record : records)
+        std::cout << "  " << record << '\n';
+    return passed ? 0 : 83;
+}
+
+int bounded_process_delivery (int waiting = 8192)
 {
     using access = detail::dispatch_options_access_t;
     struct state_t
@@ -546,8 +626,7 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
     metric_test::provider_t metrics;
     auto provider = metrics.api ();
     auto meter = provider->GetMeter ("zlink.framework");
-    auto first = std::make_unique<dispatch_options_t> ();
-    auto second = std::make_unique<dispatch_options_t> ();
+    dispatch_options_t first, second;
     logging_builder_t logging;
     logging.disable_record_capture ().use_provider (
       "bounded-process-delivery", [state] (const log_record_t &record) {
@@ -562,7 +641,7 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
                   state->ids.push_back (field.value);
           state->changed.notify_all ();
       });
-    for (auto *options : {first.get (), second.get ()}) {
+    for (auto *options : {&first, &second}) {
         options->message_flow (message_flow_log_mode_t::normal);
         access::set_logger (*options, logging.create_logger ("bounded"));
         access::bind_telemetry (*options, provider, meter);
@@ -580,7 +659,7 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
         }
     };
     const auto before = message_flow_tracer_t::observer_dropped ();
-    submit (*first, 0, "inflight-A");
+    submit (first, 0, "inflight-A");
     bool entered;
     {
         std::unique_lock lock (state->mutex);
@@ -589,26 +668,18 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
     }
     // Both registrations share the spec's process limit, excluding the executing record.
     for (int index = 0; index != waiting; ++index)
-        submit (index % 2 == 0 ? *first : *second, index, std::to_string (index));
+        submit (index % 2 == 0 ? first : second, index, std::to_string (index));
     for (int index = 0; index != 3; ++index)
-        submit (index % 2 == 0 ? *first : *second, index, "overflow-" + std::to_string (index));
+        submit (index % 2 == 0 ? first : second, index, "overflow-" + std::to_string (index));
     const auto overflow = message_flow_tracer_t::observer_dropped () - before;
     // Host metric attachment must preserve the registration and its already queued records.
-    access::bind_telemetry (*first, provider, meter);
-    if (retire_first) {
-        access::retire_telemetry (*first);
-        access::retire_telemetry (*first); // Normal close and destruction may both retire.
-        submit (*first, 0, "closed-A");
-        submit (*second, 0, "surviving-B");
-        first.reset ();
-        second->message_flow (message_flow_log_mode_t::off); // Metrics remain enabled.
-    }
+    access::bind_telemetry (first, provider, meter);
     {
         std::lock_guard lock (state->mutex);
         state->release = true;
         state->changed.notify_all ();
     }
-    const auto expected = retire_first ? waiting / 2 + 2 : waiting + 1;
+    const auto expected = waiting + 1;
     bool delivered;
     {
         std::unique_lock lock (state->mutex);
@@ -623,14 +694,11 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
         std::lock_guard lock (state->mutex);
         const std::set<std::string> ids (state->ids.begin (), state->ids.end ());
         ids_ok = state->ids.size () == std::size_t (expected) && ids.size () == state->ids.size ()
-                 && ids.contains ("inflight-A") && !ids.contains ("closed-A");
+                 && ids.contains ("inflight-A");
         for (int index = 0; index != waiting; ++index)
-            ids_ok =
-              ids_ok && ids.contains (std::to_string (index)) == (!retire_first || index % 2 == 1);
+            ids_ok = ids_ok && ids.contains (std::to_string (index));
         for (int index = 0; index != 3; ++index)
             ids_ok = ids_ok && !ids.contains ("overflow-" + std::to_string (index));
-        if (retire_first)
-            ids_ok = ids_ok && ids.contains ("surviving-B");
     }
     double exported = 0;
     for (const auto &fields : metrics.collect_fields ())
@@ -639,10 +707,10 @@ int bounded_process_delivery (bool retire_first, int waiting = 8192)
             exported += std::stod (fields.at ("value"));
     const bool passed = entered && delivered && overflow == 3 && ids_ok && exported == 3
                         && message_flow_tracer_t::observer_dropped () - before == 3;
-    std::cout << "bounded_process_delivery retire=" << retire_first << " entered=" << entered
-              << " overflow=" << overflow << " metric=" << exported
-              << " delivered=" << state->ids.size () << " expected=" << expected
-              << " exact_ids=" << ids_ok << " passed=" << passed << std::endl;
+    std::cout << "bounded_process_delivery entered=" << entered << " overflow=" << overflow
+              << " metric=" << exported << " delivered=" << state->ids.size ()
+              << " expected=" << expected << " exact_ids=" << ids_ok << " passed=" << passed
+              << std::endl;
     return passed ? 0 : 82;
 }
 
@@ -820,7 +888,7 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string (argv[1]) == "--no-provider")
         return 0;
     if (argc == 2 && std::string (argv[1]) == "--negative-overflow-control")
-        return bounded_process_delivery (false, 8191);
+        return bounded_process_delivery (8191);
     if (argc == 2 && std::string (argv[1]) == "--negative-capture-control")
         return frozen_process_capture (true);
     if (argc == 2 && std::string (argv[1]) == "--failure-roles")
@@ -828,9 +896,9 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string (argv[1]) == "--failed-fallback")
         return process_failure_roles (true);
     if (argc == 2 && std::string (argv[1]) == "--bounded-process")
-        return bounded_process_delivery (false);
+        return bounded_process_delivery ();
     if (argc == 2 && std::string (argv[1]) == "--retire-process")
-        return bounded_process_delivery (true);
+        return retired_process_delivery ();
     if (argc == 2 && std::string (argv[1]) == "--frozen-capture")
         return frozen_process_capture ();
     if (argc == 2 && std::string (argv[1]) == "--blocked-reporter")
@@ -855,9 +923,9 @@ int main (int argc, char **argv)
         return result;
     if (const auto result = dispatch_error_logger_failures_preserve_operation (); result != 0)
         return result;
-    if (const auto result = bounded_process_delivery (false); result != 0)
+    if (const auto result = bounded_process_delivery (); result != 0)
         return result;
-    if (const auto result = bounded_process_delivery (true); result != 0)
+    if (const auto result = retired_process_delivery (); result != 0)
         return result;
     if (const auto result = frozen_process_capture (); result != 0)
         return result;
