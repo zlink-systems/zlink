@@ -2190,7 +2190,8 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private static final int DISCONNECT_SHUTDOWN_STRESS_ITERATIONS = 100;
-    // Session creation and first dispatch are set-up, not the asserted race; they only need to finish.
+    // Session creation and first dispatch are set-up, not the asserted race; they only need to
+    // finish.
     private static final long SETUP_WAIT_SECONDS = 30;
 
     @org.junit.jupiter.api.RepeatedTest(DISCONNECT_SHUTDOWN_STRESS_ITERATIONS)
