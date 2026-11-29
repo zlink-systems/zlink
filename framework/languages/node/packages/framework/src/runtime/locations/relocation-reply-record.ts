@@ -27,7 +27,7 @@ export interface RelocationReplyWriter {
 export type RelocationReplyDelivery = 'terminalReceived' | 'alreadyTerminal' | 'sourceLeaseExpired';
 
 export type RelocationReplyRecord = RelocationReplyIdentity & {
-  readonly formatVersion: 1;
+  readonly formatVersion: '1';
   readonly writer: RelocationReplyWriter;
 } & (
     | { readonly state: 'accepted' }
@@ -82,7 +82,7 @@ export function decodeRelocationReplyRecord(
       value === null ||
       typeof value !== 'object' ||
       !('formatVersion' in value) ||
-      value.formatVersion !== 1
+      value.formatVersion !== '1'
     ) {
       return relocationReplyDataLost('Invalid relocation reply row version.');
     }

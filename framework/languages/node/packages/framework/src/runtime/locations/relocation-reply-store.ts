@@ -44,7 +44,7 @@ export class RelocationReplyStore {
   ): Extract<ZLinkStoreMutation, { kind: 'put' }> {
     const row: RelocationReplyRecord = {
       ...identity,
-      formatVersion: 1,
+      formatVersion: '1',
       writer: { ownerId: writer.ownerId, leaseGeneration: writer.leaseGeneration.toString() },
       state: 'accepted'
     };

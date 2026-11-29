@@ -209,7 +209,7 @@ for (const count of [0, 1, 9]) {
           assert.equal(retentionMs, 86_400_000);
           assert.deepEqual(JSON.parse(Buffer.from(bytes)), {
             ...prepared.fence.capturedRequests[index],
-            formatVersion: 1,
+            formatVersion: '1',
             state: 'accepted',
             writer: {
               ownerId: target.token.ownerId,

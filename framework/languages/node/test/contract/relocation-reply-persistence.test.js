@@ -29,7 +29,7 @@ test('row codec uses canonical JSON and rejects corrupt logical identity', async
   const bytes = encodeRelocationReplyRecord(row);
   assert.equal(
     bytes.toString(),
-    '{"formatVersion":1,"objectKey":"zla1:a:5:actor","operationId":"00000000000000070000000000000001","relocationId":"00000000-0000-0000-0000-000000000001","replyRouteId":"1","source":{"leaseGeneration":"9","nodeGeneration":"7","nodeRid":"41","ownerId":"owner-A"},"state":"accepted","writer":{"leaseGeneration":"1","ownerId":"target"}}'
+    '{"formatVersion":"1","objectKey":"zla1:a:5:actor","operationId":"00000000000000070000000000000001","relocationId":"00000000-0000-0000-0000-000000000001","replyRouteId":"1","source":{"leaseGeneration":"9","nodeGeneration":"7","nodeRid":"41","ownerId":"owner-A"},"state":"accepted","writer":{"leaseGeneration":"1","ownerId":"target"}}'
   );
   assert.deepEqual(decodeRelocationReplyRecord(bytes, key), row);
   assert.throws(
@@ -38,6 +38,15 @@ test('row codec uses canonical JSON and rejects corrupt logical identity', async
   );
   assert.throws(
     () => decodeRelocationReplyRecord(Buffer.concat([bytes, Buffer.from(' ')]), key),
+    /DataLost/
+  );
+  // Location runtime §9.3 (01-location-runtime.ko.md:1802,1806): formatVersion is the JSON string "1".
+  assert.throws(
+    () =>
+      decodeRelocationReplyRecord(
+        Buffer.from(bytes.toString().replace('"formatVersion":"1"', '"formatVersion":1')),
+        key
+      ),
     /DataLost/
   );
   assert.deepEqual(await f.rows('00000000-0000-0000-0000-000000000002'), []);
