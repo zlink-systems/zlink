@@ -742,6 +742,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return ValueTask.FromResult(fence);
     }
 
+    internal async Task WaitForShutdownActorHandoffsAsync(CancellationToken cancellationToken)
+    {
+        await _drainAdmission
+            .WaitForAcceptedActorAdmissionsAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var discardedHandoffs = await _actorHandoffAdmissions
+            .DiscardUnclaimedForShutdownAsync()
+            .ConfigureAwait(false);
+        foreach (var handoffId in discardedHandoffs)
+            ReleaseActorJoinPrewarm(handoffId);
+        await _actorHandoffAdmissions
+            .WaitUntilDrainSafeAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     internal async Task WaitForAcceptedActorHandoffsAsync(CancellationToken cancellationToken)
     {
         await _drainAdmission
