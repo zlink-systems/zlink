@@ -163,7 +163,7 @@ router.send(&peer_rid).message(Message::try_from("hello")?).submit_sync()?;
 
 | Member | 의미 |
 | --- | --- |
-| `send(&self, target: &RoutingId) -> SendOp<Empty>` | 공유 `SendOp`을 그 peer로 향해 시작; Future 또는 blocking terminal 선택 |
+| `send(&self, target: &RoutingId) -> SendOp<Empty, Targeted>` | 지정한 peer를 대상으로 송신 builder를 시작. Future 또는 blocking 방식으로 제출 |
 | `recv(&self, out: &mut Received, flags: RecvFlags) -> Result<bool, RecvError>` | `out`을 다음 메시지로 채움 |
 | `request(&self, peer_rid: &RoutingId) -> RequestOp<Empty>` | Messaging category의 `RequestOp`, 특정 peer로 향함 |
 | `reply(&self, rid: &RoutingId, reply_token: ReplyToken) -> ReplyOp<Empty>` | Messaging category의 `ReplyOp`, 이 ROUTER가 받은 opaque capability를 소비 |
@@ -253,7 +253,7 @@ packet.close()?;
 
 | Member | 의미 |
 | --- | --- |
-| `send(&self, target: &RoutingId) -> SendOp<Empty>` | 공유 managed `SendOp`을 그 peer로 향해 시작 |
+| `send(&self, target: &RoutingId) -> SendOp<Empty, Targeted>` | 지정한 peer를 대상으로 송신 builder를 시작 |
 | `recv(&self, out: &mut Received, flags: RecvFlags) -> Result<bool, RecvError>` | 다음 RAW-mode record를 pull하고 `out.send()`용 source route를 포착 |
 | `recv_packet(&self, out: &mut StreamPacket, flags: RecvFlags) -> Result<bool, RecvError>` | PACKET-mode header/body 하나를 재사용 caller-owned storage로 pull |
 | `disconnect_rid(&self, peer_rid: &RoutingId) -> Result<(), ConnectError>` | 직접 선언됨, `StreamSocket`엔 `connect`/`disconnect`가 전혀 없다 — 다른 socket type이 공유하는 connect/disconnect/disconnect_rid 삼총사를 아예 선언하지 않는다 |

@@ -46,12 +46,13 @@ func runSingleRoutedOneWayWithTransient(
 		completionPoller := perfcommon.NewSocketPoller(sender, zlink.PollCompletion)
 		defer completionPoller.Close()
 		completionEvents := make([]zlink.PollEvent, 1)
+		payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 		sequence := perfcommon.NextMetricSequence()
 		for time.Now().Before(window.StopAt) {
-			message := perfcommon.NewActiveMessageWithSequence(cfg.msgSize, sequence)
+			message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
 			submission, err := sendActive(message)
 			if err == nil {
-				err = admitSingleOneWaySend(completionPoller, completionEvents, submission)
+				err = perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 			}
 			if err != nil {
 				_ = message.Close()
@@ -72,7 +73,7 @@ func runSingleRoutedOneWayWithTransient(
 			if err != nil {
 				return err
 			}
-			return admitSingleOneWaySend(completionPoller, completionEvents, submission)
+			return perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 		}, isTransient) {
 			senderDone <- fmt.Errorf("single routed stop token send failed")
 			return

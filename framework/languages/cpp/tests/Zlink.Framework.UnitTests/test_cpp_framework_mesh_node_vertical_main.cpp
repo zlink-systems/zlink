@@ -70,6 +70,13 @@ int main (int argc, char **argv)
         verify_management_does_not_wait_for_spot_lane ();
         return 0;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--unclaimed-actor-join-shutdown") {
+        const bool expired = verify_unclaimed_actor_join_shutdown_or_expiry (false);
+        if (expired)
+            std::fprintf (stderr, "Expiry control passed\n");
+        const bool sealed = verify_unclaimed_actor_join_shutdown_or_expiry (true);
+        return expired && sealed ? 0 : 1;
+    }
 #if defined(__unix__)
     if (argc == 2 && std::string_view (argv[1]) == "--cross-process")
         return run_cross_process_delivery ();

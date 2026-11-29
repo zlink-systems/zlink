@@ -213,7 +213,6 @@ import {
 } from '../streams';
 import { ZLinkActorPlacementCoordinator } from './actor-placement-coordinator';
 import { ZLinkActorRuntimeOptionsFactory } from './actor-runtime-options-factory';
-import { ZLinkActorTransferAuthorityRuntime } from './actor-transfer-authority-runtime';
 import { ZLinkActorTransferRuntime } from './actor-transfer-runtime';
 import {
   ApplicationJobQueue,
@@ -320,7 +319,6 @@ export class ZLinkFrameworkRuntimeHost
   private readonly actorHandoff: ZLinkActorHandoffCoordinator;
   private readonly actorTransferRegistry: ZLinkActorTransferRegistry;
   private readonly actorTransferRuntime: ZLinkActorTransferRuntime;
-  private readonly actorTransferAuthorityRuntime: ZLinkActorTransferAuthorityRuntime;
   readonly serviceRelocation: ZLinkHostServiceRelocationRuntime;
   readonly entryActorRuntime: ZLinkEntryActorRuntimeService;
   private actorManager?: DefaultZLinkActorManager;
@@ -933,14 +931,6 @@ export class ZLinkFrameworkRuntimeHost
       metrics: this.metrics,
       activationAdmission: this.activationAdmission
     });
-    this.actorTransferAuthorityRuntime = new ZLinkActorTransferAuthorityRuntime({
-      store: () => this.locationOwner.actorTransferStore() as never,
-      recoveryOwnerId: () => this.locationOwner.currentRuntime?.ownerId,
-      recoveryLeaseTtlMs: {
-        ...zlinkDefaultLocationOptions,
-        ...options.registration.locations.options
-      }.ownerLeaseTtlMs
-    });
     this.routeMeshCoordinator = (
       factories?.createRouteMeshCoordinator ??
       ((meshOptions) => new ZLinkRouteMeshRuntimeCoordinator(meshOptions))
@@ -1142,7 +1132,6 @@ export class ZLinkFrameworkRuntimeHost
       }
       this.runtimeDeadline = new Date(Date.now() + deadlineMs);
       this.shutdownOperationStartedAt = performance.now();
-      this.shutdownRequested.abort(new Error('Shutdown requested.'));
       const teardown = this.teardown.operation;
       this.shutdownOperation = this.runShutdown(deadlineMs, teardown);
     }
@@ -1264,6 +1253,7 @@ export class ZLinkFrameworkRuntimeHost
     return await this.runWithShutdownDeadline(deadlineMs, async () => {
       const deadlineAtMs = performance.now() + deadlineMs;
       const shutdownSignal = this.shutdownDeadline!.signal;
+      this.shutdownRequested.abort(new Error('Shutdown requested.'));
       return traceHostShutdown(deadlineAtMs, shutdownSignal, this.telemetryLease, async (step) => {
         try {
           let drain: Awaited<ReturnType<ZLinkRouteMeshRuntimeCoordinator['shutdownHost']>> = {
@@ -2284,6 +2274,7 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private async cleanupOwnerForDrain(signal: AbortSignal): Promise<void> {
+    this.serviceRelocation.discardUnclaimedTargetAdmissions();
     const runtime = this.locationOwner.currentRuntime;
     if (runtime === undefined) return;
     try {
@@ -3205,13 +3196,6 @@ export class ZLinkFrameworkRuntimeHost
     if (record.kind === ReceiveKind.ActorBinding)
       return this.dispatchMeshActorBinding(meshName, record, signal);
     switch (record.kind) {
-      case ReceiveKind.TransferControl:
-        if (record.kindData?.kind !== 'transferControl') {
-          throw new ZLinkConfigurationException(
-            'MeshNode transfer control record has no typed control payload.'
-          );
-        }
-        return this.actorTransferAuthorityRuntime.handle(meshName, record.kindData, signal);
       case ReceiveKind.ChannelSend:
       case ReceiveKind.ChannelRequest: {
         const channelRuntime = this.channelRuntime;
@@ -3946,10 +3930,6 @@ export function hasExactPeerReadiness(
   );
 }
 
-export {
-  ZLinkActorTransferAuthorityRuntime,
-  transferIdString
-} from './actor-transfer-authority-runtime';
 export {
   ZLinkDrainingStatePublishError,
   ZLinkRetiringRollbackError,
