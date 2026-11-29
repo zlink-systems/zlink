@@ -10,8 +10,9 @@ const {
   ZLinkRuntimeTaskRunner
 } = require('../../packages/framework/dist/runtime/execution');
 
-for (const scenario of ['success', 'failure', 'cancel']) {
-  const cancel = scenario === 'cancel';
+for (const scenario of ['success', 'failure', 'cancel', 'cancel-after-stop']) {
+  const cancelAfterStop = scenario === 'cancel-after-stop';
+  const cancel = scenario === 'cancel' || cancelAfterStop;
   const fail = scenario === 'failure';
   test(`Spot context Close join after activation detach (${scenario})`, async (t) => {
     const releaseEntered = deferred();
@@ -54,6 +55,10 @@ for (const scenario of ['success', 'failure', 'cancel']) {
       closeAdmission();
       assert.ok(serial.applicationAdmissionRefusal(false));
       events.push('Spot stopped');
+      if (cancelAfterStop) {
+        caller.abort();
+        events.push('caller aborted');
+      }
     });
 
     const owner = context.close();
@@ -62,7 +67,7 @@ for (const scenario of ['success', 'failure', 'cancel']) {
       assert.deepEqual(events, ['OnClosing', 'authority released']);
       const joined = context.close(caller.signal);
       events.push('join submitted');
-      if (cancel) {
+      if (cancel && !cancelAfterStop) {
         caller.abort();
         events.push('caller aborted');
       }
@@ -79,13 +84,18 @@ for (const scenario of ['success', 'failure', 'cancel']) {
       if (fail) await assert.rejects(owner, closeFailure);
       else assert.equal(await owner, true);
       assert.equal(manager.closeOperations.size, 0);
-      assert.deepEqual(events, [
-        'OnClosing',
-        'authority released',
-        'join submitted',
-        ...(cancel ? ['caller aborted'] : []),
-        ...(fail ? [] : ['Spot stopped'])
-      ]);
+      assert.deepEqual(
+        events,
+        cancelAfterStop
+          ? ['OnClosing', 'authority released', 'join submitted', 'Spot stopped', 'caller aborted']
+          : [
+              'OnClosing',
+              'authority released',
+              'join submitted',
+              ...(cancel ? ['caller aborted'] : []),
+              ...(fail ? [] : ['Spot stopped'])
+            ]
+      );
     }
   });
 }

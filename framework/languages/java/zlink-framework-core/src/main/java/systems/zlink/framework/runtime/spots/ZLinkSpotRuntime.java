@@ -1357,23 +1357,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 Instant.ofEpochMilli(
                                                                         intent.orElseThrow()
                                                                                 .intent()
-                                                                                .deadlineUnixMs())))
-                        .exceptionallyCompose(
-                                failure -> {
-                                    Throwable cause = unwrapCompletion(failure);
-                                    return CompletableFuture.failedFuture(
-                                            cause
-                                                            instanceof
-                                                            systems.zlink.framework.runtime.internal
-                                                                            .backend
-                                                                            .ZLinkUserSpotOperationException
-                                                                    typed
-                                                    ? ZLinkRequestFailureMapping.userSpotFailure(
-                                                            typed.terminalResult(),
-                                                            typed.failureCode(),
-                                                            typed)
-                                                    : cause);
-                                });
+                                                                                .deadlineUnixMs())));
     }
 
     private record CloseIntent(

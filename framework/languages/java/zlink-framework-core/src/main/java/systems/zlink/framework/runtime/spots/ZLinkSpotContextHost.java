@@ -6,18 +6,17 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 abstract class ZLinkSpotContextHost {
-    private final ConcurrentHashMap<DefaultSpotContext, CompletableFuture<Boolean>> contextCloses =
-            new ConcurrentHashMap<>();
-
     void ensureOwnerAdmissionOpen() {}
 
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution(
@@ -52,22 +51,22 @@ abstract class ZLinkSpotContextHost {
     abstract CompletionStage<Boolean> closeSpot(String spotId, long objectGeneration);
 
     final CompletionStage<Boolean> closeSpot(DefaultSpotContext context) {
-        CompletableFuture<Boolean> current = contextCloses.get(context);
-        if (current != null) return current.copy();
-        CompletableFuture<Boolean> result = new CompletableFuture<>();
-        current = contextCloses.putIfAbsent(context, result);
-        if (current != null) return current.copy();
-        result.whenComplete((ignored, failure) -> contextCloses.remove(context, result));
-        try {
-            context.enqueueClose(() -> closeSpotOnLifecycle(context).thenAccept(result::complete))
-                    .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null) result.completeExceptionally(failure);
-                            });
-        } catch (RuntimeException failure) {
-            result.completeExceptionally(failure);
-        }
-        return result.copy();
+        return context.enqueueClose(() -> closeSpotOnLifecycle(context))
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause =
+                                    failure instanceof CompletionException
+                                                    && failure.getCause() != null
+                                            ? failure.getCause()
+                                            : failure;
+                            return CompletableFuture.failedFuture(
+                                    cause instanceof ZLinkUserSpotOperationException typed
+                                            ? ZLinkRequestFailureMapping.userSpotFailure(
+                                                    typed.terminalResult(),
+                                                    typed.failureCode(),
+                                                    typed)
+                                            : cause);
+                        });
     }
 
     CompletionStage<Boolean> closeSpotOnLifecycle(DefaultSpotContext context) {
