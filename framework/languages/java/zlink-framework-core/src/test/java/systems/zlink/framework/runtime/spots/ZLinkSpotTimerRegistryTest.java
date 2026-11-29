@@ -17,6 +17,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
@@ -136,6 +137,7 @@ final class ZLinkSpotTimerRegistryTest {
             var due = executor.due.poll(2, TimeUnit.SECONDS);
             assertNotNull(due);
             due.run();
+            ZLinkTelemetryTestFence.awaitIdle();
             assertEquals(0, errors.get(), "admission rejection is not a handler failure");
             assertEquals(0, calls.size());
             assertFalse(timer.isDisposed());
@@ -160,6 +162,7 @@ final class ZLinkSpotTimerRegistryTest {
             queuedCompletion.complete(null);
             assertEquals(List.of(preserved), calls);
             assertEquals(1, calls.getFirst().deliveryIndex());
+            ZLinkTelemetryTestFence.awaitIdle();
             assertEquals(0, errors.get());
             assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
             assertEquals(1, calls.size());

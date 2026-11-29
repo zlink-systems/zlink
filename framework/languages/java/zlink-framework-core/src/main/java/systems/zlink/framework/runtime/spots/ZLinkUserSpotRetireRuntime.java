@@ -8,6 +8,7 @@ import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -633,6 +634,7 @@ public final class ZLinkUserSpotRetireRuntime {
     private CompletionStage<Void> closeSourceShells(
             List<ZLinkSpotRelocationUnit> shellSpotIds, Instant deadline) {
         return ZLinkRelocationHandOff.completeSourceCleanup(
+                ZLinkTelemetryOwner.hostOf(spots.relocationFlow()),
                 shellSpotIds.stream()
                         .<Supplier<? extends CompletionStage<Void>>>map(
                                 spotId ->

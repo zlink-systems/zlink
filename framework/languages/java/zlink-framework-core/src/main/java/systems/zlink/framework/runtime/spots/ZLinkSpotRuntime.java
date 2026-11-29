@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerScanner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
@@ -174,6 +175,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private final ZLinkSpotDirectOutbound directOutbound;
     private final ZLinkSpotRoutedOutbound routedOutbound;
     final ZLinkSpotPublisherRuntime publishers;
+    private static final java.util.logging.Logger LOGGER =
+            java.util.logging.Logger.getLogger(ZLinkSpotRuntime.class.getName());
     private final ZLinkHandlerActivator handlerFactory;
     final ZLinkDispatchErrorReporter dispatchErrors;
     final Executor handlerExecutor;
@@ -2246,8 +2249,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         try {
             countChanged.run();
         } catch (RuntimeException failure) {
-            java.util.logging.Logger.getLogger(ZLinkSpotRuntime.class.getName())
-                    .log(java.util.logging.Level.WARNING, "Spot count observer failed", failure);
+            ZLinkTelemetryOwner.log(
+                    handlerFactory.messageFlowHost(),
+                    LOGGER,
+                    java.util.logging.Level.WARNING,
+                    () -> "Spot count observer failed",
+                    failure);
         }
     }
 

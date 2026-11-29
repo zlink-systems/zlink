@@ -37,12 +37,12 @@ public final class ZLinkJavaBackendAdapterFactory implements ZLinkBackendAdapter
 
     @Override
     public ZLinkMeshBackendAdapter createMeshAdapter(ZLinkBackendAdapterOptions options) {
-        return new ZLinkJavaMeshBackendAdapter(rawSpotStateLaneFactory);
+        return new ZLinkJavaMeshBackendAdapter(rawSpotStateLaneFactory, options.telemetryHost());
     }
 
     @Override
     public ZLinkStreamBackendAdapter createStreamAdapter(ZLinkBackendAdapterOptions options) {
-        return new ZLinkJavaStreamBackendAdapter();
+        return new ZLinkJavaStreamBackendAdapter(options.telemetryHost());
     }
 
     @Override

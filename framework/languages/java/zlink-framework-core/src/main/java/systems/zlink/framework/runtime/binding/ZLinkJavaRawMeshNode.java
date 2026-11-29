@@ -18,6 +18,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
@@ -160,6 +161,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.UNAVAILABLE);
     private static final long USER_SPOT_TERMINAL_RETENTION_NANOS = Duration.ofMinutes(5).toNanos();
 
+    final ZLinkTelemetryOwner.Host telemetryHost;
     private final String meshName;
     private final ZLinkMeshMessageMetrics messageMetrics;
     private volatile ZLinkDispatchErrorReporter dispatchErrorReporter;
@@ -371,6 +373,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     ZLinkJavaRawMeshNode(Context context, String meshName, ZLinkStateLane spotStateLane) {
+        this(context, meshName, spotStateLane, null);
+    }
+
+    ZLinkJavaRawMeshNode(
+            Context context,
+            String meshName,
+            ZLinkStateLane spotStateLane,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         this(
                 context,
                 meshName,
@@ -379,7 +389,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 ZLinkServiceLivenessRegistry.DEFAULT_PROBE_INTERVAL,
                 ZLinkServiceLivenessRegistry.DEFAULT_PEER_TIMEOUT,
                 ZLinkJavaRawServicePort.DEFAULT_RECEIVE_POLLER,
-                spotStateLane);
+                spotStateLane,
+                telemetryHost);
     }
 
     ZLinkJavaRawMeshNode(Context context, String meshName, LongSupplier currentTimeMillis) {
@@ -452,25 +463,49 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory,
             ZLinkStateLane spotStateLane) {
         this(
+                context,
                 meshName,
                 currentTimeMillis,
                 nanoTime,
                 livenessProbeInterval,
                 livenessPeerTimeout,
-                createPort(context, nanoTime, receivePollerFactory),
-                ZLinkProcessExecutionLanes.applicationLane(),
+                receivePollerFactory,
+                spotStateLane,
+                null);
+    }
+
+    private ZLinkJavaRawMeshNode(
+            Context context,
+            String meshName,
+            LongSupplier currentTimeMillis,
+            LongSupplier nanoTime,
+            Duration livenessProbeInterval,
+            Duration livenessPeerTimeout,
+            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory,
+            ZLinkStateLane spotStateLane,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        this(
+                meshName,
+                currentTimeMillis,
+                nanoTime,
+                livenessProbeInterval,
+                livenessPeerTimeout,
+                createPort(context, nanoTime, receivePollerFactory, telemetryHost),
+                ZLinkProcessExecutionLanes.applicationLane(telemetryHost),
                 null,
                 null,
                 null,
                 Map.of(),
                 ZLinkServiceTopologyRegistry::new,
-                spotStateLane);
+                spotStateLane,
+                telemetryHost);
     }
 
     private static ZLinkJavaRawServicePort createPort(
             Context context,
             LongSupplier nanoTime,
-            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory) {
+            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         var lane = new ZLinkStateLane();
         var operations =
                 new ZLinkServiceOperationRegistry(
@@ -480,7 +515,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 requestFailure(
                                         new java.util.concurrent.TimeoutException(
                                                 "service operation timed out")),
-                        nanoTime);
+                        nanoTime,
+                        telemetryHost);
         return new ZLinkJavaRawServicePort(context, lane, operations, receivePollerFactory);
     }
 
@@ -538,6 +574,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 topology,
                 selectedRoutes,
                 topologyFactory,
+                null,
                 null);
     }
 
@@ -555,7 +592,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             Map<RoutingId, Long> selectedRoutes,
             BiFunction<ZLinkServiceNodeDescriptor, ZLinkStateLane, ZLinkServiceTopologyRegistry>
                     topologyFactory,
-            ZLinkStateLane spotStateLane) {
+            ZLinkStateLane spotStateLane,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        this.telemetryHost = telemetryHost;
         if (meshName == null || meshName.isBlank())
             throw new IllegalArgumentException("meshName is required");
         this.meshName = meshName;
@@ -1752,9 +1791,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 .whenComplete(
                         (unused, failure) -> {
                             if (failure != null)
-                                LOGGER.log(
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
                                         Level.WARNING,
-                                        "MeshNode state publication failed",
+                                        () -> "MeshNode state publication failed",
                                         failure);
                         });
     }
@@ -1770,7 +1811,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         try {
             callback.run();
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "MeshNode state observer failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "MeshNode state observer failed",
+                    failure);
         }
     }
 
@@ -1855,9 +1901,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     try {
                         registration.close();
                     } catch (Exception cleanupFailure) {
-                        LOGGER.log(
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
                                 Level.WARNING,
-                                "peer admission observer cleanup failed",
+                                () -> "peer admission observer cleanup failed",
                                 cleanupFailure);
                     }
                 });
@@ -5457,9 +5505,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     try {
                         registration.close();
                     } catch (Exception cleanupFailure) {
-                        LOGGER.log(
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
                                 Level.WARNING,
-                                "Session owner route observer cleanup failed",
+                                () -> "Session owner route observer cleanup failed",
                                 cleanupFailure);
                     }
                 });
@@ -5851,7 +5901,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         try {
             return action.get();
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "Service management failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "Service management failed",
+                    failure);
             return null;
         }
     }
@@ -5965,7 +6020,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         == ServiceWireConstants.COMMAND_LOGICAL_MULTICAST) break;
                     }
                 } catch (RuntimeException failure) {
-                    LOGGER.log(Level.WARNING, "Service record claim failed", failure);
+                    ZLinkTelemetryOwner.log(
+                            telemetryHost,
+                            LOGGER,
+                            Level.WARNING,
+                            () -> "Service record claim failed",
+                            failure);
                 }
                 return afterManagement;
             }
@@ -5989,7 +6049,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     try (scope) {
                         dispatch(record);
                     } catch (RuntimeException failure) {
-                        LOGGER.log(Level.WARNING, "Service record settlement failed", failure);
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                Level.WARNING,
+                                () -> "Service record settlement failed",
+                                failure);
                     } finally {
                         if (permit != null) permit.abandonReservation();
                     }
@@ -6588,7 +6653,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             boolean decoding,
             RuntimeException failure) {
         // Spec 04:222: claim and dispatch failures settle only their own record.
-        LOGGER.log(Level.WARNING, "Service record dispatch failed", failure);
+        ZLinkTelemetryOwner.log(
+                telemetryHost,
+                LOGGER,
+                Level.WARNING,
+                () -> "Service record dispatch failed",
+                failure);
         if (kind != null && decoding && failure instanceof IllegalArgumentException) {
             rejectProtocolRecord(
                     inbound,
@@ -6733,8 +6803,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private void rejectProtocolRecord(ZLinkJavaRawServicePort.Inbound inbound, String surface) {
-        LOGGER.log(
-                Level.WARNING, "ProtocolError: rejected service record from {0}", inbound.source());
+        ZLinkTelemetryOwner.logParameters(
+                telemetryHost,
+                LOGGER,
+                Level.WARNING,
+                "ProtocolError: rejected service record from {0}",
+                inbound.source());
         Long correlation =
                 inbound.frames().isEmpty()
                         ? null
@@ -6865,9 +6939,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure != null) {
-                                LOGGER.log(
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
                                         Level.WARNING,
-                                        "Actor destroy command failed",
+                                        () -> "Actor destroy command failed",
                                         unwrap(failure));
                             }
                         });
@@ -6894,14 +6970,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             "Actor Left handler returned null");
             observeActorLeftCompletion(completion);
         } catch (RuntimeException failure) {
-            LOGGER.warning("Actor Left handler failed to start: " + failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    java.util.logging.Level.WARNING,
+                    () -> "Actor Left handler failed to start: " + failure,
+                    null);
         }
     }
 
-    private static void observeActorLeftCompletion(CompletionStage<Void> completion) {
+    private void observeActorLeftCompletion(CompletionStage<Void> completion) {
         completion.exceptionally(
                 failure -> {
-                    LOGGER.log(Level.WARNING, "Actor Left handler failed:", unwrap(failure));
+                    ZLinkTelemetryOwner.log(
+                            telemetryHost,
+                            LOGGER,
+                            Level.WARNING,
+                            () -> "Actor Left handler failed:",
+                            unwrap(failure));
                     return null;
                 });
     }
@@ -6923,7 +7009,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         try {
             handler.handle(inbound.source(), notice);
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "message follow maintenance handler failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "message follow maintenance handler failed",
+                    failure);
         }
     }
 
@@ -6964,7 +7055,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 : cause.getClass().getSimpleName()
                                                         + ": "
                                                         + String.valueOf(cause.getMessage()));
-                        LOGGER.warning(diagnostic);
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                java.util.logging.Level.WARNING,
+                                () -> diagnostic,
+                                null);
                         return;
                     }
                     try {
@@ -7066,7 +7162,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         + cause.getClass().getSimpleName()
                                         + ": "
                                         + String.valueOf(cause.getMessage());
-                        LOGGER.warning(diagnostic);
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                java.util.logging.Level.WARNING,
+                                () -> diagnostic,
+                                null);
                     }
                 });
     }
@@ -7100,15 +7201,20 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 (ack, failure) -> {
                     if (failure != null) {
                         Throwable cause = unwrap(failure);
-                        LOGGER.warning(
-                                "session-seal-handler-failed source="
-                                        + inbound.source()
-                                        + " request="
-                                        + inbound.requestSequence()
-                                        + " error="
-                                        + cause.getClass().getSimpleName()
-                                        + ": "
-                                        + cause.getMessage());
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                java.util.logging.Level.WARNING,
+                                () ->
+                                        "session-seal-handler-failed source="
+                                                + inbound.source()
+                                                + " request="
+                                                + inbound.requestSequence()
+                                                + " error="
+                                                + cause.getClass().getSimpleName()
+                                                + ": "
+                                                + cause.getMessage(),
+                                null);
                         return;
                     }
                     if (ack == null) {
@@ -8700,7 +8806,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         try {
             handler.handle(inbound.source(), replacement);
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "bound session replacement handler failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "bound session replacement handler failed",
+                    failure);
         }
     }
 
@@ -8850,7 +8961,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     wire.encodeReject(ZLinkServiceM6AWireCodec.IDENTITY_MISMATCH_REJECT_REASON);
             return () -> {
                 finishSelectedRouteObservation(routeChanges);
-                LOGGER.warning(warning);
+                ZLinkTelemetryOwner.log(
+                        telemetryHost,
+                        LOGGER,
+                        java.util.logging.Level.WARNING,
+                        () -> warning,
+                        null);
                 trySendAdmissionControl(sourceRid, List.of(reject));
                 if (newlyRejected) signalStateChanged(sourceRid);
             };
@@ -8918,8 +9034,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             finishSelectedRouteObservation(routeChanges);
             if (command == ServiceWireConstants.COMMAND_ADMIT) {
                 if (!previouslyReady) {
-                    LOGGER.info(
-                            "ZLINK_FRAMEWORK_PEER_READY mesh=" + meshName + " peer=" + sourceRid);
+                    ZLinkTelemetryOwner.log(
+                            telemetryHost,
+                            LOGGER,
+                            java.util.logging.Level.INFO,
+                            () ->
+                                    "ZLINK_FRAMEWORK_PEER_READY mesh="
+                                            + meshName
+                                            + " peer="
+                                            + sourceRid,
+                            null);
                     signalStateChanged(sourceRid);
                 }
             }
@@ -9028,13 +9152,22 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             submitted.whenComplete(
                     (ignored, failure) -> {
                         if (failure != null) {
-                            LOGGER.log(
-                                    Level.WARNING, "peer admission control send failed", failure);
+                            ZLinkTelemetryOwner.log(
+                                    telemetryHost,
+                                    LOGGER,
+                                    Level.WARNING,
+                                    () -> "peer admission control send failed",
+                                    failure);
                         }
                     });
             return submitted;
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "peer admission control send failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "peer admission control send failed",
+                    failure);
             return CompletableFuture.failedFuture(failure);
         }
     }
@@ -9231,7 +9364,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             // connect would then become a second intent to the same listener.
             current.disconnect(endpoint);
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "peer endpoint cleanup failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "peer endpoint cleanup failed",
+                    failure);
         }
     }
 
@@ -9714,9 +9852,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             try {
                                 current.disconnect(endpoint);
                             } catch (RuntimeException failure) {
-                                LOGGER.log(
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
                                         Level.WARNING,
-                                        "not-required peer disconnect failed",
+                                        () -> "not-required peer disconnect failed",
                                         failure);
                             }
                         });

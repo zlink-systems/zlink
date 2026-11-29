@@ -11,6 +11,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
@@ -67,6 +68,7 @@ final class ZLinkChannelSocketRegistry {
             Logger.getLogger(ZLinkChannelSocketRegistry.class.getName());
 
     private final Map<String, ChannelRegistration> registrations = new ConcurrentHashMap<>();
+    private final ZLinkTelemetryOwner.Host telemetryHost;
     private final ZLinkApplicationJobQueue applicationJobQueue;
 
     final ZLinkStateLane stateLane;
@@ -129,9 +131,15 @@ final class ZLinkChannelSocketRegistry {
             java.util.function.BooleanSupplier closing,
             ZLinkStateLane stateLane) {
         this.applicationJobQueue = applicationJobQueue;
+        this.telemetryHost =
+                applicationJobQueue == null ? null : applicationJobQueue.telemetryHost();
         this.requestNanoTime = requestNanoTime;
         this.closing = closing;
         this.stateLane = java.util.Objects.requireNonNull(stateLane, "stateLane");
+    }
+
+    ZLinkTelemetryOwner.Host telemetryHost() {
+        return telemetryHost;
     }
 
     private final java.util.function.LongSupplier requestNanoTime;
@@ -1296,7 +1304,12 @@ final class ZLinkChannelSocketRegistry {
             try {
                 router.disconnectPeer(received.routingId().get());
             } catch (RuntimeException failure) {
-                LOGGER.log(Level.WARNING, "rejected ClientServer peer disconnect failed", failure);
+                ZLinkTelemetryOwner.log(
+                        telemetryHost,
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "rejected ClientServer peer disconnect failed",
+                        failure);
             }
         }
         received.close();
@@ -1395,8 +1408,12 @@ final class ZLinkChannelSocketRegistry {
                 try {
                     peer.router.disconnectPeer(peer.routingId);
                 } catch (RuntimeException failure) {
-                    LOGGER.log(
-                            Level.WARNING, "expired ClientServer peer disconnect failed", failure);
+                    ZLinkTelemetryOwner.log(
+                            telemetryHost,
+                            LOGGER,
+                            Level.WARNING,
+                            () -> "expired ClientServer peer disconnect failed",
+                            failure);
                 }
                 continue;
             }
@@ -1460,7 +1477,12 @@ final class ZLinkChannelSocketRegistry {
             try {
                 connection.dealer.close();
             } catch (RuntimeException failure) {
-                LOGGER.log(Level.WARNING, "ClientServer dealer cleanup failed", failure);
+                ZLinkTelemetryOwner.log(
+                        telemetryHost,
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "ClientServer dealer cleanup failed",
+                        failure);
             }
         }
     }
@@ -1688,7 +1710,12 @@ final class ZLinkChannelSocketRegistry {
             try {
                 monitor.close();
             } catch (RuntimeException failure) {
-                LOGGER.log(Level.WARNING, "ClientServer monitor cleanup failed", failure);
+                ZLinkTelemetryOwner.log(
+                        telemetryHost,
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "ClientServer monitor cleanup failed",
+                        failure);
             }
         }
         connection.receiveStopped = true;
@@ -1697,7 +1724,12 @@ final class ZLinkChannelSocketRegistry {
             try {
                 connection.dealer.close();
             } catch (RuntimeException failure) {
-                LOGGER.log(Level.WARNING, "ClientServer dealer cleanup failed", failure);
+                ZLinkTelemetryOwner.log(
+                        telemetryHost,
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "ClientServer dealer cleanup failed",
+                        failure);
             }
         } else if (owner != Thread.currentThread()) {
             // The receive owner closes the DEALER when it ends. A close that runs on the owner

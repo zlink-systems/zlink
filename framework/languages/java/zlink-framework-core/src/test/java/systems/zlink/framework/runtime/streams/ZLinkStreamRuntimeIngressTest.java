@@ -984,6 +984,63 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void missingRoutingIdWarningDoesNotDelayTheNextRead() throws Exception {
+        var logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
+        var firstRead = new AtomicLong();
+        var reader = new AtomicReference<Thread>();
+        var nextRead = new CompletableFuture<Long>();
+        var warningThread = new CompletableFuture<Thread>();
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public ZLinkBackendStreamReceived recv() {
+                        var packet = super.recv();
+                        if (packet != null && packet.routingId().isEmpty()) {
+                            reader.set(Thread.currentThread());
+                            firstRead.set(System.nanoTime());
+                        } else if (packet != null && reader.get() == Thread.currentThread()) {
+                            nextRead.complete(System.nanoTime());
+                        }
+                        return packet;
+                    }
+                };
+        var handler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (!record.getMessage().startsWith("STREAM packet did not provide"))
+                            return;
+                        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+                        long remaining;
+                        while ((remaining = end - System.nanoTime()) > 0) {
+                            java.util.concurrent.locks.LockSupport.parkNanos(remaining);
+                        }
+                        warningThread.complete(Thread.currentThread());
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        stream.enqueueEmptyParts(null);
+        stream.enqueue(PEER_A, frame("packet", "{}"));
+        logger.addHandler(handler);
+        try (var runtime = start(stream, 0)) {
+            long elapsed = nextRead.get(5, TimeUnit.SECONDS) - firstRead.get();
+            System.err.println("Missing routing ID reader gap: " + elapsed / 1_000_000.0 + " ms");
+            // The d5996 zero-delay control took 8.629 ms. Allow 241.371 ms for
+            // executor scheduling and cold startup, below the sink's 500 ms delay.
+            assertTrue(elapsed < TimeUnit.MILLISECONDS.toNanos(250), "reader gap ns=" + elapsed);
+            assertEquals(
+                    "zlink-process-telemetry", warningThread.get(5, TimeUnit.SECONDS).getName());
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
+    @Test
     void pullsOneCompletePacketAndPreservesTheSourceRoutingId() throws Exception {
         FakeStream stream = new FakeStream();
         stream.enqueue(PEER_A, frame("packet", "{}"));
@@ -3962,7 +4019,7 @@ final class ZLinkStreamRuntimeIngressTest {
             Message body = Message.from(new byte[0]);
             received.add(
                     new ZLinkBackendStreamReceived(
-                            Optional.of(routingId),
+                            Optional.ofNullable(routingId),
                             header,
                             body,
                             () -> {

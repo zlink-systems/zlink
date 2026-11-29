@@ -4,6 +4,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -33,6 +34,7 @@ import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 final class ZLinkSpotTimerRegistry implements AutoCloseable {
+    private static final Logger LOGGER = Logger.getLogger(ZLinkSpotTimerRegistry.class.getName());
     private final String spotId;
     private final ScheduledExecutorService executor;
     private final ZLinkHandlerInstanceOwner handlers;
@@ -350,8 +352,11 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
     private void publishFailure(
             ManagedTimer timer, ZLinkTimerTick tick, Throwable error, boolean stopped) {
         Throwable failure = unwrap(error);
-        Logger.getLogger(ZLinkSpotTimerRegistry.class.getName())
-                .warning(
+        ZLinkTelemetryOwner.log(
+                handlers.telemetryHost(),
+                LOGGER,
+                java.util.logging.Level.WARNING,
+                () ->
                         (stopped ? "Spot timer stopped" : "Spot timer handler failed")
                                 + ": source="
                                 + sourceName
@@ -368,7 +373,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                 + ", exception="
                                 + failure.getClass().getName()
                                 + ", message="
-                                + String.valueOf(failure.getMessage()));
+                                + String.valueOf(failure.getMessage()),
+                null);
     }
 
     private static Throwable unwrap(Throwable error) {
@@ -664,11 +670,12 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
         }
 
         private void reportCompletionFailure(Throwable failure) {
-            Logger.getLogger(ZLinkSpotTimerRegistry.class.getName())
-                    .log(
-                            java.util.logging.Level.WARNING,
-                            "Timer completion ownership failed",
-                            failure);
+            ZLinkTelemetryOwner.log(
+                    handlers.telemetryHost(),
+                    LOGGER,
+                    java.util.logging.Level.WARNING,
+                    () -> "Timer completion ownership failed",
+                    failure);
         }
 
         private void publishDispatchCompletion(

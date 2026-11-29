@@ -24,15 +24,22 @@ import java.util.logging.*;
 
 class ZLinkTelemetryOwnerTest {
     static final class Provider extends Handler implements AutoCloseable {
-        final Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
-        final boolean parents = logger.getUseParentHandlers();
-        final Level level = logger.getLevel();
+        final Logger logger;
+        final boolean parents;
+        final Level level;
         final CountDownLatch entered = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final List<LogRecord> records = new ArrayList<>();
         boolean first = true;
 
         Provider() {
+            this(Logger.getLogger(ZLinkMessageFlowTracer.class.getName()));
+        }
+
+        Provider(Logger logger) {
+            this.logger = logger;
+            parents = logger.getUseParentHandlers();
+            level = logger.getLevel();
             ZLinkTelemetryTestFence.awaitIdle();
             logger.setUseParentHandlers(false);
             logger.setLevel(Level.ALL);
@@ -182,6 +189,48 @@ class ZLinkTelemetryOwnerTest {
     }
 
     @Test
+    void julAndMessageFlowShareCapacityAndOverflowReporting() throws Exception {
+        var logger = Logger.getLogger(ZLinkTelemetryOwnerTest.class.getName());
+        try (var provider = new Provider(logger);
+                var host = ZLinkTelemetryOwner.openHost()) {
+            var metric = new AtomicLong();
+            try (var ignored =
+                    ZLinkRuntimeMetrics.install(
+                            new ZLinkRuntimeMetrics.Sink() {
+                                @Override
+                                public void add(String name, long delta, Map<String, String> tags) {
+                                    if (name.equals(
+                                            ZLinkRuntimeMetrics.Metric.OBSERVABILITY_EVENTS_OVERFLOW
+                                                    .metricName())) {
+                                        metric.addAndGet(delta);
+                                    }
+                                }
+                            })) {
+                long overflow = ZLinkTelemetryOwner.state().overflow();
+                ZLinkTelemetryOwner.log(host, logger, Level.WARNING, () -> "first", null);
+                provider.awaitEntered();
+                for (int i = 0; i < ZLinkTelemetryOwner.PENDING_LIMIT; i++) {
+                    ZLinkTelemetryOwner.log(host, logger, Level.WARNING, () -> "queued", null);
+                }
+                assertEquals(
+                        ZLinkTelemetryOwner.PENDING_LIMIT, ZLinkTelemetryOwner.state().pending());
+                ZLinkTelemetryOwner.log(host, logger, Level.WARNING, () -> "overflow", null);
+                emit(tracer(host, options()), 1);
+                assertEquals(overflow + 2, ZLinkTelemetryOwner.state().overflow());
+                assertEquals(0, metric.get());
+                provider.release.countDown();
+                ZLinkTelemetryTestFence.awaitIdle();
+                assertEquals(2, metric.get());
+                assertEquals(ZLinkTelemetryOwner.PENDING_LIMIT + 1, provider.records.size());
+                assertEquals("first", provider.records.getFirst().getMessage());
+                assertTrue(
+                        provider.records.subList(1, provider.records.size()).stream()
+                                .allMatch(record -> record.getMessage().equals("queued")));
+            }
+        }
+    }
+
+    @Test
     void retiringOneHostRemovesOnlyItsPendingWithoutWaitingOrOverflow() throws Exception {
         try (var provider = new Provider();
                 var hostA = ZLinkTelemetryOwner.openHost();
@@ -194,11 +243,19 @@ class ZLinkTelemetryOwnerTest {
             emit(a, 2);
             emit(b, 3);
             emit(a, 4);
+            ZLinkTelemetryOwner.log(
+                    hostA, provider.logger, Level.WARNING, () -> "retired JUL", null);
             long overflow = ZLinkTelemetryOwner.state().overflow();
             hostA.close();
             assertEquals(1, ZLinkTelemetryOwner.state().pending());
             assertTrue(ZLinkTelemetryOwner.state().executing());
             emit(a, 5);
+            ZLinkTelemetryOwner.log(
+                    hostA,
+                    provider.logger,
+                    Level.WARNING,
+                    () -> fail("retired host formatted a JUL message"),
+                    null);
             emit(tracer(hostC, options()), 6);
             assertEquals(2, ZLinkTelemetryOwner.state().pending());
             assertEquals(overflow, ZLinkTelemetryOwner.state().overflow());

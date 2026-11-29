@@ -9,6 +9,7 @@ import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.locations.ZLinkDirectJoinRelocationAuthority;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -25,11 +26,13 @@ final class ZLinkDirectJoinRelocation {
     private final ZLinkDirectJoinRelocationAuthority relocationAuthority;
 
     ZLinkDirectJoinRelocation(
-            ZLinkLocationRepository authority, ZLinkMessageSerializer serializer) {
+            ZLinkLocationRepository authority,
+            ZLinkMessageSerializer serializer,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         this.serializer = Objects.requireNonNull(serializer, "serializer");
         this.relocationAuthority =
                 new ZLinkDirectJoinRelocationAuthority(
-                        Objects.requireNonNull(authority, "authority"));
+                        Objects.requireNonNull(authority, "authority"), telemetryHost);
     }
 
     CompletionStage<Manifest> prepareRelocation(

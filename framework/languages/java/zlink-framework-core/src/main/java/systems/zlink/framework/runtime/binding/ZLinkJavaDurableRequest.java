@@ -6,6 +6,7 @@ import systems.zlink.contracts.sockets.ConnectionAttemptState;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAdmissionExpectation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -409,7 +410,12 @@ public final class ZLinkJavaDurableRequest<T> {
             try {
                 observation.close();
             } catch (Exception failure) {
-                LOGGER.log(Level.WARNING, "durable request observer cleanup failed", failure);
+                ZLinkTelemetryOwner.log(
+                        operations.telemetryHost(),
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "durable request observer cleanup failed",
+                        failure);
             }
             observation = null;
         }

@@ -7,6 +7,7 @@ import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendConnectableSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -42,6 +43,7 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
 
     private final ZLinkLocationRuntime runtime;
     private final ZLinkRuntimeEventDispatcher runtimeEvents;
+    private final ZLinkTelemetryOwner.Host telemetryHost;
     private final ZLinkAutoConnectPeerResolver peers;
     private final ZLinkLocationOptions options;
     private final ZLinkClientServerRuntimeConfiguration clientServers;
@@ -56,7 +58,9 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
             ZLinkLocationOptions options,
             ZLinkClientServerRuntimeConfiguration clientServers,
             ZLinkFanoutRuntimeConfiguration fanout,
-            ZLinkRuntimeEventDispatcher runtimeEvents) {
+            ZLinkRuntimeEventDispatcher runtimeEvents,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        this.telemetryHost = telemetryHost;
         this.runtimeEvents = Objects.requireNonNull(runtimeEvents, "runtimeEvents");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.peers = Objects.requireNonNull(peers, "peers");
@@ -314,7 +318,8 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
                         options,
                         System::nanoTime,
                         failure ->
-                                runtimeEvents.publishRuntimeTaskFailure("auto-connect", failure));
+                                runtimeEvents.publishRuntimeTaskFailure(
+                                        telemetryHost, "auto-connect", failure));
         ZLinkAutoConnectLoop loop = new ZLinkAutoConnectLoop(reconciler, options, refreshCapacity);
         loops.add(loop);
         return loop;

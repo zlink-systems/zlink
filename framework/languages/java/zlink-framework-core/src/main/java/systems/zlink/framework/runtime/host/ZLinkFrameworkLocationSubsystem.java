@@ -121,7 +121,8 @@ final class ZLinkFrameworkLocationSubsystem {
                         registration.locations().options(),
                         clientServerConfiguration,
                         fanoutConfiguration,
-                        runtimeEvents);
+                        runtimeEvents,
+                        runtimeHandlers.messageFlowHost());
         ZLinkStoreLocationResolvers.AddressResolvers locationAddressResolvers =
                 new ZLinkStoreLocationResolvers.AddressResolvers(
                         spotMeshNames(registration), storeLocationResolvers);

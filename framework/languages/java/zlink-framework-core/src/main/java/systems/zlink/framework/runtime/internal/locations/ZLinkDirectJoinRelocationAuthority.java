@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
@@ -29,6 +30,7 @@ public final class ZLinkDirectJoinRelocationAuthority {
     private static final ZLinkStoreCancellation NEVER = () -> false;
 
     private final ZLinkLocationRepository authority;
+    private final ZLinkTelemetryOwner.Host telemetryHost;
 
     /** Immutable Actor tenure accepted from the committed Location row. */
     public record CommittedActorTenure(
@@ -48,7 +50,9 @@ public final class ZLinkDirectJoinRelocationAuthority {
         }
     }
 
-    public ZLinkDirectJoinRelocationAuthority(ZLinkLocationRepository authority) {
+    public ZLinkDirectJoinRelocationAuthority(
+            ZLinkLocationRepository authority, ZLinkTelemetryOwner.Host telemetryHost) {
+        this.telemetryHost = telemetryHost;
         this.authority = Objects.requireNonNull(authority, "authority");
     }
 
@@ -503,14 +507,21 @@ public final class ZLinkDirectJoinRelocationAuthority {
                     .whenComplete(
                             (ignored, failure) -> {
                                 if (failure != null) {
-                                    LOGGER.log(
+                                    ZLinkTelemetryOwner.log(
+                                            telemetryHost,
+                                            LOGGER,
                                             Level.WARNING,
-                                            "Ready relocation progress cleanup failed",
+                                            () -> "Ready relocation progress cleanup failed",
                                             failure);
                                 }
                             });
         } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "Ready relocation progress cleanup failed", failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "Ready relocation progress cleanup failed",
+                    failure);
         }
     }
 

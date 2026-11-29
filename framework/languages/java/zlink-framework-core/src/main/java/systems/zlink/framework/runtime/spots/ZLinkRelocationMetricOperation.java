@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
@@ -14,6 +15,10 @@ import java.util.Map;
 
 /** Measurement of the existing handoff operation; it never decides its outcome. */
 final class ZLinkRelocationMetricOperation {
+    ZLinkTelemetryOwner.Host telemetryHost() {
+        return ZLinkTelemetryOwner.hostOf(flow);
+    }
+
     private final long started = System.nanoTime();
     private long sealed;
     private final Map<String, String> startTags;

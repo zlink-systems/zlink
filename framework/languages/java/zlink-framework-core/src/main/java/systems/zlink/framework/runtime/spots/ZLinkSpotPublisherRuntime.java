@@ -9,6 +9,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
@@ -312,9 +313,12 @@ final class ZLinkSpotPublisherRuntime implements AutoCloseable {
                     metadata,
                     flowState);
         } catch (RuntimeException error) {
-            LOGGER.log(
+            ZLinkTelemetryOwner.log(
+                    ZLinkTelemetryOwner.hostOf(flow),
+                    LOGGER,
                     Level.WARNING,
-                    "Logical Multicast target processing failed after source-local admission.",
+                    () ->
+                            "Logical Multicast target processing failed after source-local admission.",
                     error);
         } finally {
             result.closePayload();
@@ -370,8 +374,7 @@ final class ZLinkSpotPublisherRuntime implements AutoCloseable {
         }
     }
 
-    private static final class MulticastFuture
-            extends CompletableFuture<ZLinkOneWayPublishAdmission> {
+    private final class MulticastFuture extends CompletableFuture<ZLinkOneWayPublishAdmission> {
         private final Message payload;
 
         MulticastFuture(Message payload) {
@@ -394,7 +397,12 @@ final class ZLinkSpotPublisherRuntime implements AutoCloseable {
             try {
                 payload.close();
             } catch (RuntimeException failure) {
-                LOGGER.log(Level.WARNING, "Logical Multicast payload cleanup failed", failure);
+                ZLinkTelemetryOwner.log(
+                        ZLinkTelemetryOwner.hostOf(flow),
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "Logical Multicast payload cleanup failed",
+                        failure);
             }
         }
 

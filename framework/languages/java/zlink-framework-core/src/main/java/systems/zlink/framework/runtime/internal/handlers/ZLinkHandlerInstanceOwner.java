@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.handlers;
 
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.util.ArrayList;
@@ -22,6 +23,10 @@ public final class ZLinkHandlerInstanceOwner implements AutoCloseable {
 
     public ZLinkHandlerInstanceOwner(ZLinkHandlerActivator activator) {
         this.activator = Objects.requireNonNull(activator, "activator");
+    }
+
+    public ZLinkTelemetryOwner.Host telemetryHost() {
+        return activator.messageFlowHost();
     }
 
     public void prepare(Class<?> handlerType) {

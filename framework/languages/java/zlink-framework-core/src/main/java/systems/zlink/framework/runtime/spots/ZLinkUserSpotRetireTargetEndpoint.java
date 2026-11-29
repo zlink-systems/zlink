@@ -9,6 +9,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
@@ -1741,13 +1742,24 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                         .discard(target.staged())
                                                         .exceptionally(
                                                                 failure -> {
-                                                                    LOGGER.warning(
-                                                                            "Actor Join newest-wins"
-                                                                                    + " eviction failed"
-                                                                                    + " to discard the"
-                                                                                    + " displaced"
-                                                                                    + " stage: "
-                                                                                    + failure);
+                                                                    ZLinkTelemetryOwner.log(
+                                                                            sourceReplies == null
+                                                                                    ? null
+                                                                                    : ZLinkTelemetryOwner
+                                                                                            .hostOf(
+                                                                                                    sourceReplies
+                                                                                                            .relocationFlow()),
+                                                                            LOGGER,
+                                                                            java.util.logging.Level
+                                                                                    .WARNING,
+                                                                            () ->
+                                                                                    "Actor Join newest-wins"
+                                                                                            + " eviction failed"
+                                                                                            + " to discard the"
+                                                                                            + " displaced"
+                                                                                            + " stage: "
+                                                                                            + failure,
+                                                                            null);
                                                                     return null;
                                                                 });
                                             }

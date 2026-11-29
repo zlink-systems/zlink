@@ -4,22 +4,27 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 
 import java.util.Objects;
 
 public final class ZLinkRuntimeEventDispatcher {
-    private static final String RUNTIME_ERROR_EVENT = "zlink.runtime_error";
     private static final Logger LOGGER = LoggerFactory.getLogger("systems.zlink.framework.runtime");
 
-    public void publishRuntimeTaskFailure(String taskName, Throwable failure) {
-        Throwable actual = Objects.requireNonNull(failure, "failure");
-        LOGGER.atError()
-                .setCause(actual)
-                .addKeyValue("event", RUNTIME_ERROR_EVENT)
-                .addKeyValue("kind", "runtime_task_exception")
-                .addKeyValue("task", taskName)
-                .addKeyValue("exception_type", actual.getClass().getName())
-                .log("ZLink runtime task failed");
+    public void publishRuntimeTaskFailure(
+            ZLinkTelemetryOwner.Host telemetryHost, String taskName, Throwable failure) {
+        ZLinkTelemetryOwner.runtimeTaskFailure(
+                telemetryHost, LOGGER, taskName, Objects.requireNonNull(failure, "failure"));
+    }
+
+    public void submitHostStatus(
+            ZLinkTelemetryOwner.Host telemetryHost,
+            ZLinkFrameworkRuntimeStatus status,
+            String stage,
+            Throwable failure) {
+        if (LOGGER.isInfoEnabled()) {
+            ZLinkTelemetryOwner.hostStatus(telemetryHost, this, status, stage, failure);
+        }
     }
 
     public void publishHostStatus(ZLinkFrameworkRuntimeStatus status) {
