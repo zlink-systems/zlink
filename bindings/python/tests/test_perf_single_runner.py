@@ -28,6 +28,12 @@ class Part:
         self.reads += 1
         return bytes(self.data)
 
+    def read_into(self, buffer, offset=0):
+        self.reads += 1
+        count = min(len(buffer), len(self.data) - offset)
+        buffer[:count] = self.data[offset:offset + count]
+        return count
+
 
 @pytest.mark.parametrize("part_count", [1, 2])
 def test_one_way_receiver_only_reads_valid_sized_headers_and_stop(

@@ -164,8 +164,8 @@ oversize·blocked·aggregate flag, `budget_generation`과 `measurement_epoch`을
 - `Message.copy()`는 원본과 따로 닫을 수 있는 message를 반환한다.
 - `Received`는 caller가 만든 수신 저장 공간이다. `recv_into(received)` 성공 시 parts와 routing
   metadata가 `Received`에 기록되고, `close()` 또는 context manager 종료 시 native parts를 해제한다.
-- `Received`의 `parts`가 제공하는 native view는 owner가 열린 동안만 유효하다. 다른 수명으로 넘겨야
-  하면 `to_bytes()` 또는 `to_bytes_list()`로 값을 복사한다.
+- `Received`의 각 part에서 `data`는 Python이 소유한 snapshot `memoryview`를, `to_bytes()`·`to_bytes_list()`는
+  `bytes` 복사를 반환한다. 이 값은 `Received`를 닫거나 다음 수신에 다시 써도 그대로 유효하다.
 - `ReceivedMessage.read_into(buffer, offset=0) -> int`는 part payload의 `offset`부터
   `min(len(buffer), size - offset)` 바이트를 caller의 쓰기 가능한 `buffer`에 복사하고 그 수를 반환한다.
   쓰기 가능한 buffer protocol 객체가 아니면 `TypeError`, `offset < 0` 또는 `offset > size`면

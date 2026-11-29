@@ -267,6 +267,7 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
         HEADER_SIZE,
     )
 
+    header_buffer = bytearray(HEADER_SIZE)
     zlink_mod = _require_zlink()
     dont_wait = int(zlink_mod.RecvFlags.DONT_WAIT)
     recv_error = zlink_mod.RecvError
@@ -309,8 +310,9 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                     raise
                 if len(header_part) != expected_size:
                     continue
+                header_part.read_into(header_buffer)
                 magic, hdr_run_id, phase, hdr_msg_size, _seq, sent_ts_ns = (
-                    struct.unpack_from(HEADER_FORMAT, header_part.to_bytes(), 0)
+                    struct.unpack_from(HEADER_FORMAT, header_buffer, 0)
                 )
                 if (
                     magic != HEADER_MAGIC

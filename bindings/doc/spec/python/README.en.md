@@ -175,7 +175,7 @@ gauges, rebases both peaks to current, clears epoch counters, and increments
 - `Message.from_(value)` creates a native message independent of the caller's value. After a successful send submit, native ownership of the message part moves to the Core send path.
 - `Message.copy()` returns a message that can be closed independently of the source.
 - `Received` is a receive storage the caller creates. On a successful `recv_into(received)`, the parts and routing metadata are recorded into `Received`; native parts are released on `close()` or context-manager exit.
-- The native view `Received`'s `parts` provides is valid only while its owner stays open. If it must outlive that, copy the value with `to_bytes()` or `to_bytes_list()`.
+- For each part of `Received`, `data` returns a Python-owned snapshot `memoryview` and `to_bytes()`/`to_bytes_list()` return `bytes` copies. These values stay valid after `Received` is closed or reused for the next receive.
 - `ReceivedMessage.read_into(buffer, offset=0) -> int` copies `min(len(buffer), size - offset)` bytes of the part payload, starting at `offset`, into the caller's writable `buffer` and returns that count. A non-writable or non-buffer-protocol object raises `TypeError`; `offset < 0` or `offset > size` raises `ValueError`. It allocates no new Python object or payload storage. The copied bytes live in the caller's buffer, so they have the same snapshot meaning as `to_bytes()` and are unaffected by a later `close()`. A call after the part is closed raises the same error as `to_bytes()`.
 
 
