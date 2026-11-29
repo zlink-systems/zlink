@@ -1679,7 +1679,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         )?.CaptureGenerationReporter();
         if (!forceStopToken.CanBeCanceled)
             await CaptureAsync(() =>
-                    ResetActorRuntimeGenerationAsync(forceStopToken, generationCleanupReporter)
+                    ResetActorRuntimeGenerationAsync(
+                        forceStopToken,
+                        generationCleanupReporter,
+                        state is null ? null : JoinActorsUntilShutdownAsync
+                    )
                 )
                 .ConfigureAwait(false);
         if (state is not null)
@@ -1708,6 +1712,25 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             await CaptureAsync(logicalMulticastWorkerPool.DisposeAsync).ConfigureAwait(false);
         await ListenerRecords.ClearAsync().ConfigureAwait(false);
         return failures;
+
+        async ValueTask JoinActorsUntilShutdownAsync(Task terminal)
+        {
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            try
+            {
+                await terminal
+                    .WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero)
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (TimeoutException) when (!terminal.IsFaulted)
+            {
+                // Expiry ends the drain wait. Signal shutdown before joining
+                // the Actor turn that still owns its terminal cleanup.
+                Capture(state!.StopTokenSource.Cancel);
+            }
+            await terminal.ConfigureAwait(false);
+        }
 
         async ValueTask CaptureAsync(Func<ValueTask> cleanup)
         {

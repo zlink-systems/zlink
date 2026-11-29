@@ -178,6 +178,57 @@ public sealed partial class EntrySpotActorDispatchTests
             }
         }
 
+        [Fact]
+        public async Task StopAsync_PreservesSuccessfulAsynchronousClosing()
+        {
+            var (runtime, _) = await CreateStartedRuntimeAsync(
+                new CapturingSpotNode(),
+                entrySpotType: typeof(AsyncClosingEntrySpot),
+                includeActorFactory: false,
+                messageFlowMode: ZLinkDiagnosticsLevel.Normal
+            );
+            var spot = Assert.IsType<AsyncClosingEntrySpot>(
+                runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!.EntrySpot
+            );
+            var stop = runtime
+                .StopAsync(DateTimeOffset.UtcNow + TestTimeout, CancellationToken.None)
+                .AsTask();
+            try
+            {
+                var turn = await spot.Entered.Task.WaitAsync(TestTimeout);
+                using var observation = new CancellationTokenSource(TestTimeout);
+                while (turn.OwnerTask is null)
+                    await Task.Delay(1, observation.Token);
+                Assert.False(turn.OwnerTask.IsCompleted);
+                Assert.True(runtime.ShutdownToken.IsCancellationRequested);
+            }
+            finally
+            {
+                spot.Release.TrySetResult();
+                await stop.WaitAsync(TestTimeout);
+            }
+        }
+
+        private sealed class AsyncClosingEntrySpot(IZLinkEntrySpotContext context) : IZLinkEntrySpot
+        {
+            public IZLinkEntrySpotContext Context { get; } = context;
+
+            internal TaskCompletionSource<ZLinkSerialTurn> Entered { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            internal TaskCompletionSource Release { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public async ValueTask OnClosingAsync(
+                ZLinkSpotClosingContext closing,
+                CancellationToken cleanupCancellationToken
+            )
+            {
+                Entered.SetResult(ZLinkSerialTurn.Current!);
+                await Release.Task.WaitAsync(cleanupCancellationToken);
+            }
+        }
+
         private sealed class GatedPreparationSpot(
             IZLinkSpotContext context,
             BlockingSpotCreateProbe preparation

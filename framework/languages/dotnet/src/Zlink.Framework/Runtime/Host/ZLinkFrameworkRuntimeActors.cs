@@ -4983,7 +4983,8 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal async ValueTask ResetActorRuntimeGenerationAsync(
         CancellationToken cancellationToken = default,
-        Action<Exception>? detachedCleanupFailure = null
+        Action<Exception>? detachedCleanupFailure = null,
+        Func<Task, ValueTask>? join = null
     )
     {
         var failures = new List<Exception>();
@@ -4997,7 +4998,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             return;
         }
         await CaptureAsync(() =>
-                _actorSessionManager.ResetGenerationAsync(cancellationToken, detachedCleanupFailure)
+                _actorSessionManager.ResetGenerationAsync(
+                    cancellationToken,
+                    detachedCleanupFailure,
+                    join
+                )
             )
             .ConfigureAwait(false);
         _standaloneActorRelocationRuntime.CompleteTargetGenerationReset();

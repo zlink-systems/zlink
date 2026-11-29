@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -299,16 +300,20 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         if (StreamRuntimeManager is { } streamManager)
             await CaptureAsync(streamManager.DisposeAsync).ConfigureAwait(false);
 
-        if (failures.Count == 0)
-            await CaptureAsync(Context.DisposeAsync).ConfigureAwait(false);
+        if (failures.All(ZLinkSpotClosingInvocation.IsDeadlineExceeded))
+            await CaptureAsync(async () =>
+                {
+                    await Context.DisposeAsync().ConfigureAwait(false);
+                    ErrorSink.Dispose();
+                    ForceStopTokenSource.Dispose();
+                    StopTokenSource.Dispose();
+                })
+                .ConfigureAwait(false);
 
         if (failures.Count == 1)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1)
             throw new AggregateException(failures);
-        ErrorSink.Dispose();
-        ForceStopTokenSource.Dispose();
-        StopTokenSource.Dispose();
         return;
 
         async ValueTask CaptureAsync(Func<ValueTask> cleanup)
@@ -319,7 +324,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                ErrorSink.ReportRuntimeTaskException(nameof(DisposeCoreAsync), exception);
+                if (!ZLinkSpotClosingInvocation.IsDeadlineExceeded(exception))
+                    ErrorSink.ReportRuntimeTaskException(nameof(DisposeCoreAsync), exception);
                 failures.Add(exception);
             }
         }

@@ -376,7 +376,7 @@ internal sealed partial class ZLinkEntrySpotActivation
 
     public async ValueTask CloseAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
     {
-        await ExecuteAsync(
+        await ExecuteLifecycleAsync(
                 async (activation, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(
@@ -393,7 +393,8 @@ internal sealed partial class ZLinkEntrySpotActivation
                         )
                         .ConfigureAwait(false);
                 },
-                cancellationToken
+                cancellationToken,
+                ZLinkSpotClosingInvocation.PrepareWorkItem
             )
             .ConfigureAwait(false);
     }

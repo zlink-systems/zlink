@@ -1887,16 +1887,26 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         try
         {
-            if (
-                !await activation
+            bool closed;
+            try
+            {
+                closed = await activation
                     .TryCloseIfNoActorsAsync(
                         reason,
                         deadline ?? DateTimeOffset.UtcNow + activation.DefaultRequestTimeout,
                         requireNoActors,
                         CancellationToken.None
                     )
-                    .ConfigureAwait(false)
-            )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (reason == ZLinkSpotCloseReason.HostShutdown)
+            {
+                var failures = new ZLinkFailureCollector(exception);
+                await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
+                failures.ThrowIfAny();
+                throw;
+            }
+            if (!closed)
             {
                 ReleaseClose(activation, transaction);
                 transaction.TrySetResult(false);

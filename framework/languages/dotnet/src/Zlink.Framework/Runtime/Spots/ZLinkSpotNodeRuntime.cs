@@ -913,11 +913,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     private async ValueTask CloseLifecycleAsync(DateTimeOffset deadline)
     {
-        await _spots.CloseLifecycleAsync(deadline).ConfigureAwait(false);
-        if (_entrySpotActivation is not { } activation)
-            return;
-
-        await activation.CloseAsync(deadline, CancellationToken.None).ConfigureAwait(false);
+        var failures = new ZLinkFailureCollector();
+        await failures
+            .CaptureAsync(() => _spots.CloseLifecycleAsync(deadline))
+            .ConfigureAwait(false);
+        if (_entrySpotActivation is { } activation)
+            await failures
+                .CaptureAsync(() => activation.CloseAsync(deadline, CancellationToken.None))
+                .ConfigureAwait(false);
+        failures.ThrowIfAny();
     }
 
     public ValueTask DisposeAsync() => DisposeWithDefaultDeadlineAsync(CancellationToken.None);
