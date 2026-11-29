@@ -246,7 +246,10 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     single suite에는 request/reply 패턴이 없다. 측정 구간에는 coroutine, async task,
     Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
     goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
-    goroutine과 multiplex하지 못하게 한다. Node는 `worker_threads`, Python은
+    goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
+    `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
+    poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
+    goroutine에 넘기지 않는다. Node는 `worker_threads`, Python은
     `threading.Thread`에서 synchronous terminal을 호출한다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
@@ -296,7 +299,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     따른다.
 - **binding이 위 async admission 경로를 표현해야 한다**: C 이외의 multi 측정에서
   HWM-managed send/request는 binding 공개 async terminal을 사용한다. Go처럼 별도 async terminal이 없는
-  binding은 blocking `Submit(ctx)` 하나를 goroutine 하나가 소유하고, Go runtime이
+  binding은 `Submit(ctx)`, 그 소켓의 `PollCompletion` poller `Wait()` 구동, 결과 객체의 `Admitted(ctx)`·`Reply(ctx)` 확인을 goroutine 하나가 소유하고, Go runtime이
   여러 goroutine을 concurrent하게 진행하는 방식을 동등한 비동기 실행 모델로
   사용한다. sync `DONTWAIT`와 binding-local `POLLOUT` 재제출로 C 구현을 복제하면
   정책 위반이다. 어떤 이유로든 한 소켓 송신이 admission
