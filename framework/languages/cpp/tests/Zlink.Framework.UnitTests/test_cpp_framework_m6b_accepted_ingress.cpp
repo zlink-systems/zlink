@@ -47,7 +47,8 @@ namespace zlink::framework::test::m6b
 void verify_discovery_owner_metadata_preserved ()
 {
     using namespace zlink::framework;
-    const auto path = zlink::framework::test::cpp_source_root () / "tests/fixtures/source-request-owner.json";
+    const auto path =
+      zlink::framework::test::cpp_source_root () / "tests/fixtures/source-request-owner.json";
     std::ifstream input (path);
     assert (input);
     const auto fixture = nlohmann::json::parse (input);
