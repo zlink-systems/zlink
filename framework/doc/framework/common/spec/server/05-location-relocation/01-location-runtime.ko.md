@@ -1339,8 +1339,9 @@ route는 없다. 이전 owner는 위의 route·hop·fence 검증을 그대로 �
 - **이전 owner는 command 55를 전달한 뒤 위치 cache 무효화 통지(command 50)를 보내지 않는다.** Command 50은
   0이 아닌 원래 operation ID로 통지를 구분한다. 발신자의 cache는 `RouteCacheMaxAge` 안에 만료되고, 그 사이의
   send도 같은 route로 전달된다.
-- **Route가 없거나 만료됐거나 순환하면 이전 owner는 그 message를 버리고 진단을 한 번 남긴다.** One-way는
-  outbound admission에서 완료되므로 발신자에게 돌려줄 결과가 없다. Generation 불일치도 같다.
+- **Route가 없거나 만료됐거나 순환하거나 전달이 8회를 넘어야 하면 이전 owner는 그 message를 버리고
+  진단을 한 번 남긴다.** One-way는 outbound admission에서 완료되므로 발신자에게 돌려줄 결과가 없다.
+  Generation 불일치도 같다.
 - Target은 command 55를 command 39의 Ready one-way와 같은 Instance Spot 경로로 처리하며, 원래 source node
   RID·실행 세대를 발신자로 본다(전달한 이전 owner가 아니다).
 

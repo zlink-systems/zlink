@@ -518,7 +518,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             assert (given.at ("ownerFence") == "mismatch");
             for (const auto &intent : given.at ("instanceIntent")) {
                 auto request = replay_instance_request;
-                request.operation = {123, ready_case_operation++};
                 request.has_metadata = false;
                 if (injected_activation_failure)
                     request.target.spot_id = "instance-recover";
@@ -535,6 +534,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                 request.target.store_version = ready.store_version;
                 request.target.instance_intent = intent.get<bool> ();
                 request.request = given.at ("messageKind") == "request";
+                // A Ready one-way carries operation ID 0 (06-wire-protocol.ko.md:294).
+                request.operation = request.request
+                                      ? protocol::wire_operation_id_t{123, ready_case_operation++}
+                                      : protocol::wire_operation_id_t{};
                 const auto prepares_before = instance_prepare_count;
                 const auto handlers_before = instance_activation_count;
                 const auto reservations_before = store->reservation_calls.load ();
