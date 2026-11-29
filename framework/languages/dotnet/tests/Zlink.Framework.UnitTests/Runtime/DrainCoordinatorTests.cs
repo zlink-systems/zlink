@@ -466,6 +466,13 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             await store.ReleaseStarted.Task.WaitAsync(StartupTestTimeout);
             var stopping = location.StopAsync(stopDeadline.Token).AsTask();
             time.AdvanceMonotonic(StartupRenewTimeout);
+            Assert.False(start.IsCompleted);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.False(store.ReleaseToken.IsCancellationRequested);
+            Assert.False(store.ReleaseAllowed.Task.IsCompleted);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
             stopDeadline.Cancel();
 
             var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -588,6 +595,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         internal int RenewCalls { get; private set; }
         internal int ReadCalls { get; private set; }
         internal int ReleaseCalls { get; private set; }
+        internal CancellationToken ReleaseToken { get; private set; }
         internal int OwnerSweepCalls { get; private set; }
         internal Exception? ReleaseFailure { get; set; }
         internal Action? OnClaimStarted { get; set; }
@@ -646,6 +654,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         )
         {
             ReleaseCalls++;
+            ReleaseToken = cancellationToken;
             ReleaseStarted.TrySetResult();
             var release = CompleteReleaseAsync(token);
             if (OnReleaseCompleted is { } completed)
