@@ -239,7 +239,7 @@ connection을 언제 해제할지 결정하고 중복 해제를 막는 책임은
 
 공식 Redis extension package는 언어별 naming convention에 맞는 `RedisRelocationStore`
 구현을 제공한다. 공개 options는 instance 생성에 필요한 connection, key namespace와
-operation timeout으로 제한한다.
+operation timeout으로 제한한다. Operation timeout의 기본값은 모든 언어에서 5초다.
 
 **이 절이 서술하는 Redis key·data type은 §2가 예고한 MUST-level 공개 계약이다** — 서로 다른
 언어의 공식 Redis provider가 같은 reference로 저장한 payload를 상호 읽으려면 같은 key
