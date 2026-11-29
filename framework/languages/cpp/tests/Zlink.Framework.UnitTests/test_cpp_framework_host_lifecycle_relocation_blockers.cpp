@@ -190,9 +190,10 @@ void configure_retry_relocation_app (
   zlink::framework::app_t &app,
   const std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> &location_store,
   const std::shared_ptr<zlink::framework::runtime::in_memory_relocation_store_t> &relocation_store,
-  std::string routing_id)
+  std::string routing_id,
+  bool per_actor_shell)
 {
-    app.add_zlink_framework ([location_store, relocation_store,
+    app.add_zlink_framework ([location_store, relocation_store, per_actor_shell,
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
@@ -210,7 +211,12 @@ void configure_retry_relocation_app (
             [] (zlink::framework::spot_context_t context) {
                 return std::make_shared<relocation_unit_spot_t> (std::move (context));
             },
-            [] (auto &factory) { factory.recreate_on_relocation (); });
+            [per_actor_shell] (auto &factory) {
+                factory.recreate_on_relocation ();
+                if (per_actor_shell)
+                    factory.set_execution_mode (
+                      zlink::framework::user_spot_execution_mode_t::per_actor);
+            });
     });
 }
 
@@ -226,12 +232,15 @@ struct lone_host_relocation_t
 
 /* A host alone in its Mesh relocates with no other node to target. With
  * owns_unit it first creates one User Spot. */
-lone_host_relocation_t
-relocate_lone_host (std::string routing_id, bool owns_unit, std::chrono::milliseconds deadline)
+lone_host_relocation_t relocate_lone_host (std::string routing_id,
+                                           bool owns_unit,
+                                           std::chrono::milliseconds deadline,
+                                           bool per_actor_shell = false)
 {
     const std::string mesh_name = "lone-host-relocation-mesh";
     auto app = zlink::framework::app_t::create ();
-    app.add_zlink_framework ([owns_unit, mesh_name, routing_id = std::move (routing_id)] (
+    app.add_zlink_framework ([owns_unit, per_actor_shell, mesh_name,
+                              routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
         options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
@@ -251,7 +260,12 @@ relocate_lone_host (std::string routing_id, bool owns_unit, std::chrono::millise
               [] (zlink::framework::spot_context_t context) {
                   return std::make_shared<relocation_unit_spot_t> (std::move (context));
               },
-              [] (auto &factory) { factory.recreate_on_relocation (); });
+              [per_actor_shell] (auto &factory) {
+                  factory.recreate_on_relocation ();
+                  if (per_actor_shell)
+                      factory.set_execution_mode (
+                        zlink::framework::user_spot_execution_mode_t::per_actor);
+              });
         }
     });
 
@@ -328,6 +342,14 @@ bool verify_host_relocation_needs_target_only_for_units ()
                   << " state=" << static_cast<int> (owner.state_after)
                   << " stopped=" << owner.stopped << '\n';
     }
+    const auto per_actor =
+      relocate_lone_host ("lone-per-actor-shell", true, std::chrono::milliseconds (500), true);
+    const bool per_actor_blocked =
+      per_actor.ready && per_actor.unit_created
+      && per_actor.result.outcome == zlink::framework::relocation_outcome_t::blocked
+      && per_actor.result.reason == zlink::framework::relocation_reason_t::target_unavailable
+      && per_actor.state_after == zlink::framework::framework_runtime_state_t::serving
+      && per_actor.stopped;
     std::cout << "empty-host: relocated=" << empty_relocated
               << " outcome=" << static_cast<int> (empty.result.outcome)
               << " reason=" << static_cast<int> (empty.result.reason)
@@ -337,8 +359,13 @@ bool verify_host_relocation_needs_target_only_for_units ()
               << " outcome=" << static_cast<int> (owner.result.outcome)
               << " reason=" << static_cast<int> (owner.result.reason)
               << " state=" << static_cast<int> (owner.state_after) << " stopped=" << owner.stopped
-              << '\n';
-    return empty_relocated && owner_blocked;
+              << '\n'
+              << "per-actor-shell-host: blocked=" << per_actor_blocked
+              << " outcome=" << static_cast<int> (per_actor.result.outcome)
+              << " reason=" << static_cast<int> (per_actor.result.reason)
+              << " state=" << static_cast<int> (per_actor.state_after)
+              << " stopped=" << per_actor.stopped << '\n';
+    return empty_relocated && owner_blocked && per_actor_blocked;
 }
 
 bool verify_host_without_mesh_validates_target_version ()
@@ -393,7 +420,7 @@ bool verify_host_without_mesh_validates_target_version ()
     return passed;
 }
 
-bool verify_relocation_retry_after_target_unavailable ()
+bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
 {
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
@@ -402,7 +429,7 @@ bool verify_relocation_retry_after_target_unavailable ()
 
     auto source = zlink::framework::app_t::create ();
     configure_retry_relocation_app (source, location_store, relocation_store,
-                                    "host-relocation-retry-source");
+                                    "host-relocation-retry-source", per_actor_shell);
     auto source_probe = std::make_unique<ready_host_probe_t> ();
     auto *source_ready = source_probe.get ();
     source.add_hosted_service (std::move (source_probe));
@@ -446,13 +473,15 @@ bool verify_relocation_retry_after_target_unavailable ()
         source.request_stop ();
         source_thread.join ();
         std::cerr << "first relocation must return Blocked/TargetUnavailable "
-                     "and preserve Serving\n";
+                     "and preserve Serving: outcome="
+                  << static_cast<int> (first.outcome)
+                  << " reason=" << static_cast<int> (first.reason) << '\n';
         return false;
     }
 
     auto target = zlink::framework::app_t::create ();
     configure_retry_relocation_app (target, location_store, relocation_store,
-                                    "host-relocation-retry-target");
+                                    "host-relocation-retry-target", per_actor_shell);
     auto target_probe = std::make_unique<ready_host_probe_t> ();
     auto *target_ready = target_probe.get ();
     target.add_hosted_service (std::move (target_probe));
@@ -475,6 +504,12 @@ bool verify_relocation_retry_after_target_unavailable ()
                     .deadline = std::chrono::seconds (3)})
         .result ()
         .value ();
+    auto target_services = target.advanced ().services ().build_provider ();
+    const auto authority =
+      target_services.get_required<zlink::framework::location_repository_t> ()
+        .read_authority (zlink::framework::runtime::spot_authority_key ("retry-unit"))
+        .result ();
+    target_services.close ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
     target_thread.join ();
@@ -485,6 +520,13 @@ bool verify_relocation_retry_after_target_unavailable ()
         std::cerr << "second relocation must restart preflight and relocate: outcome="
                   << static_cast<int> (second.outcome)
                   << " reason=" << static_cast<int> (second.reason) << '\n';
+        return false;
+    }
+    const auto *shell =
+      authority ? std::get_if<zlink::framework::authority_snapshot_t> (&authority.value ())
+                : nullptr;
+    if (!shell || shell->allocation.target.node_rid.value () != "host-relocation-retry-target") {
+        std::cerr << "User Spot authority must move to the target\n";
         return false;
     }
     return target_stopped.outcome == zlink::framework::termination_outcome_t::stopped

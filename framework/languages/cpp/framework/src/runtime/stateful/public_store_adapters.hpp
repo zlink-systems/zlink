@@ -1005,6 +1005,15 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             || current->authority_owner_generation != source.authority_owner_generation
             || !same_owner (current->owner, fence.source_owner))
             return {relocation_authority_t::data_lost, {}};
+        if (source.kind == object_kind_t::instance_spot) {
+            const auto closing = runtime::decode_instance_closing_state (current->payload);
+            if (current->allocation.object_kind == placement_object_kind_t::instance_spot && closing
+                && closing->spot_id == source.key
+                && closing->stable_type == current->allocation.stable_type
+                && closing->object_generation == source.object_generation
+                && closing->authority_owner_generation == source.authority_owner_generation)
+                return {relocation_authority_t::closed_before_relocation, {}};
+        }
         return {holds_source_fence (*current, fence.key, fence.relocation, fence.source_owner,
                                     fence.expected_store_version, fence.source_node_routing_id,
                                     fence.source_node_generation)

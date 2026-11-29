@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <exception>
 #include <iterator>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <typeindex>
@@ -156,28 +157,17 @@ std::int64_t relocation_target_application_version (const relocation_options_t &
     return *options.target_application_version;
 }
 
-task_t<relocation_preflight_t>
-relocation_topology_preflight_once (detail::app_state_t &state, const relocation_options_t &options)
+task_t<relocation_preflight_t> relocation_topology_preflight_once (
+  detail::app_state_t &state,
+  const relocation_options_t &options,
+  const std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> &inventory)
 {
     if (state.has_manual_service_topology && state.has_manual_service_topology ())
         co_return relocation_preflight_t{relocation_reason_t::manual_topology_unsupported, 0};
     try {
-        // A process with several Meshes must find a target on every Mesh once it
-        // owns a unit anywhere (§5.1), so the inventory is read for the whole host.
-        bool requires_target = false;
-        for (const auto &node : state.route_mesh_nodes) {
-            if (!node)
-                continue;
-            const auto runtime =
-              detail::spot_node_runtime_t::from (state.zlink, node->mesh_name ());
-            if (!runtime)
-                continue;
-            const auto units = co_await runtime->read_relocation_units ();
-            if (!units.empty ()) {
-                requires_target = true;
-                break;
-            }
-        }
+        const bool requires_target =
+          std::any_of (inventory.begin (), inventory.end (),
+                       [] (const auto &entry) { return !entry.second.empty (); });
         if (!requires_target) {
             const auto source_version = mesh_node_descriptor_t{}.application_version;
             co_return relocation_preflight_t{
@@ -245,8 +235,9 @@ relocation_topology_preflight_once (detail::app_state_t &state, const relocation
                 co_return relocation_preflight_t{relocation_reason_t::operation_in_progress,
                                                  target_application_version,
                                                  source->application_version};
-            if (auto spots = detail::spot_node_runtime_t::from (state.zlink, node_mesh)) {
-                const auto units = co_await spots->read_relocation_units ();
+            if (const auto found_units = inventory.find (node_mesh);
+                found_units != inventory.end ()) {
+                const auto &units = found_units->second;
                 std::vector<authority_key_t> keys;
                 for (const auto &actor : units.standalone_actors)
                     keys.push_back (runtime::actor_authority_key (actor.actor_id ().value ()));
@@ -315,9 +306,20 @@ relocation_topology_preflight_until (detail::app_state_t &state,
                                      const relocation_options_t &options,
                                      std::chrono::steady_clock::time_point deadline_at)
 {
+    std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory;
+    for (const auto &node : state.route_mesh_nodes) {
+        if (!node)
+            continue;
+        const auto mesh = node->mesh_name ();
+        if (inventory.contains (mesh))
+            continue;
+        const auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh);
+        if (runtime)
+            inventory.emplace (mesh, co_await runtime->read_relocation_units ());
+    }
     const auto polling_interval = relocation_topology_poll_interval (state);
     for (;;) {
-        auto result = co_await relocation_topology_preflight_once (state, options);
+        auto result = co_await relocation_topology_preflight_once (state, options, inventory);
         if (result.blocker != relocation_reason_t::target_unavailable
             || std::chrono::steady_clock::now () >= deadline_at) {
             co_return result;
@@ -425,16 +427,6 @@ std::vector<std::string> begin_application_relocation_readiness (detail::app_sta
         });
     }
     return meshes;
-}
-
-void cancel_application_relocation_readiness (detail::app_state_t &state,
-                                              const std::vector<std::string> &meshes) noexcept
-{
-    for (const auto &mesh : meshes) {
-        auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh);
-        if (runtime)
-            runtime->end_relocation_readiness ({});
-    }
 }
 
 void record_host_relocation (detail::app_state_t &state,
@@ -558,19 +550,9 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
                 co_return rejected ({options.mode, preflight.effective_target_application_version,
                                      relocation_outcome_t::blocked, *preflight.blocker});
             }
-            const auto readiness_meshes = begin_application_relocation_readiness (*_state);
-            if (!publish_mesh_descriptor_state (*_state, framework_runtime_state_t::relocating)) {
-                (void) publish_mesh_descriptor_state (*_state, framework_runtime_state_t::serving);
-                cancel_application_relocation_readiness (*_state, readiness_meshes);
-                co_return rejected ({options.mode, preflight.effective_target_application_version,
-                                     relocation_outcome_t::blocked,
-                                     relocation_reason_t::store_unavailable});
-            }
             operation.deadline = std::chrono::duration_cast<std::chrono::milliseconds> (
               preflight_deadline_at - std::chrono::steady_clock::now ());
             if (operation.deadline <= std::chrono::milliseconds::zero ()) {
-                (void) publish_mesh_descriptor_state (*_state, framework_runtime_state_t::serving);
-                cancel_application_relocation_readiness (*_state, readiness_meshes);
                 co_return rejected ({options.mode, preflight.effective_target_application_version,
                                      relocation_outcome_t::blocked,
                                      relocation_reason_t::target_unavailable});
@@ -583,8 +565,6 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
             operation.result.mode = options.mode;
             operation.result.effective_target_application_version =
               preflight.effective_target_application_version;
-            _state->runtime_state.store (framework_runtime_state_t::relocating,
-                                         std::memory_order_release);
             auto *state = _state.get ();
             operation.worker = std::thread ([state] {
                 auto running = std::make_shared<task_t<void>> (run_shared_relocation (*state));
@@ -606,6 +586,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
       operation.options.mode, operation.result.effective_target_application_version,
       relocation_outcome_t::blocked, relocation_reason_t::relocation_failed};
     std::vector<std::string> readiness_meshes;
+    std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory;
     std::map<std::string, std::vector<spot_id_t>> relocated_ready_spots;
     std::size_t committed_units = 0;
 
@@ -678,12 +659,21 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     if (!node)
                         return;
                     relocation_nodes.push_back (node);
-                    const auto mesh = node->mesh_name ();
-                    if (std::find (readiness_meshes.begin (), readiness_meshes.end (), mesh)
-                        == readiness_meshes.end ())
-                        readiness_meshes.push_back (mesh);
                 });
         }
+
+        readiness_meshes = begin_application_relocation_readiness (state);
+        for (const auto &mesh : readiness_meshes) {
+            if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh))
+                inventory.emplace (mesh, co_await runtime->relocation_units ());
+        }
+        if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
+            terminal.reason = relocation_reason_t::store_unavailable;
+            complete (terminal);
+            co_return;
+        }
+        state.runtime_state.store (framework_runtime_state_t::relocating,
+                                   std::memory_order_release);
 
         struct mesh_relocation_plan_t
         {
@@ -705,7 +695,8 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             auto spot_runtime = detail::spot_node_runtime_t::from (state.zlink, node_mesh);
             if (!spot_runtime)
                 continue;
-            if ((co_await spot_runtime->read_relocation_units ()).empty ())
+            const auto units_found = inventory.find (node_mesh);
+            if (units_found == inventory.end () || units_found->second.empty ())
                 continue;
 
             if (!peers || !location_store) {
@@ -741,10 +732,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 source_descriptor = *found;
             }
 
-            // Resolve the source lifecycle fence before acquiring current units.
-            auto units = co_await spot_runtime->relocation_units ();
-            if (units.empty ())
-                continue;
+            auto units = units_found->second;
             plans.push_back ({node, node_mesh, local_rid, std::move (*spot_runtime),
                               std::move (source_descriptor), std::move (units)});
         }
@@ -836,24 +824,6 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             }
             for (const auto &unit : units.spots) {
                 const auto spot_key = runtime::spot_authority_key (unit.spot_id);
-                const auto close_committed = [&] (const authority_read_result_t &read) {
-                    if (unit.kind != placement_object_kind_t::instance_spot)
-                        return false;
-                    const auto *authority = std::get_if<authority_snapshot_t> (&read);
-                    if (!authority)
-                        return true;
-                    const auto closing =
-                      runtime::decode_instance_closing_state (authority->payload);
-                    return closing && closing->stable_type == unit.spot_type
-                           && closing->spot_id == unit.spot_id
-                           && closing->object_generation == unit.object_generation
-                           && closing->authority_owner_generation
-                                == authority->authority_owner_generation
-                           && authority->allocation.target.node_rid.value ()
-                                == local_rid->to_string ()
-                           && authority->allocation.target.node_lifecycle_generation
-                                == source_descriptor.lifecycle_generation;
-                };
                 std::vector<std::string> actor_types;
                 actor_types.reserve (unit.actors.size ());
                 for (const auto &actor : unit.actors)
@@ -883,32 +853,22 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                   },
                   terminal.reason);
                 if (!target) {
-                    if (terminal.reason == relocation_reason_t::target_unavailable
-                        && unit.kind == placement_object_kind_t::instance_spot) {
-                        const auto current =
-                          co_await location_store->get ().read_authority (spot_key);
-                        if (close_committed (current))
-                            continue;
-                    }
                     complete (terminal);
                     co_return;
                 }
 
                 auto spot_authority = co_await location_store->get ().read_authority (spot_key);
-                if (close_committed (spot_authority))
-                    continue;
+                if (std::holds_alternative<authority_missing_t> (spot_authority)) {
+                    terminal.reason = relocation_reason_t::relocation_failed;
+                    complete (terminal, runtime::stateful::relocation_reason_t::authority_missing);
+                    co_return;
+                }
 
                 std::vector<runtime::stateful::object_ref_t> sources;
                 std::vector<std::string> stable_types;
                 const auto spot_source =
                   co_await node->native_node ().resolve_spot_async (std::string (unit.spot_id));
                 if (!spot_source) {
-                    if (unit.kind == placement_object_kind_t::instance_spot) {
-                        const auto current =
-                          co_await location_store->get ().read_authority (spot_key);
-                        if (close_committed (current))
-                            continue;
-                    }
                     terminal.reason = relocation_reason_t::state_incompatible;
                     complete (terminal);
                     co_return;
@@ -954,14 +914,10 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
 
                 const auto moved = co_await node->relocate_application_unit (
                   sources, std::move (stable_types), *target, authorities, deadline_at);
+                if (moved.terminal
+                    == runtime::stateful::relocation_terminal_t::closed_before_relocation)
+                    continue;
                 if (moved.terminal != runtime::stateful::relocation_terminal_t::completed) {
-                    if (unit.kind == placement_object_kind_t::instance_spot
-                        && !source_authority_lost (moved.reason)) {
-                        const auto current =
-                          co_await location_store->get ().read_authority (spot_key);
-                        if (close_committed (current))
-                            continue;
-                    }
                     terminal.reason = relocation_reason_t::relocation_failed;
                     complete (terminal, moved.reason);
                     co_return;

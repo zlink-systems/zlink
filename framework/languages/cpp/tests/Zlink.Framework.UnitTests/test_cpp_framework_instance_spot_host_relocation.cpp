@@ -9,7 +9,12 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <system_error>
 
 namespace
 {
@@ -28,6 +33,83 @@ constexpr auto spot_id = "instance-alice";
 using fw::test::spot_host_relocation::host_t;
 using fw::test::spot_host_relocation::observe;
 using fw::test::spot_host_relocation::wait_budget;
+
+class counted_location_store_t final : public fw::location_store_t
+{
+  public:
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        if (key.value == authority_key.value)
+            authority_reads.fetch_add (1, std::memory_order_relaxed);
+        return inner.read (std::move (key));
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        if (remove_after_prepared && !prepared_authority_removed.load ()
+            && std::ranges::any_of (request.mutations, [this] (const auto &mutation) {
+                   const auto *put = std::get_if<fw::store_put_t> (&mutation);
+                   if (!put || put->key.value != authority_key.value)
+                       return false;
+                   const auto record = nlohmann::json::parse (put->bytes);
+                   const auto aggregate = record.find ("aggregate");
+                   if (aggregate == record.end ())
+                       return false;
+                   const auto relocation = aggregate->find ("relocation");
+                   return relocation != aggregate->end ()
+                          && relocation->value ("phase", "") == "prepared";
+               }))
+            return write_prepared_then_remove (std::move (request));
+        return inner.write (std::move (request));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        return inner.scan (std::move (request));
+    }
+
+    fw::task_t<fw::store_write_result_t> remove_owner_lease (const std::string &owner_id)
+    {
+        fw::store_write_request_t remove;
+        remove.mutations.emplace_back (
+          fw::store_delete_t{{std::string ("owner-lease") + '\0' + owner_id}});
+        return inner.write (std::move (remove));
+    }
+
+    std::atomic<unsigned> authority_reads{0};
+    bool remove_after_prepared = false;
+    std::atomic<bool> prepared_authority_removed{false};
+
+  private:
+    fw::task_t<fw::store_write_result_t>
+    write_prepared_then_remove (fw::store_write_request_t request)
+    {
+        auto result = co_await inner.write (std::move (request));
+        if (const auto *applied = std::get_if<fw::store_write_applied_t> (&result)) {
+            for (const auto &put : applied->put_versions) {
+                if (put.key.value != authority_key.value)
+                    continue;
+                // Target receives a successful Prepared CAS. Its commit and source
+                // settlement then see the missing authority.
+                fw::store_write_request_t remove;
+                remove.conditions.emplace_back (
+                  fw::store_version_condition_t{authority_key, put.version});
+                remove.mutations.emplace_back (fw::store_delete_t{authority_key});
+                const auto removed = co_await inner.write (std::move (remove));
+                prepared_authority_removed =
+                  std::holds_alternative<fw::store_write_applied_t> (removed);
+                break;
+            }
+        }
+        co_return std::move (result);
+    }
+
+    // The location repository passes a NUL-delimited authority preimage to the Store.
+    const fw::store_key_t authority_key{
+      std::string (std::string_view{"authority\0spot\0", sizeof ("authority\0spot\0") - 1})
+      + spot_id};
+    fw::runtime::in_memory_location_store_t inner;
+};
 
 class instance_t final : public fw::instance_spot_t
 {
@@ -83,6 +165,20 @@ class instance_adapter_t final : public fw::spot_relocation_adapter_t<instance_t
     }
 };
 
+struct temporary_flow_files_t
+{
+    std::vector<std::filesystem::path> paths;
+    ~temporary_flow_files_t ()
+    {
+        if (::testing::Test::HasFailure ())
+            return;
+        for (const auto &path : paths) {
+            std::error_code error;
+            std::filesystem::remove (path, error);
+        }
+    }
+};
+
 class InstanceSpotHostRelocation : public ::testing::Test
 {
   protected:
@@ -94,7 +190,14 @@ class InstanceSpotHostRelocation : public ::testing::Test
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
-        host.app.logging ().use_file (std::string (rid) + ".flow");
+        static std::atomic<std::uint64_t> next_flow{0};
+        const auto unique =
+          std::chrono::steady_clock::now ().time_since_epoch ().count () + next_flow.fetch_add (1);
+        const auto flow =
+          std::filesystem::temp_directory_path ()
+          / ("zlink-instance-host-relocation-" + std::to_string (unique) + "-" + rid + ".flow");
+        flow_paths.paths.push_back (flow);
+        host.app.logging ().use_file (flow.string ());
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
@@ -164,10 +267,11 @@ class InstanceSpotHostRelocation : public ::testing::Test
     std::atomic<unsigned> target_activations = 0;
     std::function<fw::task_t<void> ()> restoring;
     std::shared_ptr<instance_t> source_spot;
-    std::shared_ptr<fw::runtime::in_memory_location_store_t> locations =
-      std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    std::shared_ptr<counted_location_store_t> locations =
+      std::make_shared<counted_location_store_t> ();
     std::shared_ptr<fw::runtime::in_memory_relocation_store_t> relocations =
       std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    temporary_flow_files_t flow_paths;
     host_t source;
     host_t target;
 };
@@ -422,10 +526,15 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     });
     const auto closing = source_spot->context ().close ();
     ASSERT_TRUE (observe ([&] { return closing_started->task ().await_ready (); }));
+    const auto reads_before_observation = locations->authority_reads.load ();
     const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
     ASSERT_TRUE (fw::runtime::decode_instance_closing_state (current.payload));
+    const auto reads_after_closing_observed = locations->authority_reads.load ();
+    ASSERT_EQ (reads_after_closing_observed, reads_before_observation + 1);
 
     ASSERT_NO_FATAL_FAILURE (relocate ());
+    EXPECT_EQ (locations->authority_reads.load (), reads_after_closing_observed)
+      << "relocation must use the authority settlement result instead of rereading Store";
     const auto during_close = std::get<fw::authority_snapshot_t> (read_authority ());
     EXPECT_EQ (during_close.store_version, current.store_version);
     EXPECT_EQ (restores.load (), 0u);
@@ -434,6 +543,40 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     const auto closed = closing.result ();
     ASSERT_TRUE (closed);
     ASSERT_TRUE (closed.value ());
+    EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
+}
+
+TEST_F (InstanceSpotHostRelocation, MissingAuthorityDuringSettlementFailsRelocation)
+{
+    locations->remove_after_prepared = true;
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    auto services = target.app.advanced ().services ().build_provider ();
+    auto &repository = services.get_required<fw::location_repository_t> ();
+    const auto descriptors = repository.list_mesh_nodes (mesh_name).result ();
+    ASSERT_TRUE (descriptors);
+    const auto &nodes = descriptors.value ().items;
+    const auto target_node = std::ranges::find_if (
+      nodes, [] (const auto &node) { return node.rid.to_string () == target_rid; });
+    ASSERT_NE (target_node, nodes.end ());
+    // After checking the source result, let the target discard its staging on lease loss.
+    const auto release =
+      std::shared_ptr<void> (nullptr, [this, owner_id = target_node->owner_id] (void *) {
+          const auto removed = locations->remove_owner_lease (owner_id).result ();
+          EXPECT_TRUE (removed
+                       && std::holds_alternative<fw::store_write_applied_t> (removed.value ()));
+      });
+
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (moved);
+    ASSERT_TRUE (locations->prepared_authority_removed.load ());
+    EXPECT_EQ (restores.load (), 1u);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::error);
     EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
 }
 }

@@ -2008,6 +2008,7 @@ class spot_node_runtime_t
         placement_object_kind_t kind;
         std::string spot_type;
         std::uint64_t object_generation;
+        bool per_actor_shell = false;
         std::vector<actor_ref_t> actors;
     };
     struct relocation_units_t

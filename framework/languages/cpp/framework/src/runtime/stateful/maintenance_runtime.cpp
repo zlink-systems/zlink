@@ -273,6 +273,7 @@ class maintenance_runtime_t::relocation_metric_operation_t
                     outcome = "completed";
                     break;
                 case relocation_authority_t::source_preserved:
+                case relocation_authority_t::closed_before_relocation:
                     outcome = "aborted";
                     break;
                 // A stop deadline ends settlement without a confirmed owner.
@@ -920,6 +921,11 @@ maintenance_runtime_t::apply_relocation_settlement (
             (void) co_await resume_preserved_source (state);
             co_return std::pair{relocation_terminal_t::blocked,
                                 relocation_reason_t::restore_failed};
+        case relocation_authority_t::closed_before_relocation:
+            state->metric->complete (settled.outcome);
+            (void) co_await resume_preserved_source (state);
+            co_return std::pair{relocation_terminal_t::closed_before_relocation,
+                                relocation_reason_t::none};
         case relocation_authority_t::unsettled:
             state->metric->complete (settled.outcome);
             // Keep the source sealed. The next owner lookup decides authority.
