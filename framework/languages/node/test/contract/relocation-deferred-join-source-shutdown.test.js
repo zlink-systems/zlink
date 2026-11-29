@@ -1,6 +1,6 @@
-const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 'use strict';
 
+const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -28,9 +28,6 @@ const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const telemetry = require('./helpers/telemetry-log-capture');
-const {
-  messageFlowDelivery
-} = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
 
 test.after(() => telemetry.close());
 
@@ -339,26 +336,26 @@ for (const [name, holdPreserve] of [
     }
 
     const deadlineDiagnostics = [];
+    const joinDiagnostics = [];
     const debug = process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
     process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = '1';
-    const observeDeadline = observeDiagnosticSubmissions(({ marker, message, detail }) => {
-      if (marker === '[zlink.runtime.relocation]' && message === 'shutdown_deadline_exceeded') {
-        deadlineDiagnostics.push(detail);
+    const observeSubmissions = observeDiagnosticSubmissions(
+      ({ marker, message, detail }) => {
+        if (marker === '[zlink.runtime.relocation]' && message === 'shutdown_deadline_exceeded') {
+          deadlineDiagnostics.push(detail);
+        }
+      },
+      t.mock,
+      (record, lease) => {
+        if (
+          lease === source.host.telemetryLease &&
+          record.eventId === 'zlink.dispatch_error' &&
+          record.packetName === 'JoinSpot'
+        ) {
+          joinDiagnostics.push(lease.retired);
+        }
       }
-    }, t.mock);
-    const delivery = messageFlowDelivery();
-    const submit = delivery.submit.bind(delivery);
-    const joinDiagnostics = [];
-    t.mock.method(delivery, 'submit', (lease, record) => {
-      if (
-        lease === source.host.telemetryLease &&
-        record.eventId === 'zlink.dispatch_error' &&
-        record.packetName === 'JoinSpot'
-      ) {
-        joinDiagnostics.push(lease.retired);
-      }
-      return submit(lease, record);
-    });
+    );
     let stopped;
     let completionsAtReturn;
     let preserveSignal;
@@ -386,7 +383,7 @@ for (const [name, holdPreserve] of [
       releasePreserve.resolve();
       await settlementFinished.promise;
       await nextTurn();
-      observeDeadline.mock.restore();
+      observeSubmissions.mock.restore();
       if (debug === undefined) delete process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
       else process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = debug;
     }
