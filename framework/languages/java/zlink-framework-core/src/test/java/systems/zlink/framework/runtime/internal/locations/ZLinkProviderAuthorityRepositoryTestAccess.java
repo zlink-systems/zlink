@@ -22,6 +22,10 @@ public final class ZLinkProviderAuthorityRepositoryTestAccess {
         }
     }
 
+    public static byte[] encodeReplyRow(ZLinkRelocationReplyRow row) {
+        return row.encode();
+    }
+
     public static ZLinkStoreKey authorityKey(String key) {
         return ZLinkProviderAuthorityRepository.authorityKey(key);
     }

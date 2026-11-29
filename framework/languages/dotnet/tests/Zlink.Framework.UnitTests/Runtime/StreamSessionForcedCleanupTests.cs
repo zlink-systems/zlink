@@ -585,16 +585,14 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkMeshCompletionTable(),
             ownsNode: false
         );
-        using var monitor = nativeSocket.MonitorOpen();
-        backend.Bind("tcp://127.0.0.1:0");
-        var endpoint = new Uri(backend.GetLastEndpoint());
-        using var peer = new TcpClient();
-        await peer.ConnectAsync(endpoint.Host, endpoint.Port);
-        var connected = await ReceiveStreamMonitorEventAsync(
-            monitor,
-            MonitorEventType.ConnectionReady
+        var connection = await ConnectPhysicalPeerAsync(
+            nativeSocket,
+            backend,
+            CancellationToken.None
         );
-        var routingId = Assert.IsType<RoutingId>(connected.RoutingId);
+        using var monitor = connection.Monitor;
+        using var peer = connection.Peer;
+        var routingId = connection.RoutingId;
         await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
             provider,
             backend,
@@ -634,7 +632,38 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(1, lifetime.RemoveCount);
     }
 
-    private static async Task<MonitorEvent> ReceiveStreamMonitorEventAsync(
+    internal static async Task<(
+        ISocketMonitor Monitor,
+        TcpClient Peer,
+        RoutingId RoutingId
+    )> ConnectPhysicalPeerAsync(
+        IStreamSocket socket,
+        ZLinkBackendStreamSocketWrapper backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var monitor = socket.MonitorOpen();
+        var peer = new TcpClient();
+        try
+        {
+            backend.Bind("tcp://127.0.0.1:0");
+            var endpoint = new Uri(backend.GetLastEndpoint());
+            await peer.ConnectAsync(endpoint.Host, endpoint.Port, cancellationToken);
+            var connected = await ReceiveStreamMonitorEventAsync(
+                monitor,
+                MonitorEventType.ConnectionReady
+            );
+            return (monitor, peer, Assert.IsType<RoutingId>(connected.RoutingId));
+        }
+        catch
+        {
+            peer.Dispose();
+            monitor.Dispose();
+            throw;
+        }
+    }
+
+    internal static async Task<MonitorEvent> ReceiveStreamMonitorEventAsync(
         ISocketMonitor monitor,
         MonitorEventType expected
     )

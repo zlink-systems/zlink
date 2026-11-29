@@ -412,9 +412,10 @@ public sealed partial class HostRelocationSealStageTests
                 );
             trace.ReleaseSealStageWork.TrySetResult();
             _ = await pushed;
+            var relocationResult = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal(
-                ZLinkFrameworkRelocationOutcome.Relocated,
-                (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
+                (relocationResult.Outcome, relocationResult.Reason)
             );
             Assert.Equal(1, trace.TargetLifecycleAttemptCount);
             sessionTime.Advance(TimeSpan.FromMilliseconds(1));

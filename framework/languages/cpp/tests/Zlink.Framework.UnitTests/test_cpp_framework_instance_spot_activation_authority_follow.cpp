@@ -39,6 +39,7 @@
 #include <typeinfo>
 #include <vector>
 #include "../support/instance_spot_activation_messages.hpp"
+#include "../support/cpp_source_root.hpp"
 
 using namespace framework_instance_spot_activation_fixture;
 
@@ -50,11 +51,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
     namespace fw = zlink::framework;
     namespace messaging = fw::runtime::messaging;
     using fw::runtime::spot_address_t;
-    auto root = std::filesystem::path (__FILE__).parent_path ();
-    while (!std::filesystem::exists (root / "framework/runtime/conformance/spot-close-v1.json")) {
-        ASSERT_NE (root, root.parent_path ());
-        root = root.parent_path ();
-    }
+    const auto root = zlink::framework::test::repository_root ();
     std::ifstream input (root / "framework/runtime/conformance/spot-close-v1.json");
     const auto fixture = nlohmann::json::parse (input);
     class creating_repository_t final : public fw::runtime::in_memory_location_repository_t

@@ -52,6 +52,7 @@ pub use contracts::eventing::timer::Timer;
 pub use contracts::messaging::message::{Message, multipart_close};
 pub use contracts::messaging::operations::{
     Empty, PublishOp, Ready, ReplyOp, RequestOp, RequestSubmission, SendOp, SendSubmission,
+    SendTarget, Targeted, Untargeted,
 };
 pub use contracts::messaging::received::{Received, ReplyToken};
 pub use contracts::messaging::subscription_event::SubscriptionEvent;

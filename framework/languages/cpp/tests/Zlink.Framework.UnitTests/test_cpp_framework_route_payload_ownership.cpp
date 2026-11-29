@@ -24,6 +24,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <array>
 #include <chrono>
@@ -1780,10 +1781,8 @@ TEST (RoutePayloadOwnership, MalformedReplyRouteMatchesSharedFourLanguageContrac
 {
     namespace host = runtime::host;
     namespace msg = runtime::messaging;
-    auto root = std::filesystem::path (__FILE__).parent_path ();
-    for (int depth = 0; depth < 4; ++depth)
-        root = root.parent_path ();
-    std::ifstream fixture (root / "test/fixtures/malformed-envelope-reply-route.tsv");
+    const auto root = zlink::framework::test::repository_root ();
+    std::ifstream fixture (root / "framework/test/fixtures/malformed-envelope-reply-route.tsv");
     ASSERT_TRUE (fixture.is_open ());
     auto reply_host = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "header-rejection",

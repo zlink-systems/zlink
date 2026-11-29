@@ -60,8 +60,11 @@ func runRouterRouter(cfg benchmarkConfig) perfcommon.Result {
 	debugf("router/router wait connected")
 	perfcommon.WaitConnectedWithActivity(
 		perfcommon.SingleReadyTimeout(), server, serverMon, clientMon)
+	clientCompletionPoller := perfcommon.NewSocketPoller(client, zlink.PollCompletion)
+	clientCompletionEvents := make([]zlink.PollEvent, 1)
 	debugf("router/router wait route ready")
-	targetID := waitRouterRouterRouteReady(server, client, serverID)
+	targetID := waitRouterRouterRouteReady(server, client, serverID, clientCompletionPoller, clientCompletionEvents)
+	clientCompletionPoller.Close()
 
 	result := runSingleRoutedOneWayWithTransient(cfg, server, client, func(message *zlink.Message) (zlink.SendSubmission, error) {
 		return perfcommon.SubmitMeasurementSendSubmission(context.Background(), client.SendTo(targetID), message)
@@ -93,6 +96,8 @@ func waitRouterRouterRouteReady(
 	server *zlink.RouterSocket,
 	client *zlink.RouterSocket,
 	serverID zlink.RoutingID,
+	clientCompletionPoller *zlink.Poller,
+	clientCompletionEvents []zlink.PollEvent,
 ) zlink.RoutingID {
 	deadline := perfcommon.SingleReadyTimeout()
 	ping := []byte("PING")
@@ -100,6 +105,9 @@ func waitRouterRouterRouteReady(
 	stopAt := time.Now().Add(deadline)
 	serverPoller := perfcommon.NewSocketPoller(server, perfcommon.ZLinkPollIn)
 	defer serverPoller.Close()
+	serverCompletionPoller := perfcommon.NewSocketPoller(server, zlink.PollCompletion)
+	defer serverCompletionPoller.Close()
+	serverCompletionEvents := make([]zlink.PollEvent, 1)
 	clientPoller := perfcommon.NewSocketPoller(client, perfcommon.ZLinkPollIn)
 	defer clientPoller.Close()
 	serverEvents := make([]zlink.PollEvent, 1)
@@ -107,7 +115,7 @@ func waitRouterRouterRouteReady(
 
 	for time.Now().Before(stopAt) {
 		_, sendErr := perfcommon.SubmitRoutedMessage(perfcommon.NewMessage(ping), func(message *zlink.Message) error {
-			return perfcommon.SubmitSend(context.Background(), client.SendTo(serverID).MoveMessage(message))
+			return perfcommon.SubmitSend(clientCompletionPoller, clientCompletionEvents, client.SendTo(serverID).MoveMessage(message))
 		})
 		if sendErr != nil && !perfcommon.IsTransient(sendErr) {
 			perfcommon.Must(sendErr)
@@ -149,7 +157,7 @@ func waitRouterRouterRouteReady(
 			continue
 		}
 		_, err := perfcommon.SubmitRoutedMessage(perfcommon.NewMessage(pong), func(message *zlink.Message) error {
-			return perfcommon.SubmitSend(context.Background(), server.SendTo(clientID).MoveMessage(message))
+			return perfcommon.SubmitSend(serverCompletionPoller, serverCompletionEvents, server.SendTo(clientID).MoveMessage(message))
 		})
 		perfcommon.Must(err)
 		remaining = time.Until(stopAt)

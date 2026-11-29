@@ -16,6 +16,52 @@ pub struct Empty;
 /// Typestate marker: at least one message part has been set.
 pub struct Ready;
 
+/// Target marker for PAIR and DEALER sends.
+pub struct Untargeted {
+    _private: (),
+}
+
+/// Target marker for sends addressed to a routing ID.
+pub struct Targeted {
+    _private: (),
+}
+
+pub(crate) mod sealed {
+    use crate::runtime::native::ffi;
+
+    /// Crate-private target storage. Only this trait decides whether a send
+    /// builder carries a routing ID.
+    pub trait Sealed: 'static {
+        type Storage: Send + Unpin;
+
+        fn raw_target(target: &Self::Storage) -> *const ffi::zlink_routing_id_t;
+    }
+
+    impl Sealed for super::Untargeted {
+        type Storage = ();
+
+        #[inline]
+        fn raw_target(_: &()) -> *const ffi::zlink_routing_id_t {
+            std::ptr::null()
+        }
+    }
+
+    impl Sealed for super::Targeted {
+        type Storage = crate::RoutingId;
+
+        #[inline]
+        fn raw_target(target: &crate::RoutingId) -> *const ffi::zlink_routing_id_t {
+            target.as_raw()
+        }
+    }
+}
+
+/// A sealed marker trait for send builder targets: [`Untargeted`] or [`Targeted`].
+pub trait SendTarget: sealed::Sealed {}
+
+impl SendTarget for Untargeted {}
+impl SendTarget for Targeted {}
+
 /// A multipart HWM-managed send builder.
 ///
 /// The submit outcome is represented by [`SubmitResult`], [`SendSubmission`],
@@ -53,20 +99,20 @@ pub struct Ready;
 /// ```compile_fail
 /// use zlink::CompletionKind;
 /// ```
-pub struct SendOp<State> {
-    pub(crate) inner: Result<SendOpStorage, SubmitError>,
+pub struct SendOp<State, Target: SendTarget = Untargeted> {
+    pub(crate) inner: Result<SendOpStorage<Target>, SubmitError>,
     pub(crate) _state: PhantomData<State>,
 }
 
-pub(crate) struct SendOpStorage {
+pub(crate) struct SendOpStorage<Target: SendTarget> {
     pub(crate) handle: *mut c_void,
     pub(crate) routed: Option<Arc<crate::internal::RoutedHandle>>,
     pub(crate) completion_owner: Arc<crate::internal::CompletionOwner>,
-    pub(crate) target: Option<RoutingId>,
+    pub(crate) target: Target::Storage,
     pub(crate) parts: MessageParts,
 }
 
-unsafe impl Send for SendOpStorage {}
+unsafe impl<Target: SendTarget> Send for SendOpStorage<Target> {}
 
 /// A PUB/XPUB publish builder. Publish has a synchronous terminal.
 ///
@@ -172,10 +218,11 @@ more_parts!(PublishOp);
 first_part!(RequestOp);
 more_parts!(RequestOp);
 macro_rules! fallible_target_parts {
-    ($name:ident) => {
-        impl $name<Empty> {
-            pub fn message(self, message: Message) -> $name<Ready> {
-                $name::<Ready> {
+    ($name:ident $(<$target:ident>)?) => {
+        impl $(<$target: SendTarget>)? $name<Empty $(, $target)?> {
+            #[inline]
+            pub fn message(self, message: Message) -> $name<Ready $(, $target)?> {
+                $name::<Ready $(, $target)?> {
                     inner: self.inner,
                     _state: PhantomData,
                 }
@@ -183,7 +230,8 @@ macro_rules! fallible_target_parts {
             }
         }
 
-        impl $name<Ready> {
+        impl $(<$target: SendTarget>)? $name<Ready $(, $target)?> {
+            #[inline]
             pub fn message(mut self, message: Message) -> Self {
                 if let Ok(inner) = &mut self.inner {
                     inner.parts.push(message);
@@ -194,10 +242,10 @@ macro_rules! fallible_target_parts {
     };
 }
 
-fallible_target_parts!(SendOp);
+fallible_target_parts!(SendOp<Target>);
 fallible_target_parts!(ReplyOp);
 
-impl SendOp<Ready> {
+impl<Target: SendTarget> SendOp<Ready, Target> {
     /// Starts a nonblocking admission attempt and returns its result.
     ///
     /// An immediately admitted SEND has completion ID zero and resolves on the
@@ -211,8 +259,11 @@ impl SendOp<Ready> {
     }
 
     /// Uses Core blocking admission (`NONE`).
-    pub fn submit_sync(self) -> Result<(), SubmitError> {
-        self.inner?.submit_send_blocking()
+    pub fn submit_sync(mut self) -> Result<(), SubmitError> {
+        match self.inner {
+            Ok(ref mut op) => op.submit_send_blocking(),
+            Err(error) => Err(error),
+        }
     }
 }
 

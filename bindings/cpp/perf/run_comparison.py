@@ -4251,6 +4251,8 @@ def prune_result_files(dir_path, max_files, exclude_names=None):
     for entry in os.listdir(dir_path):
         if entry in excludes:
             continue
+        if not entry.startswith(f"perf_{RESULT_LANG}_"):
+            continue
         if not entry.endswith(".txt"):
             continue
         path = os.path.join(dir_path, entry)

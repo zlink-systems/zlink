@@ -299,7 +299,8 @@ esac
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 TAG_SUFFIX=""; [[ -n "${RESULTS_TAG}" ]] && TAG_SUFFIX="_${RESULTS_TAG}"
 REPORT_DIR="${RESULTS_ROOT}/multi/report"
-RESULTS_FILE="${REPORT_DIR}/perf_rust_multi_${PLATFORM}_${TIMESTAMP}${TAG_SUFFIX}.txt"
+REPORT_PREFIX="perf_rust_"
+RESULTS_FILE="${REPORT_DIR}/${REPORT_PREFIX}multi_${PLATFORM}_${TIMESTAMP}${TAG_SUFFIX}.txt"
 if [[ "${SMOKE}" -eq 0 ]]; then
     mkdir -p "${REPORT_DIR}"
 fi
@@ -313,11 +314,11 @@ prune_reports() {
     fi
 
     local count
-    count="$(find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' | wc -l | tr -d ' ')"
+    count="$(find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" | wc -l | tr -d ' ')"
     if [[ -z "${count}" || "${count}" -le "${max_files}" ]]; then
         return
     fi
-    find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' -printf '%f\n' \
+    find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" -printf '%f\n' \
         | sort \
         | head -n "$((count - max_files))" \
         | while read -r old_file; do

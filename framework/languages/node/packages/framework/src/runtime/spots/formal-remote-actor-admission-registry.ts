@@ -140,6 +140,13 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     }
   }
 
+  /** The shutdown seal releases Accepted admissions still awaiting PREPARE. */
+  discardUnclaimedAccepted(): void {
+    for (const [transferId, entry] of this.admissions) {
+      if (entry.state === 'admitted') this.delete(transferId);
+    }
+  }
+
   private scheduleExpiry(transferId: string): ReturnType<typeof setTimeout> {
     const timer = setTimeout(() => this.delete(transferId), ADMISSION_RETENTION_MS);
     timer.unref();

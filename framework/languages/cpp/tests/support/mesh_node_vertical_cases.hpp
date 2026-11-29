@@ -27,6 +27,7 @@ void verify_monitor_pump_does_not_wait_for_spot_lane ();
 void verify_management_does_not_wait_for_spot_lane ();
 void verify_slow_observer_does_not_block_stop ();
 void verify_host_shutdown_seal_reaches_raw_mesh ();
+bool verify_unclaimed_actor_join_shutdown_or_expiry (bool shutdown);
 void verify_fixed_drain_callback_barrier ();
 void verify_accepted_handler_push_after_host_seal (bool shutdown);
 void verify_local_and_wire_application_owner_keys_match ();

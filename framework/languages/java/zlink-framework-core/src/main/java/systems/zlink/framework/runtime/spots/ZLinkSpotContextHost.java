@@ -6,9 +6,12 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
@@ -48,14 +51,22 @@ abstract class ZLinkSpotContextHost {
     abstract CompletionStage<Boolean> closeSpot(String spotId, long objectGeneration);
 
     final CompletionStage<Boolean> closeSpot(DefaultSpotContext context) {
-        CompletableFuture<Boolean> result = new CompletableFuture<>();
-        return context.enqueueClose(
-                        () -> closeSpotOnLifecycle(context).thenAccept(result::complete))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) result.completeExceptionally(failure);
-                        })
-                .thenCompose(ignored -> result);
+        return context.enqueueClose(() -> closeSpotOnLifecycle(context))
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause =
+                                    failure instanceof CompletionException
+                                                    && failure.getCause() != null
+                                            ? failure.getCause()
+                                            : failure;
+                            return CompletableFuture.failedFuture(
+                                    cause instanceof ZLinkUserSpotOperationException typed
+                                            ? ZLinkRequestFailureMapping.userSpotFailure(
+                                                    typed.terminalResult(),
+                                                    typed.failureCode(),
+                                                    typed)
+                                            : cause);
+                        });
     }
 
     CompletionStage<Boolean> closeSpotOnLifecycle(DefaultSpotContext context) {
