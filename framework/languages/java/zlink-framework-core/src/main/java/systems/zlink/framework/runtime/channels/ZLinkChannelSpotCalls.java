@@ -779,29 +779,27 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
             ZLinkInstanceSpotCallRuntime activation,
             Class<TReply> replyType,
             SpotTransportAddress readyRoute,
-            ZLinkServiceOperationRegistry.Operation<?> operation) {
-        return activation
-                .request(
-                        target,
-                        stableType,
-                        selectedMesh,
-                        payload.getFirst(),
-                        packetName,
-                        contentType,
-                        metadata.values(),
-                        runtime.operations,
-                        operation,
-                        readyRoute,
-                        resolver,
-                        requestAdmission)
-                .thenApply(
-                        parts -> {
-                            try {
-                                return runtime.decodeSpotReply(parts, replyType);
-                            } finally {
-                                parts.forEach(Message::close);
-                            }
-                        });
+            ZLinkServiceOperationRegistry.Operation<TReply> operation) {
+        return activation.request(
+                target,
+                stableType,
+                selectedMesh,
+                payload.getFirst(),
+                packetName,
+                contentType,
+                metadata.values(),
+                runtime.operations,
+                operation,
+                parts -> {
+                    try {
+                        return runtime.decodeSpotReply(parts, replyType);
+                    } finally {
+                        Message.closeAll(parts);
+                    }
+                },
+                readyRoute,
+                resolver,
+                requestAdmission);
     }
 
     private <TReply> CompletionStage<TReply> submitExisting(

@@ -48,9 +48,41 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                                 parts,
                                 owner,
                                 operation,
+                                reply -> reply,
                                 requestAdmission),
                 Message::closeAll);
     }
+
+    public static CompletionStage<InstanceSpotRequestSubmission>
+            requestInstanceSpotUntilOperationTimeout(
+                    ZLinkInternalMeshNode node,
+                    ZLinkServiceM6BWireCodec.InstanceRoute route,
+                    String stableType,
+                    String sourceSpotId,
+                    byte[] metadata,
+                    List<Message> parts,
+                    Duration timeout) {
+        var owner = operationRegistry(node);
+        return owner.<List<Message>>register(timeout)
+                .thenApply(
+                        operation ->
+                                new InstanceSpotRequestSubmission(
+                                        operation,
+                                        node.requestInstanceSpot(
+                                                route,
+                                                stableType,
+                                                sourceSpotId,
+                                                metadata,
+                                                parts,
+                                                owner,
+                                                operation,
+                                                reply -> reply,
+                                                null)));
+    }
+
+    public record InstanceSpotRequestSubmission(
+            ZLinkServiceOperationRegistry.Operation<?> operation,
+            CompletionStage<List<Message>> producer) {}
 
     public static List<byte[]> instanceSpotFollowFrames(
             InstanceSpotFollow original, SpotRouteFence target, List<Message> parts) {

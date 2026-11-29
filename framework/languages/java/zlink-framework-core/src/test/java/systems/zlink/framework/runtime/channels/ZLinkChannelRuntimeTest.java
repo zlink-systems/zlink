@@ -1087,7 +1087,7 @@ final class ZLinkChannelRuntimeTest {
                         }
 
                         @Override
-                        public CompletionStage<List<Message>> request(
+                        public <T> CompletionStage<T> request(
                                 String spotId,
                                 String stableType,
                                 String meshName,
@@ -1096,13 +1096,14 @@ final class ZLinkChannelRuntimeTest {
                                 String contentType,
                                 Map<String, String> metadata,
                                 ZLinkServiceOperationRegistry operationOwner,
-                                ZLinkServiceOperationRegistry.Operation<?> operation,
+                                ZLinkServiceOperationRegistry.Operation<T> operation,
+                                java.util.function.Function<List<Message>, T> replyDecoder,
                                 SpotTransportAddress readyRoute,
                                 SpotTransportAddressResolver resolver,
                                 CompletableFuture<Void> requestAdmission) {
                             if (requestAdmission != null) requestAdmission.complete(null);
                             return CompletableFuture.completedFuture(
-                                    backend.bridge.requestReplyParts);
+                                    replyDecoder.apply(backend.bridge.requestReplyParts));
                         }
                     });
 
@@ -1579,7 +1580,7 @@ final class ZLinkChannelRuntimeTest {
                         }
 
                         @Override
-                        public CompletionStage<List<Message>> request(
+                        public <T> CompletionStage<T> request(
                                 String spotId,
                                 String stableType,
                                 String meshName,
@@ -1588,7 +1589,8 @@ final class ZLinkChannelRuntimeTest {
                                 String contentType,
                                 Map<String, String> metadata,
                                 ZLinkServiceOperationRegistry operationOwner,
-                                ZLinkServiceOperationRegistry.Operation<?> operation,
+                                ZLinkServiceOperationRegistry.Operation<T> operation,
+                                java.util.function.Function<List<Message>, T> replyDecoder,
                                 SpotTransportAddress readyRoute,
                                 SpotTransportAddressResolver resolver,
                                 CompletableFuture<Void> requestAdmission) {
@@ -1703,7 +1705,7 @@ final class ZLinkChannelRuntimeTest {
                         }
 
                         @Override
-                        public CompletionStage<List<Message>> request(
+                        public <T> CompletionStage<T> request(
                                 String spotId,
                                 String stableType,
                                 String meshName,
@@ -1712,7 +1714,8 @@ final class ZLinkChannelRuntimeTest {
                                 String contentType,
                                 Map<String, String> metadata,
                                 ZLinkServiceOperationRegistry operationOwner,
-                                ZLinkServiceOperationRegistry.Operation<?> operation,
+                                ZLinkServiceOperationRegistry.Operation<T> operation,
+                                java.util.function.Function<List<Message>, T> replyDecoder,
                                 SpotTransportAddress readyRoute,
                                 SpotTransportAddressResolver resolver,
                                 CompletableFuture<Void> requestAdmission) {

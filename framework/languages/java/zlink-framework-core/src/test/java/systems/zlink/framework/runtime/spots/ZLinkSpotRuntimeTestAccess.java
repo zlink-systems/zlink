@@ -288,6 +288,7 @@ public final class ZLinkSpotRuntimeTestAccess {
                                 metadata,
                                 owner,
                                 operation,
+                                reply -> reply,
                                 readyRoute,
                                 resolver,
                                 requestAdmission),

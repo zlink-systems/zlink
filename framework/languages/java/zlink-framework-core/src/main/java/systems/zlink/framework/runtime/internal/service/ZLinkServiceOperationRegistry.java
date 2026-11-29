@@ -485,10 +485,10 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         if (entry.relocationReplyDecoder != null) {
             throw new IllegalStateException("relocation reply route is already registered");
         }
+        if (operationOwner != this) entry.relocationRequester = this;
         entry.relocationReplyRoute = replyRoute;
         entry.relocationReplyDecoder = decode;
         if (operationOwner != this) {
-            entry.relocationRequester = this;
             if (externalRelocationOwners.putIfAbsent(id, operationOwner) != null) {
                 throw new IllegalStateException("relocation reply route is already registered");
             }
@@ -497,6 +497,14 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                 externalRelocationOwners.remove(id, operationOwner);
             }
         }
+    }
+
+    /** Removes the reply route of an attempt refused before target admission. */
+    public void releaseRelocationReplyAfterRefusal(Operation<?> operation) {
+        var entry = pending.get(operation.id());
+        if (entry == null) return;
+        removeRelocationRequester(entry);
+        entry.relocationReplyDecoder = null;
     }
 
     public CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> acceptRelocationReply(
@@ -664,9 +672,15 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         if (entry.completion instanceof Operation<?> operation
                 && !operation.finishRegistration(this)) return null;
         if (!pending.remove(entry.id, entry)) return null;
-        var requester = entry.relocationRequester;
-        if (requester != null) requester.externalRelocationOwners.remove(entry.id, this);
+        removeRelocationRequester(entry);
         return entry;
+    }
+
+    private void removeRelocationRequester(Entry<?> entry) {
+        var requester = entry.relocationRequester;
+        if (requester == null) return;
+        requester.externalRelocationOwners.remove(entry.id, this);
+        entry.relocationRequester = null;
     }
 
     private void abandonRegistration(Entry<?> entry) {

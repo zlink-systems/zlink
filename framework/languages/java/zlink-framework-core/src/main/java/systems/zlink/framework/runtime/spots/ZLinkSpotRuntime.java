@@ -2576,7 +2576,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             }
 
             @Override
-            public CompletionStage<List<Message>> request(
+            public <T> CompletionStage<T> request(
                     String spotId,
                     String stableType,
                     String meshName,
@@ -2585,7 +2585,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     String contentType,
                     Map<String, String> metadata,
                     ZLinkServiceOperationRegistry operationOwner,
-                    ZLinkServiceOperationRegistry.Operation<?> operation,
+                    ZLinkServiceOperationRegistry.Operation<T> operation,
+                    java.util.function.Function<List<Message>, T> replyDecoder,
                     systems.zlink.framework.runtime.internal.spots.SpotTransportAddress readyRoute,
                     SpotTransportAddressResolver resolver,
                     CompletableFuture<Void> requestAdmission) {
@@ -2616,8 +2617,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 deadlineUnixMs,
                                 operationOwner,
                                 operation,
+                                replyDecoder,
                                 requestAdmission)
-                        .whenComplete((ignored, failure) -> parts.forEach(Message::close));
+                        .whenComplete((ignored, failure) -> parts.forEach(Message::close))
+                        .thenApply(reply -> reply == null ? null : replyDecoder.apply(reply));
             }
 
             private CompletionStage<List<Message>> requestInstanceSpot(
@@ -2631,6 +2634,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     long deadlineUnixMs,
                     ZLinkServiceOperationRegistry operationOwner,
                     ZLinkServiceOperationRegistry.Operation<?> operation,
+                    java.util.function.Function<List<Message>, ?> replyDecoder,
                     CompletableFuture<Void> requestAdmission) {
                 return resolver.observeTerminal(
                                 spotId,
@@ -2655,6 +2659,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         parts,
                                                                         operationOwner,
                                                                         operation,
+                                                                        replyDecoder,
                                                                         requestAdmission)
                                                                 .exceptionallyComposeAsync(
                                                                         failure -> {
@@ -2704,7 +2709,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     if (!isInstanceSpotAuthorityRefusal(failure))
                                         return CompletableFuture.failedFuture(failure);
                                     if (operationOwner.remainingTimeout(operation.id()).isZero())
-                                        return operation.thenApply(ignored -> List.of());
+                                        return operation.thenApply(ignored -> null);
+                                    operationOwner.releaseRelocationReplyAfterRefusal(operation);
                                     return requestInstanceSpot(
                                             spotId,
                                             stableType,
@@ -2716,6 +2722,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             deadlineUnixMs,
                                             operationOwner,
                                             operation,
+                                            replyDecoder,
                                             requestAdmission);
                                 });
             }

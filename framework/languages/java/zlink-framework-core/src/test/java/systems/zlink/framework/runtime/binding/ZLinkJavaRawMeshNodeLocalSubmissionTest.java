@@ -110,6 +110,7 @@ final class ZLinkJavaRawMeshNodeLocalSubmissionTest {
                             List.of(packet, body),
                             node.operationRegistry(),
                             operation,
+                            reply -> reply,
                             new CompletableFuture<>(),
                             null);
             var copied = submission.copiedMessagesForTest();

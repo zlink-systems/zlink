@@ -994,6 +994,10 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         }
     }
 
+    /**
+     * The reply decoder owns the relocation reply parts. A relay completes the producer without a
+     * payload.
+     */
     CompletionStage<List<Message>> requestInstanceSpot(
             ZLinkServiceM6BWireCodec.InstanceRoute route,
             String stableType,
@@ -1002,5 +1006,6 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             List<Message> parts,
             ZLinkServiceOperationRegistry operationOwner,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<List<Message>, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission);
 }

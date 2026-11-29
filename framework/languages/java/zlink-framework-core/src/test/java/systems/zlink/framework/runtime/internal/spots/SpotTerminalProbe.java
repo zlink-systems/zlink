@@ -86,7 +86,7 @@ public final class SpotTerminalProbe
     }
 
     @Override
-    public CompletionStage<List<Message>> request(
+    public <T> CompletionStage<T> request(
             String spotId,
             String stableType,
             String meshName,
@@ -95,7 +95,8 @@ public final class SpotTerminalProbe
             String contentType,
             Map<String, String> metadata,
             ZLinkServiceOperationRegistry operationOwner,
-            ZLinkServiceOperationRegistry.Operation<?> operation,
+            ZLinkServiceOperationRegistry.Operation<T> operation,
+            java.util.function.Function<List<Message>, T> replyDecoder,
             SpotTransportAddress readyRoute,
             SpotTransportAddressResolver resolver,
             CompletableFuture<Void> requestAdmission) {
@@ -111,6 +112,6 @@ public final class SpotTerminalProbe
             payload.close();
             submitted = CompletableFuture.failedFuture(terminal);
         }
-        return resolver.observeTerminal(spotId, submitted);
+        return resolver.observeTerminal(spotId, submitted).thenApply(replyDecoder);
     }
 }

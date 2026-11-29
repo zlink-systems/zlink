@@ -600,6 +600,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         ZLinkServiceOperationRegistry operationOwner,
                         ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<List<Message>, ?> replyDecoder,
                         CompletableFuture<Void> requestAdmission) {
             return requestReply(
                     CompletableFuture.failedFuture(

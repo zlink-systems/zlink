@@ -114,13 +114,18 @@ final class ZLinkInstanceRouteCacheTest {
                                             case "send", "request" -> {
                                                 boolean isRequest =
                                                         method.getName().equals("request");
-                                                assertEquals(isRequest ? 12 : 9, args.length);
+                                                assertEquals(isRequest ? 13 : 9, args.length);
+                                                if (isRequest) {
+                                                    assertInstanceOf(
+                                                            java.util.function.Function.class,
+                                                            args[9]);
+                                                }
                                                 var ready =
                                                         assertInstanceOf(
                                                                 systems.zlink.framework.runtime
                                                                         .internal.spots
                                                                         .SpotTransportAddress.class,
-                                                                args[isRequest ? 9 : 8]);
+                                                                args[isRequest ? 10 : 8]);
                                                 assertEquals("owner", ready.ownerId());
                                                 assertEquals("v1", ready.storeVersion());
                                                 assertEquals("room", ready.stableType());

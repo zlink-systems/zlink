@@ -4138,6 +4138,78 @@ final class ZLinkJavaRawSpotNodeM6BTest {
     }
 
     @Test
+    void remoteRawInstanceRequestEndsOnOperationDeadline() throws Exception {
+        assertRawInstanceRequestEndsOnOperationDeadline();
+    }
+
+    private static void assertRawInstanceRequestEndsOnOperationDeadline() throws Exception {
+        String endpoint = "inproc://jvm-m6b-operation-deadline-" + System.nanoTime();
+        RoutingId targetRid = RoutingId.from("jvm-m6b-operation-deadline-target");
+        RoutingId sourceRid = RoutingId.from("jvm-m6b-operation-deadline-source");
+        String spotId = "jvm-m6b-operation-deadline-spot";
+        try (var context = Zlink.createContext();
+                var targetNode = new ZLinkJavaRawMeshNode(context, "mesh");
+                var sourceNode = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            targetNode.setRoutingId(targetRid);
+            targetNode.setBind(endpoint);
+            targetNode.setObjectRole(ZLinkMeshNodeObjectRole.SERVER);
+            sourceNode.setRoutingId(sourceRid);
+            sourceNode.setBind("inproc://jvm-m6b-operation-deadline-source-" + System.nanoTime());
+            targetNode.start();
+            sourceNode.start();
+            sourceNode.connectPeer(endpoint, targetRid);
+            awaitAdmitted(sourceNode, targetRid);
+
+            ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) targetNode.spotNode();
+            spots.registerInstanceSpotType("orders");
+            var route = instanceRoute(targetNode, spotId, 41);
+            spots.registerInstanceSpotAuthority("orders", route);
+            spots.activateInstanceSpot(route, "orders")
+                    .toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS);
+
+            ZLinkInternalMeshNode sender = sourceNode;
+            try (Message packet = Message.from("Packet");
+                    Message payload = Message.from("held")) {
+                var submission =
+                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpotUntilOperationTimeout(
+                                        sender,
+                                        route,
+                                        "orders",
+                                        null,
+                                        new byte[0],
+                                        List.of(packet, payload),
+                                        Duration.ofMillis(300))
+                                .toCompletableFuture()
+                                .get(2, TimeUnit.SECONDS);
+                var operationFailure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () -> submission.operation().get(3, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, operationFailure.getCause())
+                                .kind());
+                var producerFailure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () ->
+                                        submission
+                                                .producer()
+                                                .toCompletableFuture()
+                                                .get(1, TimeUnit.SECONDS));
+                assertTrue(
+                        producerFailure.getCause() instanceof ZLinkFrameworkException,
+                        producerFailure.getCause().toString());
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, producerFailure.getCause())
+                                .kind());
+            }
+        }
+    }
+
+    @Test
     void sealedSpotRejectsNewRouteWhileAcceptedRouteRemainsDrainable() {
         ZLinkJavaRawSpot spot = new ZLinkJavaRawSpot(null, "failed-close-spot", 1);
         var admission = new systems.zlink.framework.execution.ZLinkSerialExecutionQueue();

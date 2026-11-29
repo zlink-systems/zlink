@@ -690,29 +690,27 @@ final class DefaultSpotOutbound implements ZLinkSpotOutbound {
                 Class<TReply> replyType,
                 SpotTransportAddressResolver resolver,
                 SpotTransportAddress readyRoute,
-                ZLinkServiceOperationRegistry.Operation<?> operation) {
-            return instanceSpots
-                    .request(
-                            target,
-                            stableType,
-                            selectedMesh,
-                            copyPayload(),
-                            packetName,
-                            contentType,
-                            metadata.values(),
-                            spotOperations,
-                            operation,
-                            readyRoute,
-                            resolver,
-                            requestAdmission)
-                    .thenApply(
-                            parts -> {
-                                try {
-                                    return routeMessages.decodeReply(parts, replyType, packetName);
-                                } finally {
-                                    parts.forEach(Message::close);
-                                }
-                            });
+                ZLinkServiceOperationRegistry.Operation<TReply> operation) {
+            return instanceSpots.request(
+                    target,
+                    stableType,
+                    selectedMesh,
+                    copyPayload(),
+                    packetName,
+                    contentType,
+                    metadata.values(),
+                    spotOperations,
+                    operation,
+                    parts -> {
+                        try {
+                            return routeMessages.decodeReply(parts, replyType, packetName);
+                        } finally {
+                            Message.closeAll(parts);
+                        }
+                    },
+                    readyRoute,
+                    resolver,
+                    requestAdmission);
         }
 
         private <TReply> CompletionStage<TReply> requestExisting(

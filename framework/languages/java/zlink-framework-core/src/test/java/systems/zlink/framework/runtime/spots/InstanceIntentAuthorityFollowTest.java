@@ -314,13 +314,14 @@ final class InstanceIntentAuthorityFollowTest {
                                 new Class<?>[] {ZLinkInternalMeshNode.class},
                                 (proxy, method, args) -> {
                                     if (enabled && method.getName().equals("requestInstanceSpot")) {
+                                        int admissionIndex = args.length - 1;
                                         int attempt = attempts.incrementAndGet();
                                         if (originalParts == null) {
                                             originalParts = args[4];
-                                            originalAdmission = args[7];
+                                            originalAdmission = args[admissionIndex];
                                         }
                                         assertSame(originalParts, args[4]);
-                                        assertSame(originalAdmission, args[7]);
+                                        assertSame(originalAdmission, args[admissionIndex]);
                                         Duration timeout =
                                                 ((systems.zlink.framework.runtime.internal.service
                                                                         .ZLinkServiceOperationRegistry)
@@ -351,7 +352,8 @@ final class InstanceIntentAuthorityFollowTest {
                                                             .targetNodeRid());
                                         if (scenario.path("refusals").asInt() < 0
                                                 || attempt <= scenario.path("refusals").asInt()) {
-                                            ((CompletableFuture<?>) args[7]).complete(null);
+                                            ((CompletableFuture<?>) args[admissionIndex])
+                                                    .complete(null);
                                             return CompletableFuture.failedFuture(
                                                     ZLinkRequestFailureMapping.receivedFailure(
                                                             scenario.path("failureCode").asInt()

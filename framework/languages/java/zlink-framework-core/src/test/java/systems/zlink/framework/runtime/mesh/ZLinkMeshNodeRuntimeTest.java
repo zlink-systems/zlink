@@ -219,6 +219,10 @@ class ZLinkMeshNodeRuntimeTest {
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         ZLinkServiceOperationRegistry operationOwner,
                         ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<
+                                        java.util.List<systems.zlink.contracts.messaging.Message>,
+                                        ?>
+                                replyDecoder,
                         java.util.concurrent.CompletableFuture<Void> requestAdmission) {
             return systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory.acceptedRequest(
                     java.util.concurrent.CompletableFuture.failedFuture(
