@@ -37,7 +37,8 @@ static inline zlink_config_result_t go_send_from_sources(
     void *socket_, const zlink_routing_id_t *target_rid_,
     zlink_msg_t *const *sources_, const go_send_part_t *parts_,
     zlink_msg_t *attempt_, size_t count_, uintptr_t user_context_,
-    zlink_completion_id_t *id_out_, zlink_submit_result_t *result_out_) {
+    zlink_completion_id_t *id_out_, zlink_submit_result_t *result_out_,
+    uint32_t request_timeout_, int is_request_) {
     size_t i = 0;
     zlink_config_result_t rc;
     for (; i < count_; ++i) {
@@ -55,11 +56,17 @@ static inline zlink_config_result_t go_send_from_sources(
         }
     }
 
-    *result_out_ = target_rid_
-        ? zlink_go_send_rid_with_context(socket_, target_rid_, attempt_, count_,
-              ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_)
-        : zlink_go_send_with_context(socket_, attempt_, count_,
-              ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_);
+    if (is_request_) {
+        *result_out_ = zlink_request(socket_, target_rid_, attempt_, count_,
+            ZLINK_SEND_FLAGS_DONTWAIT, request_timeout_,
+            (void *)user_context_, id_out_);
+    } else {
+        *result_out_ = target_rid_
+            ? zlink_go_send_rid_with_context(socket_, target_rid_, attempt_, count_,
+                  ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_)
+            : zlink_go_send_with_context(socket_, attempt_, count_,
+                  ZLINK_SEND_FLAGS_DONTWAIT, user_context_, id_out_);
+    }
     return ZLINK_CONFIG_OK;
 
 fail: {
@@ -78,7 +85,8 @@ fail: {
 static inline zlink_config_result_t go_send_from_parts(
     void *socket_, const zlink_routing_id_t *target_rid_,
     go_send_part_t *parts_, size_t count_, uintptr_t user_context_,
-    zlink_completion_id_t *id_out_, zlink_submit_result_t *result_out_) {
+    zlink_completion_id_t *id_out_, zlink_submit_result_t *result_out_,
+    uint32_t request_timeout_, int is_request_) {
     zlink_msg_t inline_messages[2 * ZLINK_GO_SEND_INLINE_PARTS];
     zlink_msg_t *inline_sources[ZLINK_GO_SEND_INLINE_PARTS];
     zlink_msg_t *messages = inline_messages;
@@ -103,7 +111,7 @@ static inline zlink_config_result_t go_send_from_parts(
     }
     zlink_config_result_t rc = go_send_from_sources(
         socket_, target_rid_, sources, parts_, messages + count_, count_,
-        user_context_, id_out_, result_out_);
+        user_context_, id_out_, result_out_, request_timeout_, is_request_);
     const int saved_errno = errno;
     for (size_t i = 0; i < count_; ++i) {
         if (parts_[i].source_index == i + 1)
@@ -363,7 +371,7 @@ func attemptInitialSend(
 	var sendResult C.go_send_result_t
 	rc, cerr := C.go_send_from_parts(
 		core.raw(), rid, &native[0], C.size_t(len(native)),
-		C.uintptr_t(key), &completionID, &sendResult)
+		C.uintptr_t(key), &completionID, &sendResult, 0, 0)
 	for i, part := range parts {
 		if native[i].source_index == C.size_t(i+1) {
 			part.message.msg = native[i].msg
@@ -380,9 +388,58 @@ func attemptInitialSend(
 	return id, err
 }
 
+func attemptInitialRequest(
+	core *socketCore,
+	target *RoutingID,
+	timeout uint32,
+	key uintptr,
+	parts []requestBuilderPart,
+	native []C.go_send_part_t,
+) (uint64, bool, error) {
+	var rid *C.zlink_routing_id_t
+	if target != nil {
+		value := routingIDToC(*target)
+		rid = &value
+	}
+	var completionID C.zlink_completion_id_t
+	var result C.go_send_result_t
+	rc, cerr := C.go_send_from_parts(
+		core.raw(), rid, &native[0], C.size_t(len(native)),
+		C.uintptr_t(key), &completionID, &result, C.uint32_t(timeout), 1)
+	for i, part := range parts {
+		if native[i].source_index == C.size_t(i+1) {
+			part.message.msg = native[i].msg
+		}
+	}
+	if err := configErrorFromCall(rc, cerr); err != nil {
+		closeInitialSendBytes(parts, native)
+		closeSendSources(parts, true)
+		return 0, false, err
+	}
+	err := submitErrorFromCall(result, cerr)
+	waiting, err := classifyWritableWait(uint64(completionID), err)
+	if waiting {
+		return uint64(completionID), true, nil
+	}
+	if err == nil {
+		if completionID == 0 {
+			err = newSubmitError(SubmitInternalError, int(C.EPROTO))
+		}
+		closeSendSources(parts, false)
+	} else {
+		closeSendSources(parts, true)
+	}
+	if err == nil {
+		return uint64(completionID), false, nil
+	}
+	return 0, false, err
+}
+
 // stageSendRetry builds the retry staging after a wait token. Tests replace it
 // to reach the staging-failure path.
 var stageSendRetry = newSendRetryState
+
+var stageRequestRetry = newRequestRetryState
 
 // publishUnstagedSendWait keeps a wait token whose staging could not be built.
 // Core still owns the token, so the entry is published without a retry state:
@@ -518,55 +575,49 @@ func submitCompletionRequest(
 	// entry until the token is published.
 	entry.attemptMu.Lock()
 	owner.mu.Unlock()
-	var completionID C.zlink_completion_id_t
-	var ridPointer *C.zlink_routing_id_t
-	if target != nil {
-		rid := routingIDToC(*target)
-		ridPointer = &rid
+	if len(parts) == 0 {
+		entry.attemptMu.Unlock()
+		entry.failSubmit()
+		owner.unregister(entry)
+		return nil, configInvalidArgumentError()
 	}
-	err = submitMultipartFromBuilderParts(parts, func(native *C.zlink_msg_t, count C.size_t) error {
-		rc, cerr := C.zlink_go_request_with_context(
-			core.raw(), ridPointer, native, count, C.ZLINK_SEND_FLAGS_DONTWAIT,
-			C.uint32_t(timeoutMillis), C.uintptr_t(entry.handleKey), &completionID)
-		return submitErrorFromCall(rc, cerr)
-	})
-	if err == nil {
-		if completionID == 0 {
-			entry.attemptMu.Unlock()
-			entry.failSubmit()
-			owner.unregister(entry)
-			return nil, newSubmitError(SubmitInternalError, int(C.EPROTO))
-		}
+	var inline [C.ZLINK_GO_SEND_INLINE_PARTS]C.go_send_part_t
+	native := inline[:]
+	if len(parts) > len(native) {
+		native = make([]C.go_send_part_t, len(parts))
+	}
+	native = native[:len(parts)]
+	if err := prepareInitialSendParts(parts, native); err != nil {
+		entry.attemptMu.Unlock()
+		entry.failSubmit()
+		owner.unregister(entry)
+		return nil, err
+	}
+	completionID, waiting, err := attemptInitialRequest(core, target, timeoutMillis, entry.handleKey, parts, native)
+	if !waiting && err == nil {
 		entry.finishAdmitted(nil)
-		entry.publish(uint64(completionID))
+		entry.publish(completionID)
 		entry.attemptMu.Unlock()
 		return &requestSubmission{result: SubmitOK, entry: entry}, nil
 	}
-
-	waiting, err := classifyWritableWait(uint64(completionID), err)
 	if waiting {
-		retry, snapshotErr := newRequestRetryState(core, target, timeoutMillis, parts)
+		retry, snapshotErr := stageRequestRetry(core, target, timeoutMillis, parts)
 		entry.request = retry
-		entry.publishSendWait(uint64(completionID))
+		entry.publishSendWait(completionID)
 		if snapshotErr == nil {
 			retry.payload.takeSourceOwnership()
+		} else {
+			// Core still owns the token. The abandoned entry settles on its
+			// WRITABLE through attemptRequest's publicDone branch, never resubmitting.
+			closeSendSources(parts, true)
+			retry.payload.close()
+			entry.abandonSendWait(snapshotErr)
+			entry.attemptMu.Unlock()
+			return nil, snapshotErr
 		}
 		owner.mu.Lock()
 		entry.writableWaiting = true
 		owner.mu.Unlock()
-		if snapshotErr != nil {
-			entry.mu.Lock()
-			if !entry.publicDone {
-				entry.err = snapshotErr
-				entry.finishAdmittedLocked(snapshotErr)
-				entry.publicDone = true
-				close(entry.done)
-			}
-			entry.mu.Unlock()
-			if retry.payload != nil {
-				retry.payload.close()
-			}
-		}
 		entry.attemptMu.Unlock()
 		return &requestSubmission{result: SubmitBackpressured, entry: entry}, nil
 	}
