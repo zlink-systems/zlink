@@ -31,6 +31,29 @@ export interface AuthorityRelocation {
   readonly applicationVersion: bigint;
 }
 
+const phases = [
+  'preparing',
+  'captured',
+  'prepared',
+  'committed',
+  'activating',
+  'activated',
+  'cleaning',
+  'completed',
+  'aborted'
+] as const;
+
+export function hasReachedAuthorityRelocationPhase(
+  relocation: AuthorityRelocation | undefined,
+  boundary: AuthorityRelocation['phase']
+): boolean {
+  return (
+    relocation !== undefined &&
+    phases.indexOf(relocation.phase) >= phases.indexOf(boundary) &&
+    relocation.phase !== 'aborted'
+  );
+}
+
 export function isPreparedAuthorityRelocation(
   relocation: AuthorityRelocation | undefined,
   aggregateId: string
@@ -70,17 +93,6 @@ const markerFields = [
   'authorityPayloadSha256',
   'membershipMutationSha256'
 ] as const;
-const phases = new Set([
-  'preparing',
-  'captured',
-  'prepared',
-  'committed',
-  'activating',
-  'activated',
-  'cleaning',
-  'completed',
-  'aborted'
-]);
 
 export function encodeAuthorityAggregate(
   marker: AuthorityAggregateMarker | undefined,
@@ -126,7 +138,7 @@ export function decodeAuthorityAggregate(value: unknown): {
   const state = object(aggregate.relocation);
   const phase = text(state.phase) as AuthorityRelocation['phase'];
   if (
-    !phases.has(phase) ||
+    !(phases as readonly string[]).includes(phase) ||
     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(text(state.relocationId)) ||
     !/^[0-9a-f]{64}$/.test(text(state.sourceInventorySha256))
   )

@@ -1162,6 +1162,15 @@ export class ZLinkFrameworkRuntimeHost
       // maintenance operation must observe that publication before it writes
       // Retiring/Draining, otherwise two descriptor revisions can race and
       // make a valid drain look like a Store failure.
+      if (await this.serviceRelocation.hasUnfinishedRelocation(this.shutdownRequested.signal)) {
+        return this.resetBlockedRelocation(
+          blockedRelocation(
+            mode,
+            effectiveTargetApplicationVersion,
+            ZLinkFrameworkRelocationReason.OperationInProgress
+          )
+        );
+      }
       await this.spotNodeRuntime?.waitForRuntimeWeightPublication();
       const blocker = await this.preflightAutomaticPeerReadiness(
         deadlineAtMs,

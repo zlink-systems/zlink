@@ -202,15 +202,18 @@ import {
   type StoredAggregateInventoryEntry
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
+import { hasReachedAuthorityRelocationPhase } from '../locations/authority-relocation-record';
 import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
 import type {
   ZLinkAggregateId,
+  ZLinkAuthorityScanCursor,
   ZLinkAuthorityKey,
   ZLinkAuthoritySnapshot,
   ZLinkCapacityVector,
   ZLinkLocationOwnerToken
 } from '../locations/internal-location-contracts';
+import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import type { ZLinkTrackedInstanceAuthority } from '../locations/spot-location-claims';
 import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import type { DefaultZLinkSpotManager } from '../spots';
@@ -548,6 +551,37 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     entry?: Parameters<typeof logDiagnostic>[4]
   ): void {
     logDiagnostic(this.options.diagnosticLease?.(), level, 'relocation', marker, entry);
+  }
+
+  async hasUnfinishedRelocation(signal?: AbortSignal): Promise<boolean> {
+    const store = this.options.locationStore();
+    const owner = this.options.currentOwner();
+    if (store === undefined || owner === undefined) return false;
+    let cursor: ZLinkAuthorityScanCursor | undefined;
+    for (;;) {
+      const page = await store.listAuthorities('', cursor, ZLINK_PROVIDER_MAX_PAGE_SIZE, signal);
+      if (page.kind === 'scanExpired') {
+        signal?.throwIfAborted();
+        cursor = undefined;
+        continue;
+      }
+      for (const { snapshot } of page.items) {
+        const relocation = snapshot.relocation;
+        if (
+          snapshot.ownerId === owner.ownerId &&
+          snapshot.ownerLeaseGeneration === owner.leaseGeneration &&
+          relocation !== undefined &&
+          hasReachedAuthorityRelocationPhase(relocation, 'committed')
+        ) {
+          this.diagnostic('warn', '[zlink.runtime.relocation.unfinished]', {
+            detail: { relocationId: relocation.relocationId, phase: relocation.phase }
+          });
+          return true;
+        }
+      }
+      if (page.nextCursor === undefined) return false;
+      cursor = page.nextCursor;
+    }
   }
 
   requireRelocatableActor(meshName: string, actorType: string): void {
