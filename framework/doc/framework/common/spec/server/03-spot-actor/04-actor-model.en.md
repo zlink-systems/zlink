@@ -384,6 +384,14 @@ twice is `InvalidOperation`.
 One end-to-end [deadline](../00-foundation/02-glossary.en.md#deadline) is fixed when
 terminal submit starts. This deadline applies across resolve, reservation,
 factory execution, and the whole Ready barrier.
+If the creation terminal (including the Store response to the Ready commit) is not
+settled by the deadline, the caller ends with `DeadlineExceeded` at the deadline and
+does not wait for the Store response. If a commit sent before the deadline is accepted
+after it, that caller's result does not change, and the authority and terminal record
+in the Store are neither rolled back nor rewritten. The Store authority decides whether
+the Actor was actually created, and later `Find` and create calls read the Store to
+find out (the same rule as a timeout not undoing remote work in
+[Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)).
 
 The following .NET excerpt shows how the fluent call splits required and
 optional values.
@@ -746,7 +754,10 @@ Gate, Yield, Actor-claim, and self-request observations reference
   `OperationId` receives the same semantic result as the first attempt
   (`Created`, `Rejected`, `Failed` and the optional reply) within 5 minutes
   after the original deadline, and after that is re-created through a new
-  reservation when no Ready authority exists.
+  reservation when no Ready authority exists. When the first caller ended with
+  `DeadlineExceeded` at the deadline and the terminal was accepted afterwards, the
+  resend receives the stored terminal's result, which can differ from the first
+  result (`DeadlineExceeded` is not a terminal record).
 - After `Rejected` or `Failed`, `Find` doesn't find the Actor and the reserved
   capacity is returned.
 - A durable lifecycle operation (Actor create/join, session bind) follows the
