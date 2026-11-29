@@ -71,6 +71,48 @@ def test_publish_without_subscribers_succeeds(factory):
             assert payload.to_bytes() == b""
 
 
+@pytest.mark.parametrize("part_factory", [bytes, bytearray, memoryview])
+@pytest.mark.parametrize("multipart", [False, True])
+def test_publish_native_fast_path_accepts_buffer_parts(part_factory, multipart):
+    with zlink.create_context() as context, zlink.create_pub_socket(context) as publisher:
+        first = part_factory(b"first")
+        operation = publisher.publish("unmatched")
+        if multipart:
+            operation.messages(first, part_factory(b"second"))
+        else:
+            operation.message(first)
+        assert operation.submit() is None
+
+
+def test_publish_message_fallback_consumes_message_and_is_one_shot():
+    with (
+        zlink.create_context() as context,
+        zlink.create_pub_socket(context) as publisher,
+        zlink.Message.from_(b"message part") as message,
+    ):
+        operation = publisher.publish("unmatched").messages(b"prefix", message)
+        assert operation.submit() is None
+        assert message.size() == 0
+        with pytest.raises(zlink.SubmitError) as second_submit:
+            operation.submit()
+        assert second_submit.value.result is zlink.SubmitResult.INVALID_STATE
+        with pytest.raises(zlink.SubmitError) as late_message:
+            operation.message(b"late")
+        assert late_message.value.result is zlink.SubmitResult.INVALID_STATE
+
+
+def test_publish_empty_and_closed_socket_errors():
+    context = zlink.create_context()
+    publisher = zlink.create_pub_socket(context)
+    with pytest.raises(zlink.SubmitError) as empty:
+        publisher.publish("topic").submit()
+    assert empty.value.result is zlink.SubmitResult.INVALID_ARGUMENT
+    publisher.close()
+    with pytest.raises(TypeError):
+        publisher.publish("topic")
+    context.close()
+
+
 def test_publish_projects_core_not_connected(monkeypatch):
     from zlink._native.ffi import lib
     from zlink._runtime.sockets.socket_base_impl import _native_extension

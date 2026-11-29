@@ -251,7 +251,12 @@ class _NativePublisherSendOp(_PublishOpBase):
     __slots__ = ("_handle", "_topic")
 
     def __init__(self, socket, topic):
-        super().__init__(socket)
+        # Keep this wrapper's slot initialization local on the per-publish path.
+        self._socket = socket
+        self._payload = _NO_PAYLOAD
+        self._parts = None
+        self._flags = 0
+        self._submitted = False
         self._handle = int(socket._socket_handle.handle)
         self._topic = topic
 
@@ -260,11 +265,24 @@ class _NativePublisherSendOp(_PublishOpBase):
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         payload = self._payload_or_raise()
         self._submitted = True
-        has_native_message = (
-            isinstance(payload, Message)
-            if self._parts is None
-            else any(isinstance(part, Message) for part in self._parts)
-        )
+        if self._parts is None:
+            has_native_message = not (
+                type(payload) is bytes
+                or type(payload) is bytearray
+                or type(payload) is memoryview
+            ) and isinstance(payload, Message)
+        else:
+            has_native_message = False
+            for part in self._parts:
+                if (
+                    type(part) is bytes
+                    or type(part) is bytearray
+                    or type(part) is memoryview
+                ):
+                    continue
+                if isinstance(part, Message):
+                    has_native_message = True
+                    break
         if has_native_message:
             fallback = _PublisherSendOp(self._socket, self._topic)
             if self._parts is not None:
