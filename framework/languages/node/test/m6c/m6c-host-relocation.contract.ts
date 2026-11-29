@@ -5,7 +5,8 @@ import {
 import diagnosticLog = require('../../packages/framework/src/runtime/diagnostics/diagnostic-log');
 import {
   commitAuthorityRelocation,
-  encodeAuthorityAggregate
+  encodeAuthorityAggregate,
+  standaloneActorOwnerChange
 } from '../../packages/framework/src/runtime/locations/authority-relocation-record';
 import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
 import { MessageChannel } from 'node:worker_threads';
@@ -606,10 +607,10 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('source-owner', 3n);
   let preparations = 0;
-  const prepareAggregate = harness.location.prepareAggregate.bind(harness.location);
-  harness.location.prepareAggregate = async (request) => {
-    preparations++;
-    return prepareAggregate(request);
+  const compareExchange = harness.location.compareExchangeAuthority.bind(harness.location);
+  harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
+    if (mutation.relocation?.phase === 'prepared') preparations++;
+    return compareExchange(key, expected, mutation);
   };
   let release!: () => void, restoreEntered!: () => void;
   const heldRestore = new Promise<void>((resolve) => {
@@ -1218,8 +1219,15 @@ test('target CAS propagates public Store invalid key during reconciliation', asy
     readAggregateForCommitRetry(prepared: unknown): Promise<unknown>;
   };
   await assert.rejects(
-    read.readAggregateForCommitRetry({ plan: { participants: [{ key: { value: '' } }] } }),
-    TypeError
+    read.readAggregateForCommitRetry({
+      plan: {
+        targetDescriptor: { rid: 'target' },
+        targetDescriptorLifecycleGeneration: 1n,
+        targetOwner: { ownerId: 'target-owner', leaseGeneration: 1n },
+        participants: [{ key: { value: '' } }]
+      }
+    }),
+    { name: 'TypeError', message: /authority key/ }
   );
 });
 
@@ -3866,9 +3874,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         ? {
             ...location,
             async compareExchangeAuthority(key: unknown, expected: any, mutation: any) {
-              if (mutation.relocation !== undefined)
-                return location.compareExchangeAuthority(key, expected, mutation);
-              assert.fail('Missing must not attempt source Preserve');
+              if (location.settlingSource) assert.fail('Missing must not attempt source Preserve');
+              return location.compareExchangeAuthority(key, expected, mutation);
             },
             async readAuthority() {
               const current = await location.readAuthority();
@@ -3906,6 +3913,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceQuiescenceChanged: () =>
       options.sourceQuiescenceChanged?.(sourceRuntime.isSafeToShutdown())
   } as never);
+  const settleSourceAuthority = sourceRuntime.settleSourceAuthority.bind(sourceRuntime);
+  sourceRuntime.settleSourceAuthority = (...args) =>
+    location.observeSourceSettlement(() => settleSourceAuthority(...args));
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
@@ -4327,8 +4337,15 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
   let commits = 0;
   let aborts = 0;
   let preserves = 0;
+  let settlingSource = false;
   let phaseWrites = 0;
   const progress: (Record<string, unknown> | undefined)[] = [];
+  function recordProgress(relocation?: ZLinkAuthoritySnapshot['relocation']) {
+    progress.push(
+      encodeAuthorityAggregate(undefined, relocation)?.relocation as
+        Record<string, unknown> | undefined
+    );
+  }
   return {
     get progress() {
       return [...progress];
@@ -4338,6 +4355,17 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
     },
     get aborts() {
       return aborts;
+    },
+    get settlingSource() {
+      return settlingSource;
+    },
+    async observeSourceSettlement<T>(operation: () => Promise<T>): Promise<T> {
+      settlingSource = true;
+      try {
+        return await operation();
+      } finally {
+        settlingSource = false;
+      }
     },
     get preserves() {
       return preserves;
@@ -4357,12 +4385,7 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
       prepared = request;
       if (request.participants[0]?.relocation !== undefined) {
         current = { ...current, relocation: request.participants[0].relocation };
-        progress.push(
-          encodeAuthorityAggregate(undefined, current.relocation)?.relocation as Record<
-            string,
-            unknown
-          >
-        );
+        recordProgress(current.relocation);
       }
       return {
         kind: 'prepared',
@@ -4401,12 +4424,7 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
         }
       };
       if (current.relocation !== undefined) {
-        progress.push(
-          encodeAuthorityAggregate(undefined, current.relocation)?.relocation as Record<
-            string,
-            unknown
-          >
-        );
+        recordProgress(current.relocation);
       }
       return { kind: 'committed' };
     },
@@ -4421,14 +4439,32 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
         removed = true;
         return { kind: 'deleted', storeNow: new Date() };
       }
-      if (mutation.relocation !== undefined) {
-        progress.push(
-          encodeAuthorityAggregate(undefined, mutation.relocation ?? undefined)?.relocation as
-            Record<string, unknown> | undefined
+      if (mutation.kind === 'newOwner') {
+        commits += 1;
+        events.push('cas');
+        const change = standaloneActorOwnerChange(
+          _key as Parameters<typeof standaloneActorOwnerChange>[0],
+          current,
+          mutation
         );
+        if (change === undefined) return { kind: 'conflict', current };
+        current = {
+          ...current,
+          storeVersion: { value: 'target-v' + (commits + 1) } as never,
+          payload: Buffer.from(mutation.payload),
+          relocation: change.relocation,
+          allocation: change.allocation,
+          ownerId: change.owner.ownerId,
+          ownerLeaseGeneration: change.owner.leaseGeneration,
+          authorityOwnerGeneration: current.authorityOwnerGeneration + 1n
+        };
+        recordProgress(current.relocation);
+        return { ...current, kind: 'stored' };
       }
+      if (mutation.relocation !== undefined) recordProgress(mutation.relocation ?? undefined);
       const settlesOwner =
         mutation.relocation === undefined ||
+        (settlingSource && mutation.relocation?.phase === 'aborted') ||
         (mutation.relocation === null &&
           (current.ownerId !== initial.ownerId ||
             current.ownerLeaseGeneration !== initial.ownerLeaseGeneration));
@@ -4798,7 +4834,7 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   });
   const compare = harness.location.compareExchangeAuthority.bind(harness.location);
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
-    if (mutation.relocation !== undefined) return compare(key, expected, mutation);
+    if (!harness.location.settlingSource) return compare(key, expected, mutation);
     assert.equal(mutation.generationTransition, 'preserve');
     entered();
     await held;
@@ -4856,7 +4892,7 @@ test('uncertain Preserve response retains real source FIFO until Store readback 
     return read();
   };
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
-    if (mutation.relocation !== undefined) return compare(key, expected, mutation);
+    if (!harness.location.settlingSource) return compare(key, expected, mutation);
     const result = await compare(key, expected, mutation);
     if (uncertain) {
       uncertain = false;

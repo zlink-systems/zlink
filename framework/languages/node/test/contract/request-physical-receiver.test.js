@@ -3156,6 +3156,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
       let now = 1000;
       let preserves = 0;
+      let settlingSource = false;
       t.mock.method(performance, 'now', () => now);
       t.mock.timers.enable({ apis: ['setTimeout'] });
       const requests = new RequestRuntime();
@@ -3355,7 +3356,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
           }),
           compareExchangeAuthority: async (key, expected, mutation) => {
             assert.equal(mutation.generationTransition, 'preserve');
-            if (mutation.relocation === undefined) preserves++;
+            if (settlingSource) preserves++;
             return authorityStore.compareExchangeAuthority(key, expected, mutation);
           }
         }),
@@ -3376,6 +3377,15 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
           detachRelocationSource() {},
           async completeCoreRelocationSource() {}
         })
+      });
+      const settleSourceAuthority = runtime.settleSourceAuthority.bind(runtime);
+      t.mock.method(runtime, 'settleSourceAuthority', async (...args) => {
+        settlingSource = true;
+        try {
+          return await settleSourceAuthority(...args);
+        } finally {
+          settlingSource = false;
+        }
       });
       try {
         const caller = observe(
