@@ -35,6 +35,12 @@ def _consume_submitted_messages(payload, result, *, retry_retained=False):
                 part.close()
 
 
+def _submit_native_payload_sync(handle, target, payload):
+    return _native_extension.submit_payload_sync(
+        handle, target, payload, Message, ReceivedMessage, _as_bytes_view
+    )
+
+
 def _materialize_native_parts(payload):
     """Create one independently owned native part for each public payload."""
 

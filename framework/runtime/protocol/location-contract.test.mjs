@@ -101,7 +101,7 @@ test("aggregate storage has a separate closed JSON contract", () => {
 
 test("participant records retain raw bytes and inventory partition is deterministic", () => {
   assert.deepEqual(schema.jsonStorageFormats.rawBytesRecords, {
-    authorityPayload: "application-defined-opaque-bytes",
+    authorityPayload: "framework-authority-payload-zlau",
     membershipMutation: "aggregate-participant-mutation-bytes",
   });
   assert.deepEqual(schema.jsonStorageFormats.pagePartition, {
@@ -201,6 +201,27 @@ test("standalone Actor commit records the target payload and a single-entry dige
   };
   assert.equal(digestSha256, sha256(jcsBytes(rootBody)));
   assert(validators.root({ ...rootBody, digestSha256 }), JSON.stringify(validators.root.errors));
+});
+
+test("aggregate relocation seals source payloads and hashes the two-participant inventory", () => {
+  const { input, expected } = storageGolden.aggregateOwnerLocationCommit;
+  assert.notEqual(input.source.meshName, input.target.meshName);
+  assert.equal(input.participants.length, 2);
+  const entries = input.participants.map((participant, index) => {
+    const value = expected.participants[index];
+    assert.equal(value.membershipMutationHex, "5b5d");
+    assert.equal(value.authorityPayloadSha256, sha256(Buffer.from(value.sealAuthorityPayloadHex, "hex")));
+    assert.notEqual(value.sealAuthorityPayloadHex, value.commitAuthorityPayloadHex);
+    return { index, authorityKey: participant.authorityKey, expectedStoreVersion: participant.expectedStoreVersion,
+      ownerTransition: participant.ownerTransition, authorityPayloadSha256: value.authorityPayloadSha256,
+      membershipMutationSha256: sha256(Buffer.from(value.membershipMutationHex, "hex")) };
+  });
+  const page = { level: 0, index: 0, startIndex: 0, entryCount: entries.length, entries, children: [] };
+  assert(validators.page(page), JSON.stringify(validators.page.errors));
+  const body = { totalCount: entries.length, topLevel: 0, topPages: [
+    { level: 0, index: 0, startIndex: 0, entryCount: entries.length, sha256: sha256(jcsBytes(page)) },
+  ] };
+  assert.equal(expected.digestSha256, sha256(jcsBytes(body)));
 });
 
 test("aggregate storage generator reproduces the accepted and rejected fixture bytes", () => {

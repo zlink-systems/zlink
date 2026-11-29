@@ -8992,7 +8992,7 @@
     "replacement": "new-aggregateGeneration-for-different-content",
     "goldenFixture": "golden/aggregate-storage-v1.json",
     "rawBytesRecords": {
-      "authorityPayload": "application-defined-opaque-bytes",
+      "authorityPayload": "framework-authority-payload-zlau",
       "membershipMutation": "aggregate-participant-mutation-bytes"
     },
     "pagePartition": {

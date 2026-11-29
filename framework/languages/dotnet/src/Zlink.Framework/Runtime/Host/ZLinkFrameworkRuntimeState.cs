@@ -1,7 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -74,6 +76,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     public ZLinkTimerScheduler TimerScheduler { get; }
 
     public ZLinkRuntimeTaskRunner TaskRunner { get; }
+
+    internal Task WaitForDeferredActorJoinsAsync() =>
+        TaskRunner.WaitForDetachedAsync(ZLinkDeferredActorJoin.TaskTag);
 
     public ZLinkRuntimeErrorSink ErrorSink { get; }
 
@@ -190,28 +195,35 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     public ValueTask DisposeAsync() =>
         DisposeAsync(DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline);
 
-    internal ValueTask DisposeAsync(DateTimeOffset listenerCloseDeadline) =>
-        BeginDispose(CancellationToken.None, listenerCloseDeadline);
+    internal ValueTask DisposeAsync(DateTimeOffset deadline) =>
+        BeginDispose(CancellationToken.None, deadline, deadline);
 
     internal ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
         DateTimeOffset listenerCloseDeadline
-    ) => BeginDispose(cancellationToken, listenerCloseDeadline);
+    ) =>
+        BeginDispose(
+            cancellationToken,
+            listenerCloseDeadline,
+            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+        );
 
     private ValueTask BeginDispose(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline
+        DateTimeOffset listenerCloseDeadline,
+        DateTimeOffset spotCloseDeadline
     ) =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
-                () => DisposeCoreAsync(forceStopToken, listenerCloseDeadline)
+                () => DisposeCoreAsync(forceStopToken, listenerCloseDeadline, spotCloseDeadline)
             )
         );
 
     private async Task DisposeCoreAsync(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline
+        DateTimeOffset listenerCloseDeadline,
+        DateTimeOffset spotCloseDeadline
     )
     {
         // Leave the dispose gate before any disposal step runs.
@@ -241,6 +253,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         foreach (var bundle in resources.ClientServerServerBundles)
             bundle.SetListenerCloseDeadline(listenerCloseDeadline);
         Capture(StopTokenSource.Cancel);
+        await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);
         foreach (var stream in resources.StreamNodes)
             await CaptureAsync(stream.RequestStopAsync).ConfigureAwait(false);
@@ -261,7 +274,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         // destroying the MeshNode that owns their routing plane.
         foreach (var node in resources.SpotNodes)
             await CaptureAsync(() =>
-                    DisposeSafelyAsync(() => DisposeSpotNodeAsync(node, forceStopToken))
+                    DisposeSafelyAsync(() => node.DisposeAsync(spotCloseDeadline, forceStopToken))
                 )
                 .ConfigureAwait(false);
 
@@ -287,16 +300,20 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         if (StreamRuntimeManager is { } streamManager)
             await CaptureAsync(streamManager.DisposeAsync).ConfigureAwait(false);
 
-        if (failures.Count == 0)
-            await CaptureAsync(Context.DisposeAsync).ConfigureAwait(false);
+        if (failures.All(ZLinkSpotClosingInvocation.IsDeadlineExceeded))
+            await CaptureAsync(async () =>
+                {
+                    await Context.DisposeAsync().ConfigureAwait(false);
+                    ErrorSink.Dispose();
+                    ForceStopTokenSource.Dispose();
+                    StopTokenSource.Dispose();
+                })
+                .ConfigureAwait(false);
 
         if (failures.Count == 1)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1)
             throw new AggregateException(failures);
-        ErrorSink.Dispose();
-        ForceStopTokenSource.Dispose();
-        StopTokenSource.Dispose();
         return;
 
         async ValueTask CaptureAsync(Func<ValueTask> cleanup)
@@ -307,7 +324,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                ErrorSink.ReportRuntimeTaskException(nameof(DisposeCoreAsync), exception);
+                if (!ZLinkSpotClosingInvocation.IsDeadlineExceeded(exception))
+                    ErrorSink.ReportRuntimeTaskException(nameof(DisposeCoreAsync), exception);
                 failures.Add(exception);
             }
         }
@@ -345,9 +363,4 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         }
         catch (ObjectDisposedException) { }
     }
-
-    private static ValueTask DisposeSpotNodeAsync(
-        ZLinkSpotNodeRuntime node,
-        CancellationToken forceStopToken
-    ) => forceStopToken.CanBeCanceled ? node.ForceStopAsync(forceStopToken) : node.DisposeAsync();
 }

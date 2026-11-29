@@ -16,4 +16,8 @@ internal sealed record ZLinkRelocationCompletionEntry(
     string Reply,
     ZLinkCanonicalRequestSourceFence Source,
     ZLinkRelocationCompletionDelivery Delivery = ZLinkRelocationCompletionDelivery.Pending
-);
+)
+{
+    internal bool MatchesRequest(ZLinkRelocationCompletionEntry other) =>
+        Source == other.Source && OperationId == other.OperationId;
+}

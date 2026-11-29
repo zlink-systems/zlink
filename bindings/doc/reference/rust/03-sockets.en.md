@@ -152,7 +152,7 @@ independently, same as every other socket type here), plus:
 
 | Member | Meaning |
 | --- | --- |
-| `send(&self, target: &RoutingId) -> SendOp<Empty>` | starts the shared `SendOp`, addressed to that peer; choose its Future or blocking terminal |
+| `send(&self, target: &RoutingId) -> SendOp<Empty, Targeted>` | starts a send builder addressed to that peer, with async and synchronous submit methods |
 | `recv(&self, out: &mut Received, flags: RecvFlags) -> Result<bool, RecvError>` | populates `out` with the next message |
 | `request(&self, peer_rid: &RoutingId) -> RequestOp<Empty>` | Messaging category's `RequestOp`, addressed to a specific peer |
 | `reply(&self, rid: &RoutingId, reply_token: ReplyToken) -> ReplyOp<Empty>` | Messaging category's `ReplyOp`, consuming the opaque capability received from this ROUTER |
@@ -238,7 +238,7 @@ packet.close()?;
 
 | Member | Meaning |
 | --- | --- |
-| `send(&self, target: &RoutingId) -> SendOp<Empty>` | starts the shared managed `SendOp`, addressed to that peer |
+| `send(&self, target: &RoutingId) -> SendOp<Empty, Targeted>` | starts a send builder addressed to that peer |
 | `recv(&self, out: &mut Received, flags: RecvFlags) -> Result<bool, RecvError>` | pulls the next RAW-mode record and captures its source route for `out.send()` |
 | `recv_packet(&self, out: &mut StreamPacket, flags: RecvFlags) -> Result<bool, RecvError>` | pulls one PACKET-mode header/body pair into reusable caller-owned storage |
 | `disconnect_rid(&self, peer_rid: &RoutingId) -> Result<(), ConnectError>` | declared directly, since `StreamSocket` has no `connect`/`disconnect` at all — it never declares the connect/disconnect/disconnect_rid trio the other socket types share |

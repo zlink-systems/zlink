@@ -40,8 +40,11 @@ func runDealerRouter(cfg benchmarkConfig) perfcommon.Result {
 	perfcommon.WaitConnectedWithActivity(
 		perfcommon.SingleReadyTimeout(), router, routerMon, dealerMon)
 	waitSingleRouteReady("dealer/router perf endpoint", func(payload []byte) error {
+		poller := perfcommon.NewSocketPoller(dealer, zlink.PollCompletion)
+		defer poller.Close()
+		events := make([]zlink.PollEvent, 1)
 		_, err := perfcommon.SubmitRoutedMessage(perfcommon.NewMessage(payload), func(message *zlink.Message) error {
-			return perfcommon.SubmitSend(context.Background(), dealer.Send().MoveMessage(message))
+			return perfcommon.SubmitSend(poller, events, dealer.Send().MoveMessage(message))
 		})
 		return err
 	}, router)

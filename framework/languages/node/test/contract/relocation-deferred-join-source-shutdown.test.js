@@ -1,8 +1,10 @@
 'use strict';
 
+const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { MeterProvider, MetricReader } = require('@opentelemetry/sdk-metrics');
@@ -27,15 +29,27 @@ const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const telemetry = require('./helpers/telemetry-log-capture');
 
+test.after(() => telemetry.close());
+
 class RelocationMetricReader extends MetricReader {
   async onShutdown() {}
 }
 
-test(
-  'remote Deferred Join reports Unavailable to an unsettled source Actor at the stop deadline',
-  { timeout: 15_000 },
-  async (t) => {
+for (const [name, holdPreserve, holdInitialRead = false] of [
+  [
+    'remote Deferred Join reports Unavailable to an unsettled source Actor at the stop deadline',
+    false
+  ],
+  ['public shutdown completes remote Deferred Join while its Preserve write is pending', true],
+  [
+    'public shutdown cancels a source authority read submitted before the stop deadline',
+    false,
+    true
+  ]
+]) {
+  test(name, { timeout: 15_000 }, async (t) => {
     await telemetry.observed();
+    telemetry.reset();
     const metricReader = new RelocationMetricReader();
     const meterProvider = new MeterProvider({ readers: [metricReader] });
     const clock = fixedRidHostClock(t);
@@ -48,17 +62,22 @@ test(
     const settlementStarted = deferred();
     const releaseSettlement = deferred();
     const settlementFinished = deferred();
+    const preserveSubmitted = deferred();
+    const releasePreserve = deferred();
+    const initialReadSubmitted = deferred();
+    const releaseInitialRead = deferred();
     const targetJoined = deferred();
     const sourceJoined = deferred();
     const completions = [];
     const apps = [];
     t.after(async () => {
       releaseSettlement.resolve();
+      releasePreserve.resolve();
+      releaseInitialRead.resolve();
       try {
         for (const app of apps.reverse()) await app.close();
       } finally {
         await meterProvider.shutdown();
-        telemetry.close();
       }
     });
 
@@ -190,19 +209,73 @@ test(
     });
     const store = runtime.options.locationStore();
     const read = store.readAuthority.bind(store);
+    const sourceAuthority = await read(key);
+    assert.equal(sourceAuthority.kind, 'snapshot');
     const postDeadlineStoreCalls = [];
     let stopDeadline;
     let sourceReadFailures = 0;
+    let preserveSettled = false;
+    let preserveSettledAtReturn;
     const readFailure = new Error('Source settlement Store read failed');
-    t.mock.method(store, 'readAuthority', async (authorityKey, ...args) => {
+    let initialReadSignal;
+    let initialReadSettled = false;
+    let holdNextSourceRead = false;
+    t.mock.method(store, 'readAuthority', async (authorityKey, signal) => {
+      if (holdNextSourceRead && authorityKey.value === key.value) {
+        holdNextSourceRead = false;
+        initialReadSignal = signal;
+        initialReadSubmitted.resolve();
+        try {
+          await new Promise((resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+            releaseInitialRead.promise.then(resolve);
+          });
+          return sourceAuthority;
+        } finally {
+          initialReadSettled = true;
+        }
+      }
       if (authorityKey.value === key.value && stopDeadline !== undefined) {
         if (stopDeadline.aborted) postDeadlineStoreCalls.push('read');
         assert.equal(runtime.options.shutdownRequested().aborted, true);
+        if (holdPreserve) return sourceAuthority;
         sourceReadFailures += 1;
         throw readFailure;
       }
-      return read(authorityKey, ...args);
+      return read(authorityKey, signal);
     });
+    const compareExchange = store.compareExchangeAuthority.bind(store);
+    t.mock.method(
+      store,
+      'compareExchangeAuthority',
+      async (authorityKey, version, change, signal) => {
+        if (authorityKey.value === key.value && stopDeadline?.aborted) {
+          postDeadlineStoreCalls.push('compareExchangeAuthority');
+        } else if (
+          holdPreserve &&
+          authorityKey.value === key.value &&
+          change.generationTransition === 'preserve' &&
+          stopDeadline !== undefined
+        ) {
+          preserveSubmitted.resolve({ signal });
+          try {
+            // Store contract: the submitted CAS rejects when its signal aborts.
+            await new Promise((resolve, reject) => {
+              // Cancellation takes a Store round trip to take effect.
+              const cancel = () => setTimeout(() => reject(signal.reason), 50);
+              if (signal.aborted) cancel();
+              else signal.addEventListener('abort', cancel, { once: true });
+              releasePreserve.promise.then(resolve);
+            });
+            return { ...sourceAuthority, kind: 'stored', payload: change.payload };
+          } finally {
+            preserveSettled = true;
+          }
+        }
+        return compareExchange(authorityKey, version, change, signal);
+      }
+    );
+    const releaseAuthority = t.mock.method(runtime, 'releaseSourceAuthority');
     const rowKey = { value: opaqueRecordPreimage('authority', 'actor', actorId) };
     const readRow = provider.read.bind(provider);
     t.mock.method(provider, 'read', (requestedKey, ...args) => {
@@ -300,27 +373,65 @@ test(
     }
 
     const deadlineDiagnostics = [];
+    const joinDiagnostics = [];
     const debug = process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
     process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = '1';
-    const logError = console.error.bind(console);
-    const observeDeadline = t.mock.method(console, 'error', (...args) => {
-      const [prefix, marker, detail] = args;
-      if (prefix === '[zlink.runtime.relocation]' && marker === 'shutdown_deadline_exceeded') {
-        deadlineDiagnostics.push(detail);
+    const observeSubmissions = observeDiagnosticSubmissions(
+      ({ marker, message, detail }) => {
+        if (marker === '[zlink.runtime.relocation]' && message === 'shutdown_deadline_exceeded') {
+          deadlineDiagnostics.push(detail);
+        }
+      },
+      t.mock,
+      (record, lease) => {
+        if (
+          lease === source.host.telemetryLease &&
+          record.eventId === 'zlink.dispatch_error' &&
+          record.packetName === 'JoinSpot'
+        ) {
+          joinDiagnostics.push(lease.retired);
+        }
       }
-      if (prefix !== '[zlink.runtime.relocation]' || debug === '1') logError(...args);
-    });
+    );
     let stopped;
+    let completionsAtReturn;
+    let preserveSignal;
     try {
+      if (holdInitialRead) {
+        holdNextSourceRead = true;
+        releaseSettlement.resolve();
+        await initialReadSubmitted.promise;
+        assert.equal(
+          runtime.options.shutdownDeadline(),
+          undefined,
+          'read must start before shutdown creates a deadline'
+        );
+      }
       const stopping = source.host.shutdown({ deadlineMs: 400 });
       stopDeadline = runtime.options.shutdownDeadline();
       assert.ok(stopDeadline);
       assert.equal(stopDeadline.aborted, false);
-      releaseSettlement.resolve();
+      if (!holdInitialRead) releaseSettlement.resolve();
+      if (holdPreserve) {
+        const submission = await Promise.race([
+          preserveSubmitted.promise,
+          stopping.then(() => undefined)
+        ]);
+        assert.ok(submission, 'Preserve must be submitted before public shutdown returns');
+        assert.equal(stopDeadline.aborted, false, 'Preserve must be submitted before the deadline');
+        preserveSignal = submission.signal;
+      }
       stopped = await stopping;
-      await settlementFinished.promise;
+      preserveSettledAtReturn = preserveSettled;
+      completionsAtReturn = [...completions];
+      t.diagnostic(
+        `shutdown=${JSON.stringify(stopped)}; source callbacks at return=${completionsAtReturn.filter(({ role }) => role === 'source').length}`
+      );
     } finally {
-      observeDeadline.mock.restore();
+      releasePreserve.resolve();
+      await settlementFinished.promise;
+      await nextTurn();
+      observeSubmissions.mock.restore();
       if (debug === undefined) delete process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
       else process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = debug;
     }
@@ -328,10 +439,16 @@ test(
     assert.equal(stopped.outcome, framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
     assert.equal(stopped.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
     assert.equal(stopDeadline.aborted, true);
-    assert.ok(
-      sourceReadFailures > 0,
-      'source settlement must encounter Store failures during shutdown'
-    );
+    if (holdInitialRead) {
+      assert.equal(initialReadSignal?.aborted, true, 'submitted read signal must be aborted');
+      assert.equal(initialReadSettled, true, 'public shutdown must wait for the submitted read');
+    }
+    if (!holdPreserve && !holdInitialRead) {
+      assert.ok(
+        sourceReadFailures > 0,
+        'source settlement must encounter Store failures during shutdown'
+      );
+    }
     assert.equal(relocate.mock.callCount(), 1);
     const [
       {
@@ -339,7 +456,7 @@ test(
       }
     ] = relocate.mock.calls;
     assert.ok(completionOperationId);
-    assert.deepEqual(completions, [
+    assert.deepEqual(completionsAtReturn, [
       { role: 'target', completion: accepted },
       {
         role: 'source',
@@ -350,6 +467,27 @@ test(
         }
       }
     ]);
+    assert.deepEqual(completions, completionsAtReturn);
+    if (holdPreserve) {
+      assert.notEqual(
+        preserveSignal,
+        stopDeadline,
+        'Preserve must receive the settlement-owned signal'
+      );
+      assert.equal(preserveSignal.aborted, true, 'Preserve signal must abort at the stop deadline');
+      assert.equal(
+        preserveSettledAtReturn,
+        true,
+        'public shutdown must return only after the submitted Preserve CAS settled'
+      );
+      assert.equal(
+        releaseAuthority.mock.callCount(),
+        0,
+        'late Preserve must not restore the source'
+      );
+    }
+    assert.deepEqual(joinDiagnostics, [false], 'Join diagnostic must be queued with a live lease');
+    assert.ok(source.host.telemetryLease.retired);
     await telemetry.observed();
     const joinErrors = telemetry.records.filter(
       (record) => record.eventId === 'zlink.dispatch_error' && record.packetName === 'JoinSpot'
@@ -396,8 +534,8 @@ test(
       'Spot drain must not be pending at the stop deadline'
     );
     t.diagnostic(
-      'source callbacks=1 (Failed/Unavailable), public JoinSpot deadline diagnostics=1, post-deadline Store calls=0, backlog=1, Spot drain pending=0'
+      'source callbacks=1 (Failed/Unavailable), public JoinSpot deadline diagnostics=1 before lease retirement, post-deadline Store calls=0, backlog=1, Spot drain pending=0'
     );
     t.diagnostic('source relocation terminals=1 (shutdown)');
-  }
-);
+  });
+}
