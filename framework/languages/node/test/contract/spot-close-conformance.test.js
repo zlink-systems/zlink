@@ -327,7 +327,8 @@ async function createOwner(given) {
         record.target.spotId,
         record.target.objectGeneration,
         record.target.authorityOwnerGeneration,
-        signal
+        signal,
+        record.target.expectedStoreVersion
       ),
     target: async () => ({
       meshName: MESH,
@@ -412,7 +413,11 @@ async function outcome(operation) {
   }
 }
 
-for (const scenario of ['local-second-close', 'remote-target-command']) {
+for (const scenario of [
+  'local-second-close',
+  'remote-target-command',
+  'remote-stale-store-version'
+]) {
   test(`Close registration release before terminal result (${scenario}, 40 runs)`, async () => {
     const outcomes = [];
     for (let iteration = 1; iteration <= 40; iteration += 1) {
@@ -429,38 +434,68 @@ for (const scenario of ['local-second-close', 'remote-target-command']) {
       const activation = owner.manager.resolveRelocationActivation(MESH, owner.ref.spotId);
       const first = activation.spot.context.close();
       try {
-        await released.promise;
+        const hook = await Promise.race([
+          released.promise.then(() => ({ kind: 'released' })),
+          first.then(
+            (result) => ({ kind: 'first-close', result }),
+            (error) => ({ kind: 'first-close', error })
+          )
+        ]);
+        if (hook.kind !== 'released') {
+          assert.fail(
+            `first Close ended before the result-settling hook: ${String(
+              'result' in hook ? hook.result : hook.error
+            )}`
+          );
+        }
         const second =
           scenario === 'local-second-close'
             ? activation.spot.context.close()
             : (async () => {
-                return await owner.coordinator.handleRemoteClose(
-                  {
-                    kind: 'userSpotClose',
-                    correlation: BigInt(iteration),
-                    operation: { high: 0n, low: BigInt(iteration) },
-                    sourceNodeRid: 'remote-source',
-                    sourceNodeGeneration: 1n,
-                    target: {
-                      spotId: owner.ref.spotId,
-                      objectGeneration: owner.ref.objectGeneration,
-                      targetNodeRid: owner.ref.nodeRid,
-                      targetNodeGeneration: 1n,
-                      authorityOwnerGeneration: closeAuthority.authorityOwnerGeneration,
-                      expectedStoreVersion: closeAuthority.storeVersion.value
+                const remoteClose = () =>
+                  owner.coordinator.handleRemoteClose(
+                    {
+                      kind: 'userSpotClose',
+                      correlation: BigInt(iteration),
+                      operation: { high: 0n, low: BigInt(iteration) },
+                      sourceNodeRid: 'remote-source',
+                      sourceNodeGeneration: 1n,
+                      target: {
+                        spotId: owner.ref.spotId,
+                        objectGeneration: owner.ref.objectGeneration,
+                        targetNodeRid: owner.ref.nodeRid,
+                        targetNodeGeneration: 1n,
+                        authorityOwnerGeneration: closeAuthority.authorityOwnerGeneration,
+                        expectedStoreVersion:
+                          scenario === 'remote-stale-store-version'
+                            ? String(BigInt(closeAuthority.storeVersion.value) + 2n)
+                            : closeAuthority.storeVersion.value
+                      },
+                      deadlineUnixMs: BigInt(Date.now() + 10_000)
                     },
-                    deadlineUnixMs: BigInt(Date.now() + 10_000)
-                  },
-                  (spot, beginAuthority, signal) =>
-                    owner.manager.closeUserWithAuthority(
-                      spot.meshName,
-                      spot.spotId,
-                      beginAuthority,
-                      signal
-                    ),
-                  undefined,
-                  (spot) => owner.manager.isSpotClosing(spot.meshName, spot.spotId)
-                );
+                    (spot, beginAuthority, signal) =>
+                      owner.manager.closeUserWithAuthority(
+                        spot.meshName,
+                        spot.spotId,
+                        beginAuthority,
+                        signal
+                      ),
+                    undefined,
+                    (spot) => owner.manager.isSpotClosing(spot.meshName, spot.spotId)
+                  );
+                if (scenario !== 'remote-stale-store-version') return await remoteClose();
+                try {
+                  await remoteClose();
+                  return 'unexpected-success';
+                } catch (error) {
+                  return (
+                    Object.keys(framework.ZLinkFrameworkInternalErrorKind).find(
+                      (name) =>
+                        framework.ZLinkFrameworkInternalErrorKind[name] ===
+                        framework.internalFrameworkErrorKind(error)
+                    ) ?? 'failure'
+                  );
+                }
               })();
         continueClose.resolve();
         const [ownerResult, secondResult] = await Promise.all([first, second]);
@@ -481,7 +516,7 @@ for (const scenario of ['local-second-close', 'remote-target-command']) {
     );
     assert.deepEqual(
       outcomes.map((row) => row.secondResult),
-      Array(40).fill(true)
+      Array(40).fill(scenario === 'remote-stale-store-version' ? 'SpotMoving' : true)
     );
   });
 }
