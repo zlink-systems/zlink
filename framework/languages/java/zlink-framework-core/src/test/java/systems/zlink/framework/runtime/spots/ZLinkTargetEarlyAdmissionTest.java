@@ -2,7 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.*;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -99,7 +99,13 @@ final class ZLinkTargetEarlyAdmissionTest {
             assertFalse(first.isDone());
             assertFalse(second.isDone());
             assertFalse(spot.isDone());
-            var opening = fixture.endpoint.publish(fixture.request).toCompletableFuture();
+            var opening =
+                    fixture.endpoint
+                            .publish(
+                                    fixture.request,
+                                    fixture.endpoint.prepareCompletions(
+                                            fixture.request, List.of(), Runnable::run))
+                            .toCompletableFuture();
             opening.get(5, TimeUnit.SECONDS);
             assertEquals(List.of("spot-1"), fixture.executed);
             assertFalse(first.isDone());
@@ -128,7 +134,13 @@ final class ZLinkTargetEarlyAdmissionTest {
             assertTrue(fixture.actorRead.isDone());
             assertFalse(actor.isDone());
             assertFalse(spot.isDone());
-            var opening = fixture.endpoint.publish(fixture.request).toCompletableFuture();
+            var opening =
+                    fixture.endpoint
+                            .publish(
+                                    fixture.request,
+                                    fixture.endpoint.prepareCompletions(
+                                            fixture.request, List.of(), Runnable::run))
+                            .toCompletableFuture();
             opening.get(5, TimeUnit.SECONDS);
             assertEquals(List.of("actor-1"), fixture.executed);
             assertFalse(spot.isDone());
@@ -151,7 +163,13 @@ final class ZLinkTargetEarlyAdmissionTest {
                 .toCompletableFuture()
                 .join();
         var first = fixture.spot(6, 1);
-        var opening = fixture.endpoint.publish(fixture.request).toCompletableFuture();
+        var opening =
+                fixture.endpoint
+                        .publish(
+                                fixture.request,
+                                fixture.endpoint.prepareCompletions(
+                                        fixture.request, List.of(), Runnable::run))
+                        .toCompletableFuture();
         assertFalse(opening.isDone());
         var late = new ArrayList<CompletableFuture<Integer>>();
         try {
@@ -411,7 +429,10 @@ final class ZLinkTargetEarlyAdmissionTest {
                     .toCompletableFuture()
                     .join();
             publication.complete(
-                    coordinator.commit(prepared, () -> false).toCompletableFuture().join());
+                    coordinator
+                            .commit(prepared, List.of(), () -> false)
+                            .toCompletableFuture()
+                            .join());
             committed.set(true);
         }
 
@@ -467,7 +488,10 @@ final class ZLinkTargetEarlyAdmissionTest {
         }
 
         void open() throws Exception {
-            endpoint.publish(request).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            endpoint.publish(
+                            request, endpoint.prepareCompletions(request, List.of(), Runnable::run))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
         }
 
         private static void complete(CompletableFuture<Integer> result, List<Message> parts) {

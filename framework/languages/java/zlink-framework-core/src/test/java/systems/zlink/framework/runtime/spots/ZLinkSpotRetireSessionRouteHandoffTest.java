@@ -62,6 +62,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 final class ZLinkSpotRetireSessionRouteHandoffTest {
@@ -252,9 +253,19 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                     }
 
                                     @Override
+                                    public ZLinkTargetRelocationReplies prepareCompletions(
+                                            ZLinkSpotRetireControl.StageRequest stage,
+                                            List<byte[]> verifiedBatch,
+                                            Consumer<Runnable> resubmit) {
+                                        return endpoint.prepareCompletions(
+                                                stage, verifiedBatch, resubmit);
+                                    }
+
+                                    @Override
                                     public CompletionStage<Void> publish(
-                                            ZLinkSpotRetireControl.StageRequest stage) {
-                                        return endpoint.publish(stage);
+                                            ZLinkSpotRetireControl.StageRequest stage,
+                                            ZLinkTargetRelocationReplies completions) {
+                                        return endpoint.publish(stage, completions);
                                     }
 
                                     @Override
@@ -262,7 +273,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                             ZLinkSpotRetireControl.StageRequest stage) {
                                         return endpoint.abort(stage);
                                     }
-                                });
+                                },
+                                Runnable::run);
                 byte[] ready =
                         controlTarget
                                 .handle(
@@ -285,7 +297,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .get(10, TimeUnit.SECONDS);
                 targetPreparation.set(targetPrepared);
                 targetCoordinator
-                        .commit(targetPrepared, NEVER)
+                        .commit(targetPrepared, List.of(), NEVER)
                         .toCompletableFuture()
                         .get(10, TimeUnit.SECONDS);
                 targetCommitted.set(true);

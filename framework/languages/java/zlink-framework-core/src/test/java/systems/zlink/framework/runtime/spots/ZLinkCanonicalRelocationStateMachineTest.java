@@ -61,6 +61,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
@@ -217,7 +218,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
                     @Override
                     public CompletionStage<Void> publish(
-                            ZLinkSpotRetireControl.StageRequest request) {
+                            ZLinkSpotRetireControl.StageRequest request,
+                            ZLinkTargetRelocationReplies completions) {
                         var prepared = authority.get().prepared().get();
                         return coordinator
                                 .readTargetOwnerGenerations(prepared, OPEN)
@@ -232,7 +234,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                                     generations);
                                             return coordinator.normalizePublished(prepared, OPEN);
                                         })
-                                .thenCompose(ignored -> super.publish(request));
+                                .thenCompose(ignored -> super.publish(request, completions));
                     }
                 };
         var fixture = markerlessFixture(endpoint, locations);
@@ -452,7 +454,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         original.targetOwner(),
                         original.targetDescriptor(),
                         original.targetDescriptorLifecycleGeneration(),
-                        participant.applicationAuthorityPayload());
+                        participant.applicationAuthorityPayload(),
+                        java.util.List.of());
         assertInstanceOf(
                 ZLinkAuthorityConflict.class,
                 locations
@@ -465,8 +468,58 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         .join());
         assertEquals(stage.sourceOwnerId(), readActorAuthority(fixture).ownerId());
 
-        coordinator.commit(replacement, OPEN).toCompletableFuture().join();
+        coordinator.commit(replacement, List.of(), OPEN).toCompletableFuture().join();
         assertEquals(stage.targetOwnerId(), readActorAuthority(fixture).ownerId());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void standaloneActorCommitStoresTheAcceptedReplyRows(boolean inMemoryAuthority) {
+        ZLinkLocationRepository locations =
+                inMemoryAuthority
+                        ? new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore(
+                                STORE_CLOCK)
+                        : markerlessLocations(new CopyOnWriteArrayList<>());
+        var fixture = markerlessFixture(new CountingEndpoint(), locations);
+        var stage = fixture.request(new byte[] {1}, 2);
+        fixture.source()
+                .stage(fixture.targetRid(), stage, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        var prepared = targetAttempt(fixture.target(), stage.fence()).prepared().join();
+        var request = prepared.request();
+        var rows =
+                java.util.stream.IntStream.rangeClosed(1, 2)
+                        .mapToObj(
+                                index ->
+                                        new ZLinkRelocationReplyRow(
+                                                request.aggregateId(),
+                                                fixture.authorityKey(),
+                                                new ZLinkRelocationReplyRow.Source(
+                                                        stage.sourceOwnerId(), 1, "01", 1),
+                                                "%032x".formatted(index),
+                                                Integer.toString(index),
+                                                request.targetOwner(),
+                                                ZLinkRelocationReplyRow.State.ACCEPTED,
+                                                null))
+                        .toList();
+
+        new ZLinkAggregateRelocationCoordinator(locations)
+                .commit(prepared, rows, OPEN)
+                .toCompletableFuture()
+                .join();
+
+        assertEquals(stage.targetOwnerId(), readActorAuthority(fixture).ownerId());
+        for (var row : rows) {
+            var stored =
+                    locations
+                            .readRelocationReply(
+                                    row.relocationId(), row.source(), row.operationId(), OPEN)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            assertEquals(ZLinkRelocationReplyRow.State.ACCEPTED, stored.state());
+        }
     }
 
     private Fixture markerlessFixture(
@@ -756,8 +809,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 new CountingEndpoint() {
                     @Override
                     public CompletionStage<Void> publish(
-                            ZLinkSpotRetireControl.StageRequest request) {
-                        super.publish(request);
+                            ZLinkSpotRetireControl.StageRequest request,
+                            ZLinkTargetRelocationReplies completions) {
+                        super.publish(request, completions);
                         publicationEntered.complete(null);
                         return publication;
                     }
@@ -1163,8 +1217,18 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                     }
 
                     @Override
+                    public ZLinkTargetRelocationReplies prepareCompletions(
+                            ZLinkSpotRetireControl.StageRequest request,
+                            List<byte[]> verifiedBatch,
+                            java.util.function.Consumer<Runnable> resubmit) {
+                        return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(
+                                request, resubmit);
+                    }
+
+                    @Override
                     public CompletionStage<Void> publish(
-                            ZLinkSpotRetireControl.StageRequest request) {
+                            ZLinkSpotRetireControl.StageRequest request,
+                            ZLinkTargetRelocationReplies completions) {
                         publishes.incrementAndGet();
                         if (reentered.compareAndSet(false, true)) {
                             reentrantPublication.set(
@@ -2363,7 +2427,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                     }
                                     throw new UnsupportedOperationException(method.getName());
                                 });
-        return ZLinkSpotRetireControl.install(node, endpoint);
+        return ZLinkSpotRetireControl.install(node, endpoint, Runnable::run);
     }
 
     private static ZLinkCanonicalRelocationStateMachine.TargetAttempt targetAttempt(
@@ -2639,7 +2703,17 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         }
 
         @Override
-        public CompletionStage<Void> publish(ZLinkSpotRetireControl.StageRequest request) {
+        public ZLinkTargetRelocationReplies prepareCompletions(
+                ZLinkSpotRetireControl.StageRequest request,
+                List<byte[]> verifiedBatch,
+                java.util.function.Consumer<Runnable> resubmit) {
+            return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
+        }
+
+        @Override
+        public CompletionStage<Void> publish(
+                ZLinkSpotRetireControl.StageRequest request,
+                ZLinkTargetRelocationReplies completions) {
             published.incrementAndGet();
             if (onPublish != null) {
                 onPublish.run();

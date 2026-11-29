@@ -623,7 +623,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                             systems.zlink.framework.runtime.internal.locations
                                                             .ZLinkLocationRepository
                                                     locationStore
-                                    && this.registration.relocationStore() != null
                             ? construction
                                     .spotRetireRuntimeFactory()
                                     .create(
@@ -818,14 +817,34 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 return CompletableFuture.completedFuture(null);
             }
             if (admissionWasOpen && state != ZLinkFrameworkRuntimeState.PREPARING) {
-                return state == ZLinkFrameworkRuntimeState.SERVING && this.objectDescriptors != null
-                        ? publishRecordedOptionChange()
-                        : CompletableFuture.completedFuture(null);
+                var publication =
+                        state == ZLinkFrameworkRuntimeState.SERVING
+                                        && this.objectDescriptors != null
+                                ? publishRecordedOptionChange()
+                                : CompletableFuture.<Void>completedFuture(null);
+                if (spotRetire != null) {
+                    publication.thenRun(this::renewReplyRowsAfterLeasePublication);
+                }
+                return publication;
             }
             return state == ZLinkFrameworkRuntimeState.PREPARING
                     ? preparing.get()
                     : recoverOwnerLeaseDescriptors(state);
         };
+    }
+
+    private void renewReplyRowsAfterLeasePublication() {
+        CompletableFuture.completedFuture(locationRuntime.ownerLeaseRenewedAt())
+                .thenCompose(spotRetire::renewReplyRows)
+                .exceptionally(
+                        failure -> {
+                            Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                    .log(
+                                            java.util.logging.Level.WARNING,
+                                            "Relocation reply row retention renewal failed",
+                                            unwrapCompletionFailure(failure));
+                            return null;
+                        });
     }
 
     /** An unconfirmed publication leaves the change recorded for the next renewal. */
