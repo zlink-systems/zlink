@@ -197,10 +197,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
         @Override
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
                 ZLinkAggregateFence fence,
-                java.util.List<
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkRelocationReplyRow>
-                        acceptedReplies,
+                java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
                 ZLinkStoreCancellation cancellation) {
             commitCount++;
             for (var participant : prepared.participants()) {

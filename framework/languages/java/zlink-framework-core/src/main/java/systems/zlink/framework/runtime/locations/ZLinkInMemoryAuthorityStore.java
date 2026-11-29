@@ -3,11 +3,16 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersion;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRestore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPendingObjectCreation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -284,7 +289,7 @@ final class ZLinkInMemoryAuthorityStore {
             byte[] payload,
             AggregateState owningAggregate,
             Set<String> authorities,
-            Set<String> owners) {
+            Map<String, ZLinkLocationOwnerToken> owners) {
         var actor = new ZLinkActorAuthorityPayloadCodec().decode(payload);
         if (actor.isEmpty()) return null;
         var membership = actor.get();
@@ -309,7 +314,7 @@ final class ZLinkInMemoryAuthorityStore {
             return ZLinkFrameworkErrorKind.UNAVAILABLE;
         if (authorities != null) {
             authorities.add(targetKey);
-            owners.add(target.owner.ownerId());
+            owners.put(target.owner.ownerId(), target.owner);
         }
         return new ZLinkServiceAuthorityPayloadCodec()
                         .decode(target.payload)
@@ -979,8 +984,9 @@ final class ZLinkInMemoryAuthorityStore {
                         return completed(ZLinkAggregateCommitResult.STALE);
                     }
                     var membershipKeys = new HashSet<String>();
-                    var ownerKeys = new HashSet<String>();
-                    ownerKeys.add(state.request.targetOwner().ownerId());
+                    var owners = new HashMap<String, ZLinkLocationOwnerToken>();
+                    var targetOwner = state.request.targetOwner();
+                    owners.put(targetOwner.ownerId(), targetOwner);
                     for (var participant : state.request.participants()) {
                         var actor =
                                 new ZLinkActorAuthorityPayloadCodec()
@@ -1019,7 +1025,7 @@ final class ZLinkInMemoryAuthorityStore {
                                         participant.authorityPayload(),
                                         state,
                                         membershipKeys,
-                                        ownerKeys)
+                                        owners)
                                 != null) return completed(ZLinkAggregateCommitResult.STALE);
                     }
                     int ownerGenerationCount =
@@ -1036,49 +1042,47 @@ final class ZLinkInMemoryAuthorityStore {
                         return completed(ZLinkAggregateCommitResult.GENERATION_EXHAUSTED);
                     }
                     var now = clock.instant();
-                    var requestKeys =
-                            new HashSet<systems.zlink.framework.locationprovider.ZLinkStoreKey>();
-                    var participantKeys =
-                            state.request.participants().stream()
-                                    .map(ZLinkAggregateParticipant::authorityKey)
-                                    .collect(java.util.stream.Collectors.toSet());
+                    var conditions = new ArrayList<ZLinkStoreCondition>();
+                    // This lane already owns the prepared marker. Its revision sizes the
+                    // equivalent Store version condition without another CAS.
+                    conditions.add(
+                            ZLinkAggregateCommitBatch.markerCondition(
+                                    fence, new ZLinkStoreVersion(Long.toString(revision))));
+                    for (var key : membershipKeys) {
+                        conditions.add(
+                                new ZLinkStoreVersionCondition(
+                                        ZLinkAuthorityKeyCodec.storeKey(key),
+                                        new ZLinkStoreVersion(rows.get(key).storeVersion)));
+                    }
+                    for (var owner : owners.values()) {
+                        conditions.add(
+                                ZLinkOwnerLeaseRecordCodec.valueCondition(
+                                        owner.ownerId(), owner.leaseGeneration()));
+                    }
+                    try {
+                        ZLinkAggregateCommitBatch.create(
+                                fence,
+                                state.request,
+                                replies,
+                                conditions,
+                                index ->
+                                        rows.get(
+                                                        state.request
+                                                                .participants()
+                                                                .get(index)
+                                                                .authorityKey())
+                                                .allocation);
+                    } catch (ZLinkFrameworkException failure) {
+                        return CompletableFuture.failedFuture(failure);
+                    }
                     relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));
                     for (var row : replies) {
-                        if (!row.relocationId().equals(fence.aggregateId())
-                                || !row.state().equals(ZLinkRelocationReplyRow.ACCEPTED)
-                                || !row.writer().equals(state.request.targetOwner())
-                                || !participantKeys.contains(row.objectKey())
-                                || !requestKeys.add(row.key())
-                                || relocationReplies.containsKey(row.key())) {
+                        if (relocationReplies.containsKey(row.key())) {
                             return CompletableFuture.failedFuture(
                                     new ZLinkAggregateRelocationCoordinator
                                             .RelocationDataLostException(
-                                            "Accepted relocation reply does not match the commit"
-                                                    + " fence."));
+                                            "Accepted relocation reply row already exists."));
                         }
-                    }
-                    int capacityKeys =
-                            ZLinkCapacityCounters.aggregateCommit(
-                                            state.request,
-                                            index ->
-                                                    rows.get(
-                                                                    state.request
-                                                                            .participants()
-                                                                            .get(index)
-                                                                            .authorityKey())
-                                                            .allocation)
-                                    .size();
-                    if (1L
-                                    + ownerKeys.size()
-                                    + membershipKeys.size()
-                                    + capacityKeys
-                                    + requestKeys.size()
-                            > ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS) {
-                        return CompletableFuture.failedFuture(
-                                new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                        "Relocation commit exceeds the Location Store batch"
-                                                + " bounds."));
                     }
                     for (var row : replies) {
                         relocationReplies.put(row.key(), new Reply(row, now.plus(row.retention())));

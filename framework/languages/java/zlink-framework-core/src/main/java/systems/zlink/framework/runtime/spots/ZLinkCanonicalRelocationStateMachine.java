@@ -1100,8 +1100,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                 attempt,
                                                 new ZLinkFrameworkException(
                                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                        "canonical relocation target was"
-                                                                + " superseded"))),
+                                                        "canonical relocation target was superseded"))),
                         "temporary_queue")
                 .thenCompose(
                         ignored ->
@@ -1777,19 +1776,19 @@ final class ZLinkCanonicalRelocationStateMachine
                             attempt.committed(published);
                             attempt.committedNanos(System.nanoTime());
                             if (!completions.acceptedRows().isEmpty()) {
-                                inStateLane(
-                                        () ->
-                                                replyRetention.put(
-                                                        prepared.fence().aggregateId(),
-                                                        new ReplyRetention(
-                                                                prepared.request().targetOwner(),
-                                                                Instant.MIN)));
+                                registerReplyRetention(
+                                        prepared.fence().aggregateId(),
+                                        prepared.request().targetOwner());
                             }
                             return coordinator
                                     .advancePublished(
                                             participants, prepared.fence(), "activating", OPEN)
                                     .thenCompose(ignored -> target.publish(request, completions));
                         });
+    }
+
+    void registerReplyRetention(UUID id, ZLinkLocationOwnerToken writer) {
+        inStateLane(() -> replyRetention.put(id, new ReplyRetention(writer, Instant.MIN)));
     }
 
     CompletionStage<Void> renewReplyRows(Instant storeNow) {
@@ -2177,8 +2176,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                             != localNodeGeneration) {
                                 return failed(
                                         new IllegalStateException(
-                                                "Actor relocation target does not own the PerActor"
-                                                        + " Spot shell"));
+                                                "Actor relocation target does not own the PerActor Spot shell"));
                             }
                             var committed = ZLinkAuthorityRelocation.publication(shell, 0);
                             if (committed == null) {
@@ -2407,8 +2405,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                     || binding.participantId()
                                                             > participants.size())
                                                 throw new IllegalArgumentException(
-                                                        "Session binding participant is outside"
-                                                                + " inventory");
+                                                        "Session binding participant is outside inventory");
                                             var participant =
                                                     participants.get(
                                                             Math.toIntExact(
@@ -2416,8 +2413,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                             if (participant.objectKind()
                                                     != ZLinkPlacementObjectKind.ACTOR.value())
                                                 throw new IllegalArgumentException(
-                                                        "Session binding participant is not an"
-                                                                + " Actor");
+                                                        "Session binding participant is not an Actor");
                                             return new ZLinkSpotRetireControl.SessionRouteFence(
                                                     participant.objectId(),
                                                     participant.objectGeneration(),

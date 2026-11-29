@@ -4612,8 +4612,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             var registered =
                     operations == null
                             ? ZLinkServiceOperationRegistry.<ZLinkBackendReceived>prepareOperation(
-                                    requestOperation,
-                                    ZLinkJavaRawSpotNode::directSpotRequestFailure)
+                                    requestOperation, ZLinkJavaRawMeshNode::bindingRequestFailure)
                             : registry.<ZLinkBackendReceived>prepareOperation(requestOperation);
             systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
                     registered, completion);
@@ -4657,15 +4656,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             });
         }
         return enqueue.get();
-    }
-
-    private static Throwable directSpotRequestFailure(Throwable failure) {
-        if (failure instanceof ZLinkFrameworkException framework
-                && framework.kind() == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
-                && framework.getCause() instanceof java.util.concurrent.TimeoutException) {
-            return new ZlinkRequestException(RequestResult.TIMED_OUT);
-        }
-        return failure;
     }
 
     private ZLinkJavaRawSpot localSpot(

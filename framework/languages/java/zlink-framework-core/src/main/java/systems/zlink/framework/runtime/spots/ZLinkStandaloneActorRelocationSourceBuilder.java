@@ -224,26 +224,25 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             ZLinkRelocationTargetPolicy targetPolicy,
             ZLinkStoreCancellation cancellation,
             boolean requireCommittedShell) {
-        return readOwned(actorId, cancellation)
+        return ZLinkUserSpotRetireRuntime.readHostRelocationSource(
+                        readOwned(actorId, cancellation), Owned::snapshot)
                 .thenCompose(
-                        owned -> {
-                            ZLinkUserSpotRetireRuntime.requireReleasedPublication(owned.snapshot());
-                            return committedShell(owned, cancellation, requireCommittedShell)
-                                    .thenCompose(
-                                            shell ->
-                                                    listDescriptors(cancellation)
-                                                            .thenApply(
-                                                                    descriptors ->
-                                                                            new Admission(
-                                                                                    owned,
-                                                                                    selectTarget(
-                                                                                            owned,
-                                                                                            descriptors,
-                                                                                            targetPolicy,
-                                                                                            shell),
-                                                                                    sessionRoute(
-                                                                                            owned))));
-                        });
+                        owned ->
+                                committedShell(owned, cancellation, requireCommittedShell)
+                                        .thenCompose(
+                                                shell ->
+                                                        listDescriptors(cancellation)
+                                                                .thenApply(
+                                                                        descriptors ->
+                                                                                new Admission(
+                                                                                        owned,
+                                                                                        selectTarget(
+                                                                                                owned,
+                                                                                                descriptors,
+                                                                                                targetPolicy,
+                                                                                                shell),
+                                                                                        sessionRoute(
+                                                                                                owned)))));
     }
 
     private CompletionStage<Optional<ZLinkAuthoritySnapshot>> committedShell(
@@ -584,12 +583,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                         return ZLinkStandaloneActorRelocationSourceBuilder
                                                                                 .<Void>failed(
                                                                                         new IllegalStateException(
-                                                                                                "Source"
-                                                                                                        + " relocation"
-                                                                                                        + " queue"
-                                                                                                        + " was lost"
-                                                                                                        + " during"
-                                                                                                        + " abort"));
+                                                                                                "Source relocation queue was lost during abort"));
                                                                     return coordinator
                                                                             .clearSourceProgress(
                                                                                     phaseParticipants

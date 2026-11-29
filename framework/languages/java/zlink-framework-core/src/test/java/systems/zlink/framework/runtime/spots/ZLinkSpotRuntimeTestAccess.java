@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -185,8 +186,7 @@ public final class ZLinkSpotRuntimeTestAccess {
         var locations = new ZLinkInMemoryLocationStore();
         return new ZLinkTargetRelocationReplies(
                 request,
-                new systems.zlink.framework.runtime.internal.locations
-                        .ZLinkAggregateRelocationCoordinator(locations),
+                new ZLinkAggregateRelocationCoordinator(locations),
                 locations,
                 resubmit,
                 List.of());

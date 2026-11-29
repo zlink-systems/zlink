@@ -38,6 +38,7 @@ import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -3455,7 +3456,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                     .toCompletableFuture()
                                     .join());
             assertEquals(
-                    ZLinkRelocationReplyRow.ACCEPTED,
+                    State.ACCEPTED,
                     ZLinkRelocationReplyRow.decode(row.key(), found.value().bytes()).state());
             assertEquals(
                     Duration.ofHours(24),
@@ -3503,13 +3504,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(
-            strings = {
-                ZLinkRelocationReplyRow.TERMINAL_RECEIVED,
-                ZLinkRelocationReplyRow.ALREADY_TERMINAL,
-                ZLinkRelocationReplyRow.SOURCE_LEASE_EXPIRED
-            })
-    void persistsThenExpiresOneTerminalAfterALostCasResponse(String terminal) {
+    @org.junit.jupiter.params.provider.EnumSource(
+            value = State.class,
+            names = {"TERMINAL_RECEIVED", "ALREADY_TERMINAL", "SOURCE_LEASE_EXPIRED"})
+    void persistsThenExpiresOneTerminalAfterALostCasResponse(State terminal) {
         var clock = new ZLinkProviderCreationTerminalTest.StoreClock();
         var fixture =
                 preparedFixture(
@@ -3535,14 +3533,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         original.operationId(),
                         original.replyRouteId(),
                         original.writer(),
-                        ZLinkRelocationReplyRow.PENDING,
+                        State.PENDING,
                         new byte[] {1, 2, 3});
         var dropped = new LostReplyWriteStore(fixture.store());
         var repository = new ZLinkProviderAuthorityRepository(dropped);
         var stored =
                 repository.updateRelocationReply(result, () -> false).toCompletableFuture().join();
         assertEquals(1, dropped.writes);
-        assertEquals(ZLinkRelocationReplyRow.PENDING, stored.state());
+        assertEquals(State.PENDING, stored.state());
         assertArrayEquals(result.reply(), stored.reply());
         assertEquals(
                 1,
@@ -3558,11 +3556,21 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .join();
         assertEquals(terminal, next.state());
         assertArrayEquals(result.reply(), next.reply());
+        var repeated =
+                repository
+                        .updateRelocationReply(result.withState(terminal), () -> false)
+                        .toCompletableFuture()
+                        .join();
+        assertEquals(terminal, repeated.state());
+        assertArrayEquals(result.reply(), repeated.reply());
+        assertEquals(2, dropped.writes);
+        var other =
+                terminal == State.TERMINAL_RECEIVED
+                        ? State.ALREADY_TERMINAL
+                        : State.TERMINAL_RECEIVED;
         var duplicate =
                 repository
-                        .updateRelocationReply(
-                                result.withState(ZLinkRelocationReplyRow.TERMINAL_RECEIVED),
-                                () -> false)
+                        .updateRelocationReply(result.withState(other), () -> false)
                         .toCompletableFuture()
                         .join();
         assertEquals(terminal, duplicate.state());
@@ -3699,11 +3707,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 new ZLinkRelocationReplyRow(
                                         request.aggregateId(),
                                         request.participants().getFirst().authorityKey(),
-                                        new ZLinkRelocationReplyRow.Source(owner, "1", "01", "1"),
+                                        new ZLinkRelocationReplyRow.Source(owner, 1, "01", 1),
                                         "%032x".formatted(index),
                                         Integer.toString(index),
                                         request.targetOwner(),
-                                        ZLinkRelocationReplyRow.ACCEPTED,
+                                        State.ACCEPTED,
                                         null))
                 .toList();
     }

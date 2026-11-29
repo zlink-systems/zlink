@@ -172,8 +172,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                             return CompletableFuture.failedFuture(
                                                     new ZLinkFrameworkException(
                                                             ZLinkFrameworkErrorKind.DATA_LOST,
-                                                            "Location Store capacity record is"
-                                                                    + " inconsistent"));
+                                                            "Location Store capacity record is inconsistent"));
                                         }
                                     } else if (method.getName().equals("abortAggregate")) {
                                         aggregateAborts.incrementAndGet();

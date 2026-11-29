@@ -6,9 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.acceptedSpotRequest;
-import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.recoveryNode;
-import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.sourceAuthority;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.acceptedSpotRequest;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.recoveryNode;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.sourceAuthority;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkSpotTypeCapacityDelta;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -41,9 +42,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.RequestSourceFence;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1;
-import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.AuthorityState;
-import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.FakeStagingBackend;
-import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.TestSpot;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.AuthorityState;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.FakeStagingBackend;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.TestSpot;
 
 import java.time.Duration;
 import java.util.List;
@@ -128,14 +129,11 @@ final class ZLinkTargetRelocationRepliesTest {
                             aggregateId,
                             objectKey,
                             new ZLinkRelocationReplyRow.Source(
-                                    writer.ownerId(),
-                                    "1",
-                                    rid.toHex(),
-                                    Long.toUnsignedString(generation)),
+                                    writer.ownerId(), 1, rid.toHex(), generation),
                             "00000000000000070000000000000008",
                             "33",
                             writer,
-                            ZLinkRelocationReplyRow.PENDING,
+                            State.PENDING,
                             codec.encodeStoredReply(relay, payload));
             authority.replyRows.put(row.key(), row.accepted());
             var replies =
@@ -178,13 +176,12 @@ final class ZLinkTargetRelocationRepliesTest {
                                                                             timeout)
                                                                     .thenApply(
                                                                             encoded ->
-                                                                                    ZLinkRelocationReplyRow
+                                                                                    State
                                                                                             .ALREADY_TERMINAL))
                                             .toCompletableFuture()
                                             .join());
             assertInstanceOf(IllegalArgumentException.class, failure.getCause());
-            assertEquals(
-                    ZLinkRelocationReplyRow.PENDING, authority.replyRows.get(row.key()).state());
+            assertEquals(State.PENDING, authority.replyRows.get(row.key()).state());
             assertEquals(List.of("pending-cas"), authority.completionTrace);
         }
     }
@@ -278,10 +275,7 @@ final class ZLinkTargetRelocationRepliesTest {
         var finalPrepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
         AtomicInteger relays = new AtomicInteger();
         List<RoutingId> relayDestinations = new CopyOnWriteArrayList<>();
-        List<
-                        systems.zlink.framework.runtime.internal.service
-                                .ZLinkServiceRelocationWireCodec.RequestSourceFence>
-                relayExpectedSources = new CopyOnWriteArrayList<>();
+        List<RequestSourceFence> relayExpectedSources = new CopyOnWriteArrayList<>();
         List<Long> relayAttempts = new CopyOnWriteArrayList<>();
         FakeStagingBackend backend = new FakeStagingBackend();
         var staging = new ZLinkUserSpotAggregateStagingOwner(backend);
@@ -321,8 +315,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         (lane, record) ->
                                 CompletableFuture.failedFuture(
                                         new AssertionError(
-                                                "canonical recovery must use the production"
-                                                        + " replayer")),
+                                                "canonical recovery must use the production replayer")),
                         new ZLinkSessionRelocationPeerClient(peer),
                         Duration.ofSeconds(1),
                         stage ->
@@ -394,7 +387,7 @@ final class ZLinkTargetRelocationRepliesTest {
         assertEquals(requests, authority.replyRows.size());
         assertTrue(
                 authority.replyRows.values().stream()
-                        .allMatch(row -> row.state().equals("accepted")));
+                        .allMatch(row -> row.state() == State.ACCEPTED));
         try {
             endpoint.publish(request, completion).toCompletableFuture().join();
             if (requests == 2) {
@@ -413,7 +406,7 @@ final class ZLinkTargetRelocationRepliesTest {
         if (requests == 2) {
             assertTrue(trace.indexOf("completed") < trace.lastIndexOf("ack-cas"), trace::toString);
         }
-        assertNull(authority.rows.get(authorityKey).relocation());
+        assertNull(authority.authority(authorityKey).relocation());
 
         var states =
                 authority.replyRows.values().stream()
@@ -422,14 +415,12 @@ final class ZLinkTargetRelocationRepliesTest {
                         .toList();
         var expectedStates =
                 !acknowledge
-                        ? List.of(ZLinkRelocationReplyRow.PENDING)
+                        ? List.of(State.PENDING)
                         : sourceExpired
-                                ? List.of(ZLinkRelocationReplyRow.SOURCE_LEASE_EXPIRED)
+                                ? List.of(State.SOURCE_LEASE_EXPIRED)
                                 : requests == 1
-                                        ? List.of(ZLinkRelocationReplyRow.TERMINAL_RECEIVED)
-                                        : List.of(
-                                                ZLinkRelocationReplyRow.ALREADY_TERMINAL,
-                                                ZLinkRelocationReplyRow.TERMINAL_RECEIVED);
+                                        ? List.of(State.TERMINAL_RECEIVED)
+                                        : List.of(State.TERMINAL_RECEIVED, State.ALREADY_TERMINAL);
         assertEquals(expectedStates, states);
         int expectedRelays = sourceExpired ? 0 : requests;
         assertEquals(expectedRelays, relays.get());

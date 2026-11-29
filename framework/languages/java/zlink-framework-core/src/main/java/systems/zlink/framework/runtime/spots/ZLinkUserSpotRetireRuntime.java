@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactory
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -72,14 +74,19 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
-    static void requireReleasedPublication(
-            systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot snapshot) {
-        if (snapshot.relocation() != null && snapshot.relocation().targetPublicationPending()) {
-            throw new RelocationBlockedException(
-                    ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS,
-                    "Authority has an in-progress relocation publication: "
-                            + snapshot.relocation().relocationId());
-        }
+    static <T> CompletionStage<T> readHostRelocationSource(
+            CompletionStage<T> owned, Function<T, ZLinkAuthoritySnapshot> authority) {
+        return owned.thenApply(
+                source -> {
+                    var relocation = authority.apply(source).relocation();
+                    if (relocation != null && relocation.targetPublicationPending()) {
+                        throw new RelocationBlockedException(
+                                ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS,
+                                "Authority has an in-progress relocation publication: "
+                                        + relocation.relocationId());
+                    }
+                    return source;
+                });
     }
 
     /**
@@ -389,11 +396,6 @@ public final class ZLinkUserSpotRetireRuntime {
         return CompletableFuture.allOf(installed.toArray(CompletableFuture[]::new));
     }
 
-    /**
-     * True when every source-side relocation unit has passed its Message Follow route removal point
-     * (S4) and its cutover retransmission window — the source-local SafeToShutdown condition (spec
-     * 30 §11).
-     */
     public CompletionStage<Void> renewReplyRows(Instant storeNow) {
         return CompletableFuture.allOf(
                 stateMachines.stream()
@@ -401,6 +403,11 @@ public final class ZLinkUserSpotRetireRuntime {
                         .toArray(CompletableFuture[]::new));
     }
 
+    /**
+     * True when every source-side relocation unit has passed its Message Follow route removal point
+     * (S4) and its cutover retransmission window — the source-local SafeToShutdown condition (spec
+     * 30 §11).
+     */
     public boolean relocationSourceQuiescent() {
         return stateMachines.stream()
                 .allMatch(ZLinkCanonicalRelocationStateMachine::sourceQuiescent);
@@ -479,8 +486,7 @@ public final class ZLinkUserSpotRetireRuntime {
                                                 throw new RelocationBlockedException(
                                                         ZLinkFrameworkRelocationReason
                                                                 .OPERATION_IN_PROGRESS,
-                                                        "Relocation workload changed during host"
-                                                                + " preflight");
+                                                        "Relocation workload changed during host preflight");
                                             }
                                             return onPreflightPassed.get();
                                         },

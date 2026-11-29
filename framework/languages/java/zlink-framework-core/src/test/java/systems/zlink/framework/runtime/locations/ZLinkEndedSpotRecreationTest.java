@@ -101,8 +101,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                     .failedFuture(
                                                             new java.util.concurrent
                                                                     .CancellationException(
-                                                                    "provider write observed"
-                                                                            + " deadline"));
+                                                                    "provider write observed deadline"));
                                         }
 
                                         if (condition.equals("exhausted"))

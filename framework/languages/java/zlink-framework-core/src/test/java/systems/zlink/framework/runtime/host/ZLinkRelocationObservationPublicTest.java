@@ -36,6 +36,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -51,7 +52,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -318,13 +318,9 @@ final class ZLinkRelocationObservationPublicTest {
                                     ZLinkActorJoinCompletion.Accepted.class, await(joined));
                             var authority =
                                     assertInstanceOf(
-                                            systems.zlink.framework.runtime.internal.locations
-                                                    .ZLinkAuthoritySnapshot.class,
+                                            ZLinkAuthoritySnapshot.class,
                                             await(
-                                                    new systems.zlink.framework.runtime.internal
-                                                                    .locations
-                                                                    .ZLinkProviderLocationRepository(
-                                                                    locations)
+                                                    new ZLinkProviderLocationRepository(locations)
                                                             .read(
                                                                     ZLinkAuthorityKeyCodec.actor(
                                                                             actorId),
@@ -359,9 +355,9 @@ final class ZLinkRelocationObservationPublicTest {
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             for (var mutation : request.mutations()) {
                 if (mutation instanceof ZLinkStorePut put
-                        && put.key().value().startsWith("$zlink/relocation-reply/")
-                        && new String(put.bytes(), StandardCharsets.UTF_8)
-                                .contains("\"state\":\"terminalReceived\"")) {
+                        && ZLinkRelocationReplyRow.isReplyKey(put.key())
+                        && ZLinkRelocationReplyRow.decode(put.key(), put.bytes()).state()
+                                == State.TERMINAL_RECEIVED) {
                     terminalWrite.complete(null);
                     return releaseWrite.thenCompose(
                             ignored -> delegate.write(request, cancellation));
@@ -1065,8 +1061,7 @@ final class ZLinkRelocationObservationPublicTest {
                         result.toString());
                 assertTrue(
                         readSpotTimerRegistration(target),
-                        "the target can independently register the same key with a different"
-                                + " handler");
+                        "the target can independently register the same key with a different handler");
             }
         }
     }
@@ -1107,8 +1102,7 @@ final class ZLinkRelocationObservationPublicTest {
                                                 registrations,
                                                 () ->
                                                         fail(
-                                                                "the legacy object must block"
-                                                                        + " before target lookup"))
+                                                                "the legacy object must block before target lookup"))
                                         .toCompletableFuture()
                                         .join());
         return assertInstanceOf(RelocationBlockedException.class, failure.getCause()).reason();

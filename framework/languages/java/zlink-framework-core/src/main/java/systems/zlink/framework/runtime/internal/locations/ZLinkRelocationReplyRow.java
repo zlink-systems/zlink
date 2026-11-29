@@ -16,7 +16,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -30,19 +29,12 @@ public record ZLinkRelocationReplyRow(
         String operationId,
         String replyRouteId,
         ZLinkLocationOwnerToken writer,
-        String state,
+        State state,
         byte[] reply) {
     public static final Duration ACTIVE_RETENTION = Duration.ofHours(24);
     public static final Duration RENEWAL_THRESHOLD = Duration.ofHours(12);
     static final Duration TERMINAL_RETENTION = Duration.ofMinutes(5);
     static final int MAX_VALUE_BYTES = 1024 * 1024;
-    public static final String ACCEPTED = "accepted";
-    public static final String PENDING = "pending";
-    public static final String TERMINAL_RECEIVED = "terminalReceived";
-    public static final String ALREADY_TERMINAL = "alreadyTerminal";
-    public static final String SOURCE_LEASE_EXPIRED = "sourceLeaseExpired";
-    private static final List<String> STATES =
-            List.of(ACCEPTED, PENDING, TERMINAL_RECEIVED, ALREADY_TERMINAL, SOURCE_LEASE_EXPIRED);
     private static final Pattern OPERATION = Pattern.compile("[0-9a-f]{32}");
     private static final Pattern RID = Pattern.compile("(?:[0-9a-f]{2})+");
     private static final JsonFactory JSON =
@@ -52,14 +44,37 @@ public record ZLinkRelocationReplyRow(
                     .build();
     private static final ObjectMapper MAPPER = new ObjectMapper(JSON);
 
+    public enum State {
+        ACCEPTED("accepted"),
+        PENDING("pending"),
+        TERMINAL_RECEIVED("terminalReceived"),
+        ALREADY_TERMINAL("alreadyTerminal"),
+        SOURCE_LEASE_EXPIRED("sourceLeaseExpired");
+
+        private final String wireName;
+
+        State(String wireName) {
+            this.wireName = wireName;
+        }
+
+        private static State fromWire(String name) {
+            for (var state : values()) {
+                if (state.wireName.equals(name)) return state;
+            }
+            throw new IllegalArgumentException("Unknown relocation reply state.");
+        }
+    }
+
     public record Source(
-            String ownerId, String leaseGeneration, String nodeRid, String nodeGeneration) {
+            String ownerId, long leaseGeneration, String nodeRid, long nodeGeneration) {
         public Source {
-            if (ownerId.isEmpty() || ownerId.indexOf(0) >= 0 || !RID.matcher(nodeRid).matches()) {
+            if (ownerId.isEmpty()
+                    || ownerId.indexOf(0) >= 0
+                    || !RID.matcher(nodeRid).matches()
+                    || leaseGeneration == 0
+                    || nodeGeneration == 0) {
                 throw new IllegalArgumentException("Invalid relocation reply source.");
             }
-            positiveToken(leaseGeneration);
-            positiveToken(nodeGeneration);
         }
     }
 
@@ -71,13 +86,13 @@ public record ZLinkRelocationReplyRow(
         if (writer.ownerId().isEmpty() || writer.leaseGeneration() == 0) {
             throw new IllegalArgumentException("Invalid relocation reply writer.");
         }
+        Objects.requireNonNull(state, "state");
         if (!OPERATION.matcher(operationId).matches()
                 || operationId.equals("00000000000000000000000000000000")
-                || !STATES.contains(state)
-                || ACCEPTED.equals(state) != (reply == null)) {
+                || (State.ACCEPTED == state) != (reply == null)) {
             throw new IllegalArgumentException("Invalid relocation reply row.");
         }
-        positiveToken(replyRouteId);
+        unsignedToken(replyRouteId);
         reply = reply == null ? null : reply.clone();
     }
 
@@ -87,10 +102,10 @@ public record ZLinkRelocationReplyRow(
     }
 
     public ZLinkRelocationReplyRow accepted() {
-        return withState(ACCEPTED);
+        return withState(State.ACCEPTED);
     }
 
-    public ZLinkRelocationReplyRow withState(String next) {
+    public ZLinkRelocationReplyRow withState(State next) {
         return new ZLinkRelocationReplyRow(
                 relocationId,
                 objectKey,
@@ -99,7 +114,7 @@ public record ZLinkRelocationReplyRow(
                 replyRouteId,
                 writer,
                 next,
-                ACCEPTED.equals(next) ? null : reply);
+                next == State.ACCEPTED ? null : reply);
     }
 
     boolean sameRequest(ZLinkRelocationReplyRow other) {
@@ -109,8 +124,14 @@ public record ZLinkRelocationReplyRow(
                 && writer.equals(other.writer());
     }
 
+    private static final String KEY_NAMESPACE = "$zlink/relocation-reply/";
+
     static String prefix(UUID relocationId) {
-        return "$zlink/relocation-reply/" + relocationId + "/";
+        return KEY_NAMESPACE + relocationId + "/";
+    }
+
+    public static boolean isReplyKey(ZLinkStoreKey key) {
+        return key.value().startsWith(KEY_NAMESPACE);
     }
 
     public ZLinkStoreKey key() {
@@ -122,11 +143,11 @@ public record ZLinkRelocationReplyRow(
                 prefix(relocationId)
                         + source.ownerId
                         + "."
-                        + source.leaseGeneration
+                        + Long.toUnsignedString(source.leaseGeneration)
                         + "."
                         + source.nodeRid
                         + "."
-                        + source.nodeGeneration
+                        + Long.toUnsignedString(source.nodeGeneration)
                         + "/"
                         + operationId);
     }
@@ -143,12 +164,12 @@ public record ZLinkRelocationReplyRow(
             if (reply != null) json.writeBinaryField("reply", reply);
             json.writeStringField("replyRouteId", replyRouteId);
             json.writeObjectFieldStart("source");
-            json.writeStringField("leaseGeneration", source.leaseGeneration);
-            json.writeStringField("nodeGeneration", source.nodeGeneration);
+            json.writeStringField("leaseGeneration", Long.toUnsignedString(source.leaseGeneration));
+            json.writeStringField("nodeGeneration", Long.toUnsignedString(source.nodeGeneration));
             json.writeStringField("nodeRid", source.nodeRid);
             json.writeStringField("ownerId", source.ownerId);
             json.writeEndObject();
-            json.writeStringField("state", state);
+            json.writeStringField("state", state.wireName);
             json.writeObjectFieldStart("writer");
             json.writeStringField(
                     "leaseGeneration", Long.toUnsignedString(writer.leaseGeneration()));
@@ -161,7 +182,7 @@ public record ZLinkRelocationReplyRow(
         return output.toByteArray();
     }
 
-    static ZLinkRelocationReplyRow decode(ZLinkStoreKey key, byte[] bytes) {
+    public static ZLinkRelocationReplyRow decode(ZLinkStoreKey key, byte[] bytes) {
         try {
             var json = MAPPER.readTree(bytes);
             var source = json.path("source");
@@ -172,15 +193,15 @@ public record ZLinkRelocationReplyRow(
                             json.path("objectKey").asText(),
                             new Source(
                                     source.path("ownerId").asText(),
-                                    source.path("leaseGeneration").asText(),
+                                    unsignedToken(source.path("leaseGeneration").asText()),
                                     source.path("nodeRid").asText(),
-                                    source.path("nodeGeneration").asText()),
+                                    unsignedToken(source.path("nodeGeneration").asText())),
                             json.path("operationId").asText(),
                             json.path("replyRouteId").asText(),
                             new ZLinkLocationOwnerToken(
                                     writer.path("ownerId").asText(),
-                                    positiveToken(writer.path("leaseGeneration").asText())),
-                            json.path("state").asText(),
+                                    unsignedToken(writer.path("leaseGeneration").asText())),
+                            State.fromWire(json.path("state").asText()),
                             json.has("reply") ? json.path("reply").binaryValue() : null);
             if (!key.equals(row.key()) || !Arrays.equals(bytes, row.encode())) {
                 throw new IllegalArgumentException(
@@ -213,9 +234,9 @@ public record ZLinkRelocationReplyRow(
         if (current.terminal()) return null;
         return switch (state) {
             case ACCEPTED -> !expiresAt.isAfter(storeNow.plus(RENEWAL_THRESHOLD)) ? current : null;
-            case PENDING -> current.state.equals(ACCEPTED) ? this : null;
+            case PENDING -> current.state == State.ACCEPTED ? this : null;
             default -> {
-                if (!current.state.equals(PENDING)) {
+                if (current.state != State.PENDING) {
                     throw new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
                             "Cannot acknowledge a result before it is persisted.");
                 }
@@ -231,7 +252,7 @@ public record ZLinkRelocationReplyRow(
     }
 
     public boolean terminal() {
-        return !ACCEPTED.equals(state) && !PENDING.equals(state);
+        return state != State.ACCEPTED && state != State.PENDING;
     }
 
     public Duration retention() {
@@ -247,13 +268,13 @@ public record ZLinkRelocationReplyRow(
                                 operationId,
                                 replyRouteId,
                                 writer,
-                                SOURCE_LEASE_EXPIRED,
+                                State.SOURCE_LEASE_EXPIRED,
                                 new byte[0])
                         .encode();
         return empty.length + 4L * ((reply.length + 2L) / 3L);
     }
 
-    private static long positiveToken(String value) {
+    private static long unsignedToken(String value) {
         long parsed = Long.parseUnsignedLong(value);
         if (parsed == 0 || !value.equals(Long.toUnsignedString(parsed))) {
             throw new IllegalArgumentException("Invalid relocation reply token.");

@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToke
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.util.List;
@@ -48,7 +49,7 @@ final class ZLinkTargetRelocationReplies {
     CompletionStage<Void> complete(
             ZLinkRelocationReplyRow result,
             Supplier<ZLinkRelocationReplyRow> failure,
-            Function<ZLinkRelocationReplyRow, CompletionStage<String>> send) {
+            Function<ZLinkRelocationReplyRow, CompletionStage<State>> send) {
         var bounded = result.boundedResult(failure);
         return retry(() -> locations.updateRelocationReply(bounded, OPEN))
                 .thenCompose(stored -> retry(() -> deliver(stored, send)));
@@ -56,7 +57,7 @@ final class ZLinkTargetRelocationReplies {
 
     private CompletionStage<Void> deliver(
             ZLinkRelocationReplyRow stored,
-            Function<ZLinkRelocationReplyRow, CompletionStage<String>> send) {
+            Function<ZLinkRelocationReplyRow, CompletionStage<State>> send) {
         if (stored.terminal()) return CompletableFuture.completedFuture(null);
         var source = stored.source();
         return locations
@@ -65,12 +66,10 @@ final class ZLinkTargetRelocationReplies {
                         lease ->
                                 lease instanceof ZLinkOwnerLeaseFound found
                                                 && found.isLiveFor(
-                                                        source.ownerId(),
-                                                        Long.parseUnsignedLong(
-                                                                source.leaseGeneration()))
+                                                        source.ownerId(), source.leaseGeneration())
                                         ? send.apply(stored)
                                         : CompletableFuture.completedFuture(
-                                                ZLinkRelocationReplyRow.SOURCE_LEASE_EXPIRED))
+                                                State.SOURCE_LEASE_EXPIRED))
                 .thenCompose(
                         state ->
                                 retry(

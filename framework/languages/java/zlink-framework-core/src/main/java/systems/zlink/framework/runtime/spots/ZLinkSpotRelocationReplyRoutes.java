@@ -7,6 +7,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.QueuedRecord;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
@@ -36,7 +37,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     private static final Duration RETENTION = Duration.ofHours(24);
 
     private final Map<OperationId, Route> routes = new HashMap<>();
-    private final ZLinkStateLane stateLane;
+    final ZLinkStateLane stateLane;
 
     ZLinkSpotRelocationReplyRoutes() {
         this(new ZLinkStateLane());
@@ -243,170 +244,104 @@ final class ZLinkSpotRelocationReplyRoutes {
         stateLane.runNowOrQueue(() -> routes.remove(operation));
     }
 
-    void bindCommitted(
-            byte[] acceptedRecord,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
-        bindCommitted(
-                List.of(acceptedRecord),
-                targetNodeRid,
-                targetNodeGeneration,
-                targetAttemptGeneration);
-    }
-
     CompletionStage<Void> bindCommittedAsync(
-            List<byte[]> acceptedRecords,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
+            Map<String, List<QueuedRecord>> journal, TargetFence target) {
         return stateLane.runNowOrQueue(
                 () -> {
-                    bindCommittedOnLane(
-                            acceptedRecords,
-                            targetNodeRid,
-                            targetNodeGeneration,
-                            targetAttemptGeneration);
+                    List<Route> selected = new ArrayList<>();
+                    journal.forEach(
+                            (lane, queued) -> {
+                                boolean actor = lane.startsWith("actor:");
+                                if (actor || lane.equals("spot")) {
+                                    for (var record : queued) {
+                                        selectForBinding(record.payload(), actor, target, selected);
+                                    }
+                                }
+                            });
+                    selected.forEach(route -> route.target = target);
                     return null;
                 });
     }
 
-    void bindCommitted(
-            List<byte[]> acceptedRecords,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
-        inStateLane(
+    CompletionStage<Void> clearCommittedAsync(TargetFence target) {
+        return stateLane.runNowOrQueue(
                 () -> {
-                    bindCommittedOnLane(
-                            acceptedRecords,
-                            targetNodeRid,
-                            targetNodeGeneration,
-                            targetAttemptGeneration);
+                    for (var route : routes.values()) {
+                        if (route.target == target) {
+                            route.target = null;
+                        }
+                    }
                     return null;
                 });
     }
 
-    private void bindCommittedOnLane(
-            List<byte[]> acceptedRecords,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
-        Objects.requireNonNull(acceptedRecords, "acceptedRecords");
-        Objects.requireNonNull(targetNodeRid, "targetNodeRid");
-        // targetNodeGeneration is a lifecycle-generation opaque equality
-        // token (.NET ulong); a value with bit 63 set decodes to a negative
-        // Java long, which is legitimate — only zero is unassigned. A signed
-        // `<= 0` sentinel wrongly rejected it and flattened the failure to
-        // STORE_UNAVAILABLE (spec 01-glossary lifecycle generation).
-        if (targetNodeGeneration == 0 || targetAttemptGeneration <= 0) {
-            throw new IllegalArgumentException(
-                    "committed target reply fence requires a non-zero target node"
-                            + " generation and a positive target attempt generation");
-        }
-        List<Route> selected = new ArrayList<>();
-        for (byte[] acceptedRecord : acceptedRecords) {
-            var frozen = ZLinkServiceFrozenRecordCodec.decodeSpot(acceptedRecord);
-            if (frozen.replyRouteId().isEmpty()) {
-                continue;
-            }
-            OperationId operation = new OperationId(frozen.operationHigh(), frozen.operationLow());
-            Route route = routes.get(operation);
-            if (route == null
-                    || !route.sourceOwnerId.equals(frozen.sourceOwnerId())
-                    || route.sourceOwnerLeaseGeneration != frozen.sourceOwnerLeaseGeneration()
-                    || route.committed
-                            && (!targetNodeRid.equals(route.targetNodeRid)
-                                    || route.targetNodeGeneration != targetNodeGeneration
-                                    || route.targetAttemptGeneration != targetAttemptGeneration)) {
-                throw new IllegalStateException(
-                        "committed relocation reply capability is unavailable");
-            }
-            selected.add(route);
-        }
-        for (Route route : selected) {
-            route.targetNodeRid = targetNodeRid;
-            route.targetNodeGeneration = targetNodeGeneration;
-            route.targetAttemptGeneration = targetAttemptGeneration;
-            route.committed = true;
-        }
-    }
-
-    void bindActorCommitted(
-            List<byte[]> acceptedRecords,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
-        inStateLane(
-                () -> {
-                    bindActorCommittedOnLane(
-                            acceptedRecords,
-                            targetNodeRid,
-                            targetNodeGeneration,
-                            targetAttemptGeneration);
-                    return null;
-                });
-    }
-
-    private void bindActorCommittedOnLane(
-            List<byte[]> acceptedRecords,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
-        Objects.requireNonNull(acceptedRecords, "acceptedRecords");
-        Objects.requireNonNull(targetNodeRid, "targetNodeRid");
-        // targetNodeGeneration is a lifecycle-generation opaque equality
-        // token (.NET ulong); a value with bit 63 set decodes to a negative
-        // Java long, which is legitimate — only zero is unassigned. A signed
-        // `<= 0` sentinel wrongly rejected it and flattened the failure to
-        // STORE_UNAVAILABLE (spec 01-glossary lifecycle generation).
-        if (targetNodeGeneration == 0 || targetAttemptGeneration <= 0) {
-            throw new IllegalArgumentException(
-                    "committed target reply fence requires a non-zero target node"
-                            + " generation and a positive target attempt generation");
-        }
-        List<Route> selected = new ArrayList<>();
-        for (byte[] acceptedRecord : acceptedRecords) {
+    private void selectForBinding(
+            byte[] acceptedRecord, boolean actor, TargetFence target, List<Route> selected) {
+        if (actor) {
             var frozen = ZLinkServiceFrozenRecordCodec.decodeActor(acceptedRecord);
-            if (frozen.replyRouteId().isEmpty()) {
-                continue;
-            }
-            OperationId operation = new OperationId(frozen.operationHigh(), frozen.operationLow());
-            Route route = routes.get(operation);
-            if (route == null
-                    || !route.sourceOwnerId.equals(frozen.sourceOwnerId())
-                    || route.sourceOwnerLeaseGeneration != frozen.sourceOwnerLeaseGeneration()
-                    || route.committed
-                            && (!targetNodeRid.equals(route.targetNodeRid)
-                                    || route.targetNodeGeneration != targetNodeGeneration
-                                    || route.targetAttemptGeneration != targetAttemptGeneration)) {
-                throw new IllegalStateException(
-                        "committed Actor relocation reply capability is unavailable");
-            }
-            selected.add(route);
-        }
-        for (Route route : selected) {
-            route.targetNodeRid = targetNodeRid;
-            route.targetNodeGeneration = targetNodeGeneration;
-            route.targetAttemptGeneration = targetAttemptGeneration;
-            route.committed = true;
+            if (frozen.replyRouteId().isEmpty()) return;
+            selected.add(
+                    requireBindableRoute(
+                            new OperationId(frozen.operationHigh(), frozen.operationLow()),
+                            frozen.sourceOwnerId(),
+                            frozen.sourceOwnerLeaseGeneration(),
+                            target,
+                            true));
+        } else {
+            var frozen = ZLinkServiceFrozenRecordCodec.decodeSpot(acceptedRecord);
+            if (frozen.replyRouteId().isEmpty()) return;
+            selected.add(
+                    requireBindableRoute(
+                            new OperationId(frozen.operationHigh(), frozen.operationLow()),
+                            frozen.sourceOwnerId(),
+                            frozen.sourceOwnerLeaseGeneration(),
+                            target,
+                            false));
         }
     }
 
-    CompletionStage<Void> bindActorCommittedAsync(
-            List<byte[]> acceptedRecords,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAttemptGeneration) {
-        return stateLane.runNowOrQueue(
-                () -> {
-                    bindActorCommittedOnLane(
-                            acceptedRecords,
-                            targetNodeRid,
-                            targetNodeGeneration,
-                            targetAttemptGeneration);
-                    return null;
-                });
+    private Route requireBindableRoute(
+            OperationId operation,
+            String sourceOwnerId,
+            long sourceOwnerLeaseGeneration,
+            TargetFence target,
+            boolean actor) {
+        Route route = routes.get(operation);
+        if (route == null
+                || !route.sourceOwnerId.equals(sourceOwnerId)
+                || route.sourceOwnerLeaseGeneration != sourceOwnerLeaseGeneration
+                || route.target != null && !route.target.sameBinding(target)) {
+            throw new IllegalStateException(
+                    actor
+                            ? "committed Actor relocation reply capability is unavailable"
+                            : "committed relocation reply capability is unavailable");
+        }
+        return route;
+    }
+
+    /** The bound instance identifies the capture that owns a route. */
+    static final class TargetFence {
+        private final RoutingId nodeRid;
+        private final long nodeGeneration;
+        private final long attemptGeneration;
+
+        TargetFence(RoutingId nodeRid, long nodeGeneration, long attemptGeneration) {
+            this.nodeRid = Objects.requireNonNull(nodeRid, "targetNodeRid");
+            if (nodeGeneration == 0 || attemptGeneration <= 0) {
+                throw new IllegalArgumentException(
+                        "committed target reply fence requires a non-zero target node"
+                                + " generation and a positive target attempt generation");
+            }
+            this.nodeGeneration = nodeGeneration;
+            this.attemptGeneration = attemptGeneration;
+        }
+
+        // An equivalent binding may be renewed by a different capture.
+        private boolean sameBinding(TargetFence other) {
+            return nodeRid.equals(other.nodeRid)
+                    && nodeGeneration == other.nodeGeneration
+                    && attemptGeneration == other.attemptGeneration;
+        }
     }
 
     /**
@@ -459,7 +394,7 @@ final class ZLinkSpotRelocationReplyRoutes {
                             removeExpired(Instant.now());
                             Route route = routes.get(relay.operation());
                             if (route == null
-                                    || !route.committed
+                                    || route.target == null
                                     || !route.spotId.equals(relay.spotId())
                                     || route.objectGeneration != relay.objectGeneration()
                                     || !route.sourceOwnerId.equals(relay.sourceOwnerId())
@@ -467,9 +402,9 @@ final class ZLinkSpotRelocationReplyRoutes {
                                             != relay.sourceOwnerLeaseGeneration()
                                     || !route.sourceNodeRid.equals(relay.sourceNodeRid())
                                     || route.sourceNodeGeneration != relay.sourceNodeGeneration()
-                                    || !transportSource.equals(route.targetNodeRid)
-                                    || route.targetNodeGeneration != relay.targetNodeGeneration()
-                                    || route.targetAttemptGeneration
+                                    || !transportSource.equals(route.target.nodeRid)
+                                    || route.target.nodeGeneration != relay.targetNodeGeneration()
+                                    || route.target.attemptGeneration
                                             != relay.targetAttemptGeneration()
                                     || route.replyRouteId != relay.replyRouteId()
                                     || relay.hopCount() < 0
@@ -740,10 +675,7 @@ final class ZLinkSpotRelocationReplyRoutes {
         private final Instant expiresAt;
         private Delivery delivery;
         private Function<ZLinkFrameworkException, CompletionStage<Void>> failure;
-        private RoutingId targetNodeRid;
-        private long targetNodeGeneration;
-        private long targetAttemptGeneration;
-        private boolean committed;
+        private TargetFence target;
         private boolean relayInProgress;
         private boolean delivered;
 

@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -521,13 +522,13 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                 }
             } else if (operationOwner.take(entry) != null) {
                 var ack =
-                        new ZLinkServiceRelocationWireCodec.ReplyRelayAck(
+                        new ReplyRelayAck(
                                 relay.relocation(),
                                 relay.coordinator(),
                                 relay.operation(),
                                 relay.replyRouteId(),
                                 localSource,
-                                1);
+                                ReplyRelayAck.TERMINAL_RECEIVED);
                 var received = entry.completion.handle((value, failure) -> ack);
                 entry.completeWithRelocationReply(reply);
                 completions.post(entry);
@@ -535,13 +536,13 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             }
         }
         return CompletableFuture.completedFuture(
-                new ZLinkServiceRelocationWireCodec.ReplyRelayAck(
+                new ReplyRelayAck(
                         relay.relocation(),
                         relay.coordinator(),
                         relay.operation(),
                         relay.replyRouteId(),
                         localSource,
-                        2));
+                        ReplyRelayAck.ALREADY_TERMINAL));
     }
 
     public <T> boolean complete(UUID id, T value) {

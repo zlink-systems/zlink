@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
@@ -2466,8 +2468,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                             throw new ZLinkFrameworkException(
                                                                     ZLinkFrameworkErrorKind
                                                                             .UNAVAILABLE,
-                                                                    "Actor is sealed for"
-                                                                            + " relocation: "
+                                                                    "Actor is sealed for relocation: "
                                                                             + actorId);
                                                         }
                                                         context.state.closeDestroyAdmission(
@@ -3616,14 +3617,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                         ZLinkFrameworkErrorKind
                                                                                 .UNAVAILABLE,
                                                                         target == null
-                                                                                ? "Message Follow"
-                                                                                        + " has no"
-                                                                                        + " current"
-                                                                                        + " first-target"
-                                                                                        + " route"
-                                                                                : "Message Follow"
-                                                                                        + " loop"
-                                                                                        + " detected"));
+                                                                                ? "Message Follow has no current first-target route"
+                                                                                : "Message Follow loop detected"));
                                                     }
                                                     return spotNode.forwardMessageFollowActor(
                                                             header, target, parts);
@@ -3913,7 +3908,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 : ZLinkChannelEnvelope.KIND_COMMAND,
                         target.routerChannelId(),
                         ZLinkActorSpotRoutePackets.ACTOR_PACKET_NAME,
-                        "application/octet-stream",
+                        BINARY_CONTENT_TYPE,
                         null,
                         Map.of(),
                         null);
@@ -4903,8 +4898,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     null,
                                     CompletableFuture.failedFuture(
                                             new IllegalStateException(
-                                                    "relocation source Actor context is"
-                                                            + " unavailable: "
+                                                    "relocation source Actor context is unavailable: "
                                                             + actorId)))
                             : new RelocationSourceCheck(actor, context, null);
                 });

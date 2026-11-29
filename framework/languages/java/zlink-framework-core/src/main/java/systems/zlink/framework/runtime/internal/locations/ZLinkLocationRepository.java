@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 
 import java.time.Duration;
 import java.util.List;
@@ -196,12 +197,7 @@ public interface ZLinkLocationRepository {
                         rows ->
                                 rows.stream()
                                         .map(ZLinkRelocationReplyRow.Stored::row)
-                                        .filter(
-                                                row ->
-                                                        row.state()
-                                                                .equals(
-                                                                        ZLinkRelocationReplyRow
-                                                                                .PENDING))
+                                        .filter(row -> row.state() == State.PENDING)
                                         .toList());
     }
 

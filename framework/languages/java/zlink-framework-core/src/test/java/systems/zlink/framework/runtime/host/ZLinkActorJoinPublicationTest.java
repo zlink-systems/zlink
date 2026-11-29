@@ -249,7 +249,7 @@ final class ZLinkActorJoinPublicationTest {
 
     private static final class NormalizationStore implements ZLinkLocationStore {
         private static final ZLinkStoreKey ACTOR_ROW =
-                new ZLinkStoreKey("authority\0actor\0" + ACTOR);
+                ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(ACTOR));
         private static final ObjectMapper JSON = new ObjectMapper();
 
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();

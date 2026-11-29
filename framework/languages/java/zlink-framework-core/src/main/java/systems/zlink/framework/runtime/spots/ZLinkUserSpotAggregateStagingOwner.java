@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
+import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
@@ -346,7 +347,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 staged,
                 () ->
                         new PendingIngress(
-                                "spot",
+                                SPOT_LANE,
                                 spot -> {
                                     var route = spot.committedInstanceRoute();
                                     return () -> acceptedJournalRecord.apply(route);
@@ -630,7 +631,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
             Staged staged, PendingIngress ingress, byte[] record) {
         CompletionStage<List<byte[]>> replay;
         try {
-            if (ingress.laneId().equals("spot")) {
+            if (ingress.laneId().equals(SPOT_LANE)) {
                 replay = replaySpot(staged, ZLinkSpotAcceptedJournal.decode(record));
             } else {
                 replay =
@@ -1277,7 +1278,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {
-            if (laneId.equals("spot")) {
+            if (laneId.equals(SPOT_LANE)) {
                 return spot.enqueue(record, recordSizeHint, turn, admission);
             }
             if (laneId.startsWith("actor:")) {
@@ -1546,7 +1547,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 Consumer<Throwable> failure,
                 CompletableFuture<Boolean> confirmation) {
             this(
-                    actor ? "actor:" + objectId : "spot",
+                    actor ? "actor:" + objectId : SPOT_LANE,
                     frozenRecord(record.clone()),
                     record.length,
                     reply,

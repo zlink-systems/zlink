@@ -820,17 +820,29 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         && this.objectDescriptors != null
                                 ? publishRecordedOptionChange()
                                 : CompletableFuture.<Void>completedFuture(null);
-                return spotRetire == null
-                        ? publication
-                        : publication.thenCompose(
-                                ignored ->
-                                        spotRetire.renewReplyRows(
-                                                locationRuntime.ownerLeaseRenewedAt()));
+                if (spotRetire != null) {
+                    publication.thenRun(this::renewReplyRowsAfterLeasePublication);
+                }
+                return publication;
             }
             return state == ZLinkFrameworkRuntimeState.PREPARING
                     ? preparing.get()
                     : recoverOwnerLeaseDescriptors(state);
         };
+    }
+
+    private void renewReplyRowsAfterLeasePublication() {
+        CompletableFuture.completedFuture(locationRuntime.ownerLeaseRenewedAt())
+                .thenCompose(spotRetire::renewReplyRows)
+                .exceptionally(
+                        failure -> {
+                            Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                    .log(
+                                            java.util.logging.Level.WARNING,
+                                            "Relocation reply row retention renewal failed",
+                                            unwrapCompletionFailure(failure));
+                            return null;
+                        });
     }
 
     /** An unconfirmed publication leaves the change recorded for the next renewal. */
@@ -1651,8 +1663,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         : CompletableFuture.failedFuture(
                                                 new RelocationBlockedException(
                                                         toPublicRelocationReason(reason),
-                                                        "Host relocation target preflight"
-                                                                + " failed")));
+                                                        "Host relocation target preflight failed")));
     }
 
     private CompletionStage<Void> validateRelocationTargetPopulation(

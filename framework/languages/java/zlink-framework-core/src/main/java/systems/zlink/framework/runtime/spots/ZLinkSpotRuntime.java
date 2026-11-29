@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -1462,7 +1465,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6AWireCodec.ApplicationPayload(
                                 "zlink.user-spot-create",
-                                "application/zlink-framework-json-v1",
+                                LEGACY_JSON_CONTENT_TYPE,
                                 applicationBytes));
         if (envelope.length > 1024 * 1024) {
             return CompletableFuture.failedFuture(
@@ -1697,9 +1700,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                             throw new ZLinkFrameworkException(
                                                                                     ZLinkFrameworkErrorKind
                                                                                             .UNAVAILABLE,
-                                                                                    "User Spot"
-                                                                                            + " authority"
-                                                                                            + " is unavailable");
+                                                                                    "User Spot authority is unavailable");
                                                                         }
                                                                         return existing;
                                                                     });
@@ -2296,49 +2297,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 acceptedRecord, received, spotId, objectGeneration);
     }
 
-    void bindCommittedRelocationReplies(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            long targetAuthorityOwnerGeneration) {
-        bindCommittedRelocationReplies(
-                journal,
-                targetNodeRid,
-                targetNodeGeneration,
-                Map.of("spot", targetAuthorityOwnerGeneration));
-    }
-
-    void bindCommittedRelocationReplies(
-            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            Map<String, Long> targetAuthorityOwnerGenerations) {
-        List<byte[]> records =
-                journal.getOrDefault("spot", List.of()).stream()
-                        .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                        .toList();
-        relocationReplyRoutes.bindCommitted(
-                records,
-                targetNodeRid,
-                targetNodeGeneration,
-                targetAuthorityOwnerGenerations.getOrDefault("spot", 0L));
-        journal.forEach(
-                (lane, queued) -> {
-                    if (!lane.startsWith("actor:")) {
-                        return;
-                    }
-                    String actorId = lane.substring("actor:".length());
-                    long generation = targetAuthorityOwnerGenerations.getOrDefault(actorId, 0L);
-                    relocationReplyRoutes.bindActorCommitted(
-                            queued.stream()
-                                    .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                                    .toList(),
-                            targetNodeRid,
-                            targetNodeGeneration,
-                            generation);
-                });
-    }
-
     /** Expired-owner terminal of one relocated object's pending requests (spec 28 §4.4). */
     CompletionStage<Void> failRelocationRepliesUnavailable(
             boolean actor, String objectId, long objectGeneration) {
@@ -2350,33 +2308,21 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             RoutingId targetNodeRid,
             long targetNodeGeneration,
             long targetAttemptGeneration) {
-        List<CompletionStage<Void>> pending = new ArrayList<>();
-        journal.forEach(
-                (lane, queued) -> {
-                    var records =
-                            queued.stream()
-                                    .map(ZLinkSerialExecutionQueue.QueuedRecord::payload)
-                                    .toList();
-                    if (lane.equals("spot")) {
-                        pending.add(
-                                relocationReplyRoutes.bindCommittedAsync(
-                                        records,
-                                        targetNodeRid,
-                                        targetNodeGeneration,
-                                        targetAttemptGeneration));
-                    } else if (lane.startsWith("actor:")) {
-                        pending.add(
-                                relocationReplyRoutes.bindActorCommittedAsync(
-                                        records,
-                                        targetNodeRid,
-                                        targetNodeGeneration,
-                                        targetAttemptGeneration));
-                    }
-                });
-        return CompletableFuture.allOf(
-                pending.stream()
-                        .map(CompletionStage::toCompletableFuture)
-                        .toArray(CompletableFuture[]::new));
+        return bindRelocationRepliesAsync(
+                journal,
+                new ZLinkSpotRelocationReplyRoutes.TargetFence(
+                        targetNodeRid, targetNodeGeneration, targetAttemptGeneration));
+    }
+
+    CompletionStage<Void> bindRelocationRepliesAsync(
+            Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal,
+            ZLinkSpotRelocationReplyRoutes.TargetFence target) {
+        return relocationReplyRoutes.bindCommittedAsync(journal, target);
+    }
+
+    CompletionStage<Void> clearRelocationRepliesAsync(
+            ZLinkSpotRelocationReplyRoutes.TargetFence target) {
+        return relocationReplyRoutes.clearCommittedAsync(target);
     }
 
     CompletionStage<ZLinkSpotRelocationReplyRoutes.Ack> relayRelocationReply(
@@ -5140,7 +5086,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         payload,
                                         join,
                                         join.payload() == null
-                                                ? "application/octet-stream"
+                                                ? BINARY_CONTENT_TYPE
                                                 : join.payload().contentType())
                                 .whenComplete((ignored, error) -> payload.close());
                     } catch (RuntimeException error) {

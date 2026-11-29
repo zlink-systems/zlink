@@ -11,6 +11,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
@@ -51,7 +52,7 @@ final class ZLinkProviderAuthorityRepository {
     private static final String AGGREGATE_PREFIX = "zlink:v11:aggregate:";
     private static final byte AGGREGATE_STAGING = 0;
     static final byte AGGREGATE_PREPARED = 1;
-    private static final byte AGGREGATE_COMMITTED = 2;
+    static final byte AGGREGATE_COMMITTED = 2;
     private static final byte AGGREGATE_ABORTED = 3;
     private static final Duration AGGREGATE_PREPARE_RETRY_WINDOW = Duration.ofSeconds(5);
     private final ZLinkLocationStore provider;
@@ -180,7 +181,10 @@ final class ZLinkProviderAuthorityRepository {
 
     private CompletionStage<Map<ZLinkStoreKey, Long>> readCapacityPage(
             String prefix, ZLinkStoreScanCursor cursor, Map<ZLinkStoreKey, Long> counts) {
-        return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, 1_000), () -> false)
+        return provider.scan(
+                        new ZLinkStoreScanRequest(
+                                prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
+                        () -> false)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
@@ -1276,8 +1280,7 @@ final class ZLinkProviderAuthorityRepository {
                                                             != null) {
                                                 throw new ZLinkFrameworkException(
                                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                        "Ended authority requires relocation"
-                                                                + " recovery");
+                                                        "Ended authority requires relocation recovery");
                                             }
                                         }
                                         return provider.read(sourceKey, cancellation)
@@ -1448,7 +1451,10 @@ final class ZLinkProviderAuthorityRepository {
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
             boolean requireSteadyReady) {
         return provider.scan(
-                        new ZLinkStoreScanRequest(ACTOR_AUTHORITY_PREIMAGE_PREFIX, cursor, 1000),
+                        new ZLinkStoreScanRequest(
+                                ACTOR_AUTHORITY_PREIMAGE_PREFIX,
+                                cursor,
+                                ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
                         cancellation)
                 .thenCompose(
                         result -> {
@@ -1640,14 +1646,13 @@ final class ZLinkProviderAuthorityRepository {
                         deltas.change(allocation.descriptor(), allocation.capacityBundle(), 0, -1);
                     }
                     deltas.appendTo(mutations);
-                    var keys = new java.util.HashSet<ZLinkStoreKey>();
-                    conditions.forEach(condition -> keys.addAll(condition.keys()));
-                    mutations.forEach(mutation -> keys.add(mutation.key()));
-                    if (keys.size() > ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS)
+                    var request = new ZLinkStoreWriteRequest(conditions, mutations);
+                    if (ZLinkLocationStoreLimits.batchLimit(request)
+                            != ZLinkLocationStoreLimits.BatchLimit.WITHIN_LIMITS)
                         throw new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "User Spot member release exceeds one Location Store batch");
-                    return write(new ZLinkStoreWriteRequest(conditions, mutations), cancellation)
+                    return write(request, cancellation)
                             .thenApply(
                                     result -> {
                                         if (!(result instanceof ZLinkStoreWriteApplied))
@@ -2434,8 +2439,8 @@ final class ZLinkProviderAuthorityRepository {
                                                 List<ZLinkStoreCondition> conditions =
                                                         new ArrayList<>();
                                                 conditions.add(
-                                                        new ZLinkStoreVersionCondition(
-                                                                marker, found.value().version()));
+                                                        ZLinkAggregateCommitBatch.markerCondition(
+                                                                fence, found.value().version()));
                                                 return requireLiveOwner(
                                                                 request.targetOwner(),
                                                                 conditions,
@@ -2457,10 +2462,13 @@ final class ZLinkProviderAuthorityRepository {
                                                                                         ZLinkAggregateCommitResult
                                                                                                 .STALE));
                                                                     }
-                                                                    var mutations =
-                                                                            ZLinkCapacityCounters
-                                                                                    .aggregateCommit(
+                                                                    var batch =
+                                                                            ZLinkAggregateCommitBatch
+                                                                                    .create(
+                                                                                            fence,
                                                                                             request,
+                                                                                            acceptedReplies,
+                                                                                            conditions,
                                                                                             index ->
                                                                                                     decode(
                                                                                                                     rows.get(
@@ -2468,19 +2476,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                                                                             .value()
                                                                                                                             .bytes())
                                                                                                             .allocation());
-                                                                    mutations.add(
-                                                                            new ZLinkStorePut(
-                                                                                    marker,
-                                                                                    encodeAggregate(
-                                                                                            AGGREGATE_COMMITTED,
-                                                                                            request),
-                                                                                    null));
-                                                                    return writeAggregateCommit(
-                                                                                    fence,
-                                                                                    request,
-                                                                                    acceptedReplies,
-                                                                                    conditions,
-                                                                                    mutations,
+                                                                    return write(
+                                                                                    batch,
                                                                                     opaqueCancellation)
                                                                             .thenCompose(
                                                                                     result -> {
@@ -2507,53 +2504,6 @@ final class ZLinkProviderAuthorityRepository {
                                                                                     });
                                                                 });
                                             });
-                        });
-    }
-
-    private CompletionStage<ZLinkStoreWriteResult> writeAggregateCommit(
-            ZLinkAggregateFence fence,
-            ZLinkAggregatePrepareRequest request,
-            List<ZLinkRelocationReplyRow> acceptedReplies,
-            List<ZLinkStoreCondition> conditions,
-            List<ZLinkStoreMutation> mutations,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        var keys = new java.util.HashSet<ZLinkStoreKey>();
-        var participants =
-                request.participants().stream()
-                        .map(ZLinkAggregateParticipant::authorityKey)
-                        .collect(java.util.stream.Collectors.toSet());
-        for (var row : acceptedReplies) {
-            if (!row.relocationId().equals(fence.aggregateId())
-                    || !row.state().equals(ZLinkRelocationReplyRow.ACCEPTED)
-                    || !row.writer().equals(request.targetOwner())
-                    || !participants.contains(row.objectKey())
-                    || !keys.add(row.key())) {
-                return failed(
-                        new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
-                                "Accepted relocation reply does not match the commit fence."));
-            }
-            conditions.add(new ZLinkStoreMissingCondition(row.key()));
-            mutations.add(
-                    new ZLinkStorePut(
-                            row.key(), row.encode(), ZLinkRelocationReplyRow.ACTIVE_RETENTION));
-        }
-        return completed(null)
-                .thenCompose(
-                        ignored ->
-                                write(
-                                        new ZLinkStoreWriteRequest(conditions, mutations),
-                                        cancellation))
-                .exceptionallyCompose(
-                        failure -> {
-                            var cause = unwrapReplyWrite(failure);
-                            return failed(
-                                    cause instanceof IllegalArgumentException
-                                            ? new ZLinkFrameworkException(
-                                                    ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                                    "Relocation commit exceeds the Location Store"
-                                                            + " batch bounds.",
-                                                    cause)
-                                            : cause);
                         });
     }
 
@@ -2592,8 +2542,7 @@ final class ZLinkProviderAuthorityRepository {
                                                             new ZLinkFrameworkException(
                                                                     ZLinkFrameworkErrorKind
                                                                             .DATA_LOST,
-                                                                    "Relocation reply writer lease"
-                                                                            + " ended."));
+                                                                    "Relocation reply writer lease ended."));
                                                 }
                                                 return completed(null)
                                                         .thenCompose(
@@ -2628,10 +2577,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                                     ? new ZLinkFrameworkException(
                                                                                             ZLinkFrameworkErrorKind
                                                                                                     .UNAVAILABLE,
-                                                                                            "Relocation"
-                                                                                                    + " reply"
-                                                                                                    + " row CAS"
-                                                                                                    + " conflicted.")
+                                                                                            "Relocation reply row CAS conflicted.")
                                                                                     : unwrapReplyWrite(
                                                                                             outcome
                                                                                                     .failure()));
@@ -2680,7 +2626,10 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreScanCursor cursor,
             List<ZLinkRelocationReplyRow.Stored> rows,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, 1_000), cancellation)
+        return provider.scan(
+                        new ZLinkStoreScanRequest(
+                                prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
+                        cancellation)
                 .thenCompose(
                         result -> {
                             if (!(result instanceof ZLinkStoreScanPageResult pageResult)) {
@@ -2914,7 +2863,11 @@ final class ZLinkProviderAuthorityRepository {
             List<ZLinkStoreScanItem> items,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         return provider.scan(
-                        new ZLinkStoreScanRequest(AGGREGATE_PREFIX, cursor, 1000), cancellation)
+                        new ZLinkStoreScanRequest(
+                                AGGREGATE_PREFIX,
+                                cursor,
+                                ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
+                        cancellation)
                 .thenComposeAsync(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired)
@@ -3097,15 +3050,13 @@ final class ZLinkProviderAuthorityRepository {
                                                             .version()
                                                             .equals(item.value().version()))
                                                         throw new ZLinkConfigurationException(
-                                                                "v11 aggregate changed during"
-                                                                        + " conversion: "
+                                                                "v11 aggregate changed during conversion: "
                                                                         + item.key().value());
                                                     if (!(read
                                                             instanceof
                                                             ZLinkStoreReadFound capacity))
                                                         throw new ZLinkConfigurationException(
-                                                                "Missing v11 capacity for aggregate"
-                                                                        + " "
+                                                                "Missing v11 capacity for aggregate "
                                                                         + item.key().value());
                                                     var row =
                                                             projected == null
@@ -3242,7 +3193,10 @@ final class ZLinkProviderAuthorityRepository {
             return failed(
                     new java.util.concurrent.TimeoutException("host shutdown deadline expired"));
         return provider.scan(
-                        new ZLinkStoreScanRequest(AUTHORITY_PREIMAGE_PREFIX, cursor, 1000),
+                        new ZLinkStoreScanRequest(
+                                AUTHORITY_PREIMAGE_PREFIX,
+                                cursor,
+                                ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
                         cancellation)
                 .thenCompose(
                         result -> {
@@ -3948,7 +3902,10 @@ final class ZLinkProviderAuthorityRepository {
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
             int restartCount) {
         return provider.scan(
-                        new ZLinkStoreScanRequest(AUTHORITY_PREIMAGE_PREFIX, cursor, 1000),
+                        new ZLinkStoreScanRequest(
+                                AUTHORITY_PREIMAGE_PREFIX,
+                                cursor,
+                                ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
                         cancellation)
                 .thenCompose(
                         result -> {
@@ -5076,8 +5033,7 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     static ZLinkStoreKey authorityKey(String key) {
-        ZLinkAuthorityKeyCodec.AuthorityIdentity identity = ZLinkAuthorityKeyCodec.decode(key);
-        return ZLinkOpaqueRecordKey.of("authority", identity.kind(), identity.id());
+        return ZLinkAuthorityKeyCodec.storeKey(key);
     }
 
     // Reverses authorityKey(): recovers the "zla1:..." authority-key

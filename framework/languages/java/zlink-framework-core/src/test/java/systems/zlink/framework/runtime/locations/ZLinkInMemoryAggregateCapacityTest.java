@@ -6,10 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -18,7 +23,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 final class ZLinkInMemoryAggregateCapacityTest {
     private static final Instant NOW = Instant.parse("2026-07-23T00:00:00Z");
@@ -26,6 +33,60 @@ final class ZLinkInMemoryAggregateCapacityTest {
             new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.from("source-node"));
     private static final ZLinkMeshNodeDescriptorKey TARGET_DESCRIPTOR =
             new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.from("target-node"));
+
+    @ParameterizedTest
+    @CsvSource({"2048, 6", "1750, 800"})
+    void oversizedReplyBatchLeavesAuthorityAndReplyRowsUnchanged(int count, int ownerLength)
+            throws Exception {
+        var fixture = fixture();
+        var request =
+                aggregateRequest(
+                        UUID.randomUUID(), fixture.current, fixture.target, new byte[] {2});
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(request, () -> false)
+                                .toCompletableFuture()
+                                .get());
+        var source = new ZLinkRelocationReplyRow.Source("x".repeat(ownerLength), 1, "01", 1);
+        var replies =
+                IntStream.rangeClosed(1, count)
+                        .mapToObj(
+                                index ->
+                                        new ZLinkRelocationReplyRow(
+                                                request.aggregateId(),
+                                                fixture.key,
+                                                source,
+                                                "%032x".formatted(index),
+                                                Integer.toString(index),
+                                                request.targetOwner(),
+                                                State.ACCEPTED,
+                                                null))
+                        .toList();
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.store
+                                        .commitAggregate(prepared.fence(), replies, () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+
+        assertEquals(
+                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
+        assertEquals(
+                Optional.empty(),
+                fixture.store
+                        .readRelocationReply(
+                                request.aggregateId(), source, replies.getFirst().operationId())
+                        .toCompletableFuture()
+                        .join());
+        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+    }
 
     @Test
     void aggregateReservesCapacityUntilAggregateAbort() throws Exception {
@@ -338,7 +399,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 descriptor.equals(TARGET_DESCRIPTOR) && !targetDescriptorLive.get()
                                         ? null
                                         : descriptor(descriptor, generation, owner));
-        String key = "zla1:a:4:mesh:7:actor-1";
+        String key = ZLinkAuthorityKeyCodec.actor("actor-1");
         ZLinkAuthoritySnapshot current = createActive(store, key, source);
         return new Fixture(
                 store, key, source, target, current, sourceLive, targetLive, targetDescriptorLive);
@@ -394,7 +455,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                 1,
                 List.of(
                         new ZLinkAggregateParticipant(
-                                "zla1:a:4:mesh:7:actor-1",
+                                ZLinkAuthorityKeyCodec.actor("actor-1"),
                                 current.objectGeneration(),
                                 current.authorityOwnerGeneration(),
                                 current.storeVersion(),

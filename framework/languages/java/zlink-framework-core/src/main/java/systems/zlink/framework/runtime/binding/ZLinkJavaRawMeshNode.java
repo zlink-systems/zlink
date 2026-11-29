@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.ACCEPTED_RECORD_OVERHEAD_BYTES;
 
 import systems.zlink.contracts.core.Context;
@@ -980,7 +981,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 encodeFrozenMetadata(metadata),
                 wire.encodeApplicationPayload(
                         new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                packetName, "application/zlink-framework-json-v1", payload)));
+                                packetName, LEGACY_JSON_CONTENT_TYPE, payload)));
     }
 
     private ZLinkServiceM6BWireCodec.ActorRouteFence localActorMessageTarget(
@@ -5030,6 +5031,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 ? "Operation failed because submission capacity is unavailable."
                                 : cause.getMessage(),
                         cause);
+    }
+
+    static Throwable bindingRequestFailure(Throwable failure) {
+        if (failure instanceof ZLinkFrameworkException framework
+                && framework.kind() == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                && requestResult(framework.getCause()) == RequestResult.TIMED_OUT) {
+            return new ZlinkRequestException(RequestResult.TIMED_OUT);
+        }
+        return failure;
     }
 
     /** Returns null when the original failure has no typed request projection. */
@@ -10005,7 +10015,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return Optional.empty();
         }
         return "application/json".equals(contentType)
-                        || "application/zlink-framework-json-v1".equals(contentType)
+                        || LEGACY_JSON_CONTENT_TYPE.equals(contentType)
                 ? Optional.of(ZLinkStreamCodec.JSON)
                 : Optional.empty();
     }

@@ -2,7 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpointTest.*;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

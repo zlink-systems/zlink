@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.QueuedRecord;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -112,7 +113,11 @@ final class ZLinkSpotRelocationReplyRoutesTest {
         RoutingId target = RoutingId.from("target-node");
 
         registration.releaseForRelocation();
-        routes.bindCommitted(List.of(accepted), target, 7, 9);
+        routes.bindCommittedAsync(
+                        Map.of("spot", List.of(new QueuedRecord(1, accepted))),
+                        new ZLinkSpotRelocationReplyRoutes.TargetFence(target, 7, 9))
+                .toCompletableFuture()
+                .join();
         var relay =
                 new ZLinkSpotRelocationReplyRoutes.Relay(
                         new ZLinkSpotRelocationReplyRoutes.OperationId(1, 2),
@@ -203,7 +208,11 @@ final class ZLinkSpotRelocationReplyRoutesTest {
         var routes = new ZLinkSpotRelocationReplyRoutes();
         routes.register(accepted, received, "room-1", 1).releaseForRelocation();
         RoutingId target = RoutingId.from("target-node");
-        routes.bindCommitted(List.of(accepted), target, 7, 9);
+        routes.bindCommittedAsync(
+                        Map.of("spot", List.of(new QueuedRecord(1, accepted))),
+                        new ZLinkSpotRelocationReplyRoutes.TargetFence(target, 7, 9))
+                .toCompletableFuture()
+                .join();
 
         var ack =
                 routes.relay(
@@ -249,7 +258,12 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         () -> released.set(true))
                 .releaseForRelocation();
         RoutingId target = RoutingId.from("actor-target");
-        routes.bindActorCommitted(List.of(accepted), target, 5, 6);
+        var journal = Map.of("actor:actor-1", List.of(new QueuedRecord(1, accepted)));
+        var abortedFence = new ZLinkSpotRelocationReplyRoutes.TargetFence(target, 5, 6);
+        var replacementFence = new ZLinkSpotRelocationReplyRoutes.TargetFence(target, 5, 6);
+        routes.bindCommittedAsync(journal, abortedFence).toCompletableFuture().join();
+        routes.bindCommittedAsync(journal, replacementFence).toCompletableFuture().join();
+        routes.clearCommittedAsync(abortedFence).toCompletableFuture().join();
         var relay =
                 new ZLinkSpotRelocationReplyRoutes.Relay(
                         new ZLinkSpotRelocationReplyRoutes.OperationId(1, 2),

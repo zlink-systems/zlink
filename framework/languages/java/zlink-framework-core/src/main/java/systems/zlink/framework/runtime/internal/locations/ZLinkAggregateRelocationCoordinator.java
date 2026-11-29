@@ -149,13 +149,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                     != expected.size()) {
                                                                 return failed(
                                                                         new RelocationDataLostException(
-                                                                                "published"
-                                                                                        + " relocation"
-                                                                                        + " normalization"
-                                                                                        + " has an"
-                                                                                        + " unknown"
-                                                                                        + " participant"
-                                                                                        + " state"));
+                                                                                "published relocation normalization has an unknown participant state"));
                                                             }
                                                             CompletionStage<Void> writes =
                                                                     CompletableFuture
@@ -825,16 +819,13 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                                                 .aggregateId())))
                                                             return failed(
                                                                     new IllegalStateException(
-                                                                            "Relocation phase"
-                                                                                    + " authority"
-                                                                                    + " differs"));
+                                                                            "Relocation phase authority differs"));
                                                         if (snapshot.relocation() != null
                                                                 && snapshot.relocation().aborted()
                                                                 && !phase.equals("aborted"))
                                                             return failed(
                                                                     new IllegalStateException(
-                                                                            "Relocation was"
-                                                                                    + " aborted"));
+                                                                            "Relocation was aborted"));
                                                         if (snapshot.relocation() == null
                                                                 || snapshot.relocation()
                                                                         .hasReached(phase))
@@ -1074,12 +1065,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                         ? failed(original)
                                                                         : failed(
                                                                                 new PreparationOutcomeUnknownException(
-                                                                                        "aggregate"
-                                                                                                + " prepare"
-                                                                                                + " outcome"
-                                                                                                + " could"
-                                                                                                + " not be"
-                                                                                                + " reconciled",
+                                                                                        "aggregate prepare outcome could not be reconciled",
                                                                                         original,
                                                                                         new Prepared(
                                                                                                 expectedFence,
@@ -1505,11 +1491,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                                                             .targetDescriptor()
                                                                                                             .rid())) {
                                                                                 throw new RelocationDataLostException(
-                                                                                        "target"
-                                                                                                + " owner"
-                                                                                                + " generation"
-                                                                                                + " differs:"
-                                                                                                + " "
+                                                                                        "target owner generation differs: "
                                                                                                 + participant
                                                                                                         .authorityKey());
                                                                             }

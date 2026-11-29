@@ -288,12 +288,15 @@ public final class ZLinkServiceRelocationWireCodec {
             long replyRouteId,
             RequestSourceFence requestSource,
             int status) {
+        public static final int TERMINAL_RECEIVED = 1;
+        public static final int ALREADY_TERMINAL = 2;
+
         private void validate() {
             Objects.requireNonNull(relocation, "relocation").validate();
             Objects.requireNonNull(coordinator, "coordinator").validate();
             Objects.requireNonNull(operation, "operation").validate();
             Objects.requireNonNull(requestSource, "requestSource").validate();
-            if (replyRouteId == 0 || status != 1 && status != 2) {
+            if (replyRouteId == 0 || status != TERMINAL_RECEIVED && status != ALREADY_TERMINAL) {
                 throw invalid("command 46 field");
             }
         }

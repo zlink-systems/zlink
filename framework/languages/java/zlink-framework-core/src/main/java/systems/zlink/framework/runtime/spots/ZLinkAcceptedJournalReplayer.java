@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
+import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.TIMER_LANE_PREFIX;
+
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 
@@ -35,7 +38,7 @@ final class ZLinkAcceptedJournalReplayer
             String laneId, ZLinkSerialExecutionQueue.QueuedRecord queued) {
         Objects.requireNonNull(laneId, "laneId");
         Objects.requireNonNull(queued, "queued");
-        if (laneId.equals("spot") || laneId.startsWith("timer:")) {
+        if (isSpotLane(laneId)) {
             ZLinkSpotAcceptedJournal.Record record =
                     ZLinkSpotAcceptedJournal.decode(queued.payload());
             return complete(
@@ -91,7 +94,7 @@ final class ZLinkAcceptedJournalReplayer
             ZLinkSerialExecutionQueue.QueuedRecord queued,
             CompletionStage<Void> terminal,
             java.util.function.Consumer<CompletionStage<Void>> observe) {
-        if (laneId.equals("spot") || laneId.startsWith("timer:")) {
+        if (isSpotLane(laneId)) {
             var record = ZLinkSpotAcceptedJournal.decode(queued.payload());
             return prepareDispatch(
                     () -> spotDispatch.dispatch(record),
@@ -146,6 +149,10 @@ final class ZLinkAcceptedJournalReplayer
                                     else dispatched.completeExceptionally(unwrap(failure));
                                 })
                         .thenApply(reply -> null);
+    }
+
+    private static boolean isSpotLane(String laneId) {
+        return laneId.equals(SPOT_LANE) || laneId.startsWith(TIMER_LANE_PREFIX);
     }
 
     private static void requireActorLane(String laneId, ZLinkActorAcceptedJournal.Record record) {

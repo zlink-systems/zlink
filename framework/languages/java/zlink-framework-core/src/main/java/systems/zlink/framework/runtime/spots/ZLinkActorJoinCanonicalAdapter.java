@@ -119,8 +119,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                            "Prior relocation publication did not settle before the Join"
-                                    + " deadline."));
+                            "Prior relocation publication did not settle before the Join deadline."));
         }
         return lane.source()
                 .readActorAuthority(actor.actorId(), () -> System.nanoTime() - deadlineNanos >= 0)
@@ -141,8 +140,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                 return CompletableFuture.failedFuture(
                                         new ZLinkFrameworkException(
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                "Prior relocation has no local publication"
-                                                        + " attempt."));
+                                                "Prior relocation has no local publication attempt."));
                             }
                             var terminal = lane.client().targetPublication(relocationId);
                             CompletionStage<Void> wait =
@@ -172,8 +170,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                 return CompletableFuture.failedFuture(
                                         new ZLinkFrameworkException(
                                                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                                                "Prior relocation publication did not settle before"
-                                                        + " the Join deadline.",
+                                                "Prior relocation publication did not settle before the Join deadline.",
                                                 cause));
                             }
                             return CompletableFuture.failedFuture(cause);

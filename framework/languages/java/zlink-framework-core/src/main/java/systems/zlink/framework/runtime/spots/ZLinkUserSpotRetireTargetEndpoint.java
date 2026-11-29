@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -23,6 +26,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.Source;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
@@ -30,6 +34,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -372,7 +377,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 sourceLease,
                 sourceNode,
                 sourceGeneration,
-                ZLinkRelocationReplyRow.ACCEPTED,
+                State.ACCEPTED,
                 null);
     }
 
@@ -984,7 +989,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                 new CanonicalReplyPayload(
                                         new String(
                                                 record.parts().getFirst(), StandardCharsets.UTF_8),
-                                        "application/zlink-framework-json-v1",
+                                        LEGACY_JSON_CONTENT_TYPE,
                                         reply.getFirst());
                     } else {
                         var parts = reply.stream().map(Message::from).toList();
@@ -1062,7 +1067,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                 new systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime
                                         .LocalActorReply(message, request.codec()))) {
             return new CanonicalReplyPayload(
-                    request.name(), "application/octet-stream", frame.toByteArray());
+                    request.name(), BINARY_CONTENT_TYPE, frame.toByteArray());
         }
     }
 
@@ -1222,7 +1227,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 result.sourceOwnerLeaseGeneration(),
                 result.sourceNodeRid(),
                 result.sourceNodeGeneration(),
-                ZLinkRelocationReplyRow.PENDING,
+                State.PENDING,
                 relocationWire.encodeStoredReply(
                         canonicalRelay(request, participant, result), payload));
     }
@@ -1236,16 +1241,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
             long sourceLease,
             RoutingId sourceNode,
             long sourceGeneration,
-            String state,
+            State state,
             byte[] reply) {
         return new ZLinkRelocationReplyRow(
                 request.fence().aggregateId(),
                 participant.fence().authorityKey(),
-                new Source(
-                        sourceOwner,
-                        Long.toUnsignedString(sourceLease),
-                        sourceNode.toHex(),
-                        Long.toUnsignedString(sourceGeneration)),
+                new Source(sourceOwner, sourceLease, sourceNode.toHex(), sourceGeneration),
                 HexFormat.of().toHexDigits(operationHigh)
                         + HexFormat.of().toHexDigits(operationLow),
                 Long.toUnsignedString(participant.replyRouteId()),
@@ -1255,16 +1256,16 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 reply);
     }
 
-    private CompletionStage<String> sendStored(ZLinkRelocationReplyRow entry) {
+    private CompletionStage<State> sendStored(ZLinkRelocationReplyRow entry) {
         var stored = relocationWire.decodeStoredReply(entry.reply());
         var source = entry.source();
         var frames = relocationWire.encodeReplyRelayFrames(stored.relay(), stored.payload());
         var expectedSource =
                 new ZLinkServiceRelocationWireCodec.RequestSourceFence(
                         source.ownerId(),
-                        Long.parseUnsignedLong(source.leaseGeneration()),
+                        source.leaseGeneration(),
                         RoutingId.fromHex(source.nodeRid()),
-                        Long.parseUnsignedLong(source.nodeGeneration()));
+                        source.nodeGeneration());
         return relocationClient
                 .relayCanonicalReply(
                         expectedSource.nodeRid(),
@@ -1275,9 +1276,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .thenApply(
                         encoded -> {
                             var ack = relocationWire.decodeReplyRelayAck(encoded);
-                            return ack.status() == 1
-                                    ? ZLinkRelocationReplyRow.TERMINAL_RECEIVED
-                                    : ZLinkRelocationReplyRow.ALREADY_TERMINAL;
+                            return ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
+                                    ? State.TERMINAL_RECEIVED
+                                    : State.ALREADY_TERMINAL;
                         });
     }
 
