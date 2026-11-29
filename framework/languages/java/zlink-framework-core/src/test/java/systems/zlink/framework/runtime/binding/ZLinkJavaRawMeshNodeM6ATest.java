@@ -23,6 +23,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
@@ -61,6 +62,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 import java.util.stream.IntStream;
 
 final class ZLinkJavaRawMeshNodeM6ATest {
@@ -232,6 +234,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         RoutingId localRid = RoutingId.from("decode-target");
         var wire = new ZLinkServiceM6AWireCodec();
         var protocolErrors = new AtomicInteger();
+        var lastProtocolError = new AtomicReference<LogRecord>();
+        var formatter = new SimpleFormatter();
         var decodeDrops = new AtomicInteger();
         Logger logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
         Handler diagnostics =
@@ -239,8 +243,10 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     @Override
                     public void publish(LogRecord record) {
                         if (record.getMessage()
-                                .startsWith("ProtocolError: rejected service record"))
+                                .startsWith("ProtocolError: rejected service record")) {
+                            lastProtocolError.set(record);
                             protocolErrors.incrementAndGet();
+                        }
                     }
 
                     @Override
@@ -344,9 +350,11 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                                 Duration.ofMillis(20),
                                                 null)
                                         .toCompletableFuture();
+                        ZLinkTelemetryTestFence.awaitIdle();
                         int beforeTruncated = protocolErrors.get();
                         int dropsBeforeTruncated = decodeDrops.get();
                         node.dispatch(receiveDecodeRecord(port, router));
+                        ZLinkTelemetryTestFence.awaitIdle();
                         assertEquals(beforeTruncated + 1, protocolErrors.get());
                         assertEquals(dropsBeforeTruncated + 1, decodeDrops.get());
                         awaitDecodeCompletion(peerPort, peer, dropped);
@@ -373,10 +381,15 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         peerPort.send(peer, localRid, List.of(head))
                                 .toCompletableFuture()
                                 .get(2, TimeUnit.SECONDS);
+                        ZLinkTelemetryTestFence.awaitIdle();
                         int beforeOneWay = protocolErrors.get();
                         int dropsBeforeOneWay = decodeDrops.get();
                         node.dispatch(receiveDecodeRecord(port, router));
+                        ZLinkTelemetryTestFence.awaitIdle();
                         assertEquals(beforeOneWay + 1, protocolErrors.get());
+                        assertEquals(
+                                "ProtocolError: rejected service record from decode-source",
+                                formatter.formatMessage(lastProtocolError.get()));
                         assertEquals(dropsBeforeOneWay + 1, decodeDrops.get());
                     }
                 }

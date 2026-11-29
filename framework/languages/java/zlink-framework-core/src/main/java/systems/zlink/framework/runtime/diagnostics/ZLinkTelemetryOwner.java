@@ -96,6 +96,7 @@ public final class ZLinkTelemetryOwner {
             java.util.logging.Level level,
             String message,
             Throwable failure,
+            Object[] parameters,
             Instant observed,
             long threadId)
             implements Diagnostic {
@@ -107,6 +108,7 @@ public final class ZLinkTelemetryOwner {
             record.setInstant(observed);
             record.setLongThreadID(threadId);
             record.setThrown(failure);
+            record.setParameters(parameters);
             logger.log(record);
         }
     }
@@ -130,6 +132,25 @@ public final class ZLinkTelemetryOwner {
             java.util.logging.Level level,
             Supplier<String> message,
             Throwable failure) {
+        log(host, logger, level, message, failure, null);
+    }
+
+    public static void logParameters(
+            Host host,
+            java.util.logging.Logger logger,
+            java.util.logging.Level level,
+            String message,
+            Object... parameters) {
+        log(host, logger, level, () -> message, null, parameters);
+    }
+
+    private static void log(
+            Host host,
+            java.util.logging.Logger logger,
+            java.util.logging.Level level,
+            Supplier<String> message,
+            Throwable failure,
+            Object[] parameters) {
         if (logger.isLoggable(level) && !retired(host)) {
             PROCESS.admit(
                     host,
@@ -139,6 +160,7 @@ public final class ZLinkTelemetryOwner {
                             level,
                             message.get(),
                             failure,
+                            parameters,
                             Instant.now(),
                             Thread.currentThread().threadId()));
         }

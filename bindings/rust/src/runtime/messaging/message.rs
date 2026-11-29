@@ -54,12 +54,14 @@ impl MessageStorage {
     }
 
     pub(crate) fn from_slice_message(data: &[u8]) -> Result<Message, ConfigError> {
-        let mut msg = Self::with_size_message(data.len())?;
         unsafe {
-            let dst = ffi::zlink_msg_data(raw_mut(&mut msg.inner)) as *mut u8;
+            let mut raw = MaybeUninit::<ffi::zlink_msg_t>::uninit();
+            let slot = raw.as_mut_ptr();
+            check_config_rc(ffi::zlink_msg_init_size(slot, data.len()))?;
+            let dst = ffi::zlink_msg_data(slot).cast::<u8>();
             std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
+            Ok(from_raw_storage(raw.assume_init()))
         }
-        Ok(msg)
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {

@@ -1691,11 +1691,11 @@ Every data-path function (`send`, `recv`, `request`, `reply`,
      contract. Its original internal errno is not retrieved with `zlink_errno()`.
    - The binding's error type (an exception object for exception
      languages, an error value for return-based languages) exposes this
-     through an `internalErrno`/`internal_errno` field (for debugging
-     only).
+     through its language's errno accessor (the internal errno column of
+     the per-language error table below; for debugging only).
    - For every other result code, calling `zlink_errno()` is
      unnecessary.
-   - Except for the C ABI, bindings do not expose a public raw `zlink_errno()` accessor; callers use the error type’s `internalErrno`/`internal_errno` field.
+   - Except for the C ABI, bindings do not expose a public raw `zlink_errno()` accessor; callers use the error type's errno accessor (per-language error table).
 
 #### Per-Language Error Representation
 
@@ -1703,11 +1703,11 @@ Every data-path function (`send`, `recv`, `request`, `reply`,
 |---|---|---|---|---|
 | C | return | per-function result enum | the enum value itself | `zlink_errno()` |
 | C++ | return / throw | caller-provided recv returns `int`; other failures use `zlink_error_t` | recv: the return value; exception: `.code()` | recv: `errno` when `-1`; exception: `.internal_errno()` |
-| Java | throw | `ZlinkException` | `.getCode()` | `.getInternalErrno()` |
-| .NET | throw | `ZlinkException` | `.Code` | `.InternalErrno` |
+| Java | throw | `ZlinkException` | `.getCode()` | `.getNativeErrno()` |
+| .NET | throw | `ZlinkException` | `.Code` | `.NativeErrno` |
 | Go | return | `error` | `.Code()` | `.InternalErrno()` |
 | Rust | return (`Result`) | `ZlinkError` | `.code()` | `.internal_errno()` |
-| Node | throw | `ZlinkError` | `.code` | `.internalErrno` |
+| Node | throw | `ZlinkError` | `.code` | `.nativeErrno` |
 | Python | throw | `ZlinkError` | `.code` | `.internal_errno` |
 
 - The `return` group (C / Go / Rust) has the caller explicitly check the
@@ -2915,7 +2915,7 @@ Codes split into two layers.
 2. **Internal errno** — the internal raw errno looked up with
    `zlink_errno()`. Used to look up the detailed cause behind a coarse
    bucket such as `INTERNAL_ERROR`. A binding exposes this value through
-   an `internalErrno`/`internal_errno` field (for debugging only). A
+   its language's errno accessor (per-language error table; for debugging only). A
    REQUEST completion result follows the `INTERNAL_ERROR` detail item
    above.
 
@@ -3131,7 +3131,7 @@ a per-language enum/constant, providing type-safe branching.
 - A constant/variant name can either keep the original
   `UPPER_SNAKE_CASE` or convert to that language's style
   (`PascalCase`/`camelCase`). The numeric value and meaning are fixed.
-- An `internalErrno`/`internal_errno` field is provided separately,
+- The errno accessor (per-language error table) is provided separately,
   mainly for looking up the detailed cause behind a coarse bucket such
   as `INTERNAL_ERROR`.
 
