@@ -9,32 +9,7 @@ internal sealed class ZLinkRelocationCompletionStore(IZLinkLocationRepository au
     ) =>
         authorities.UpdateRelocationReplyAsync(
             result,
-            current =>
-            {
-                if (current.Entry.Delivery != ZLinkRelocationCompletionDelivery.Accepted)
-                    return current;
-                var pending = current with
-                {
-                    Entry = current.Entry with
-                    {
-                        Delivery = ZLinkRelocationCompletionDelivery.Pending,
-                        Reply = result.Entry.Reply,
-                    },
-                };
-                var terminal = pending with
-                {
-                    Entry = pending.Entry with
-                    {
-                        Delivery = ZLinkRelocationCompletionDelivery.SourceLeaseExpired,
-                    },
-                };
-                return terminal.Encode().Length <= ZLinkRelocationReplyRow.MaximumBytes
-                    ? pending
-                    : pending with
-                    {
-                        Entry = pending.Entry with { Reply = failureReply() },
-                    };
-            },
+            BoundPendingResult(result, failureReply),
             cancellationToken
         );
 
@@ -52,13 +27,10 @@ internal sealed class ZLinkRelocationCompletionStore(IZLinkLocationRepository au
             throw new ArgumentOutOfRangeException(nameof(evidence));
         return authorities.UpdateRelocationReplyAsync(
             row,
-            current =>
-                current.Entry.Delivery == ZLinkRelocationCompletionDelivery.Pending
-                    ? current with
-                    {
-                        Entry = current.Entry with { Delivery = evidence },
-                    }
-                    : current,
+            row with
+            {
+                Entry = row.Entry with { Delivery = evidence },
+            },
             cancellationToken
         );
     }
@@ -66,5 +38,32 @@ internal sealed class ZLinkRelocationCompletionStore(IZLinkLocationRepository au
     internal ValueTask<ZLinkRelocationReplyRow?> RenewAsync(
         ZLinkRelocationReplyRow row,
         CancellationToken cancellationToken
-    ) => authorities.UpdateRelocationReplyAsync(row, static current => current, cancellationToken);
+    ) =>
+        authorities.UpdateRelocationReplyAsync(
+            row,
+            row with
+            {
+                Entry = row.Entry with { Delivery = ZLinkRelocationCompletionDelivery.Accepted },
+            },
+            cancellationToken
+        );
+
+    private static ZLinkRelocationReplyRow BoundPendingResult(
+        ZLinkRelocationReplyRow result,
+        Func<string> failureReply
+    )
+    {
+        var pending = result with
+        {
+            Entry = result.Entry with { Delivery = ZLinkRelocationCompletionDelivery.Pending },
+        };
+        if (pending.FitsTerminalValue())
+            return pending;
+        var fallback = pending with { Entry = pending.Entry with { Reply = failureReply() } };
+        if (!fallback.FitsTerminalValue())
+            throw new ZLinkRelocationDataLostException(
+                "Relocation reply fallback exceeds the Store value bound."
+            );
+        return fallback;
+    }
 }

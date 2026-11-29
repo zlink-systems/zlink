@@ -901,9 +901,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         .ConfigureAwait(false)
                 )
                 {
+                    await stage.WaitForAdmittedWorkAsync(cancellationToken).ConfigureAwait(false);
                     await CompleteInboundThenNormalizeCoreAsync(stage, cancellationToken)
                         .ConfigureAwait(false);
-                    await stage.WaitForAdmittedWorkAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -1298,12 +1298,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         Action? dispatchOpened = null
     )
     {
-        if (stage.Terminal.Task.IsCompletedSuccessfully)
-        {
-            runtime.ScheduleRelocationSessionRouteConvergence(stage);
-            CompleteStage(stage, TargetStageTerminalOutcome.Completed);
-            return true;
-        }
         if (!await ConfirmStageAuthorityAsync(stage, cancellationToken).ConfigureAwait(false))
             return false;
 
@@ -1312,6 +1306,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         );
         if (Volatile.Read(ref stage.AdmissionOpened) == 0)
             await FinalizeStageCoreAsync(stage, cancellationToken).ConfigureAwait(false);
+        if (!stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        {
+            foreach (var actor in stage.ActorStates)
+                actor.Handoff.OpenTransferredActorDispatch(
+                    stage.Envelope.AggregateId.ToString("N")
+                );
+        }
         dispatchOpened?.Invoke();
         runtime.ScheduleRelocationSessionRouteConvergence(stage);
         await NormalizeAuthorityAsync(stage, cancellationToken).ConfigureAwait(false);
@@ -1681,8 +1682,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     )
             )
             .ConfigureAwait(false);
-        foreach (var actor in stage.ActorStates)
-            actor.Handoff.OpenTransferredActorDispatch(stage.Envelope.AggregateId.ToString("N"));
     }
 
     private async ValueTask RecordTargetPhaseAsync(
@@ -2732,6 +2731,7 @@ internal sealed record TargetStage(
     ulong TargetAttemptGeneration
 ) : ITargetStageEntry
 {
+    internal System.Collections.Concurrent.ConcurrentBag<Task> ReplyDeliveryTasks { get; } = new();
     internal TaskCompletionSource Terminal { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ulong _preparedSpotAuthorityOwnerGeneration = TargetAuthorityOwnerGeneration;

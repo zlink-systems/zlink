@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
@@ -154,6 +155,25 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Timeout(timeout)
                 .Async<BehaviorAck>();
             var reply = request.AsTask();
+            if (!independentRequester)
+            {
+                var admissionFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    request.Admitted.AsTask()
+                );
+                Assert.Contains("application admission is sealed", admissionFailure.Message);
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, admissionFailure.Kind);
+                var replyFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => reply);
+                Assert.Contains("application admission is sealed", replyFailure.Message);
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, replyFailure.Kind);
+
+                releaseCapture.SetResult();
+                var rejectedRequestMove = await moving.WaitAsync(timeout);
+                Assert.Equal(
+                    ZLinkFrameworkRelocationOutcome.Relocated,
+                    rejectedRequestMove.Outcome
+                );
+                return;
+            }
             await request.Admitted.AsTask().WaitAsync(timeout);
             await backlog.WaitForBacklogAsync(actorId).WaitAsync(timeout);
             Assert.False(reply.IsCompleted);

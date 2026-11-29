@@ -185,7 +185,7 @@ internal interface IZLinkLocationRepository
 
     ValueTask<ZLinkRelocationReplyRow?> UpdateRelocationReplyAsync(
         ZLinkRelocationReplyRow identity,
-        Func<ZLinkRelocationReplyRow, ZLinkRelocationReplyRow> update,
+        ZLinkRelocationReplyRow next,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
 
@@ -193,12 +193,6 @@ internal interface IZLinkLocationRepository
         Guid relocationId,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
-
-    ValueTask RenewAcceptedRelocationRepliesAsync(
-        Guid relocationId,
-        ZLinkLocationOwnerToken writer,
-        CancellationToken cancellationToken
-    ) => ValueTask.CompletedTask;
 
     ValueTask<ZLinkAggregateCommitResult> CommitAggregateForRecoveryAsync(
         ZLinkAggregateFence fence,

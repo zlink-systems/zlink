@@ -157,7 +157,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
             [AcceptedFrame(2, requestSource)]
         );
         Assert.Equal(ZLinkActorHandoffCaptureResult.NotSealed, handoff.TryCapture(restored[0]));
-        Assert.True(handoff.IsCanonicalMaintenanceReplayComplete("handoff"));
+        Assert.True(handoff.IsTargetDispatchOpen("handoff"));
 
         // The completion command performs idempotent cleanup after live
         // admission is already open.

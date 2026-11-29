@@ -1386,17 +1386,37 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task ShutdownDrainObservesTheAdmittedTargetHandlers()
+    public async Task ShutdownDrainWaitsForCapturedRequestDelivery()
     {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var target = new ZLinkSpotRetireTargetRuntime(
+            services,
+            null!,
+            new ZLinkFrameworkRegistration()
+        );
         var stage = CreateTargetStageForHeldJournal();
+        Volatile.Write(ref stage.AuthorityPublished, 1);
         var replay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         stage.AdmissionDrainTask = replay.Task;
+        var fence = new ZLinkAggregateFence(
+            stage.Envelope.AggregateId,
+            stage.Envelope.AggregateGeneration
+        );
+        Assert.True(target.TryTrackStage(fence, stage));
 
-        var drain = stage.WaitForAdmittedWorkAsync(CancellationToken.None);
-        Assert.False(drain.IsCompleted);
-        var failure = new IOException("Published target replay failed.");
-        replay.SetException(failure);
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => drain));
+        var drain = target.DrainTargetAttemptsAsync(CancellationToken.None).AsTask();
+        try
+        {
+            Assert.False(drain.IsCompleted);
+            var failure = new IOException("Captured request delivery failed.");
+            replay.SetException(failure);
+            Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => drain));
+            Assert.Equal(1, target.ActiveStageCount);
+        }
+        finally
+        {
+            replay.TrySetResult();
+        }
     }
 
     [Fact]
@@ -1832,29 +1852,26 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task SourceCleanupRacingAlreadyOpenAdmissionDoesNotReopenAdmission()
+    public async Task FirstAdmissionOpeningCreatesStableDrain()
     {
-        using var services = CreateRuntimeServices();
-        var runtime = CreateBareRuntime(services);
         var stage = CreateTargetStageForHeldJournal();
         Volatile.Write(ref stage.AuthorityPublished, 1);
         Volatile.Write(ref stage.Published, 1);
-        Volatile.Write(ref stage.AdmissionOpened, 1);
 
-        // Target publication re-enters admission idempotently: racing an
-        // already-open admission never re-opens the seal.
-        var drain = Task.CompletedTask;
-        stage.AdmissionDrainTask = drain;
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(stage, UnexpectedOpening);
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(stage, UnexpectedOpening);
+        // The first opening installs the drain for admitted target work.
+        await ZLinkFrameworkRuntime.OpenTargetAdmissionOnceAsync(stage, OpenAdmission);
+        var drain = Assert.IsAssignableFrom<Task>(stage.AdmissionDrainTask);
+        await ZLinkFrameworkRuntime.OpenTargetAdmissionOnceAsync(stage, UnexpectedOpening);
 
         Assert.Same(drain, stage.AdmissionDrainTask);
         Assert.Equal(1, Volatile.Read(ref stage.AdmissionOpened));
 
-        static ValueTask UnexpectedOpening() =>
+        static ValueTask<bool> UnexpectedOpening() =>
             throw new InvalidOperationException(
                 "Already-open admission cannot record another opening."
             );
+
+        static ValueTask<bool> OpenAdmission() => ValueTask.FromResult(true);
     }
 
     private static ServiceProvider CreateRuntimeServices()

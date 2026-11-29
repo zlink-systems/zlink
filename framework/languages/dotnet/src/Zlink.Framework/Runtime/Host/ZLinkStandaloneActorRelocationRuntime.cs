@@ -2337,6 +2337,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
                 .ConfigureAwait(false);
 
+        var hasAcceptedRequests = stage.AcceptedFrames.Any(static frame =>
+            frame.RelocationReplyRouteId != 0
+        );
         await runtime
             .CompleteDirectCanonicalRoutedActorJoinAsync(
                 recovery.TargetSpotId,
@@ -2359,12 +2362,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         .NormalizeSteadyAsync(stage.Envelope, owner, cancellationToken)
                         .ConfigureAwait(false);
                 },
-                stage.AcceptedFrames.Any(static frame => frame.RelocationReplyRouteId != 0),
+                hasAcceptedRequests,
                 cancellationToken,
-                dispatchOpened
+                dispatchOpened,
+                () => RemoveTargetStage(key, slot, stage)
             )
             .ConfigureAwait(false);
-        RemoveTargetStage(key, slot, stage);
+        if (!hasAcceptedRequests)
+            RemoveTargetStage(key, slot, stage);
     }
 
     private async ValueTask ActivatePublishedTargetCoreAsync(
@@ -3788,7 +3793,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         if (
-            actorState.Handoff.IsCanonicalMaintenanceReplayComplete(handoffId)
+            actorState.Handoff.IsTargetDispatchOpen(handoffId)
             || actorState.Handoff.GetCanonicalMaintenanceDrain(handoffId) is not null
         )
             return ValueTask.CompletedTask;
@@ -3847,6 +3852,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkFrameworkErrorKind.DataLost,
                 $"Actor '{actorState.ActorId}' target completion phase is not recoverable."
             );
+        if (actorState.Handoff.IsTargetDispatchOpen(handoffId))
+        {
+            await NormalizeAndFinishAsync().ConfigureAwait(false);
+            return;
+        }
+
         await ZLinkActorTargetActivation
             .CompleteAsync(
                 static () => ValueTask.CompletedTask,
@@ -3880,14 +3891,19 @@ internal sealed partial class ZLinkFrameworkRuntime
                 {
                     actorState.Handoff.OpenTransferredActorDispatch(handoffId);
                     dispatchOpened?.Invoke();
-                    await coordinator
-                        .NormalizeSteadyAsync(relocationIdentity, targetOwner, cancellationToken)
-                        .ConfigureAwait(false);
-                    finishTargetStage?.Invoke();
-                    actorState.Handoff.Complete(handoffId);
+                    await NormalizeAndFinishAsync().ConfigureAwait(false);
                 }
             )
             .ConfigureAwait(false);
+
+        async ValueTask NormalizeAndFinishAsync()
+        {
+            await coordinator
+                .NormalizeSteadyAsync(relocationIdentity, targetOwner, cancellationToken)
+                .ConfigureAwait(false);
+            finishTargetStage?.Invoke();
+            actorState.Handoff.Complete(handoffId);
+        }
     }
 
     internal ZLinkStandaloneActorRelocationProgressCoordinator CreateStandaloneActorProgressCoordinator(

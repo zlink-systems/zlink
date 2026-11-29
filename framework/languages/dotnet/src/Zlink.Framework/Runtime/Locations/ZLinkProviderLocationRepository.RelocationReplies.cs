@@ -74,7 +74,7 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     public async ValueTask<ZLinkRelocationReplyRow?> UpdateRelocationReplyAsync(
         ZLinkRelocationReplyRow identity,
-        Func<ZLinkRelocationReplyRow, ZLinkRelocationReplyRow> update,
+        ZLinkRelocationReplyRow next,
         CancellationToken cancellationToken
     )
     {
@@ -86,29 +86,13 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (read is not ZLinkStoreReadResult.Found found)
                 return null;
             var row = ZLinkRelocationReplyRow.Decode(key, found.Value.Bytes);
-            if (
-                row.Writer != identity.Writer
-                || row.Entry.ObjectKey != identity.Entry.ObjectKey
-                || row.Entry.ReplyRouteId != identity.Entry.ReplyRouteId
-            )
-                throw new ZLinkRelocationDataLostException(
-                    "Relocation reply row identity changed."
-                );
-
             var writer = await ReadLiveOwnerAsync(row.Writer, cancellationToken)
                 .ConfigureAwait(false);
             if (writer is null)
                 return null;
 
-            var next = update(row);
-            if (
-                next == row
-                && (
-                    !row.IsActive
-                    || found.Value.ExpiresAt - found.Value.StoreNow
-                        > ZLinkRelocationReplyRow.RenewThreshold
-                )
-            )
+            var transitioned = next.Transition(row, found.Value.StoreNow, found.Value.ExpiresAt);
+            if (transitioned is null)
                 return row;
 
             try
@@ -126,8 +110,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                             [
                                 new ZLinkStoreMutation.Put(
                                     key,
-                                    next.Encode(),
-                                    next.IsActive
+                                    transitioned.Encode(),
+                                    transitioned.IsActive
                                         ? ZLinkRelocationReplyRow.ActiveRetention
                                         : ZLinkRelocationReplyRow.TerminalRetention
                                 ),
@@ -137,7 +121,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     )
                     .ConfigureAwait(false);
                 if (result is ZLinkStoreWriteResult.Applied)
-                    return next;
+                    return transitioned;
                 if (result is ZLinkStoreWriteResult.Corrupt)
                     throw new ZLinkRelocationDataLostException(
                         "Relocation reply row CAS found corrupt state."
@@ -154,33 +138,10 @@ internal sealed partial class ZLinkProviderLocationRepository
     public ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
         Guid relocationId,
         CancellationToken cancellationToken
-    ) => ReadRelocationRepliesAsync(relocationId, dueForRenewal: false, cancellationToken);
+    ) => ScanRelocationRepliesAsync(relocationId, cancellationToken);
 
-    public async ValueTask RenewAcceptedRelocationRepliesAsync(
+    private async ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ScanRelocationRepliesAsync(
         Guid relocationId,
-        ZLinkLocationOwnerToken writer,
-        CancellationToken cancellationToken
-    )
-    {
-        var store = new ZLinkRelocationCompletionStore(this);
-        foreach (
-            var row in await ReadRelocationRepliesAsync(
-                    relocationId,
-                    dueForRenewal: true,
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-        )
-            if (
-                row.Writer == writer
-                && row.Entry.Delivery == ZLinkRelocationCompletionDelivery.Accepted
-            )
-                await store.RenewAsync(row, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
-        Guid relocationId,
-        bool dueForRenewal,
         CancellationToken cancellationToken
     )
     {
@@ -207,12 +168,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             }
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
             foreach (var item in page.Items)
-                if (
-                    !dueForRenewal
-                    || item.Value.ExpiresAt - page.StoreNow
-                        <= ZLinkRelocationReplyRow.RenewThreshold
-                )
-                    rows.Add(ZLinkRelocationReplyRow.Decode(item.Key, item.Value.Bytes));
+                rows.Add(ZLinkRelocationReplyRow.Decode(item.Key, item.Value.Bytes));
             cursor = page.NextCursor;
             if (cursor is null)
                 return rows;

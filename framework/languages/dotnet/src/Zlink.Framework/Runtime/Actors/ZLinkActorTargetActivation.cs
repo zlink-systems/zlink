@@ -2,6 +2,16 @@ namespace Zlink.Framework.Runtime.Actors;
 
 internal static class ZLinkActorTargetActivation
 {
+    internal static async ValueTask NormalizeAtJoinBoundaryAsync(
+        bool hasAcceptedRequests,
+        bool dispatchOpening,
+        Func<ValueTask> normalize
+    )
+    {
+        if (hasAcceptedRequests == dispatchOpening)
+            await normalize().ConfigureAwait(false);
+    }
+
     internal static async ValueTask CompleteAsync(
         Func<ValueTask> clearPublication,
         Func<ValueTask> normalizePrefix,

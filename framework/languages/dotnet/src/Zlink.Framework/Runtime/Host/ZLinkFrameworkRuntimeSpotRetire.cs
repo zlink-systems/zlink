@@ -462,11 +462,23 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 .ConfigureAwait(false);
             var spotAuthority = stage.GetPublishedAuthority(stage.SpotParticipant.AuthorityKey);
-            RetainAcceptedRepliesUntilReplayEnds(
-                stage.Envelope.AggregateId,
-                new(spotAuthority.OwnerId, spotAuthority.OwnerLeaseGeneration),
-                stage.AdmissionDrainTask!
+            var writer = new ZLinkLocationOwnerToken(
+                spotAuthority.OwnerId,
+                spotAuthority.OwnerLeaseGeneration
             );
+            var acceptedRows = AcceptedAggregateReplies(stage)
+                .Select(entry => new ZLinkRelocationReplyRow(
+                    stage.Envelope.AggregateId,
+                    writer,
+                    entry
+                ))
+                .ToArray();
+            if (acceptedRows.Length != 0)
+                RetainAcceptedRepliesUntilReplayEnds(
+                    stage.AdmissionDrainTask!,
+                    acceptedRows,
+                    stage.ReplyDeliveryTasks
+                );
             Volatile.Write(ref stage.Published, 1);
         }
 
@@ -489,6 +501,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             throw new InvalidOperationException(
                 "Target admission cannot open before authority and queue publication."
             );
+        stage.AdmissionDrainTask ??= Task.CompletedTask;
         if (Volatile.Read(ref stage.AdmissionOpened) != 0)
             return;
         if (!await openAdmission().ConfigureAwait(false))
@@ -672,13 +685,20 @@ internal sealed partial class ZLinkFrameworkRuntime
 
             var jobs = participant
                 .AcceptedJobs.Where(job => job.CanonicalRequest is { ReplyRouteId: not 0 })
-                .ToDictionary(job =>
+                .ToDictionary(static job =>
                 {
-                    var frame = ZLinkStandaloneActorRelocationRuntime
-                        .DecodeAcceptedRecords([job])
-                        .Single()
-                        .Frame;
-                    return (frame.RouteContext.OperationId, frame.RequestSource);
+                    var request = job.CanonicalRequest!;
+                    var source = request.Source;
+                    return (
+                        new MeshOperationId(request.OperationHigh, request.OperationLow),
+                        (ZLinkServiceWireCodec.RequestSourceFence?)
+                            new ZLinkServiceWireCodec.RequestSourceFence(
+                                source.OwnerId,
+                                source.OwnerLeaseGeneration,
+                                RoutingId.FromHex(source.NodeRid),
+                                source.NodeGeneration
+                            )
+                    );
                 });
             var activation = stage.Spot.Activation;
             terminals.Add(

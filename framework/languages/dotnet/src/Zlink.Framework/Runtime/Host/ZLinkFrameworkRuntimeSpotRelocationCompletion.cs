@@ -83,6 +83,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             ),
             payload
         );
-        ScheduleRelocationReply(new(stage.Envelope.AggregateId, writer, entry), relay);
+        stage.ReplyDeliveryTasks.Add(
+            ScheduleRelocationReply(new(stage.Envelope.AggregateId, writer, entry), relay)
+        );
     }
 }

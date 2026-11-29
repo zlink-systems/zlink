@@ -1,5 +1,6 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -29,6 +30,61 @@ public sealed class RelocationCompletionStoreTests
         var other = row with { RelocationId = Guid.NewGuid() };
         Assert.Throws<ZLinkRelocationDataLostException>(() =>
             ZLinkRelocationReplyRow.Decode(other.Key, bytes)
+        );
+    }
+
+    [Theory]
+    [InlineData("replyRouteId", "\"007\"")]
+    [InlineData("replyRouteId", "\"+1\"")]
+    [InlineData("replyRouteId", "\"\"")]
+    [InlineData("replyRouteId", "5")]
+    [InlineData("nodeGeneration", "\"012\"")]
+    [InlineData("leaseGeneration", "\"01\"")]
+    public async Task ReplyRowRejectsNoncanonicalIntegerValues(string field, string value)
+    {
+        var (_, _, _, row) = await SeedAsync();
+        var valid = System.Text.Encoding.UTF8.GetString(row.Encode());
+        var malformed = System.Text.RegularExpressions.Regex.Replace(
+            valid,
+            $"(\"{field}\":)\"[0-9]+\"",
+            match => match.Groups[1].Value + value
+        );
+
+        Assert.NotEqual(valid, malformed);
+        Assert.Throws<ZLinkRelocationDataLostException>(() =>
+            ZLinkRelocationReplyRow.Decode(row.Key, System.Text.Encoding.UTF8.GetBytes(malformed))
+        );
+    }
+
+    [Fact]
+    public async Task ResultThatFitsPendingButExceedsTerminalLimitUsesFailureReply()
+    {
+        var (_, repository, store, row) = await SeedAsync();
+        var overhead = row.Encode().Length - row.Entry.Reply.Length;
+        var payloadLength = (ZLinkRelocationReplyRow.MaximumBytes - overhead) / 4 * 4;
+        var result = row with { Entry = row.Entry with { Reply = new string('A', payloadLength) } };
+        Assert.InRange(
+            result.Encode().Length,
+            ZLinkRelocationReplyRow.MaximumBytes - 3,
+            ZLinkRelocationReplyRow.MaximumBytes
+        );
+
+        var pending = await store.PublishAsync(result, static () => "BAUG", default);
+
+        Assert.NotNull(pending);
+        Assert.Equal("BAUG", pending.Entry.Reply);
+        var terminal = await store.AcknowledgeAsync(
+            pending,
+            ZLinkRelocationCompletionDelivery.SourceLeaseExpired,
+            default
+        );
+        Assert.Equal(
+            ZLinkRelocationCompletionDelivery.SourceLeaseExpired,
+            terminal?.Entry.Delivery
+        );
+        Assert.Equal(
+            terminal,
+            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
         );
     }
 
@@ -84,10 +140,10 @@ public sealed class RelocationCompletionStoreTests
         var clock = new ControllableTimeProvider();
         var (provider, repository, store, row) = await SeedAsync(clock);
         var pending = (await store.PublishAsync(row, static () => "BAUG", default))!;
-        clock.Advance(TimeSpan.FromHours(12));
+        clock.Advance(TimeSpan.FromHours(13));
         Assert.Equal(pending, await store.RenewAsync(row, default));
         Assert.Equal(2, provider.ResultWrites);
-        clock.Advance(TimeSpan.FromHours(12));
+        clock.Advance(TimeSpan.FromHours(11));
         Assert.Equal(
             pending,
             Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
@@ -120,6 +176,22 @@ public sealed class RelocationCompletionStoreTests
             false
         );
         var node = host.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName);
+        var requester = ((ZLinkBackendSpotNodeWrapper)node.Node).NativeNode;
+        var registered = new TaskCompletionSource<MeshOperationId>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var caller = requester.RunDeadlineRequestAsync<int>(
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None,
+            _ => 7,
+            (operation, _) =>
+            {
+                registered.SetResult(operation.OperationId);
+                return Task.CompletedTask;
+            },
+            kind: MeshOperationKind.ActorRequest
+        );
+        var operationId = await registered.Task.WaitAsync(TimeSpan.FromSeconds(1));
         var current = node.LocalRequestSource;
         var rid = current.NodeRid;
         var expected = current with { OwnerId = "previous-request-owner", NodeGeneration = 1 };
@@ -130,13 +202,14 @@ public sealed class RelocationCompletionStoreTests
                 expected.LeaseGeneration,
                 rid.ToHex(),
                 expected.NodeGeneration
-            )
+            ),
+            operationId: operationId
         );
         var pending = await store.PublishAsync(row, static () => "BAUG", default);
         Assert.NotNull(pending);
 
         var relay = new ZLinkServiceWireCodec.ReplyRelayRecord(
-            new MeshOperationId(1, 2),
+            operationId,
             row.Entry.ReplyRouteId,
             new ZLinkServiceWireCodec.RelocationWireId(1, 1),
             current.NodeGeneration,
@@ -152,6 +225,17 @@ public sealed class RelocationCompletionStoreTests
             (uint)RequestResult.Ok,
             ServiceWireConstants.FrameworkErrorCode.None
         );
+
+        var first = await node.RelayRelocationReplyAsync(
+            rid,
+            relay,
+            current,
+            [],
+            TimeSpan.FromSeconds(1),
+            default
+        );
+        Assert.Equal((byte)ZLinkRelocationReplyCompletionState.TerminalReceived, first.Status);
+        Assert.Equal(7, await caller);
 
         var ack = await node.RelayRelocationReplyAsync(
             rid,
@@ -221,7 +305,17 @@ public sealed class RelocationCompletionStoreTests
         var clock = new ControllableTimeProvider();
         var (_, repository, store, row) = await SeedAsync(clock);
         clock.Advance(TimeSpan.FromHours(12));
-        await repository.RenewAcceptedRelocationRepliesAsync(row.RelocationId, row.Writer, default);
+        await store.RenewAsync(
+            row with
+            {
+                Entry = row.Entry with
+                {
+                    Delivery = ZLinkRelocationCompletionDelivery.Accepted,
+                    Reply = "",
+                },
+            },
+            default
+        );
         clock.Advance(TimeSpan.FromHours(12));
         var accepted = Assert.Single(
             await repository.ReadRelocationRepliesAsync(row.RelocationId, default)
@@ -254,7 +348,11 @@ public sealed class RelocationCompletionStoreTests
         ZLinkProviderLocationRepository Repository,
         ZLinkRelocationCompletionStore Store,
         ZLinkRelocationReplyRow Row
-    )> SeedAsync(TimeProvider? clock = null, ZLinkCanonicalRequestSourceFence? requestSource = null)
+    )> SeedAsync(
+        TimeProvider? clock = null,
+        ZLinkCanonicalRequestSourceFence? requestSource = null,
+        MeshOperationId? operationId = null
+    )
     {
         var provider = new LossyProvider(new ZLinkInMemoryProviderLocationStore(clock));
         var repository = new ZLinkProviderLocationRepository(provider);
@@ -273,8 +371,10 @@ public sealed class RelocationCompletionStoreTests
             writer,
             new(
                 "zla1:a:actor",
-                "00000000000000010000000000000002",
-                5,
+                operationId is { } id
+                    ? $"{id.High:x16}{id.Low:x16}"
+                    : "00000000000000010000000000000002",
+                operationId?.Low ?? 5,
                 "AQID",
                 requestSource ?? new(source.OwnerId, (ulong)source.LeaseGeneration, "01", 12)
             )

@@ -37,6 +37,72 @@ internal sealed record ZLinkRelocationReplyRow(
             is ZLinkRelocationCompletionDelivery.Accepted
                 or ZLinkRelocationCompletionDelivery.Pending;
 
+    internal ZLinkRelocationReplyRow? Transition(
+        ZLinkRelocationReplyRow current,
+        DateTimeOffset storeNow,
+        DateTimeOffset? expiresAt
+    )
+    {
+        if (
+            RelocationId != current.RelocationId
+            || Key != current.Key
+            || Writer != current.Writer
+            || Entry.ObjectKey != current.Entry.ObjectKey
+            || Entry.ReplyRouteId != current.Entry.ReplyRouteId
+            || Entry.Source != current.Entry.Source
+            || Entry.OperationId != current.Entry.OperationId
+        )
+            throw new ZLinkRelocationDataLostException(
+                "Relocation reply request or writer differs."
+            );
+        if (!current.IsActive)
+            return null;
+        if (Entry.Delivery == ZLinkRelocationCompletionDelivery.Accepted)
+        {
+            if (expiresAt is { } expiration && expiration - storeNow > RenewThreshold)
+                return null;
+            return current;
+        }
+        if (
+            Entry.Delivery == ZLinkRelocationCompletionDelivery.Pending
+            && current.Entry.Delivery == ZLinkRelocationCompletionDelivery.Pending
+        )
+            return null;
+        if (
+            Entry.Delivery == ZLinkRelocationCompletionDelivery.Pending
+            && current.Entry.Delivery == ZLinkRelocationCompletionDelivery.Accepted
+        )
+            return this;
+        if (
+            Entry.Delivery
+            is ZLinkRelocationCompletionDelivery.TerminalReceived
+                or ZLinkRelocationCompletionDelivery.AlreadyTerminal
+                or ZLinkRelocationCompletionDelivery.SourceLeaseExpired
+        )
+        {
+            if (current.Entry.Delivery != ZLinkRelocationCompletionDelivery.Pending)
+                throw new ZLinkRelocationDataLostException(
+                    "Cannot acknowledge a result before it is persisted."
+                );
+            return current with { Entry = current.Entry with { Delivery = Entry.Delivery } };
+        }
+        throw new ZLinkRelocationDataLostException("Invalid relocation reply row transition.");
+    }
+
+    internal bool FitsTerminalValue() =>
+        // SourceLeaseExpired has the longest terminal state name in the row format.
+        (
+            this with
+            {
+                Entry = Entry with
+                {
+                    Delivery = ZLinkRelocationCompletionDelivery.SourceLeaseExpired,
+                },
+            }
+        )
+            .Encode()
+            .Length <= MaximumBytes;
+
     internal byte[] Encode() =>
         JsonSerializer.SerializeToUtf8Bytes(
             new Wire(
@@ -139,6 +205,7 @@ internal sealed record ZLinkRelocationReplyRow(
     private static ulong NonZero(string? value) =>
         ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
         && number != 0
+        && number.ToString(CultureInfo.InvariantCulture) == value
             ? number
             : throw InvalidRow();
 

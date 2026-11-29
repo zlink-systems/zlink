@@ -1033,8 +1033,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     internal ValueTask<ZLinkRuntimeOperationAdmission> AdmitOperationAsync(
         bool countAsRequest = false,
-        bool boundExecution = false,
-        bool publicOutbound = false
+        bool boundExecution = false
     )
     {
         if (
@@ -1061,7 +1060,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 : ValueTask.FromResult(default(ZLinkRuntimeOperationAdmission));
         }
 
-        return AdmitUnnestedOperationAsync(countAsRequest, boundExecution, publicOutbound);
+        return AdmitUnnestedOperationAsync(countAsRequest, boundExecution);
     }
 
     private ValueTask<ZLinkRuntimeOperationAdmission> AdmitNestedRequestAsync()
@@ -1072,19 +1071,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         );
     }
 
-    //  Spec 05-host-relocation-flow §15: a Relocating or Relocated host keeps
-    //  accepting new outbound request and send from its public client; only the
-    //  shutdown seal closes host-wide admission for them. Other host work is
-    //  refused by any drain-gate seal (relocation fence or shutdown).
-    private ZLinkRuntimeOperationAdmission? RefuseClosedApplicationAdmission(bool publicOutbound) =>
-        (publicOutbound ? _drainAdmission.IsSealedForShutdown : _drainAdmission.IsSealed)
-            ? ZLinkRuntimeOperationAdmission.Refused
-            : null;
+    private ZLinkRuntimeOperationAdmission? RefuseClosedApplicationAdmission() =>
+        _drainAdmission.IsSealed ? ZLinkRuntimeOperationAdmission.Refused : null;
 
     private async ValueTask<ZLinkRuntimeOperationAdmission> AdmitUnnestedOperationAsync(
         bool countAsRequest,
-        bool boundExecution,
-        bool publicOutbound
+        bool boundExecution
     )
     {
         var admitted = await _stateLane
@@ -1092,7 +1084,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             {
                 //  New host work: any drain-gate seal (relocation fence or
                 //  shutdown) refuses it.
-                if (RefuseClosedApplicationAdmission(publicOutbound) is not null)
+                if (RefuseClosedApplicationAdmission() is not null)
                     return null;
                 var executionStatus = boundExecution
                     ? _locationRuntime?.GetExecutionStatus(null)

@@ -6333,7 +6333,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ArgumentNullException.ThrowIfNull(payload);
         var physicalSource = expectedSource ?? _localRequestSourceFence;
         var matchesLocalLifecycle = relay.OperationId.High == _lifecycleGeneration;
-        if (physicalSource == default || (expectedSource.HasValue && !matchesLocalLifecycle))
+        if (
+            physicalSource == default
+            || relay.ReplyRouteId != relay.OperationId.Low
+            || relay.OperationId.Low == 0
+            || (expectedSource.HasValue && !matchesLocalLifecycle)
+            || (matchesLocalLifecycle && relay.OperationId.Low > Volatile.Read(ref _nextOperation))
+        )
             return default;
 
         PendingOperation? pending = null;
@@ -6341,11 +6347,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             _operations.TryGetValue(relay.OperationId.Low, out pending);
         if (
             pending is not null
-            && (
-                relay.ReplyRouteId != relay.OperationId.Low
-                || !IsRelocatableRequest(pending.Kind)
-                || pending.RequestSource != physicalSource
-            )
+            && (!IsRelocatableRequest(pending.Kind) || pending.RequestSource != physicalSource)
         )
             return default;
         if (
@@ -6362,6 +6364,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
         }
 
+        var completionTask = pending.CompletionTask;
         pending.Complete();
         if (
             !pending.DispatchCompletion(
@@ -6383,7 +6386,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         return new ZLinkRelocationReplyCompletion(
             ZLinkRelocationReplyCompletionState.TerminalReceived,
-            physicalSource
+            physicalSource,
+            completionTask
         );
     }
 
@@ -14703,6 +14707,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             Exception? failure = null
         ) => false;
 
+        internal virtual Task CompletionTask => Task.CompletedTask;
+
         internal override void Execute() { }
 
         internal override void Completed(Exception? failure)
@@ -14795,6 +14801,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         internal Task<TReply> Completion => _caller!.Task;
+        internal override Task CompletionTask => _caller!.Task;
         internal Func<ManagedRequestCompletion, TReply> Decode => _decode!;
 
         internal void DispatchReply(TReply value)

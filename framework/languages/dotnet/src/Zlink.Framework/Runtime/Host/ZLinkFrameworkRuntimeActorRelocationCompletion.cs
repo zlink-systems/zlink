@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -18,8 +19,12 @@ internal sealed partial class ZLinkFrameworkRuntime
             ?? throw new ZLinkRelocationDataLostException(
                 "Standalone Actor target reference is unavailable during replay."
             );
-        var relocation = authority.Relocation;
-        if (relocation?.Target is not { } target || relocation.RelocationId != identity.AggregateId)
+        if (
+            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(authority, out var target)
+            || target.RelocationHigh != identity.CanonicalRelocationHigh
+            || target.RelocationLow != identity.CanonicalRelocationLow
+            || target.TargetAttemptGeneration == 0
+        )
             throw new ZLinkRelocationDataLostException(
                 "Standalone Actor completion authority has no matching target fence."
             );
@@ -41,6 +46,24 @@ internal sealed partial class ZLinkFrameworkRuntime
             targetAuthority.MeshName
         );
         var cancellationToken = ShutdownToken;
+        var replyDeliveries = new ConcurrentBag<Task>();
+        var acceptedRows = requests
+            .Values.Where(static frame => frame.RequestSource is not null)
+            .Select(frame =>
+            {
+                var source = frame.RequestSource!.Value;
+                return new ZLinkRelocationReplyRow(
+                    identity.AggregateId,
+                    writer,
+                    CreateAcceptedRelocationReply(
+                        key,
+                        frame.RouteContext.OperationId,
+                        frame.RelocationReplyRouteId,
+                        source
+                    )
+                );
+            })
+            .ToArray();
         var prefix = AdmitTransferredActorPrefix(
             actorState,
             handoffId,
@@ -77,7 +100,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 .Max()
         );
         if (requests.Count != 0)
-            RetainAcceptedRepliesUntilReplayEnds(identity.AggregateId, writer, prefix);
+            RetainAcceptedRepliesUntilReplayEnds(prefix, acceptedRows, replyDeliveries);
         return prefix;
 
         ValueTask Complete(
@@ -93,7 +116,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             var relay = CreateStandaloneActorReplyRelay(
                 identity,
                 coordinator,
-                target.AttemptGeneration,
+                target.TargetAttemptGeneration,
                 accepted
             );
             var entry = CreateRelocationCompletionEntry(
@@ -102,7 +125,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 source,
                 [reply.ToFrame(replay.Header)]
             );
-            ScheduleRelocationReply(new(identity.AggregateId, writer, entry), relay);
+            replyDeliveries.Add(
+                ScheduleRelocationReply(new(identity.AggregateId, writer, entry), relay)
+            );
             return ValueTask.CompletedTask;
         }
     }
@@ -126,6 +151,35 @@ internal sealed partial class ZLinkFrameworkRuntime
             ),
             ZLinkRelocationCompletionDelivery.Accepted
         );
+
+    internal async ValueTask ReplayPendingRelocationRepliesBeforeActivationAsync(
+        Guid relocationId,
+        CancellationToken cancellationToken
+    )
+    {
+        if (Registration.Locations.ResolveStore() is not { } repository)
+            return;
+        var store = new ZLinkRelocationCompletionStore(repository);
+        var rows = await repository
+            .ReadRelocationRepliesAsync(relocationId, cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var row in rows)
+        {
+            if (row.Entry.Delivery != ZLinkRelocationCompletionDelivery.Pending)
+                continue;
+            var evidence = await TryDeliverStoredRelocationReplyAsync(row, cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                evidence
+                is ZLinkRelocationCompletionDelivery.TerminalReceived
+                    or ZLinkRelocationCompletionDelivery.AlreadyTerminal
+                    or ZLinkRelocationCompletionDelivery.SourceLeaseExpired
+            )
+                await store
+                    .AcknowledgeAsync(row, evidence, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+    }
 
     private static ZLinkServiceWireCodec.ReplyRelayRecord CreateStandaloneActorReplyRelay(
         ZLinkRelocationEnvelope identity,
@@ -179,14 +233,13 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     private void RetainAcceptedRepliesUntilReplayEnds(
-        Guid relocationId,
-        ZLinkLocationOwnerToken writer,
-        Task replay
+        Task replay,
+        IReadOnlyList<ZLinkRelocationReplyRow> acceptedRows,
+        ConcurrentBag<Task> replyDeliveries
     )
     {
         if (
-            replay.IsCompleted
-            || _locationRuntime is not { } locations
+            _locationRuntime is not { } locations
             || Registration.Locations.ResolveStore() is not { } repository
         )
             return;
@@ -199,6 +252,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 try
                 {
                     await replay.WaitAsync(token).ConfigureAwait(false);
+                    await Task.WhenAll(replyDeliveries.ToArray())
+                        .WaitAsync(token)
+                        .ConfigureAwait(false);
                 }
                 finally
                 {
@@ -210,19 +266,43 @@ internal sealed partial class ZLinkFrameworkRuntime
         void OnOwnerLeaseRenewed(ZLinkOwnerLeaseRenewal _) =>
             RunDetached(
                 "renew accepted relocation reply rows",
-                token => repository.RenewAcceptedRelocationRepliesAsync(relocationId, writer, token)
+                async token =>
+                {
+                    var store = new ZLinkRelocationCompletionStore(repository);
+                    foreach (var row in acceptedRows)
+                        await store.RenewAsync(row, token).ConfigureAwait(false);
+                }
             );
     }
 
-    private void ScheduleRelocationReply(
+    private Task ScheduleRelocationReply(
         ZLinkRelocationReplyRow result,
         ZLinkServiceWireCodec.ReplyRelayRecord relay
     )
     {
-        _ = TryRunDetached(
-            "relocation reply delivery",
-            token => PublishAndDeliverRelocationReplyAsync(result, relay, token)
+        var completion = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var started = TryRunDetached(
+            "relocation reply delivery",
+            async token =>
+            {
+                try
+                {
+                    await PublishAndDeliverRelocationReplyAsync(result, relay, token)
+                        .ConfigureAwait(false);
+                    completion.TrySetResult();
+                }
+                catch (Exception failure)
+                {
+                    completion.TrySetException(failure);
+                    throw;
+                }
+            }
+        );
+        if (!started)
+            completion.TrySetCanceled();
+        return completion.Task;
     }
 
     private async ValueTask PublishAndDeliverRelocationReplyAsync(

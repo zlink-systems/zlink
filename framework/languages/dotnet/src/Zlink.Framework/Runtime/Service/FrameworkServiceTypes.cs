@@ -470,7 +470,8 @@ internal enum ZLinkRelocationReplyCompletionState : byte
 
 internal readonly record struct ZLinkRelocationReplyCompletion(
     ZLinkRelocationReplyCompletionState State,
-    ZLinkServiceWireCodec.RequestSourceFence RequestSource
+    ZLinkServiceWireCodec.RequestSourceFence RequestSource,
+    Task? Completion = null
 );
 
 internal sealed class ZLinkCanonicalRelocationPreparationLease

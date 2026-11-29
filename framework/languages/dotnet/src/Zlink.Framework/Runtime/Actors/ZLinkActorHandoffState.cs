@@ -1665,7 +1665,7 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
-    internal bool IsCanonicalMaintenanceReplayComplete(string handoffId)
+    internal bool IsTargetDispatchOpen(string handoffId)
     {
         return AwaitStateLane(
             _lane.RunAsync(() =>
