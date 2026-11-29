@@ -2713,6 +2713,14 @@ export class ZLinkFrameworkRuntimeHost
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
       store: locationStore,
       leaseTracker,
+      joinPendingClose: (record, signal) =>
+        this.spotManager?.joinCloseOperation(
+          record.target.spotId as RoutingId,
+          record.target.objectGeneration,
+          record.target.authorityOwnerGeneration,
+          signal,
+          record.target.expectedStoreVersion
+        ),
       publishReadyRoute: (meshName, route, authority) => {
         this.locationOwner.currentLifecycle?.confirmAuthority(
           encodeAuthorityKey('user_spot', String(route.spot.spotId)),
