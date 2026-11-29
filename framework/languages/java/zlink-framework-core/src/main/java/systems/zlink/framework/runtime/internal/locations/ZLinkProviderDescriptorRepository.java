@@ -191,8 +191,20 @@ final class ZLinkProviderDescriptorRepository {
     }
 
     CompletionStage<Optional<ZLinkMeshNodeDescriptor>> readMeshNode(
+            ZLinkMeshNodeDescriptorKey key, ZLinkStoreCancellation cancellation) {
+        return readMeshNode(key, ignored -> {}, cancellation);
+    }
+
+    CompletionStage<Optional<ZLinkMeshNodeDescriptor>> readMeshNode(
             ZLinkMeshNodeDescriptorKey key,
             List<ZLinkStoreCondition> conditions,
+            ZLinkStoreCancellation cancellation) {
+        return readMeshNode(key, conditions::add, cancellation);
+    }
+
+    private CompletionStage<Optional<ZLinkMeshNodeDescriptor>> readMeshNode(
+            ZLinkMeshNodeDescriptorKey key,
+            java.util.function.Consumer<ZLinkStoreCondition> condition,
             ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(cancellation, "cancellation");
@@ -202,7 +214,7 @@ final class ZLinkProviderDescriptorRepository {
                             if (!(result instanceof ZLinkStoreReadFound found)) {
                                 return Optional.empty();
                             }
-                            conditions.add(
+                            condition.accept(
                                     new ZLinkStoreVersionCondition(
                                             meshKey(key.meshName(), key.rid()),
                                             found.value().version()));

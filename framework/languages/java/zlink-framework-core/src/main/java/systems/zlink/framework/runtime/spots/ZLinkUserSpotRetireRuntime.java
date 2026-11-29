@@ -214,28 +214,9 @@ public final class ZLinkUserSpotRetireRuntime {
             var peerClient = new ZLinkSessionRelocationPeerClient(node);
             var relocationReplyClient = ZLinkSpotRetireControl.client(node);
             java.util.function.Function<Object, CompletionStage<Void>> normalize =
-                    value -> {
-                        ZLinkSpotRetireControl.StageRequest request =
-                                (ZLinkSpotRetireControl.StageRequest) value;
-                        return coordinator.normalizePublishedAggregate(
-                                request.participants().stream()
-                                        .map(
-                                                participant ->
-                                                        new ZLinkAggregateRelocationCoordinator
-                                                                .ExpectedParticipant(
-                                                                participant.authorityKey(),
-                                                                participant.objectGeneration(),
-                                                                participant
-                                                                        .sourceAuthorityOwnerGeneration()))
-                                        .toList(),
-                                new ZLinkAggregateFence(
-                                        request.fence().aggregateId(),
-                                        request.fence().aggregateGeneration()),
-                                new ZLinkLocationOwnerToken(
-                                        request.targetOwnerId(),
-                                        request.targetOwnerLeaseGeneration()),
-                                () -> false);
-                    };
+                    value ->
+                            normalizeTargetAuthority(
+                                    coordinator, (ZLinkSpotRetireControl.StageRequest) value);
             var normalized =
                     targetNormalizerDecorator == null
                             ? normalize
@@ -501,6 +482,32 @@ public final class ZLinkUserSpotRetireRuntime {
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
+    }
+
+    static CompletionStage<Void> normalizeTargetAuthority(
+            ZLinkAggregateRelocationCoordinator coordinator,
+            ZLinkSpotRetireControl.StageRequest request) {
+        var participants =
+                request.participants().stream()
+                        .map(
+                                participant ->
+                                        new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                                participant.authorityKey(),
+                                                participant.objectGeneration(),
+                                                participant.sourceAuthorityOwnerGeneration()))
+                        .toList();
+        var fence =
+                new ZLinkAggregateFence(
+                        request.fence().aggregateId(), request.fence().aggregateGeneration());
+        var owner =
+                new ZLinkLocationOwnerToken(
+                        request.targetOwnerId(), request.targetOwnerLeaseGeneration());
+        return ZLinkCanonicalActorRelocationEnvelope.hasStandaloneAuthority(
+                        request.participants().getFirst().objectKind(),
+                        request.participants().size())
+                ? coordinator.finishStandaloneTarget(
+                        participants.getFirst(), fence, owner, () -> false)
+                : coordinator.normalizePublishedAggregate(participants, fence, owner, () -> false);
     }
 
     private static RelocationInventory snapshotInventory(

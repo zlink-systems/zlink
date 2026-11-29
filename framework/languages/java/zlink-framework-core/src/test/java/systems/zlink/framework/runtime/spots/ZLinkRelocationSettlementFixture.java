@@ -6,18 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.ZLinkActivationConcurrency;
-import systems.zlink.framework.locations.ZLinkCapacityUsage;
-import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
-import systems.zlink.framework.locations.ZLinkObjectCapability;
-import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
-import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
@@ -31,15 +24,12 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityWriteRes
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
-import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
-import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
@@ -47,11 +37,8 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -135,45 +122,36 @@ final class ZLinkRelocationSettlementFixture {
         }
 
         Fixture(boolean manualManagement, ZLinkDispatchErrorReporter dispatchErrors) {
-            String actorId = "actor-settlement";
-            authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
+            String spotId = "spot-settlement";
+            authorityKey = ZLinkAuthorityKeyCodec.spot(spotId);
             sourceOwner = owner("source-owner");
             targetOwner = owner("target-owner");
             locations
                     .updateMeshNode(
-                            descriptor(sourceRid, 11, sourceOwner, "source-entry"),
+                            ZLinkSealedSpotInventoryFixture.spotDescriptor(
+                                    sourceRid, 11, sourceOwner, "source-entry"),
                             ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .join();
             locations
                     .updateMeshNode(
-                            descriptor(targetRid, 12, targetOwner, "target-entry"),
+                            ZLinkSealedSpotInventoryFixture.spotDescriptor(
+                                    targetRid, 12, targetOwner, "target-entry"),
                             ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .join();
             byte[] sourceAuthority =
-                    new ZLinkActorAuthorityPayloadCodec()
-                            .encode(
-                                    ZLinkActorAuthorityPayloadCodec.State.READY,
-                                    "actor-type",
-                                    actorId,
-                                    "source-entry",
-                                    1,
-                                    1,
-                                    sourceOwner.ownerId(),
-                                    sourceOwner.leaseGeneration(),
-                                    "mesh",
-                                    sourceRid,
-                                    11);
+                    ZLinkSealedSpotInventoryFixture.authority(spotId, sourceRid, 11, sourceOwner);
             var reservation =
                     assertInstanceOf(
                                     ZLinkObjectReserved.class,
                                     locations
                                             .reserve(
                                                     new ZLinkObjectReservationRequest(
-                                                            ZLinkPlacementObjectKind.ACTOR,
+                                                            ZLinkPlacementObjectKind.USER_SPOT,
                                                             authorityKey,
-                                                            "actor-type",
+                                                            ZLinkSealedSpotInventoryFixture
+                                                                    .STABLE_TYPE,
                                                             "creation-root",
                                                             new byte[32],
                                                             32,
@@ -182,7 +160,8 @@ final class ZLinkRelocationSettlementFixture {
                                                             11,
                                                             sourceOwner,
                                                             sourceAuthority,
-                                                            ZLinkPlacementCapacityBundle.actor(1)),
+                                                            ZLinkSealedSpotInventoryFixture
+                                                                    .CAPACITY),
                                                     OPEN)
                                             .toCompletableFuture()
                                             .join())
@@ -278,32 +257,14 @@ final class ZLinkRelocationSettlementFixture {
                                         }
                                     });
             byte[] targetAuthority =
-                    new ZLinkActorAuthorityPayloadCodec()
-                            .encode(
-                                    ZLinkActorAuthorityPayloadCodec.State.READY,
-                                    "actor-type",
-                                    actorId,
-                                    "target-entry",
-                                    12,
-                                    1,
-                                    targetOwner.ownerId(),
-                                    targetOwner.leaseGeneration(),
-                                    "mesh",
-                                    targetRid,
-                                    12);
+                    ZLinkSealedSpotInventoryFixture.authority(spotId, targetRid, 12, targetOwner);
             var coordinator = new ZLinkAggregateRelocationCoordinator(observed);
             UUID relocationId = UUID.randomUUID();
-            ZLinkSealedActorInventoryFixture.seal(
+            ZLinkSealedSpotInventoryFixture.seal(
                     coordinator, relocationId, authorityKey, snapshot, targetAuthority, OPEN);
             byte[] root =
-                    ZLinkCanonicalActorRelocationEnvelope.encode(
-                            relocationId,
-                            actorId,
-                            snapshot.objectGeneration(),
-                            snapshot.authorityOwnerGeneration(),
-                            true,
-                            new byte[] {1},
-                            List.of());
+                    ZLinkSealedSpotInventoryFixture.root(
+                            relocationId, spotId, snapshot, new byte[] {1});
             request =
                     new ZLinkSpotRetireControl.StageRequest(
                             new ZLinkSpotRetireControl.Fence(relocationId, 1),
@@ -316,17 +277,17 @@ final class ZLinkRelocationSettlementFixture {
                             targetOwner.ownerId(),
                             targetOwner.leaseGeneration(),
                             "mesh",
-                            "target-entry",
-                            "actor-type",
+                            spotId,
+                            ZLinkSealedSpotInventoryFixture.STABLE_TYPE,
                             false,
                             true,
                             root,
                             List.of(
                                     new ZLinkSpotRetireControl.ParticipantFence(
                                             authorityKey,
-                                            ZLinkPlacementObjectKind.ACTOR.value(),
-                                            actorId,
-                                            "actor-type",
+                                            ZLinkPlacementObjectKind.USER_SPOT.value(),
+                                            spotId,
+                                            ZLinkSealedSpotInventoryFixture.STABLE_TYPE,
                                             true,
                                             snapshot.objectGeneration(),
                                             snapshot.authorityOwnerGeneration())),
@@ -609,39 +570,6 @@ final class ZLinkRelocationSettlementFixture {
                                                 throw new UnsupportedOperationException(
                                                         method.getName());
                                     });
-        }
-
-        private static ZLinkMeshNodeDescriptor descriptor(
-                RoutingId rid, long generation, ZLinkLocationOwnerToken owner, String entrySpotId) {
-            return new ZLinkMeshNodeDescriptor(
-                    "mesh",
-                    rid,
-                    generation,
-                    1,
-                    "tcp://127.0.0.1:" + (7_000 + generation),
-                    Map.of(),
-                    1,
-                    List.of(
-                            new ZLinkObjectCapability(
-                                    ZLinkPlacementObjectKind.ACTOR,
-                                    "actor-type",
-                                    ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
-                                    true,
-                                    0)),
-                    ZLinkMeshNodeObjectRole.SERVER,
-                    Optional.of(entrySpotId),
-                    100,
-                    new ZLinkPlacementCapacity(
-                            new ZLinkCapacityUsage(0, 0, 8),
-                            new ZLinkCapacityUsage(0, 0, 0),
-                            List.of()),
-                    new ZLinkActivationConcurrency(0, 32),
-                    Optional.empty(),
-                    ZLinkFrameworkRuntimeState.SERVING,
-                    "security",
-                    owner.ownerId(),
-                    owner.leaseGeneration(),
-                    Instant.now());
         }
     }
 

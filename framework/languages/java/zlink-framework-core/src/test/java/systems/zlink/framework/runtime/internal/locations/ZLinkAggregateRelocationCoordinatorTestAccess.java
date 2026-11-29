@@ -27,8 +27,22 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
 
     public static void interceptCommit(
             ZLinkAggregateRelocationCoordinator coordinator,
-            BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> interceptor) {
+            BiFunction<
+                            ZLinkLocationRepository,
+                            NewOwnerCommit,
+                            CompletionStage<ZLinkAuthorityWriteResult>>
+                    interceptor) {
         handler(coordinator).commit = Objects.requireNonNull(interceptor, "interceptor");
+    }
+
+    public record NewOwnerCommit(
+            String key,
+            ZLinkAuthorityExpectation expectation,
+            ZLinkAuthorityMutation.NewOwner mutation,
+            ZLinkStoreCancellation cancellation) {
+        public CompletionStage<ZLinkAuthorityWriteResult> proceed(ZLinkLocationRepository store) {
+            return store.compareExchange(key, expectation, mutation, cancellation);
+        }
     }
 
     public static void interceptRead(
@@ -43,7 +57,11 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
 
     private static final class InterceptingHandler implements InvocationHandler {
         private final ZLinkLocationRepository delegate;
-        private volatile BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> commit;
+        private volatile BiFunction<
+                        ZLinkLocationRepository,
+                        NewOwnerCommit,
+                        CompletionStage<ZLinkAuthorityWriteResult>>
+                commit;
 
         private volatile BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> read;
 
@@ -54,8 +72,16 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         @Override
         public Object invoke(Object proxy, Method method, Object[] arguments) throws Throwable {
             var current = commit;
-            if (current != null && method.getName().equals("commitAggregate")) {
-                return current.apply(delegate, arguments);
+            if (current != null
+                    && method.getName().equals("compareExchange")
+                    && arguments[2] instanceof ZLinkAuthorityMutation.NewOwner move) {
+                return current.apply(
+                        delegate,
+                        new NewOwnerCommit(
+                                (String) arguments[0],
+                                (ZLinkAuthorityExpectation) arguments[1],
+                                move,
+                                (ZLinkStoreCancellation) arguments[3]));
             }
             var readInterceptor = read;
             if (readInterceptor != null && method.getName().equals("read")) {

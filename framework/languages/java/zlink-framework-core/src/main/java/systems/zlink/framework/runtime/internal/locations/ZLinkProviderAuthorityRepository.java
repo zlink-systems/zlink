@@ -415,6 +415,16 @@ final class ZLinkProviderAuthorityRepository {
                             conditions.add(
                                     new ZLinkStoreVersionCondition(
                                             rowKey, found.value().version()));
+                            if (mutation instanceof ZLinkAuthorityMutation.NewOwner move) {
+                                return publishStandaloneActor(
+                                        key,
+                                        rowKey,
+                                        found,
+                                        current,
+                                        move,
+                                        conditions,
+                                        cancellation);
+                            }
                             if (mutation instanceof ZLinkAuthorityDelete) {
                                 var descriptor = current.allocation().descriptor();
                                 var descriptorKey =
@@ -476,6 +486,9 @@ final class ZLinkProviderAuthorityRepository {
                                     return completed(new ZLinkAuthorityConflict(toRead(read)));
                                 }
                                 AuthorityRecord next = current.withPayload(restore.payload());
+                                if (restore instanceof ZLinkAuthorityRestore.Prepared prepared) {
+                                    next = next.withRelocation(prepared.relocation());
+                                }
                                 return put(
                                         rowKey,
                                         found,
@@ -626,6 +639,98 @@ final class ZLinkProviderAuthorityRepository {
                                                         cancellation,
                                                         key,
                                                         mutation);
+                                            });
+                        });
+    }
+
+    private CompletionStage<ZLinkAuthorityWriteResult> publishStandaloneActor(
+            String key,
+            ZLinkStoreKey rowKey,
+            ZLinkStoreReadFound found,
+            AuthorityRecord current,
+            ZLinkAuthorityMutation.NewOwner move,
+            List<ZLinkStoreCondition> conditions,
+            ZLinkStoreCancellation cancellation) {
+        if (current.allocation().objectKind() != ZLinkPlacementObjectKind.ACTOR
+                || !move.matches(current.authorityOwnerGeneration(), current.relocation())) {
+            return completed(new ZLinkAuthorityConflict(snapshot(found.value())));
+        }
+        var opaqueCancellation = adapt(cancellation);
+        var source = current.allocation();
+        var target = move.allocation(source);
+        var owner = move.owner();
+        return descriptors
+                .readMeshNode(target.descriptor(), opaqueCancellation)
+                .thenCompose(
+                        descriptor -> {
+                            if (descriptor.isEmpty()
+                                    || !ZLinkCapacityCounters.admit(
+                                            descriptor.orElseThrow(),
+                                            source.capacityBundle(),
+                                            conditions)) {
+                                return completed(false);
+                            }
+                            return capacityAvailable(conditions, opaqueCancellation);
+                        })
+                .thenCompose(
+                        available ->
+                                available
+                                        ? requireLiveOwner(owner, conditions, opaqueCancellation)
+                                        : completed(false))
+                .thenCompose(
+                        available -> {
+                            if (!available) {
+                                return completed(
+                                        new ZLinkAuthorityConflict(
+                                                snapshot(found.value()),
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE));
+                            }
+                            return nextCounter(
+                                            generationKey("authority-owner-counter", key),
+                                            conditions,
+                                            opaqueCancellation)
+                                    .thenCompose(
+                                            counter -> {
+                                                if (counter.exhausted())
+                                                    return completed(
+                                                            new ZLinkAuthorityGenerationExhausted());
+                                                var next =
+                                                        new AuthorityRecord(
+                                                                        move.payload(),
+                                                                        current.objectGeneration(),
+                                                                        counter.value(),
+                                                                        owner.ownerId(),
+                                                                        owner.leaseGeneration(),
+                                                                        target,
+                                                                        Optional.empty())
+                                                                .withCommittedRelocation(
+                                                                        current.relocation());
+                                                var deltas = new ZLinkCapacityCounters();
+                                                deltas.change(
+                                                        source.descriptor(),
+                                                        source.capacityBundle(),
+                                                        0,
+                                                        -1);
+                                                deltas.change(
+                                                        target.descriptor(),
+                                                        target.capacityBundle(),
+                                                        0,
+                                                        1);
+                                                List<ZLinkStoreMutation> mutations =
+                                                        new ArrayList<>(counter.mutations());
+                                                deltas.appendTo(mutations);
+                                                mutations.add(
+                                                        new ZLinkStorePut(
+                                                                rowKey, encode(next), null));
+                                                return writeAuthority(
+                                                        rowKey,
+                                                        found,
+                                                        next,
+                                                        conditions,
+                                                        mutations,
+                                                        cancellation,
+                                                        key,
+                                                        move);
                                             });
                         });
     }
@@ -4082,32 +4187,52 @@ final class ZLinkProviderAuthorityRepository {
                                     return read(authorityKey, cancellation)
                                             .thenApply(ZLinkAuthorityConflict::new);
                                 }
-                                return canRebuild(
-                                                key,
-                                                found.value().version().value(),
-                                                null,
-                                                mutation instanceof ZLinkAuthorityPut preserve
-                                                                && preserve.preserved() != null
-                                                        ? preserve.replacementOwner()
-                                                        : new ZLinkLocationOwnerToken(
-                                                                initial.ownerId(),
-                                                                initial.ownerLeaseGeneration()),
-                                                opaqueCancellation)
-                                        .thenComposeAsync(
-                                                unchanged ->
-                                                        unchanged
-                                                                ? compareExchange(
-                                                                        authorityKey,
-                                                                        new ZLinkAuthorityExpectFound(
+                                if (opaqueCancellation.isCancellationRequested()) {
+                                    return read(authorityKey, cancellation)
+                                            .thenApply(ZLinkAuthorityConflict::new);
+                                }
+                                var unchangedRow =
+                                        mutation instanceof ZLinkAuthorityMutation.NewOwner
+                                                ? provider.read(key, opaqueCancellation)
+                                                        .thenApply(
+                                                                current ->
+                                                                        canRebuild(
+                                                                                current,
                                                                                 found.value()
                                                                                         .version()
-                                                                                        .value()),
-                                                                        mutation,
-                                                                        cancellation)
-                                                                : read(authorityKey, cancellation)
-                                                                        .thenApply(
-                                                                                ZLinkAuthorityConflict
-                                                                                        ::new));
+                                                                                        .value(),
+                                                                                null))
+                                                : canRebuild(
+                                                        key,
+                                                        found.value().version().value(),
+                                                        null,
+                                                        mutation
+                                                                                instanceof
+                                                                                ZLinkAuthorityPut
+                                                                                        preserve
+                                                                        && preserve.preserved()
+                                                                                != null
+                                                                ? preserve.replacementOwner()
+                                                                : new ZLinkLocationOwnerToken(
+                                                                        initial.ownerId(),
+                                                                        initial
+                                                                                .ownerLeaseGeneration()),
+                                                        opaqueCancellation);
+                                return unchangedRow.thenComposeAsync(
+                                        unchanged ->
+                                                unchanged
+                                                        ? compareExchange(
+                                                                authorityKey,
+                                                                new ZLinkAuthorityExpectFound(
+                                                                        found.value()
+                                                                                .version()
+                                                                                .value()),
+                                                                mutation,
+                                                                cancellation)
+                                                        : read(authorityKey, cancellation)
+                                                                .thenApply(
+                                                                        ZLinkAuthorityConflict
+                                                                                ::new));
                             }
                             if (mutation instanceof ZLinkAuthorityDelete) {
                                 return completed(

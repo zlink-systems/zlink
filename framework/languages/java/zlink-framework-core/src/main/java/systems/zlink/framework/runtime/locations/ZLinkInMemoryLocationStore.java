@@ -733,10 +733,7 @@ public final class ZLinkInMemoryLocationStore
                 && lease.expiresAt().isAfter(clock.instant());
     }
 
-    private ZLinkMeshNodeDescriptor findMeshNodeDescriptor(
-            ZLinkMeshNodeDescriptorKey key,
-            long lifecycleGeneration,
-            ZLinkLocationOwnerToken owner) {
+    private ZLinkMeshNodeDescriptor findMeshNodeDescriptor(ZLinkMeshNodeDescriptorKey key) {
         return meshNodes.rows.get(meshNodeKey(key));
     }
 
@@ -834,8 +831,8 @@ public final class ZLinkInMemoryLocationStore
 
     private ZLinkMeshNodeDescriptor projectCapacity(ZLinkMeshNodeDescriptor descriptor) {
         var key = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
-        long[] actors = authority.kindCapacity(key, descriptor.lifecycleGeneration(), true);
-        long[] spots = authority.kindCapacity(key, descriptor.lifecycleGeneration(), false);
+        long[] actors = authority.kindCapacity(key, true);
+        long[] spots = authority.kindCapacity(key, false);
         var spotTypes =
                 descriptor.objectCapabilities().stream()
                         .filter(
@@ -846,7 +843,6 @@ public final class ZLinkInMemoryLocationStore
                                     long[] usage =
                                             authority.typeCapacity(
                                                     key,
-                                                    descriptor.lifecycleGeneration(),
                                                     capability.objectKind(),
                                                     capability.stableType());
                                     return new ZLinkSpotTypeCapacity(

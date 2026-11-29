@@ -167,7 +167,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
             throws Exception {
         var runtime =
                 new ZLinkCanonicalRelocationStateMachine(
-                        ZLinkCanonicalRelocationStateMachineTest.node(
+                        ZLinkSealedSpotInventoryFixture.node(
                                 TARGET, 17, new AtomicReference<>(), new ArrayList<>()),
                         "mesh",
                         "target-entry",

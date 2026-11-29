@@ -793,7 +793,6 @@ final class ZLinkEndedSpotRecreationTest {
                     .authority
                     .kindCapacity(
                             new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
-                            1,
                             actors)[0];
         }
         var provider =

@@ -14,7 +14,6 @@ import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -30,7 +29,6 @@ import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -95,7 +93,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             .get())
                             .token();
             repository
-                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .updateMeshNode(
+                            targetDescriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get();
 
@@ -280,7 +279,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             .get())
                             .token();
             repository
-                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .updateMeshNode(
+                            targetDescriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get();
             var builder =
@@ -382,7 +382,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                             .get())
                             .token();
             repository
-                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .updateMeshNode(
+                            targetDescriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get();
 
@@ -444,25 +445,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             null,
                             Duration.ZERO,
                             request ->
-                                    coordinator.normalizePublishedAggregate(
-                                            request.participants().stream()
-                                                    .map(
-                                                            value ->
-                                                                    new ZLinkAggregateRelocationCoordinator
-                                                                            .ExpectedParticipant(
-                                                                            value.authorityKey(),
-                                                                            value
-                                                                                    .objectGeneration(),
-                                                                            value
-                                                                                    .sourceAuthorityOwnerGeneration()))
-                                                    .toList(),
-                                            new ZLinkAggregateFence(
-                                                    request.fence().aggregateId(),
-                                                    request.fence().aggregateGeneration()),
-                                            new ZLinkLocationOwnerToken(
-                                                    request.targetOwnerId(),
-                                                    request.targetOwnerLeaseGeneration()),
-                                            NEVER),
+                                    ZLinkUserSpotRetireRuntime.normalizeTargetAuthority(
+                                            coordinator, request),
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,
@@ -649,36 +633,16 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         return options;
     }
 
-    private static ZLinkMeshNodeDescriptor descriptor(ZLinkLocationOwnerToken owner) {
-        return new ZLinkMeshNodeDescriptor(
+    private static ZLinkMeshNodeDescriptor targetDescriptor(ZLinkLocationOwnerToken targetOwner) {
+        return ZLinkSealedSpotInventoryFixture.standaloneActorDescriptor(
                 MESH,
                 TARGET_RID,
                 9,
-                1,
+                targetOwner,
+                ACTOR_TYPE,
                 "inproc://actor-retire-target",
-                Map.of(MESH, 100),
-                17,
-                List.of(
-                        new ZLinkObjectCapability(
-                                ZLinkPlacementObjectKind.ACTOR,
-                                ACTOR_TYPE,
-                                ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
-                                true,
-                                0)),
-                ZLinkMeshNodeObjectRole.SERVER,
-                Optional.of("actor-target-entry-00000000-0000-4000-8000-000000000001"),
-                100,
-                new ZLinkPlacementCapacity(
-                        new ZLinkCapacityUsage(0, 0, 64),
-                        new ZLinkCapacityUsage(0, 0, 64),
-                        List.of()),
-                new ZLinkActivationConcurrency(0, 64),
-                Optional.empty(),
-                ZLinkFrameworkRuntimeState.SERVING,
-                "security",
-                owner.ownerId(),
-                owner.leaseGeneration(),
-                Instant.now());
+                "actor-target-entry-00000000-0000-4000-8000-000000000001",
+                17);
     }
 
     private static ZLinkRelocationTargetPolicy rollingToVersionOne() {

@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.ActorDestination;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityEntry;
@@ -706,7 +707,10 @@ final class ZLinkCanonicalRelocationStateMachine
         step.whenComplete(
                 (settled, failure) -> {
                     if (failure == null && settled.isPresent()) {
-                        if (settled.get().outcome() == Settlement.SOURCE_PRESERVED) {
+                        if (settled.get().outcome() == Settlement.SOURCE_PRESERVED
+                                && !ZLinkCanonicalActorRelocationEnvelope.hasStandaloneAuthority(
+                                        prepare.object().kind(),
+                                        attempt.request().participants().size())) {
                             //  Release the target's pending aggregate reservation; the fence
                             //  already decided authority, so this cleanup is best effort.
                             coordinator
@@ -876,11 +880,22 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private CompletionStage<Void> cleanupSource(SourceAttempt attempt) {
         var primary = primary(attempt.request().participants());
-        return coordinator.abortSource(
+        var expected =
                 new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
                         primary.authorityKey(),
                         primary.objectGeneration(),
-                        primary.sourceAuthorityOwnerGeneration()),
+                        primary.sourceAuthorityOwnerGeneration());
+        if (ZLinkCanonicalActorRelocationEnvelope.hasStandaloneAuthority(
+                primary.objectKind(), attempt.request().participants().size())) {
+            return coordinator.abortSourceProgress(
+                    expected,
+                    attempt.prepare().id(),
+                    attempt.request().sourceOwnerId(),
+                    attempt.request().sourceOwnerLeaseGeneration(),
+                    OPEN);
+        }
+        return coordinator.abortSource(
+                expected,
                 ZLinkAggregateFence.markerlessRelocation(attempt.request().fence().aggregateId()),
                 attempt.request().sourceOwnerId(),
                 attempt.request().sourceOwnerLeaseGeneration(),
@@ -1117,8 +1132,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                     .thenCompose(
                                             ignored ->
                                                     withTargetPreparationStage(
-                                                            coordinator.prepare(
-                                                                    restore.authority(), OPEN),
+                                                            restore.prepareAuthority().get(),
                                                             "store_prepare"))
                                     .thenAccept(attempt.prepared()::complete);
                         })
@@ -1863,12 +1877,7 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkAggregateRelocationCoordinator.Prepared prepared,
             ZLinkSpotRetireControl.StageRequest request) {
         String key = primary(request.participants()).authorityKey();
-        String expected =
-                prepared.request().participants().stream()
-                        .filter(participant -> participant.authorityKey().equals(key))
-                        .findFirst()
-                        .orElseThrow()
-                        .casStoreVersion();
+        String expected = prepared.expectedCommitVersion(key);
         return locations
                 .read(key, OPEN)
                 .thenCompose(
@@ -1935,6 +1944,17 @@ final class ZLinkCanonicalRelocationStateMachine
                             var aggregateFence =
                                     ZLinkAggregateFence.markerlessRelocation(
                                             request.fence().aggregateId());
+                            if (ZLinkCanonicalActorRelocationEnvelope.hasStandaloneAuthority(
+                                    primary.objectKind(), request.participants().size())) {
+                                return coordinator.captureStandaloneSource(
+                                        new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                                primary.authorityKey(),
+                                                primary.objectGeneration(),
+                                                primary.sourceAuthorityOwnerGeneration()),
+                                        aggregateFence,
+                                        envelope.applicationVersion(),
+                                        OPEN);
+                            }
                             return coordinator.captureSource(
                                     request.participants().stream()
                                             .map(
@@ -2006,10 +2026,16 @@ final class ZLinkCanonicalRelocationStateMachine
     private CompletionStage<TargetRestore> reconstruct(
             ZLinkCanonicalRelocationProtocol.Prepare prepare, byte[] payload) {
         Objects.requireNonNull(payload, "payload");
-        String primaryKey =
-                prepare.object().kind() == ZLinkPlacementObjectKind.ACTOR.value()
-                        ? ZLinkAuthorityKeyCodec.actor(prepare.object().objectId())
-                        : ZLinkAuthorityKeyCodec.spot(prepare.object().objectId());
+        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(payload);
+        if (ZLinkCanonicalActorRelocationEnvelope.hasStandaloneAuthority(
+                envelope.object().kind(), envelope.applicationStates().size())) {
+            return reconstructStandaloneActor(
+                    prepare,
+                    payload,
+                    ZLinkAuthorityKeyCodec.actor(prepare.object().objectId()),
+                    envelope);
+        }
+        String primaryKey = ZLinkAuthorityKeyCodec.spot(prepare.object().objectId());
         var fence = ZLinkAggregateFence.markerlessRelocation(prepare.id());
         return coordinator
                 .readSealedInventory(fence, primaryKey, OPEN)
@@ -2022,17 +2048,94 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                     .SealedParticipant
                                                             ::authority)
                                             .toList();
-                            var profile = stageRequest(prepare, payload, entries);
+                            var profile = stageRequest(prepare, payload, entries, envelope);
                             return target.applyTargetProfile(
                                             profile, () -> awaitShellPublication(profile))
                                     .thenApply(
-                                            resolved ->
-                                                    new TargetRestore(
-                                                            resolved.request(),
-                                                            authorityRequest(
-                                                                    prepare, payload, inventory,
-                                                                    resolved)));
+                                            resolved -> {
+                                                var authority =
+                                                        authorityRequest(
+                                                                prepare, payload, inventory,
+                                                                resolved);
+                                                return new TargetRestore(
+                                                        resolved.request(),
+                                                        () -> coordinator.prepare(authority, OPEN));
+                                            });
                         });
+    }
+
+    private CompletionStage<TargetRestore> reconstructStandaloneActor(
+            ZLinkCanonicalRelocationProtocol.Prepare prepare,
+            byte[] payload,
+            String key,
+            ZLinkServiceRelocationEnvelopeCodec.Envelope envelope) {
+        return coordinator
+                .readStandaloneSource(prepare.id(), key, OPEN)
+                .thenCompose(
+                        source -> {
+                            var profile = stageRequest(prepare, payload, List.of(source), envelope);
+                            ZLinkAggregateRelocationCoordinator.verifyStandaloneSource(
+                                    source, prepare.coordinator().expectedAuthorityStoreVersion());
+                            var targetOwner =
+                                    new ZLinkLocationOwnerToken(
+                                            prepare.target().ownerId(),
+                                            prepare.target().ownerLeaseGeneration());
+                            var relocation =
+                                    source.snapshot()
+                                            .relocation()
+                                            .prepareStandaloneActor(
+                                                    new ZLinkMeshNodeDescriptorKey(
+                                                            meshName, localNodeRid),
+                                                    localNodeGeneration,
+                                                    targetOwner,
+                                                    prepare.targetAttemptGeneration());
+                            return target.applyTargetProfile(
+                                            profile, () -> awaitShellPublication(profile))
+                                    .thenCompose(
+                                            resolved ->
+                                                    retirePreviousStandaloneAttempt(
+                                                                    source.snapshot(), prepare)
+                                                            .thenApply(
+                                                                    ignored -> {
+                                                                        var destination =
+                                                                                new ActorDestination(
+                                                                                        resolved.request()
+                                                                                                .spotId(),
+                                                                                        resolved
+                                                                                                .actorSpotGeneration(),
+                                                                                        resolved
+                                                                                                .actorSpotKind());
+                                                                        return new TargetRestore(
+                                                                                resolved.request(),
+                                                                                () ->
+                                                                                        coordinator
+                                                                                                .prepareStandaloneTarget(
+                                                                                                        source,
+                                                                                                        relocation,
+                                                                                                        destination,
+                                                                                                        OPEN));
+                                                                    }));
+                        });
+    }
+
+    private CompletionStage<Void> retirePreviousStandaloneAttempt(
+            ZLinkAuthoritySnapshot source, ZLinkCanonicalRelocationProtocol.Prepare prepare) {
+        var current =
+                ZLinkAuthorityRelocation.publication(source, prepare.targetAttemptGeneration());
+        long previous = current.targetAttemptGeneration();
+        if (previous == 0 || previous == prepare.targetAttemptGeneration()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        var fence = new Fence(prepare.id(), previous);
+        TargetAttempt attempt = inStateLane(() -> targets.get(fence));
+        if (attempt == null) return CompletableFuture.completedFuture(null);
+        discardTarget(
+                fence,
+                attempt,
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "Standalone Actor relocation target was superseded"));
+        return attempt.terminal();
     }
 
     private CompletionStage<Void> awaitShellPublication(
@@ -2080,7 +2183,6 @@ final class ZLinkCanonicalRelocationStateMachine
             List<ZLinkAggregateRelocationCoordinator.SealedParticipant> entries,
             ZLinkSpotRetireControl.TargetProfile profile) {
         ZLinkSpotRetireControl.StageRequest request = profile.request();
-        boolean standalone = prepare.object().kind() == ZLinkPlacementObjectKind.ACTOR.value();
         String representative = primary(request.participants()).authorityKey();
         List<ZLinkAggregateRelocationCoordinator.Participant> participants =
                 entries.stream()
@@ -2106,29 +2208,27 @@ final class ZLinkCanonicalRelocationStateMachine
                         .filter(value -> value.objectKind() == ZLinkPlacementObjectKind.ACTOR)
                         .count();
         ZLinkPlacementCapacityBundle capacity =
-                standalone
-                        ? ZLinkPlacementCapacityBundle.actor(1)
-                        : new ZLinkPlacementCapacityBundle(
-                                Math.toIntExact(actorCount),
-                                1,
-                                Optional.of(
-                                        new ZLinkSpotTypeCapacityDelta(
-                                                entries.stream()
-                                                        .map(
-                                                                entry ->
-                                                                        entry.authority()
-                                                                                .snapshot()
-                                                                                .allocation()
-                                                                                .objectKind())
-                                                        .filter(
-                                                                kind ->
-                                                                        kind
-                                                                                != ZLinkPlacementObjectKind
-                                                                                        .ACTOR)
-                                                        .findFirst()
-                                                        .orElseThrow(),
-                                                request.stableType(),
-                                                1)));
+                new ZLinkPlacementCapacityBundle(
+                        Math.toIntExact(actorCount),
+                        1,
+                        Optional.of(
+                                new ZLinkSpotTypeCapacityDelta(
+                                        entries.stream()
+                                                .map(
+                                                        entry ->
+                                                                entry.authority()
+                                                                        .snapshot()
+                                                                        .allocation()
+                                                                        .objectKind())
+                                                .filter(
+                                                        kind ->
+                                                                kind
+                                                                        != ZLinkPlacementObjectKind
+                                                                                .ACTOR)
+                                                .findFirst()
+                                                .orElseThrow(),
+                                        request.stableType(),
+                                        1)));
         return new ZLinkAggregateRelocationCoordinator.Request(
                 prepare.id(),
                 ZLinkAggregateFence.markerlessRelocation(prepare.id()).aggregateGeneration(),
@@ -2146,8 +2246,8 @@ final class ZLinkCanonicalRelocationStateMachine
     private ZLinkSpotRetireControl.TargetProfile stageRequest(
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
             byte[] rootBytes,
-            List<ZLinkAuthorityEntry> entries) {
-        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(rootBytes);
+            List<ZLinkAuthorityEntry> entries,
+            ZLinkServiceRelocationEnvelopeCodec.Envelope envelope) {
         if (envelope.relocationHigh() != prepare.id().getMostSignificantBits()
                 || envelope.relocationLow() != prepare.id().getLeastSignificantBits()
                 || envelope.object().kind() != prepare.object().kind()
@@ -2752,7 +2852,9 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private record TargetRestore(
             ZLinkSpotRetireControl.StageRequest request,
-            ZLinkAggregateRelocationCoordinator.Request authority) {}
+            java.util.function.Supplier<
+                            CompletionStage<? extends ZLinkAggregateRelocationCoordinator.Prepared>>
+                    prepareAuthority) {}
 
     private record TerminalTarget(RoutingId source, byte[] encodedPrepare, byte[] encodedCutover) {
         private TerminalTarget {

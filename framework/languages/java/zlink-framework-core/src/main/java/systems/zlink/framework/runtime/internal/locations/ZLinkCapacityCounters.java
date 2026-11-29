@@ -82,6 +82,18 @@ final class ZLinkCapacityCounters {
             ZLinkPlacementCapacityBundle bundle,
             List<ZLinkStoreCondition> conditions,
             List<ZLinkStoreMutation> mutations) {
+        if (!admit(descriptor, bundle, conditions)) return false;
+        var target = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
+        var deltas = new ZLinkCapacityCounters();
+        deltas.change(target, bundle, 1, 0);
+        deltas.appendTo(mutations);
+        return true;
+    }
+
+    static boolean admit(
+            ZLinkMeshNodeDescriptor descriptor,
+            ZLinkPlacementCapacityBundle bundle,
+            List<ZLinkStoreCondition> conditions) {
         var target = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
         var spotType = bundle.spotType().orElse(null);
         int typeLimit = 0;
@@ -118,9 +130,6 @@ final class ZLinkCapacityCounters {
                     spotType.slots(),
                     typeLimit);
         }
-        var deltas = new ZLinkCapacityCounters();
-        deltas.change(target, bundle, 1, 0);
-        deltas.appendTo(mutations);
         return true;
     }
 

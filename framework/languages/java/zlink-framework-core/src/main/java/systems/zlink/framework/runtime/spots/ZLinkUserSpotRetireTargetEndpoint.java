@@ -1294,55 +1294,56 @@ final class ZLinkUserSpotRetireTargetEndpoint
             return target.joinPublished();
         }
         var participant = request.participants().getFirst();
+        var ownerGenerations = readActorOwnerGenerations(request, participant);
+        return ownerGenerations.thenCompose(
+                generations -> {
+                    long targetOwnerGeneration =
+                            requireGeneration(generations, participant.authorityKey());
+                    var backlog =
+                            actorStaging.closeDurableBacklog(
+                                    target.staged(),
+                                    request.relocationPayload(),
+                                    productionActorReplayer(target, request));
+                    return actorStaging
+                            .drainAndPublish(backlog, targetOwnerGeneration)
+                            .thenCompose(
+                                    ignored ->
+                                            boundSessionRestorer.apply(
+                                                    request,
+                                                    Map.of(
+                                                            participant.objectId(),
+                                                            targetOwnerGeneration)))
+                            .thenCompose(
+                                    ignored -> switchSessionRoutes(target.request(), generations))
+                            .thenCompose(ignored -> normalizer.normalize(request))
+                            .thenRun(() -> actorStaging.openAdmission(target.staged()))
+                            .thenRun(() -> releasePublishedActor(request, target));
+                });
+    }
+
+    private CompletionStage<Map<String, Long>> readActorOwnerGenerations(
+            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkSpotRetireControl.ParticipantFence participant) {
+        var fence =
+                new ZLinkAggregateFence(
+                        request.fence().aggregateId(), request.fence().aggregateGeneration());
+        var owner =
+                new ZLinkLocationOwnerToken(
+                        request.targetOwnerId(), request.targetOwnerLeaseGeneration());
         return coordinator
-                .readTargetOwnerGenerations(
-                        expectedParticipants(request),
-                        new ZLinkAggregateFence(
-                                request.fence().aggregateId(),
-                                request.fence().aggregateGeneration()),
-                        new ZLinkLocationOwnerToken(
-                                request.targetOwnerId(), request.targetOwnerLeaseGeneration()),
-                        OPEN)
-                .thenCompose(
-                        generations -> {
-                            long targetOwnerGeneration =
-                                    requireGeneration(generations, participant.authorityKey());
-                            var backlog =
-                                    actorStaging.closeDurableBacklog(
-                                            target.staged(),
-                                            request.relocationPayload(),
-                                            productionActorReplayer(target, request));
-                            return actorStaging
-                                    .drainAndPublish(backlog, targetOwnerGeneration)
-                                    .thenCompose(
-                                            ignored ->
-                                                    boundSessionRestorer.apply(
-                                                            request,
-                                                            Map.of(
-                                                                    participant.objectId(),
-                                                                    targetOwnerGeneration)))
-                                    .thenCompose(
-                                            ignored ->
-                                                    switchSessionRoutes(
-                                                            target.request(), generations))
-                                    .thenCompose(ignored -> normalizer.normalize(request))
-                                    .thenRun(() -> actorStaging.openAdmission(target.staged()))
-                                    .thenRun(() -> releasePublishedActor(request, target));
-                        });
+                .readStandaloneTarget(expectedParticipants(request).getFirst(), fence, owner, OPEN)
+                .thenApply(
+                        snapshot ->
+                                Map.of(
+                                        participant.authorityKey(),
+                                        snapshot.authorityOwnerGeneration()));
     }
 
     private CompletionStage<Void> publishDirectJoinActor(
             ZLinkSpotRetireControl.StageRequest request, ActorTargetStage target) {
         var participant = request.participants().getFirst();
         return ZLinkSerialExecutionQueue.yieldCurrent(
-                        coordinator.readTargetOwnerGenerations(
-                                expectedParticipants(request),
-                                ZLinkAggregateFence.markerlessRelocation(
-                                        request.fence().aggregateId()),
-                                new ZLinkLocationOwnerToken(
-                                        request.targetOwnerId(),
-                                        request.targetOwnerLeaseGeneration()),
-                                OPEN))
+                        readActorOwnerGenerations(request, participant))
                 .thenCompose(
                         generations -> {
                             long targetOwnerGeneration =
@@ -1607,8 +1608,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     private static boolean isStandaloneActor(ZLinkSpotRetireControl.StageRequest request) {
-        return request.participants().size() == 1
-                && request.participants().getFirst().objectKind() == 1;
+        return ZLinkCanonicalActorRelocationEnvelope.hasStandaloneAuthority(
+                request.participants().getFirst().objectKind(), request.participants().size());
     }
 
     private TargetStage requireStage(ZLinkSpotRetireControl.StageRequest request) {

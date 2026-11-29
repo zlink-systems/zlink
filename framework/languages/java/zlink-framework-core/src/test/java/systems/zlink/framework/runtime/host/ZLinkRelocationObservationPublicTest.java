@@ -23,9 +23,14 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateParticipant;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregatePrepareRequest;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMutation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRestore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -1003,6 +1008,12 @@ final class ZLinkRelocationObservationPublicTest {
             events.add(new UnitEvent("capture", Set.of(ZLinkAuthorityKeyCodec.actor(actorId))));
         }
 
+        private static String actorPhase(ZLinkAuthorityMutation mutation) {
+            if (mutation instanceof ZLinkAuthorityMutation.NewOwner) return "commit";
+            if (mutation instanceof ZLinkAuthorityRestore.Prepared) return "prepare";
+            return null;
+        }
+
         ZLinkLocationRepository observe(ZLinkLocationRepository delegate) {
             return (ZLinkLocationRepository)
                     Proxy.newProxyInstance(
@@ -1019,6 +1030,30 @@ final class ZLinkRelocationObservationPublicTest {
                                     events.add(new UnitEvent("prepare", participants));
                                 }
                                 if (method.getName().equals("abortAggregate")) beforeAbort.run();
+                                if (method.getName().equals("compareExchange")) {
+                                    var mutation = (ZLinkAuthorityMutation) arguments[2];
+                                    String phase = actorPhase(mutation);
+                                    if (phase != null) {
+                                        String key = (String) arguments[0];
+                                        return delegate.compareExchange(
+                                                        key,
+                                                        (ZLinkAuthorityExpectation) arguments[1],
+                                                        mutation,
+                                                        (ZLinkStoreCancellation) arguments[3])
+                                                .thenApply(
+                                                        written -> {
+                                                            if (written
+                                                                    instanceof
+                                                                    ZLinkAuthorityStored) {
+                                                                events.add(
+                                                                        new UnitEvent(
+                                                                                phase,
+                                                                                Set.of(key)));
+                                                            }
+                                                            return written;
+                                                        });
+                                    }
+                                }
                                 try {
                                     if (method.getName().equals("commitAggregate")) {
                                         var fence = (ZLinkAggregateFence) arguments[0];
@@ -1028,11 +1063,7 @@ final class ZLinkRelocationObservationPublicTest {
                                                         ignored ->
                                                                 delegate.commitAggregate(
                                                                         fence,
-                                                                        (systems.zlink.framework
-                                                                                        .runtime
-                                                                                        .internal
-                                                                                        .locations
-                                                                                        .ZLinkStoreCancellation)
+                                                                        (ZLinkStoreCancellation)
                                                                                 arguments[1]))
                                                 .thenApply(
                                                         committed -> {

@@ -205,8 +205,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void reincarnatePreservesOwnerAllocationAndFencesThePreviousGeneration() throws Exception {
-        var store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("close-owner", 1);
+        var store = newAuthorityStore(owner);
         String key = "zla1:a:4:mesh:5:close";
         var before = createActive(store, key, owner);
         var after =
@@ -244,8 +244,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void reservedReincarnateDoesNotConsumeGenerations() throws Exception {
-        var store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("close-owner", 1);
+        var store = newAuthorityStore(owner);
         String key = "zla1:a:4:mesh:8:reserved";
         var reserved = reserveActor(store, key, owner);
         var before =
@@ -275,13 +275,12 @@ class ZLinkInMemoryLocationStoreTest {
     @Test
     void expiredOwnerReincarnateLeavesAuthorityUnchanged() throws Exception {
         var leaseLive = new AtomicBoolean(true);
+        var owner = new ZLinkLocationOwnerToken("close-owner", 1);
         var store =
                 new ZLinkInMemoryAuthorityStore(
                         Clock.fixed(NOW, ZoneOffset.UTC),
                         ignored -> leaseLive.get(),
-                        (descriptor, generation, owner) ->
-                                meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
-        var owner = new ZLinkLocationOwnerToken("close-owner", 1);
+                        descriptor -> meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
         String key = "zla1:a:4:mesh:7:expired";
         var before = createActive(store, key, owner);
         leaseLive.set(false);
@@ -306,8 +305,8 @@ class ZLinkInMemoryLocationStoreTest {
     @Test
     void creationTerminalsAreScopedToExactOperationAndRejectionReopensReservation()
             throws Exception {
-        ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         ZLinkLocationOwnerToken owner = new ZLinkLocationOwnerToken("owner", 1);
+        ZLinkInMemoryAuthorityStore store = newAuthorityStore(owner);
         ZLinkCreationOperationIdentity firstOperation =
                 new ZLinkCreationOperationIdentity(NODE_A, 7, 1, 2);
         ZLinkCreationOperationIdentity secondOperation =
@@ -663,8 +662,8 @@ class ZLinkInMemoryLocationStoreTest {
     }
 
     void preservePutCanSealAnActiveAuthorityWithoutChangingItsOwnerFence() throws Exception {
-        ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("source", 1);
+        ZLinkInMemoryAuthorityStore store = newAuthorityStore(owner);
         String key = "zla1:a:4:mesh:7:closing";
         var active = createActive(store, key, owner);
 
@@ -697,8 +696,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void concurrentCrossNodeSealCasHasOneWinnerAndLoserCannotDeleteIt() throws Exception {
-        ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("source", 1);
+        ZLinkInMemoryAuthorityStore store = newAuthorityStore(owner);
         String key = "zla1:a:4:mesh:12:idle-race";
         var ready = createActive(store, key, owner);
         var expected = new ZLinkAuthorityExpectFound(ready.storeVersion());
@@ -766,13 +765,12 @@ class ZLinkInMemoryLocationStoreTest {
     @Test
     void restoreRequiresExactOwnerButDoesNotRequireALiveLease() throws Exception {
         var leaseLive = new AtomicBoolean(true);
+        var owner = new ZLinkLocationOwnerToken("source", 1);
         ZLinkInMemoryAuthorityStore store =
                 new ZLinkInMemoryAuthorityStore(
                         Clock.fixed(NOW, ZoneOffset.UTC),
                         ignored -> leaseLive.get(),
-                        (descriptor, generation, owner) ->
-                                meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
-        var owner = new ZLinkLocationOwnerToken("source", 1);
+                        descriptor -> meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
         String key = "zla1:a:4:mesh:7:restore";
         var created = createActive(store, key, owner);
         leaseLive.set(false);
@@ -783,7 +781,7 @@ class ZLinkInMemoryLocationStoreTest {
                         store.compareExchange(
                                         key,
                                         new ZLinkAuthorityExpectFound(created.storeVersion()),
-                                        new ZLinkAuthorityRestore(new byte[] {9}, owner),
+                                        new ZLinkAuthorityRestore.Payload(new byte[] {9}, owner),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
@@ -797,7 +795,7 @@ class ZLinkInMemoryLocationStoreTest {
                 store.compareExchange(
                                 key,
                                 new ZLinkAuthorityExpectFound(restored.storeVersion()),
-                                new ZLinkAuthorityRestore(
+                                new ZLinkAuthorityRestore.Payload(
                                         new byte[] {8}, new ZLinkLocationOwnerToken("other", 1)),
                                 () -> false)
                         .toCompletableFuture()
@@ -994,8 +992,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void creationReservationFencesTargetDescriptorLifecycleAndOwner() throws Exception {
-        ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("target", 1);
+        ZLinkInMemoryAuthorityStore store = newAuthorityStore(owner);
         var request =
                 new ZLinkObjectReservationRequest(
                         ZLinkPlacementObjectKind.ACTOR,
@@ -1516,12 +1514,11 @@ class ZLinkInMemoryLocationStoreTest {
                 operation, reservation, state, envelope, NOW.plus(Duration.ofMinutes(5)));
     }
 
-    private static ZLinkInMemoryAuthorityStore newAuthorityStore() {
+    private static ZLinkInMemoryAuthorityStore newAuthorityStore(ZLinkLocationOwnerToken owner) {
         return new ZLinkInMemoryAuthorityStore(
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 ignored -> true,
-                (descriptor, generation, owner) ->
-                        meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
+                descriptor -> meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
     }
 
     private static ZLinkAuthoritySnapshot createActive(

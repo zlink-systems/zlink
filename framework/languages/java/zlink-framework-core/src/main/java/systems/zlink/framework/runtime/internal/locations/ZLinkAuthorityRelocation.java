@@ -5,18 +5,24 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Immutable Location runtime §3.4 relocation value; extensions survive authority CAS. */
 public final class ZLinkAuthorityRelocation {
+    static final String CAPTURED = "captured";
+    static final String PREPARED = "prepared";
     private static final List<String> PHASES =
             List.of(
                     "preparing",
-                    "captured",
-                    "prepared",
+                    CAPTURED,
+                    PREPARED,
                     "committed",
                     "activating",
                     "activated",
@@ -33,7 +39,7 @@ public final class ZLinkAuthorityRelocation {
         fence(value.get("source"));
         JsonNode target = value.get("target");
         if (target == null) throw invalid();
-        boolean beforeTarget = phase.equals("preparing") || phase.equals("captured");
+        boolean beforeTarget = phase.equals("preparing") || phase.equals(CAPTURED);
         if (target.isNull()) {
             if (!beforeTarget && !phase.equals("aborted")) throw invalid();
         } else {
@@ -250,7 +256,7 @@ public final class ZLinkAuthorityRelocation {
         if (existing != null && !existing.relocationId().equals(request.aggregateId()))
             throw new IllegalArgumentException("Relocation identity differs");
         value.put("relocationId", request.aggregateId().toString());
-        value.put("phase", "prepared");
+        value.put("phase", PREPARED);
         if (existing == null) {
             var source = fence(snapshot);
             var coordinator = fence(snapshot);
@@ -280,20 +286,69 @@ public final class ZLinkAuthorityRelocation {
             value.put("sourceInventorySha256", java.util.HexFormat.of().formatHex(digest));
             value.put("applicationVersion", Long.toUnsignedString(root.applicationVersion()));
         }
-        var target = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-        target.put("nodeRid", request.targetDescriptor().rid().toHex());
-        target.put(
-                "nodeGeneration",
-                Long.toUnsignedString(request.targetDescriptorLifecycleGeneration()));
-        target.put("ownerId", request.targetOwner().ownerId());
-        target.put(
-                "ownerLeaseGeneration",
-                Long.toUnsignedString(request.targetOwner().leaseGeneration()));
-        target.put("attemptGeneration", Long.toUnsignedString(request.targetAttemptGeneration()));
+        var target =
+                targetFence(
+                        request.targetDescriptor(), request.targetDescriptorLifecycleGeneration(),
+                        request.targetOwner(), request.targetAttemptGeneration());
         if (existing != null && !existing.target().isNull() && !existing.target().equals(target))
             throw new IllegalArgumentException("Relocation successor target fence differs");
         value.set("target", target);
         return new ZLinkAuthorityRelocation(value);
+    }
+
+    boolean canRestoreStandaloneSource() {
+        return phase().equals(CAPTURED) || phase().equals(PREPARED);
+    }
+
+    public ZLinkAuthorityRelocation prepareStandaloneActor(
+            ZLinkMeshNodeDescriptorKey descriptor,
+            long lifecycleGeneration,
+            ZLinkLocationOwnerToken owner,
+            long attempt) {
+        var next = targetFence(descriptor, lifecycleGeneration, owner, attempt);
+        var current = target();
+        if (phase().equals(CAPTURED) && attempt == 1) {
+            return replaceTarget(next);
+        }
+        if (phase().equals(PREPARED) && current instanceof ObjectNode previous) {
+            long prior = integer(previous.remove("attemptGeneration"));
+            var process = next.deepCopy();
+            process.remove("attemptGeneration");
+            if (process.properties().stream()
+                    .allMatch(field -> field.getValue().equals(previous.get(field.getKey())))) {
+                if (attempt == prior) return this;
+                if (prior != Long.MAX_VALUE && attempt == prior + 1) {
+                    previous.put("attemptGeneration", Long.toUnsignedString(attempt));
+                    return replaceTarget(previous);
+                }
+            }
+        }
+        throw ZLinkRequestFailureMapping.receivedFailure(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                "Standalone Actor relocation target attempt differs",
+                (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                Map.of());
+    }
+
+    private ZLinkAuthorityRelocation replaceTarget(ObjectNode target) {
+        var next = json();
+        next.put("phase", PREPARED);
+        next.set("target", target);
+        return new ZLinkAuthorityRelocation(next);
+    }
+
+    private static ObjectNode targetFence(
+            ZLinkMeshNodeDescriptorKey descriptor,
+            long lifecycleGeneration,
+            ZLinkLocationOwnerToken owner,
+            long attempt) {
+        var target = JsonNodeFactory.instance.objectNode();
+        target.put("nodeRid", descriptor.rid().toHex());
+        target.put("nodeGeneration", Long.toUnsignedString(lifecycleGeneration));
+        target.put("ownerId", owner.ownerId());
+        target.put("ownerLeaseGeneration", Long.toUnsignedString(owner.leaseGeneration()));
+        target.put("attemptGeneration", Long.toUnsignedString(attempt));
+        return target;
     }
 
     static ObjectNode fence(ZLinkAuthoritySnapshot snapshot) {

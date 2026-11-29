@@ -42,7 +42,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 .prepareAggregate(request, () -> false)
                                 .toCompletableFuture()
                                 .get());
-        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
 
         assertInstanceOf(
                 ZLinkAggregateAlreadyPrepared.class,
@@ -89,8 +89,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .toCompletableFuture()
                         .get());
         assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
-        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
-        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR));
+        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
         assertEquals(
                 ZLinkAggregateAbortResult.ABORTED,
                 fixture.store
@@ -104,7 +104,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .toCompletableFuture()
                         .get());
         assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
-        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
     }
 
     @Test
@@ -176,9 +176,9 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(9, current.allocation().descriptorLifecycleGeneration());
         assertArrayEquals(new byte[] {2}, current.payload());
         assertArrayEquals(new byte[] {3}, fixture.store.membershipMutation(fixture.key));
-        assertEquals(0, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
-        assertEquals(1, fixture.store.activeCapacity(TARGET_DESCRIPTOR, 9));
-        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(0, fixture.store.activeCapacity(SOURCE_DESCRIPTOR));
+        assertEquals(1, fixture.store.activeCapacity(TARGET_DESCRIPTOR));
+        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
     }
 
     @Test
@@ -209,8 +209,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
         ZLinkAuthoritySnapshot current = current(fixture);
         assertEquals(fixture.source.ownerId(), current.ownerId());
         assertEquals(fixture.current.storeVersion(), current.storeVersion());
-        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
-        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR));
+        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
 
         assertEquals(
                 ZLinkAggregateAbortResult.ABORTED,
@@ -218,7 +218,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .abortAggregate(prepared.fence(), () -> false)
                         .toCompletableFuture()
                         .get());
-        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
     }
 
     @Test
@@ -287,8 +287,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(before.objectGeneration(), after.objectGeneration());
         assertEquals(before.authorityOwnerGeneration(), after.authorityOwnerGeneration());
         assertEquals(before.allocation(), after.allocation());
-        assertEquals(1, fixture.store.activeCapacity(TARGET_DESCRIPTOR, 9));
-        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(1, fixture.store.activeCapacity(TARGET_DESCRIPTOR));
+        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR));
     }
 
     @Test
@@ -305,7 +305,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 () -> false)
                         .toCompletableFuture()
                         .get());
-        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
+        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR));
 
         fixture.sourceLive.set(true);
         assertInstanceOf(
@@ -318,7 +318,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 () -> false)
                         .toCompletableFuture()
                         .get());
-        assertEquals(0, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
+        assertEquals(0, fixture.store.activeCapacity(SOURCE_DESCRIPTOR));
     }
 
     private static Fixture fixture() throws Exception {
@@ -334,10 +334,12 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 owner.equals(source)
                                         ? sourceLive.get()
                                         : !owner.equals(target) || targetLive.get(),
-                        (descriptor, generation, owner) ->
-                                descriptor.equals(TARGET_DESCRIPTOR) && !targetDescriptorLive.get()
-                                        ? null
-                                        : descriptor(descriptor, generation, owner));
+                        key ->
+                                key.equals(TARGET_DESCRIPTOR)
+                                        ? targetDescriptorLive.get()
+                                                ? descriptor(key, 9, target)
+                                                : null
+                                        : descriptor(key, 7, source));
         String key = "zla1:a:4:mesh:7:actor-1";
         ZLinkAuthoritySnapshot current = createActive(store, key, source);
         return new Fixture(
@@ -377,8 +379,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 store.commit(reserved, new byte[] {1}, () -> false).toCompletableFuture().get());
-        assertEquals(0, store.pendingCapacity(SOURCE_DESCRIPTOR, 7));
-        assertEquals(1, store.activeCapacity(SOURCE_DESCRIPTOR, 7));
+        assertEquals(0, store.pendingCapacity(SOURCE_DESCRIPTOR));
+        assertEquals(1, store.activeCapacity(SOURCE_DESCRIPTOR));
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
                 store.read(key, () -> false).toCompletableFuture().get());

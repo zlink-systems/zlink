@@ -280,19 +280,13 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         var target = admission.target();
         String targetSpotId =
                 directJoin == null ? hostTargetSpotId(admission) : directJoin.targetSpotId();
-        long targetSpotGeneration =
-                directJoin != null
-                        ? directJoin.targetSpotGeneration()
-                        : admission.owned().isUserSpotMember()
-                                ? admission.owned().authority().currentSpotGeneration()
-                                : target.lifecycleGeneration();
-        int targetSpotKind = target.entrySpotId().filter(targetSpotId::equals).isPresent() ? 1 : 2;
-        var phaseParticipants =
-                List.of(
-                        new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
-                                ZLinkAuthorityKeyCodec.actor(admission.owned().actorId()),
-                                admission.owned().snapshot().objectGeneration(),
-                                admission.owned().snapshot().authorityOwnerGeneration()));
+        var source = admission.owned().snapshot();
+        var participant =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        ZLinkAuthorityKeyCodec.actor(admission.owned().actorId()),
+                        source.objectGeneration(),
+                        source.authorityOwnerGeneration(),
+                        source.storeVersion());
         var metrics =
                 new ZLinkRelocationMetricOperation(
                         meshName,
@@ -320,41 +314,22 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                             admission.owned().actorId());
                             ZLinkRelocationCancellation relocationCancellation =
                                     cancellation::isCancellationRequested;
+                            var preparing =
+                                    coordinator.prepareStandaloneSource(
+                                            participant,
+                                            fence,
+                                            target.applicationVersion(),
+                                            cancellation);
                             CompletionStage<byte[]> captured =
-                                    coordinator
-                                            .prepareSource(
-                                                    phaseParticipants,
-                                                    ZLinkAuthorityKeyCodec.actor(
-                                                            admission.owned().actorId()),
-                                                    fence,
-                                                    target.applicationVersion(),
-                                                    snapshot ->
-                                                            authorities.encode(
-                                                                    ZLinkActorAuthorityPayloadCodec
-                                                                            .State.READY,
+                                    preparing.thenCompose(
+                                            ignored ->
+                                                    admission.owned().snapshotPolicy()
+                                                            ? adapters.captureActor(
                                                                     admission.owned().stableType(),
-                                                                    admission.owned().actorId(),
-                                                                    targetSpotId,
-                                                                    targetSpotGeneration,
-                                                                    targetSpotKind,
-                                                                    target.ownerId(),
-                                                                    target.leaseGeneration(),
-                                                                    target.meshName(),
-                                                                    target.rid(),
-                                                                    target.lifecycleGeneration()),
-                                                    cancellation)
-                                            .thenCompose(
-                                                    ignored ->
-                                                            admission.owned().snapshotPolicy()
-                                                                    ? adapters.captureActor(
-                                                                            admission
-                                                                                    .owned()
-                                                                                    .stableType(),
-                                                                            actor,
-                                                                            relocationCancellation)
-                                                                    : CompletableFuture
-                                                                            .completedFuture(
-                                                                                    new byte[0]));
+                                                                    actor,
+                                                                    relocationCancellation)
+                                                            : CompletableFuture.completedFuture(
+                                                                    new byte[0]));
                             return captured.thenCompose(
                                             state -> {
                                                 byte[] applicationState =
@@ -556,7 +531,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 admission.owned().actorId());
                                                 return coordinator
                                                         .abortSourceProgress(
-                                                                phaseParticipants.getFirst(),
+                                                                participant,
                                                                 relocationId,
                                                                 admission
                                                                         .owned()
@@ -583,10 +558,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                         new IllegalStateException(
                                                                                                 "Source relocation queue was lost during abort"));
                                                                     return coordinator
-                                                                            .clearSourceProgress(
-                                                                                    phaseParticipants
-                                                                                            .getFirst(),
-                                                                                    fence,
+                                                                            .clearStandaloneSourceProgress(
+                                                                                    participant,
+                                                                                    relocationId,
                                                                                     admission
                                                                                             .owned()
                                                                                             .snapshot()
@@ -1595,6 +1569,13 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             }
         }
 
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant sourceParticipant() {
+            return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                    ZLinkAuthorityKeyCodec.actor(owned.actorId()),
+                    owned.snapshot().objectGeneration(),
+                    owned.snapshot().authorityOwnerGeneration());
+        }
+
         CompletionStage<Void> abort() {
             try {
                 return stateLane
@@ -1609,16 +1590,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         .thenCompose(
                                 retained ->
                                         coordinator
-                                                .abortSource(
-                                                        new ZLinkAggregateRelocationCoordinator
-                                                                .ExpectedParticipant(
-                                                                ZLinkAuthorityKeyCodec.actor(
-                                                                        owned.actorId()),
-                                                                owned.snapshot().objectGeneration(),
-                                                                owned.snapshot()
-                                                                        .authorityOwnerGeneration()),
-                                                        ZLinkAggregateFence.markerlessRelocation(
-                                                                stageRequest.fence().aggregateId()),
+                                                .abortSourceProgress(
+                                                        sourceParticipant(),
+                                                        relocationId,
                                                         owned.snapshot().ownerId(),
                                                         owned.snapshot().ownerLeaseGeneration(),
                                                         () -> false)
@@ -1657,16 +1631,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 "Actor relocation source queue was lost");
                                     }
                                     return coordinator
-                                            .clearSourceProgress(
-                                                    new ZLinkAggregateRelocationCoordinator
-                                                            .ExpectedParticipant(
-                                                            ZLinkAuthorityKeyCodec.actor(
-                                                                    owned.actorId()),
-                                                            owned.snapshot().objectGeneration(),
-                                                            owned.snapshot()
-                                                                    .authorityOwnerGeneration()),
-                                                    ZLinkAggregateFence.markerlessRelocation(
-                                                            relocationId),
+                                            .clearStandaloneSourceProgress(
+                                                    sourceParticipant(),
+                                                    relocationId,
                                                     owned.snapshot().ownerId(),
                                                     owned.snapshot().ownerLeaseGeneration(),
                                                     () -> false)

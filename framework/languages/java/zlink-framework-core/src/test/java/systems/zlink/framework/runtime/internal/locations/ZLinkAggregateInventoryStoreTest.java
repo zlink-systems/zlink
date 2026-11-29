@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -61,38 +60,50 @@ final class ZLinkAggregateInventoryStoreTest {
         var source = input.required("source");
         var entry = source.required("entrySpot");
         String actorId = input.required("actorId").asText();
+        String stableType = input.required("stableType").asText();
+        String owner = source.required("ownerId").asText();
+        long lease = source.required("ownerLeaseGeneration").asLong();
+        String mesh = source.required("meshName").asText();
+        var node = RoutingId.from(HEX.parseHex(source.required("routingIdHex").asText()));
+        long generation = source.required("nodeGeneration").asLong();
         byte[] payload =
                 new ZLinkActorAuthorityPayloadCodec()
                         .encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,
-                                input.required("stableType").asText(),
+                                stableType,
                                 actorId,
                                 entry.required("id").asText(),
                                 entry.required("generation").asLong(),
                                 ZLinkSpotKind.ENTRY.value(),
-                                source.required("ownerId").asText(),
-                                source.required("ownerLeaseGeneration").asLong(),
-                                source.required("meshName").asText(),
-                                RoutingId.from(
-                                        HEX.parseHex(source.required("routingIdHex").asText())),
-                                source.required("nodeGeneration").asLong());
-        var participant =
-                new ZLinkAggregateParticipant(
-                        ZLinkAuthorityKeyCodec.actor(actorId),
+                                owner,
+                                lease,
+                                mesh,
+                                node,
+                                generation);
+        var snapshot =
+                new ZLinkAuthoritySnapshot(
+                        input.required("expectedStoreVersion").asText(),
+                        payload,
                         input.required("objectGeneration").asLong(),
                         input.required("sourceAuthorityOwnerGeneration").asLong(),
-                        input.required("expectedStoreVersion").asText(),
-                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                        payload,
-                        "[]".getBytes(StandardCharsets.UTF_8));
+                        owner,
+                        lease,
+                        new ZLinkPlacementAllocation(
+                                ZLinkPlacementAllocationState.ACTIVE,
+                                systems.zlink.framework.locations.ZLinkPlacementObjectKind.ACTOR,
+                                stableType,
+                                new ZLinkMeshNodeDescriptorKey(mesh, node),
+                                generation,
+                                ZLinkPlacementCapacityBundle.actor(1)),
+                        java.time.Instant.EPOCH);
+        String digest =
+                ZLinkStandaloneActorInventoryTestAccess.digest(
+                        ZLinkAuthorityKeyCodec.actor(actorId), snapshot);
         var mapper = new ObjectMapper();
         var expected =
                 mapper.createObjectNode()
                         .put("sourceAuthorityPayloadHex", HEX.formatHex(payload))
-                        .put(
-                                "digestSha256",
-                                HEX.formatHex(
-                                        ZLinkAggregateInventoryStore.digest(List.of(participant))));
+                        .put("digestSha256", digest);
         String output = System.getenv("ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT");
         if (output == null) {
             assertEquals(vector.required("expected"), expected);

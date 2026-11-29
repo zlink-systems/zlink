@@ -25,7 +25,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
-import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
@@ -43,13 +42,16 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMutation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRestore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
@@ -281,14 +283,19 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             .toCompletableFuture()
                             .get());
 
-            var repository = new ZLinkProviderLocationRepository(locationStore);
+            var inventoryOperations = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            var repository =
+                    new ZLinkProviderLocationRepository(
+                            ZLinkSealedActorInventoryFixture.traceInventory(
+                                    locationStore, inventoryOperations));
             AtomicInteger targetCommits = new AtomicInteger();
-            AtomicLong firstCommitNanos = new AtomicLong();
-            ZLinkLocationRepository observed =
-                    observed(repository, targetCommits, firstCommitNanos);
+            var committedActor = new AtomicReference<ZLinkAuthoritySnapshot>();
+            ZLinkLocationRepository observed = observed(repository, targetCommits, committedActor);
             var coordinator = new ZLinkAggregateRelocationCoordinator(observed);
-            ZLinkMeshNodeDescriptor sourceDescriptor = descriptor(repository, SOURCE_RID);
-            ZLinkMeshNodeDescriptor targetDescriptor = descriptor(repository, TARGET_RID);
+            ZLinkMeshNodeDescriptor sourceDescriptor =
+                    ZLinkSealedSpotInventoryFixture.readDescriptor(repository, MESH, SOURCE_RID);
+            ZLinkMeshNodeDescriptor targetDescriptor =
+                    ZLinkSealedSpotInventoryFixture.readDescriptor(repository, MESH, TARGET_RID);
             ZLinkAuthoritySnapshot targetSpotAuthority =
                     assertInstanceOf(
                             ZLinkAuthoritySnapshot.class,
@@ -441,27 +448,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             TIMEOUT,
                             request -> {
                                 EVENTS.add("target.normalize");
-                                return coordinator
-                                        .normalizePublishedAggregate(
-                                                request.participants().stream()
-                                                        .map(
-                                                                value ->
-                                                                        new ZLinkAggregateRelocationCoordinator
-                                                                                .ExpectedParticipant(
-                                                                                value
-                                                                                        .authorityKey(),
-                                                                                value
-                                                                                        .objectGeneration(),
-                                                                                value
-                                                                                        .sourceAuthorityOwnerGeneration()))
-                                                        .toList(),
-                                                new ZLinkAggregateFence(
-                                                        request.fence().aggregateId(),
-                                                        request.fence().aggregateGeneration()),
-                                                new ZLinkLocationOwnerToken(
-                                                        request.targetOwnerId(),
-                                                        request.targetOwnerLeaseGeneration()),
-                                                OPEN)
+                                return ZLinkUserSpotRetireRuntime.normalizeTargetAuthority(
+                                                coordinator, request)
                                         .whenComplete(
                                                 (ignored, failure) -> {
                                                     if (failure == null) {
@@ -1070,6 +1058,19 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     1, targetCommits.get(), "only the target canonical owner may commit authority");
             link.targetCompletion.get(4, TimeUnit.SECONDS);
+            assertTrue(inventoryOperations.isEmpty(), inventoryOperations::toString);
+            var committed = committedActor.get();
+            assertNotNull(committed, "the first NewOwner CAS must publish the Actor row");
+            var committedPayload =
+                    new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec()
+                            .decode(committed.payload())
+                            .orElseThrow();
+            assertEquals(TARGET_RID, committedPayload.nodeRid());
+            assertEquals(targetDescriptor.ownerId(), committedPayload.ownerId());
+            assertEquals(TARGET_SPOT_ID, committedPayload.currentSpotId());
+            assertEquals(
+                    targetSpotAuthority.objectGeneration(),
+                    committedPayload.currentSpotGeneration());
             if (scenario.leaveMode() == LeaveMode.PENDING) {
                 assertInstanceOf(
                         ZLinkActorJoinCompletion.Accepted.class, COMPLETION.get().getNow(null));
@@ -1319,30 +1320,47 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         return options;
     }
 
-    private static ZLinkMeshNodeDescriptor descriptor(
-            ZLinkLocationRepository repository, RoutingId rid) {
-        return repository
-                .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
-                .toCompletableFuture()
-                .join()
-                .items()
-                .stream()
-                .filter(value -> value.rid().equals(rid))
-                .findFirst()
-                .orElseThrow();
-    }
-
     private static ZLinkLocationRepository observed(
-            ZLinkLocationRepository delegate, AtomicInteger commits, AtomicLong firstCommitNanos) {
+            ZLinkLocationRepository delegate,
+            AtomicInteger commits,
+            AtomicReference<ZLinkAuthoritySnapshot> committedActor) {
         return (ZLinkLocationRepository)
                 Proxy.newProxyInstance(
                         ZLinkLocationRepository.class.getClassLoader(),
                         new Class<?>[] {ZLinkLocationRepository.class},
                         (proxy, method, arguments) -> {
-                            if (method.getName().equals("commitAggregate")) {
+                            if (method.getName().equals("compareExchange")
+                                    && arguments[2]
+                                            instanceof ZLinkAuthorityMutation.NewOwner move) {
                                 commits.incrementAndGet();
-                                firstCommitNanos.compareAndSet(0L, System.nanoTime());
-                            } else if (method.getName().equals("prepareAggregate")) {
+                                String key = (String) arguments[0];
+                                return delegate.compareExchange(
+                                                key,
+                                                (ZLinkAuthorityExpectation) arguments[1],
+                                                move,
+                                                (ZLinkStoreCancellation) arguments[3])
+                                        .thenCompose(
+                                                result ->
+                                                        result instanceof ZLinkAuthorityStored
+                                                                        && committedActor.get()
+                                                                                == null
+                                                                ? delegate.read(key, OPEN)
+                                                                        .thenApply(
+                                                                                read -> {
+                                                                                    committedActor
+                                                                                            .compareAndSet(
+                                                                                                    null,
+                                                                                                    assertInstanceOf(
+                                                                                                            ZLinkAuthoritySnapshot
+                                                                                                                    .class,
+                                                                                                            read));
+                                                                                    return result;
+                                                                                })
+                                                                : CompletableFuture.completedFuture(
+                                                                        result));
+                            }
+                            if (method.getName().equals("compareExchange")
+                                    && arguments[2] instanceof ZLinkAuthorityRestore.Prepared) {
                                 EVENTS.add("authority.prepare");
                             }
                             try {

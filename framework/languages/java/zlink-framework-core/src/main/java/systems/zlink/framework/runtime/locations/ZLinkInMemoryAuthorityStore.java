@@ -38,11 +38,7 @@ final class ZLinkInMemoryAuthorityStore {
             creationTerminals = new HashMap<>();
     private final Map<UUID, AggregateState> aggregates = new HashMap<>();
     private final Map<String, byte[]> membershipMutations = new HashMap<>();
-    private final Map<AllocationCounterKey, CapacityCounter> actorAllocationCounters =
-            new HashMap<>();
-    private final Map<AllocationCounterKey, CapacityCounter> spotAllocationCounters =
-            new HashMap<>();
-    private final Map<TypeAllocationCounterKey, CapacityCounter> typeAllocationCounters =
+    private final Map<ZLinkMeshNodeDescriptorKey, CapacityCounters> allocationCounters =
             new HashMap<>();
     private long revision;
     private long objectGeneration;
@@ -53,7 +49,7 @@ final class ZLinkInMemoryAuthorityStore {
                 new ZLinkStateLane(),
                 clock,
                 ownerLeaseIsLive,
-                (key, generation, owner) -> null,
+                key -> null,
                 new ZLinkOwnerLeaseWaitTracker(System::nanoTime, java.time.Duration.ZERO));
     }
 
@@ -131,6 +127,9 @@ final class ZLinkInMemoryAuthorityStore {
             return new ZLinkAuthorityConflict(
                     current == null ? new ZLinkAuthorityMissing(now) : snapshot(current, now));
         }
+        if (mutation instanceof ZLinkAuthorityMutation.NewOwner move) {
+            return publishStandaloneActor(key, current, move, now);
+        }
         if (current.allocation.state() != ZLinkPlacementAllocationState.ACTIVE
                 || (!(mutation instanceof ZLinkAuthorityRestore)
                         && !(mutation instanceof ZLinkAuthorityPut preserve
@@ -140,11 +139,7 @@ final class ZLinkInMemoryAuthorityStore {
                     snapshot(current, now), ZLinkFrameworkErrorKind.UNAVAILABLE);
         }
         if (mutation instanceof ZLinkAuthorityPut preserve && preserve.preserved() != null) {
-            var descriptor =
-                    descriptorLookup.find(
-                            current.allocation.descriptor(),
-                            current.allocation.descriptorLifecycleGeneration(),
-                            preserve.replacementOwner());
+            var descriptor = descriptorLookup.find(current.allocation.descriptor());
             if (current.relocation != null
                     || participantIsPrepared(key)
                     || !preserve.matchesPreserved(snapshot(current, now))
@@ -193,7 +188,9 @@ final class ZLinkInMemoryAuthorityStore {
                             current.authorityOwnerGeneration,
                             current.owner,
                             current.allocation,
-                            current.relocation);
+                            restore instanceof ZLinkAuthorityRestore.Prepared prepared
+                                    ? prepared.relocation()
+                                    : current.relocation);
             rows.put(key, stored);
             return stored(stored, now);
         }
@@ -232,6 +229,42 @@ final class ZLinkInMemoryAuthorityStore {
                                         : current.relocation);
         rows.put(key, stored);
         return stored(stored, now);
+    }
+
+    private ZLinkAuthorityWriteResult publishStandaloneActor(
+            String key, Row current, ZLinkAuthorityMutation.NewOwner move, Instant now) {
+        var source = current.allocation();
+        if (source.state() != ZLinkPlacementAllocationState.ACTIVE
+                || source.objectKind() != ZLinkPlacementObjectKind.ACTOR
+                || participantIsPrepared(key)
+                || !move.matches(current.authorityOwnerGeneration, current.relocation)) {
+            return new ZLinkAuthorityConflict(snapshot(current, now));
+        }
+        var target = move.allocation(source);
+        var owner = move.owner();
+        var descriptor = descriptorLookup.find(target.descriptor());
+        if (!ownerLeaseIsLive.test(owner)
+                || descriptor == null
+                || !canReserve(target.descriptor(), descriptor, target.capacityBundle())) {
+            return new ZLinkAuthorityConflict(
+                    snapshot(current, now), ZLinkFrameworkErrorKind.UNAVAILABLE);
+        }
+        if (revision == Long.MAX_VALUE || authorityOwnerGeneration == Long.MAX_VALUE) {
+            return new ZLinkAuthorityGenerationExhausted();
+        }
+        adjustActive(source, source.capacityBundle(), -1);
+        adjustActive(target, target.capacityBundle(), 1);
+        var next =
+                new Row(
+                        nextVersion(),
+                        move.payload(),
+                        current.objectGeneration,
+                        ++authorityOwnerGeneration,
+                        owner,
+                        target,
+                        move.prepared().phase("committed"));
+        rows.put(key, next);
+        return stored(next, now);
     }
 
     public CompletionStage<ZLinkAuthorityScanResult> list(
@@ -397,11 +430,7 @@ final class ZLinkInMemoryAuthorityStore {
             authorityOwnerWaiting =
                     (discarded || steadyReady) && ownerLeaseWait.shouldWait(current.owner);
         }
-        var descriptor =
-                descriptorLookup.find(
-                        current.allocation.descriptor(),
-                        current.allocation.descriptorLifecycleGeneration(),
-                        current.owner);
+        var descriptor = descriptorLookup.find(current.allocation.descriptor());
         List<String> members = List.of();
         boolean ownerLeaseReleaseBlocked = authorityOwnerWaiting;
         if (active) {
@@ -420,10 +449,7 @@ final class ZLinkInMemoryAuthorityStore {
                 var targetDescriptor =
                         target.equals(current.allocation.descriptor())
                                 ? descriptor
-                                : descriptorLookup.find(
-                                        target,
-                                        request.targetDescriptorLifecycleGeneration(),
-                                        request.targetOwner());
+                                : descriptorLookup.find(target);
                 ZLinkAuthorityCleanup.requireDisabledCreationPolicy(request, targetDescriptor);
             }
             if (current.allocation.objectKind() != ZLinkPlacementObjectKind.ACTOR) {
@@ -664,8 +690,6 @@ final class ZLinkInMemoryAuthorityStore {
         }
         if (!descriptorIsCurrent(
                 reservation.targetDescriptor(),
-                reservation.targetDescriptorLifecycleGeneration(),
-                reservation.targetOwner(),
                 current.allocation.objectKind(),
                 current.allocation.stableType())) {
             return ZLinkObjectCommitResult.STALE;
@@ -1143,13 +1167,10 @@ final class ZLinkInMemoryAuthorityStore {
             String stableType,
             ZLinkPlacementCapacityBundle capacityBundle) {
         ZLinkMeshNodeDescriptor descriptor =
-                descriptorLookup.find(descriptorKey, lifecycleGeneration, owner);
+                descriptorForOwner(descriptorKey, lifecycleGeneration, owner);
         if (descriptor == null
                 || !descriptor.meshName().equals(descriptorKey.meshName())
                 || !descriptor.rid().equals(descriptorKey.rid())
-                || descriptor.lifecycleGeneration() != lifecycleGeneration
-                || !descriptor.ownerId().equals(owner.ownerId())
-                || descriptor.leaseGeneration() != owner.leaseGeneration()
                 || descriptor.state()
                         != systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING
                 || descriptor.objectRole() != ZLinkMeshNodeObjectRole.SERVER
@@ -1170,22 +1191,17 @@ final class ZLinkInMemoryAuthorityStore {
         if (!bundleMatchesObject(capacityBundle, objectKind, stableType)) {
             return DescriptorAdmission.UNAVAILABLE;
         }
-        return canReserve(descriptor, capacityBundle)
+        return canReserve(descriptorKey, descriptor, capacityBundle)
                 ? DescriptorAdmission.ACCEPTED
                 : DescriptorAdmission.CAPACITY_EXHAUSTED;
     }
 
     private boolean descriptorIsCurrent(
             ZLinkMeshNodeDescriptorKey descriptorKey,
-            long lifecycleGeneration,
-            ZLinkLocationOwnerToken owner,
             ZLinkPlacementObjectKind objectKind,
             String stableType) {
-        ZLinkMeshNodeDescriptor descriptor =
-                descriptorLookup.find(descriptorKey, lifecycleGeneration, owner);
+        ZLinkMeshNodeDescriptor descriptor = descriptorLookup.find(descriptorKey);
         return descriptor != null
-                && descriptor.state()
-                        == systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING
                 && descriptor.objectRole() == ZLinkMeshNodeObjectRole.SERVER
                 && descriptor.objectCapabilities().stream()
                         .anyMatch(
@@ -1200,11 +1216,8 @@ final class ZLinkInMemoryAuthorityStore {
             ZLinkLocationOwnerToken owner,
             ZLinkPlacementCapacityBundle capacityBundle) {
         ZLinkMeshNodeDescriptor descriptor =
-                descriptorLookup.find(descriptorKey, lifecycleGeneration, owner);
+                descriptorForOwner(descriptorKey, lifecycleGeneration, owner);
         if (descriptor == null
-                || descriptor.lifecycleGeneration() != lifecycleGeneration
-                || !descriptor.ownerId().equals(owner.ownerId())
-                || descriptor.leaseGeneration() != owner.leaseGeneration()
                 || descriptor.state()
                         != systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING
                 || descriptor.objectRole() != ZLinkMeshNodeObjectRole.SERVER
@@ -1225,54 +1238,57 @@ final class ZLinkInMemoryAuthorityStore {
                 return DescriptorAdmission.UNAVAILABLE;
             }
         }
-        return canReserve(descriptor, capacityBundle)
+        return canReserve(descriptorKey, descriptor, capacityBundle)
                 ? DescriptorAdmission.ACCEPTED
                 : DescriptorAdmission.CAPACITY_EXHAUSTED;
     }
 
     private boolean canReserve(
-            ZLinkMeshNodeDescriptor descriptor, ZLinkPlacementCapacityBundle bundle) {
-        AllocationCounterKey nodeKey =
-                new AllocationCounterKey(
-                        new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
-                        descriptor.lifecycleGeneration());
-        CapacityCounter actors = actorAllocationCounters.get(nodeKey);
-        CapacityCounter spots = spotAllocationCounters.get(nodeKey);
-        if (!hasCapacity(actors, descriptor.capacity().actors().limit(), bundle.actorSlots())
-                || !hasCapacity(spots, descriptor.capacity().spots().limit(), bundle.spotSlots())) {
+            ZLinkMeshNodeDescriptorKey descriptorKey,
+            ZLinkMeshNodeDescriptor descriptor,
+            ZLinkPlacementCapacityBundle bundle) {
+        var counters = allocationCounters.get(descriptorKey);
+        if (!hasCapacity(
+                        counters == null ? null : counters.actors,
+                        descriptor.capacity().actors().limit(),
+                        bundle.actorSlots())
+                || !hasCapacity(
+                        counters == null ? null : counters.spots,
+                        descriptor.capacity().spots().limit(),
+                        bundle.spotSlots())) {
             return false;
         }
-        if (bundle.spotType().isEmpty()) {
+        var spotType = bundle.spotType().orElse(null);
+        if (spotType == null) {
             return true;
         }
-        ZLinkSpotTypeCapacityDelta delta = bundle.spotType().orElseThrow();
-        ZLinkObjectCapability capability =
+        var capability =
                 descriptor.objectCapabilities().stream()
                         .filter(
                                 candidate ->
-                                        candidate.objectKind() == delta.objectKind()
+                                        candidate.objectKind() == spotType.objectKind()
                                                 && candidate
                                                         .stableType()
-                                                        .equals(delta.stableType()))
+                                                        .equals(spotType.stableType()))
                         .findFirst()
                         .orElse(null);
-        if (capability == null) {
-            return false;
-        }
-        CapacityCounter type =
-                typeAllocationCounters.get(
-                        new TypeAllocationCounterKey(
-                                nodeKey.descriptor(),
-                                nodeKey.lifecycleGeneration(),
-                                delta.objectKind(),
-                                delta.stableType()));
-        return hasCapacity(type, capability.spotLimit(), delta.slots());
+        var typeCounter =
+                counters == null
+                        ? null
+                        : counters.spotTypes.get(
+                                new SpotType(spotType.objectKind(), spotType.stableType()));
+        return capability != null
+                && hasCapacity(typeCounter, capability.spotLimit(), spotType.slots());
     }
 
     private static boolean hasCapacity(CapacityCounter counter, int limit, int requested) {
-        long active = counter == null ? 0 : counter.active;
-        long pending = counter == null ? 0 : counter.pending;
-        return limit == 0 || active + pending + requested <= limit;
+        if (limit == 0 || requested == 0) {
+            return true;
+        }
+        long remaining = (long) limit - requested;
+        return counter == null
+                ? remaining >= 0
+                : counter.active <= remaining && counter.pending <= remaining - counter.active;
     }
 
     private static boolean bundleMatchesObject(
@@ -1316,10 +1332,23 @@ final class ZLinkInMemoryAuthorityStore {
                 source.capacityBundle());
     }
 
+    private ZLinkMeshNodeDescriptor descriptorForOwner(
+            ZLinkMeshNodeDescriptorKey key,
+            long lifecycleGeneration,
+            ZLinkLocationOwnerToken owner) {
+        var descriptor = descriptorLookup.find(key);
+        return descriptor != null
+                        && descriptor.lifecycleGeneration() == lifecycleGeneration
+                        && descriptor.ownerId().equals(owner.ownerId())
+                        && descriptor.leaseGeneration() == owner.leaseGeneration()
+                ? descriptor
+                : null;
+    }
+
     private boolean targetSupportsAllocation(
             ZLinkAggregatePrepareRequest request, ZLinkPlacementAllocation allocation) {
         ZLinkMeshNodeDescriptor descriptor =
-                descriptorLookup.find(
+                descriptorForOwner(
                         request.targetDescriptor(),
                         request.targetDescriptorLifecycleGeneration(),
                         request.targetOwner());
@@ -1411,99 +1440,80 @@ final class ZLinkInMemoryAuthorityStore {
             ZLinkPlacementCapacityBundle bundle,
             int direction,
             boolean active) {
-        AllocationCounterKey nodeKey =
-                new AllocationCounterKey(
-                        allocation.descriptor(), allocation.descriptorLifecycleGeneration());
-        adjustCounter(
-                actorAllocationCounters.computeIfAbsent(nodeKey, ignored -> new CapacityCounter()),
-                (long) direction * bundle.actorSlots(),
-                active);
-        adjustCounter(
-                spotAllocationCounters.computeIfAbsent(nodeKey, ignored -> new CapacityCounter()),
-                (long) direction * bundle.spotSlots(),
-                active);
-        bundle.spotType()
-                .ifPresent(
-                        delta ->
-                                adjustCounter(
-                                        typeAllocationCounters.computeIfAbsent(
-                                                new TypeAllocationCounterKey(
-                                                        nodeKey.descriptor(),
-                                                        nodeKey.lifecycleGeneration(),
-                                                        delta.objectKind(),
-                                                        delta.stableType()),
-                                                ignored -> new CapacityCounter()),
-                                        (long) direction * delta.slots(),
-                                        active));
-    }
-
-    private static void adjustCounter(CapacityCounter counter, long delta, boolean active) {
-        long value = Math.addExact(active ? counter.active : counter.pending, delta);
-        if (value < 0) {
-            throw new IllegalStateException("placement capacity became negative");
+        var descriptor = allocation.descriptor();
+        var counters =
+                direction > 0
+                        ? allocationCounters.computeIfAbsent(
+                                descriptor, ignored -> new CapacityCounters())
+                        : allocationCounters.get(descriptor);
+        if (counters == null) {
+            throw new IllegalStateException("placement capacity record is missing");
         }
-        if (active) {
-            counter.active = value;
-        } else {
-            counter.pending = value;
+        var delta = bundle.spotType().orElse(null);
+        CapacityCounter type = null;
+        if (delta != null) {
+            var key = new SpotType(delta.objectKind(), delta.stableType());
+            type =
+                    direction > 0
+                            ? counters.spotTypes.computeIfAbsent(
+                                    key, ignored -> new CapacityCounter())
+                            : counters.spotTypes.get(key);
+            if (type == null) {
+                throw new IllegalStateException("Spot type capacity counter is missing");
+            }
+        }
+        long actors = counters.actors.adjustedValue((long) direction * bundle.actorSlots(), active);
+        long spots = counters.spots.adjustedValue((long) direction * bundle.spotSlots(), active);
+        long spotType =
+                type == null ? 0 : type.adjustedValue((long) direction * delta.slots(), active);
+        counters.actors.set(actors, active);
+        counters.spots.set(spots, active);
+        if (type != null) {
+            type.set(spotType, active);
         }
     }
 
-    long activeCapacity(ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {
-        return inStateLane(() -> activeCapacityOnLane(descriptor, lifecycleGeneration));
+    long activeCapacity(ZLinkMeshNodeDescriptorKey descriptor) {
+        return inStateLane(
+                () -> {
+                    var counters = allocationCounters.get(descriptor);
+                    return counters == null ? 0 : counters.actors.active + counters.spots.active;
+                });
     }
 
-    private long activeCapacityOnLane(
-            ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {
-        AllocationCounterKey key = new AllocationCounterKey(descriptor, lifecycleGeneration);
-        CapacityCounter actors = actorAllocationCounters.get(key);
-        CapacityCounter spots = spotAllocationCounters.get(key);
-        return (actors == null ? 0 : actors.active) + (spots == null ? 0 : spots.active);
+    long pendingCapacity(ZLinkMeshNodeDescriptorKey descriptor) {
+        return inStateLane(
+                () -> {
+                    var counters = allocationCounters.get(descriptor);
+                    return counters == null ? 0 : counters.actors.pending + counters.spots.pending;
+                });
     }
 
-    long pendingCapacity(ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {
-        return inStateLane(() -> pendingCapacityOnLane(descriptor, lifecycleGeneration));
-    }
-
-    private long pendingCapacityOnLane(
-            ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {
-        AllocationCounterKey key = new AllocationCounterKey(descriptor, lifecycleGeneration);
-        CapacityCounter actors = actorAllocationCounters.get(key);
-        CapacityCounter spots = spotAllocationCounters.get(key);
-        return (actors == null ? 0 : actors.pending) + (spots == null ? 0 : spots.pending);
-    }
-
-    long[] kindCapacity(
-            ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration, boolean actors) {
-        return inStateLane(() -> kindCapacityOnLane(descriptor, lifecycleGeneration, actors));
-    }
-
-    long[] kindCapacityOnLane(
-            ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration, boolean actors) {
-        CapacityCounter counter =
-                (actors ? actorAllocationCounters : spotAllocationCounters)
-                        .get(new AllocationCounterKey(descriptor, lifecycleGeneration));
-        return counter == null ? new long[] {0, 0} : new long[] {counter.active, counter.pending};
+    long[] kindCapacity(ZLinkMeshNodeDescriptorKey descriptor, boolean actors) {
+        return inStateLane(
+                () -> {
+                    var counters = allocationCounters.get(descriptor);
+                    var counter =
+                            counters == null ? null : (actors ? counters.actors : counters.spots);
+                    return capacityUsage(counter);
+                });
     }
 
     long[] typeCapacity(
             ZLinkMeshNodeDescriptorKey descriptor,
-            long lifecycleGeneration,
             ZLinkPlacementObjectKind kind,
             String stableType) {
         return inStateLane(
-                () -> typeCapacityOnLane(descriptor, lifecycleGeneration, kind, stableType));
+                () -> {
+                    var counters = allocationCounters.get(descriptor);
+                    return capacityUsage(
+                            counters == null
+                                    ? null
+                                    : counters.spotTypes.get(new SpotType(kind, stableType)));
+                });
     }
 
-    long[] typeCapacityOnLane(
-            ZLinkMeshNodeDescriptorKey descriptor,
-            long lifecycleGeneration,
-            ZLinkPlacementObjectKind kind,
-            String stableType) {
-        CapacityCounter counter =
-                typeAllocationCounters.get(
-                        new TypeAllocationCounterKey(
-                                descriptor, lifecycleGeneration, kind, stableType));
+    private static long[] capacityUsage(CapacityCounter counter) {
         return counter == null ? new long[] {0, 0} : new long[] {counter.active, counter.pending};
     }
 
@@ -1549,11 +1559,7 @@ final class ZLinkInMemoryAuthorityStore {
 
     private boolean aggregateStateIsCurrent(
             ZLinkAggregatePrepareRequest request, ZLinkAggregateFence aggregateFence) {
-        ZLinkMeshNodeDescriptor target =
-                descriptorLookup.find(
-                        request.targetDescriptor(),
-                        request.targetDescriptorLifecycleGeneration(),
-                        request.targetOwner());
+        ZLinkMeshNodeDescriptor target = descriptorLookup.find(request.targetDescriptor());
         if (target == null
                 || target.state()
                         != systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING
@@ -1681,18 +1687,33 @@ final class ZLinkInMemoryAuthorityStore {
         }
     }
 
-    private record AllocationCounterKey(
-            ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {}
+    private record SpotType(ZLinkPlacementObjectKind objectKind, String stableType) {}
 
-    private record TypeAllocationCounterKey(
-            ZLinkMeshNodeDescriptorKey descriptor,
-            long lifecycleGeneration,
-            ZLinkPlacementObjectKind objectKind,
-            String stableType) {}
+    private static final class CapacityCounters {
+        private final CapacityCounter actors = new CapacityCounter();
+        private final CapacityCounter spots = new CapacityCounter();
+        private final Map<SpotType, CapacityCounter> spotTypes = new HashMap<>();
+    }
 
     private static final class CapacityCounter {
         private long active;
         private long pending;
+
+        private long adjustedValue(long delta, boolean isActive) {
+            long value = Math.addExact(isActive ? active : pending, delta);
+            if (value < 0) {
+                throw new IllegalStateException("placement capacity became negative");
+            }
+            return value;
+        }
+
+        private void set(long value, boolean isActive) {
+            if (isActive) {
+                active = value;
+            } else {
+                pending = value;
+            }
+        }
     }
 
     private enum DescriptorAdmission {
@@ -1736,9 +1757,6 @@ final class ZLinkInMemoryAuthorityStore {
 
     @FunctionalInterface
     interface DescriptorLookup {
-        ZLinkMeshNodeDescriptor find(
-                ZLinkMeshNodeDescriptorKey descriptor,
-                long lifecycleGeneration,
-                ZLinkLocationOwnerToken owner);
+        ZLinkMeshNodeDescriptor find(ZLinkMeshNodeDescriptorKey descriptor);
     }
 }
