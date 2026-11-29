@@ -8,6 +8,7 @@ import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -57,6 +58,7 @@ public final class ZLinkUserSpotRetireRuntime {
     private final List<MeshNodeRegistration> registrations;
     private final Map<String, Lane> lanes;
     private final Map<String, ActorLane> actorLanes;
+    private final ZLinkActorJoinCanonicalAdapter actorJoin;
     final List<ZLinkCanonicalRelocationStateMachine> stateMachines;
 
     public static class RelocationBlockedException extends IllegalStateException {
@@ -174,7 +176,7 @@ public final class ZLinkUserSpotRetireRuntime {
         var machines = new ArrayList<ZLinkCanonicalRelocationStateMachine>();
         LinkedHashMap<String, Lane> configured = new LinkedHashMap<>();
         LinkedHashMap<String, ActorLane> configuredActors = new LinkedHashMap<>();
-        var actorJoin = new ZLinkActorJoinCanonicalAdapter(actors, spots);
+        this.actorJoin = new ZLinkActorJoinCanonicalAdapter(actors, spots);
         for (MeshNodeRegistration registration : this.registrations) {
             ZLinkInternalMeshNode node = nodes.get(registration.meshName());
             Map<String, RelocatableSpotFactory<?>> relocatableSpots =
@@ -399,12 +401,29 @@ public final class ZLinkUserSpotRetireRuntime {
         stateMachines.forEach(machine -> machine.stopAt(deadline));
     }
 
+    public CompletionStage<Void> closeSourceSettlements() {
+        return CompletableFuture.allOf(
+                stateMachines.stream()
+                        .map(ZLinkCanonicalRelocationStateMachine::closeSourceSettlements)
+                        .map(CompletionStage::toCompletableFuture)
+                        .toArray(CompletableFuture[]::new));
+    }
+
     public CompletionStage<Void> sealAcceptedTargetRelocations() {
         return CompletableFuture.allOf(
                 stateMachines.stream()
                         .map(ZLinkCanonicalRelocationStateMachine::sealAcceptedTargetRelocations)
                         .map(CompletionStage::toCompletableFuture)
                         .toArray(CompletableFuture[]::new));
+    }
+
+    public CompletionStage<Void> drainAcceptedTargetRelocations(
+            CompletionStage<Void> meshAdmissionsDrained) {
+        var targets = sealAcceptedTargetRelocations();
+        return meshAdmissionsDrained.thenCompose(
+                ignored ->
+                        ZLinkHandlerStages.completeAll(
+                                List.of(() -> targets, actorJoin::discardUnclaimedForShutdown)));
     }
 
     public CompletionStage<Void> startup() {
