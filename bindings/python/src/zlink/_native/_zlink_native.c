@@ -291,6 +291,42 @@ static PyObject *native_parts_owner_to_bytes (native_parts_owner_t *owner, PyObj
     return PyBytes_FromStringAndSize ((const char *) data, (Py_ssize_t) size);
 }
 
+static PyObject *native_parts_owner_read_into (native_parts_owner_t *owner, PyObject *args)
+{
+    Py_ssize_t index = 0;
+    Py_ssize_t offset = 0;
+    Py_ssize_t count = 0;
+    Py_buffer view;
+    PyObject *index_obj = NULL;
+    PyObject *buffer = NULL;
+    const char *data = NULL;
+    Py_ssize_t size = 0;
+
+    if (!PyArg_ParseTuple (args, "OOn", &index_obj, &buffer, &offset))
+        return NULL;
+    if (native_parts_owner_index (owner, index_obj, &index) != 0)
+        return NULL;
+    if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
+        if (PyErr_ExceptionMatches (PyExc_BufferError)) {
+            PyErr_Clear ();
+            PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
+        }
+        return NULL;
+    }
+    data = zlink_msg_data (&owner->parts[index]);
+    size = (Py_ssize_t) zlink_msg_size (&owner->parts[index]);
+    if (offset < 0 || offset > size) {
+        PyBuffer_Release (&view);
+        PyErr_SetString (PyExc_ValueError, "offset is outside the message");
+        return NULL;
+    }
+    count = view.len < size - offset ? view.len : size - offset;
+    if (count > 0)
+        memcpy (view.buf, data + offset, (size_t) count);
+    PyBuffer_Release (&view);
+    return PyLong_FromSsize_t (count);
+}
+
 static int init_cloned_message (zlink_msg_t *destination,
                                 zlink_msg_t *source,
                                 int *err)
@@ -367,6 +403,8 @@ static PyMethodDef native_parts_owner_methods[] = {
   {"size", (PyCFunction) native_parts_owner_size, METH_O, "Return part size."},
   {"data", (PyCFunction) native_parts_owner_data, METH_O, "Return part memoryview."},
   {"to_bytes", (PyCFunction) native_parts_owner_to_bytes, METH_O, "Return part bytes."},
+  {"read_into", (PyCFunction) native_parts_owner_read_into, METH_VARARGS,
+   "Copy part bytes into a writable buffer."},
   {"_copy_native_to", (PyCFunction) native_parts_owner_copy_native_to, METH_VARARGS,
    "Initialize internal storage with a shared received part."},
   {"close_part", (PyCFunction) native_parts_owner_close_part, METH_O, "Close one part."},

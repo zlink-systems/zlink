@@ -151,40 +151,14 @@ final class ZLinkUserSpotOperationHandler
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCloseResponse> close(
             ZLinkInternalMeshNode.UserSpotCloseRequest request) {
         var fence = request.intent().target();
+        Instant deadline = Instant.ofEpochMilli(request.intent().deadlineUnixMs());
         SpotActivation activation = lifecycle.spotActivationFor(fence.spotId());
-        if (activation == null) {
-            return closeOnLifecycle(fence, Instant.ofEpochMilli(request.intent().deadlineUnixMs()))
-                    .thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::new);
-        }
-        CompletableFuture<ZLinkInternalMeshNode.UserSpotCloseResponse> result =
-                new CompletableFuture<>();
-        return activation
-                .context
-                .enqueueClose(
-                        () ->
-                                closeOnLifecycle(
-                                                fence,
-                                                Instant.ofEpochMilli(
-                                                        request.intent().deadlineUnixMs()))
-                                        .handle(
-                                                (closed, failure) -> {
-                                                    if (failure == null) {
-                                                        result.complete(
-                                                                new ZLinkInternalMeshNode
-                                                                        .UserSpotCloseResponse(
-                                                                        closed));
-                                                    } else {
-                                                        result.completeExceptionally(failure);
-                                                    }
-                                                    return null;
-                                                }))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) {
-                                result.completeExceptionally(failure);
-                            }
-                        })
-                .thenCompose(ignored -> result);
+        CompletionStage<Boolean> close =
+                activation == null
+                                || activation.context.objectGeneration() != fence.objectGeneration()
+                        ? closeOnLifecycle(fence, deadline)
+                        : activation.context.enqueueClose(() -> closeOnLifecycle(fence, deadline));
+        return close.thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::new);
     }
 
     /**

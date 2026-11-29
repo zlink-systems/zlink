@@ -450,10 +450,13 @@ def platform_name():
     return sys.platform
 
 
-def _retain_latest_report_files(report_dir, max_files):
+def _retain_latest_report_files(report_dir, max_files, report_prefix):
     if max_files <= 0 or not report_dir.exists():
         return
-    files = sorted(path for path in report_dir.iterdir() if path.is_file())
+    files = sorted(
+        path for path in report_dir.iterdir()
+        if path.is_file() and path.name.startswith(report_prefix)
+    )
     while len(files) > max_files:
         oldest = files.pop(0)
         try:
@@ -475,7 +478,7 @@ def build_report_path(*, lang, suite, results_dir=None, tag=None):
         if suite == "multi"
         else 100
     )
-    _retain_latest_report_files(report_dir, max_files)
+    _retain_latest_report_files(report_dir, max_files, f"perf_{lang}_")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = f"_{tag}" if tag else ""
     return report_dir / f"perf_{lang}_{suite}_{platform_name()}_{timestamp}{suffix}.txt"

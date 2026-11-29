@@ -793,10 +793,12 @@ public sealed partial class EntrySpotActorDispatchTests
         using var captureFactory = LoggerFactory.Create(builder => builder.AddProvider(logs));
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
+            entrySpotType: typeof(OwnedDisconnectEntrySpot),
             loggerFactory: captureFactory
         );
         try
         {
+            var actor = RegisterProbeActor(runtime, actorRef);
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
             if (scenario != "absent")
                 state.BindSession(
@@ -810,7 +812,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     bindingGeneration: scenario == "other-binding-generation" ? 8UL : 7UL,
                     sessionOwnerNodeGeneration: scenario == "other-owner-generation" ? 3UL : 2UL
                 );
-            var endpoint = new DisconnectEndpoint(new ProbeActor(actorRef.ActorId));
+            var endpoint = new DisconnectEndpoint(actor);
             var replies = new List<byte[]>();
             var frame = new ZLinkSpotActorFrame(
                 ZLinkApplicationJobOrigin.Remote,
@@ -847,15 +849,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     return SubmitResult.Ok;
                 }
             );
-            await state.ExecuteDispatchAsync(
-                ct =>
-                    new ZLinkActorInboundPipeline(runtime, endpoint, "entry").DispatchAsync(
-                        new ZLinkSpotActorFrameBatch([frame]),
-                        ct
-                    ),
+            await new ZLinkActorInboundPipeline(runtime, endpoint, "entry").DispatchAsync(
+                new ZLinkSpotActorFrameBatch([frame]),
                 CancellationToken.None
             );
-            Assert.Equal(callbacks, endpoint.Calls);
+            Assert.Equal(callbacks, actor.OwnedDisconnectCalls);
             if (request)
             {
                 Assert.Collection(
@@ -897,18 +895,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class DisconnectEndpoint(IZLinkActor actor) : IZLinkActorInboundEndpoint
     {
-        public int Calls { get; private set; }
-
         public IZLinkActor? ResolveActor(ZLinkActorRuntimeState state) => actor;
-
-        public ValueTask NotifyDisconnectedAsync(
-            string actorId,
-            CancellationToken cancellationToken
-        )
-        {
-            Calls++;
-            return ValueTask.CompletedTask;
-        }
 
         public ValueTask DispatchAsync(
             IZLinkActor actor,
@@ -14503,6 +14490,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class DispatchProbe
     {
+        public Exception? SecondSendFailure { get; init; }
+
         public ConcurrentQueue<string> Events { get; } = new();
 
         public TaskCompletionSource ActorAFirstStarted { get; } =
@@ -14516,6 +14505,33 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public TaskCompletionSource ReleaseActorAFirst { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask HandleSendAsync(
+            ProbeActor actor,
+            string message,
+            CancellationToken cancellationToken
+        )
+        {
+            Events.Enqueue($"{actor.ActorId}:{message}:start");
+
+            if (actor.ActorId == "actor-a" && message == "first")
+            {
+                ActorAFirstStarted.SetResult();
+                await ReleaseActorAFirst.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                Events.Enqueue($"{actor.ActorId}:{message}:end");
+                return;
+            }
+
+            if (actor.ActorId == "actor-a" && message == "second")
+            {
+                ActorASecondStarted.SetResult();
+                if (SecondSendFailure is { } failure)
+                    throw failure;
+            }
+
+            if (actor.ActorId == "actor-b")
+                ActorBStarted.SetResult();
+        }
     }
 
     internal class ProbeActor(string actorId, IZLinkActorContext? context = null) : IZLinkActor
@@ -15593,34 +15609,13 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class ProbeActorSendHandler(DispatchProbe probe)
         : IZLinkEntrySpotActorSendHandler<ProbeEntrySpot, ProbeActor, string>
     {
-        public async ValueTask HandleAsync(
+        public ValueTask HandleAsync(
             ProbeEntrySpot entrySpot,
             ProbeActor actor,
             IZLinkMessageContext context,
             string message,
             CancellationToken cancellationToken
-        )
-        {
-            _ = entrySpot;
-            _ = context;
-            probe.Events.Enqueue($"{actor.ActorId}:{message}:start");
-
-            if (actor.ActorId == "actor-a" && message == "first")
-            {
-                probe.ActorAFirstStarted.SetResult();
-                await probe
-                    .ReleaseActorAFirst.Task.WaitAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                probe.Events.Enqueue($"{actor.ActorId}:{message}:end");
-                return;
-            }
-
-            if (actor.ActorId == "actor-a" && message == "second")
-                probe.ActorASecondStarted.SetResult();
-
-            if (actor.ActorId == "actor-b")
-                probe.ActorBStarted.SetResult();
-        }
+        ) => probe.HandleSendAsync(actor, message, cancellationToken);
     }
 
     private sealed class ProbeActorRequestHandler
@@ -17622,12 +17617,11 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         private readonly ActivityListener _listener;
         private readonly ConcurrentQueue<ObservedMessageFlow> _events = new();
-        private readonly TaskCompletionSource<ObservedMessageFlow> _observed = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        private readonly Action<ObservedMessageFlow>? _onObserved;
 
-        public CapturingMessageFlowObserver()
+        public CapturingMessageFlowObserver(Action<ObservedMessageFlow>? onObserved = null)
         {
+            _onObserved = onObserved;
             _listener = new ActivityListener
             {
                 ShouldListenTo = source => source.Name == ZLinkTelemetry.ActivitySourceName,
@@ -17704,7 +17698,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 Tag("mesh_name")
             );
             _events.Enqueue(flow);
-            _observed.TrySetResult(flow);
+            _onObserved?.Invoke(flow);
         }
 
         private static string? Normalize(string? value) =>
