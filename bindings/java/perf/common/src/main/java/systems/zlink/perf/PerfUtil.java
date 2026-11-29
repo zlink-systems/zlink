@@ -29,7 +29,7 @@ public final class PerfUtil {
     public static final int PHASE_WARMUP = 0;
     public static final int PHASE_ACTIVE = 1;
     public static final int PHASE_COOLDOWN = 2;
-    public static final int HEADER_SIZE = 29;
+    public static final int HEADER_SIZE = PerfMetricHeader.HEADER_SIZE;
     private static final int MEASUREMENT_PART_COUNT =
         "1".equals(System.getenv("PERF_PART_COUNT")) ? 1 : 2;
 
@@ -165,34 +165,30 @@ public final class PerfUtil {
         return PerfMeasurement.runId();
     }
 
-    public static Message payload(int size, byte phase, long sentNanoTime) {
-        return PerfMeasurement.payload(size, phase, sentNanoTime);
+    public static byte[] preparePayloadBuffer(int size) {
+        return PerfMeasurement.preparePayloadBuffer(size);
+    }
+
+    public static Message payload(byte[] buffer, int size, byte phase,
+                                  long sequence, long sentNanoTime) {
+        return PerfMeasurement.payload(buffer, size, phase, sequence,
+            sentNanoTime);
     }
 
     public static Message payloadTemplate(int size) {
         return PerfMeasurement.payloadTemplateForReuse(size);
     }
 
-    public static Message resetAndWritePayload(Message payload, int size,
-                                               byte phase, long sentNanoTime) {
-        return PerfMeasurement.resetAndWritePayload(payload, size, phase,
-            sentNanoTime);
-    }
-
     public static long nextSequence() {
         return PerfMeasurement.nextSequence();
     }
 
-    public static Message resetAndWritePayload(Message payload, int size,
+    public static Message resetAndWritePayload(Message previous,
+                                               byte[] buffer, int size,
                                                byte phase, long sequence,
                                                long sentNanoTime) {
-        return PerfMeasurement.resetAndWritePayload(payload, size, phase,
-            sequence, sentNanoTime);
-    }
-
-    public static void writePayloadHeader(Message payload, int size,
-                                          byte phase, long sentNanoTime) {
-        PerfMeasurement.writePayload(payload, size, phase, sentNanoTime);
+        return PerfMeasurement.resetAndWritePayload(previous, buffer, size,
+            phase, sequence, sentNanoTime);
     }
 
     public static void writePayload(Message payload, int size, byte phase,

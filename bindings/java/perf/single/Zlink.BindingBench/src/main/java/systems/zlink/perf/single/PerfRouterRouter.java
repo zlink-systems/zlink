@@ -133,11 +133,12 @@ final class PerfRouterRouter {
 
             Thread traffic = new Thread(() -> {
                 try {
-                    Message active = PerfUtil.payloadTemplate(config.size());
+                    byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
+                    Message active = null;
                     long sequence = PerfUtil.nextSequence();
                     try {
                         while (System.nanoTime() < activeEnd) {
-                            active = PerfUtil.resetAndWritePayload(active, config.size(),
+                            active = PerfUtil.resetAndWritePayload(active, payloadBuffer, config.size(),
                                 (byte) PerfUtil.PHASE_ACTIVE, sequence, System.nanoTime());
                             if (!trySendBlocking(sender, targetRoute, active)) {
                                 PerfUtil.pauseOneWaySendRetry("router/router");
@@ -146,7 +147,9 @@ final class PerfRouterRouter {
                             }
                         }
                     } finally {
-                        active.close();
+                        if (active != null) {
+                            active.close();
+                        }
                     }
                     // PERF_SINGLE_TEST_POLICY § 1.4: signal phase end with a
                     // wire-level stop token routed via the handshaken target

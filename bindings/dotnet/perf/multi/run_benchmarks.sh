@@ -1656,7 +1656,6 @@ run_multi_process() {
 run_external_stream_client() {
   local endpoint="$1"
   local control_fifo="$2"
-  ensure_stream_client
   local stream_clients="${pattern_clients}"
   local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}"
   local cmd=(
@@ -1683,6 +1682,9 @@ run_external_stream_client() {
 
 ensure_build_output
 prepare_core_runtime
+if [[ ",${PATTERN}," == *,STREAM,* ]]; then
+  ensure_stream_client
+fi
 
 if ! PERF_BINARY="$(resolve_perf_binary "${PROJECT_DIR}" "Zlink.BindingBench.Multi")"; then
   echo "multi benchmark binary not found under ${PROJECT_DIR}/bin/${CONFIGURATION}/net8.0." >&2

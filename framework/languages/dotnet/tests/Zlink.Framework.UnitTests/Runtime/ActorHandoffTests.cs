@@ -2857,6 +2857,91 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         await drainSafe.WaitAsync(TimeSpan.FromSeconds(1));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_handoff_without_prepare_drains_on_shutdown_or_expiry(bool shutdown)
+    {
+        var time = new ControllableTimeProvider();
+        var admissions = new ZLinkActorHandoffAdmissions(time);
+        var prewarm = new ZLinkActorJoinPrewarmRegistry();
+        var request = AdmissionRequest(time, "handoff-without-prepare") with
+        {
+            ActorGeneration = 1,
+        };
+        const string target = "target-spot";
+        var validity =
+            DateTimeOffset.FromUnixTimeMilliseconds(request.DeadlineUnixTimeMilliseconds)
+            - time.GetUtcNow();
+        var parkedFailures = 0;
+
+        await admissions.RegisterAsync(
+            request,
+            target,
+            new ZLinkRemoteActorAdmissionReply(
+                true,
+                "application/json",
+                [],
+                request.DeadlineUnixTimeMilliseconds
+            )
+        );
+        prewarm.Register(request.HandoffId, request.ActorId, request.ActorGeneration);
+        Assert.Equal(
+            ZLinkActorJoinPrewarmRegistry.IngressRoute.Parked,
+            prewarm.ParkOrDeliver(
+                request.ActorId,
+                request.ActorGeneration,
+                () =>
+                    new ZLinkActorHandoffFrame(
+                        ZLinkApplicationJobOrigin.Remote,
+                        [],
+                        0,
+                        [],
+                        [],
+                        1,
+                        0,
+                        [],
+                        [],
+                        0
+                    ),
+                onFailed: () => parkedFailures++
+            )
+        );
+
+        var drainSafe = admissions.WaitUntilDrainSafeAsync(CancellationToken.None);
+        Assert.False((await admissions.SnapshotDrainAsync()).IsSafe);
+        Assert.False(drainSafe.IsCompleted);
+        Assert.True((await admissions.TryGetReplyAsync(request, target))?.Accepted);
+        Assert.True(time.HasTimerDueIn(validity));
+
+        try
+        {
+            if (shutdown)
+            {
+                var discardedHandoffs = await admissions.DiscardUnclaimedForShutdownAsync();
+                foreach (var handoffId in discardedHandoffs)
+                    prewarm.Release(handoffId);
+                Assert.True((await admissions.SnapshotDrainAsync()).IsSafe);
+                await drainSafe.WaitAsync(TimeSpan.FromSeconds(1));
+                Assert.Null(await admissions.TryGetReplyAsync(request, target));
+                Assert.True(prewarm.IsEmpty);
+                Assert.Equal(1, parkedFailures);
+            }
+
+            time.Advance(validity);
+            await drainSafe.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.True((await admissions.SnapshotDrainAsync()).IsSafe);
+            Assert.Null(await admissions.TryGetReplyAsync(request, target));
+        }
+        finally
+        {
+            await admissions.ResetGenerationAsync();
+            prewarm.Release(request.HandoffId);
+        }
+
+        Assert.Equal(1, parkedFailures);
+    }
+
     [Fact]
     public async Task Drain_Rejects_New_Admission_But_Allows_An_Already_Accepted_Commit()
     {

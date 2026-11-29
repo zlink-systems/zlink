@@ -248,7 +248,7 @@ operation이 모두 끝난 뒤 정확히 한 번 정리한다. 여러 Store가 �
 
 공식 Redis extension package는 언어별 naming convention에 맞는 `RedisLocationStore` 구현을
 제공한다. 공개 options는 instance 생성에 필요한 connection, key namespace와 operation
-timeout으로 제한한다.
+timeout으로 제한한다. Operation timeout의 기본값은 모든 언어에서 5초다.
 
 **이 절부터 §9까지 서술하는 Redis key·data type은 provider가 자유롭게 고르는 내부 구현이
 아니라, 서로 다른 언어의 공식 Redis provider가 같은 record를 상호 읽기 위한 MUST-level

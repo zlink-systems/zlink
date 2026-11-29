@@ -104,13 +104,19 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CloseFromRequestReturnsReplyBeforeCl
     auto provider = services.build_provider ();
     const auto payload = zlink::framework::detail::encoded_payload_to_raw (
       serializers.get<request_t> ().serialize (request_t{41}));
+    const auto source = zlink::routing_id_t::from ("close-request-client").to_bytes ();
     std::function<void ()> accepted_turn_terminal;
     const auto first =
       runtime
         ->dispatch_instance_activation (
           spot_id, request_t::packet_name, serializers.get<request_t> ().content_type (),
-          payload.copy (), {}, true, "close-request-1", provider, serializers, [] {}, std::nullopt,
-          std::nullopt, &accepted_turn_terminal)
+          payload.copy (), {},
+          {.source_node_generation = 1,
+           .source_node_routing_id = source,
+           .request = true,
+           .operation = {1, 1},
+           .reply_route_id = 1},
+          provider, serializers, [] {}, std::nullopt, std::nullopt, &accepted_turn_terminal)
         .result ();
     ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "unknown error");
     ASSERT_TRUE (accepted_turn_terminal);
@@ -123,12 +129,17 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CloseFromRequestReturnsReplyBeforeCl
     ASSERT_TRUE (closed);
     EXPECT_TRUE (closed.value ());
 
-    const auto second =
-      runtime
-        ->dispatch_instance_activation (
-          spot_id, request_t::packet_name, serializers.get<request_t> ().content_type (),
-          payload.copy (), {}, true, "close-request-2", provider, serializers, [] {})
-        .result ();
+    const auto second = runtime
+                          ->dispatch_instance_activation (
+                            spot_id, request_t::packet_name,
+                            serializers.get<request_t> ().content_type (), payload.copy (), {},
+                            {.source_node_generation = 1,
+                             .source_node_routing_id = source,
+                             .request = true,
+                             .operation = {1, 2},
+                             .reply_route_id = 2},
+                            provider, serializers, [] {})
+                          .result ();
     ASSERT_FALSE (second);
     EXPECT_EQ (zlink::framework::framework_error_kind_t::unavailable, second.error_kind ());
     ASSERT_NE (nullptr, second.error ());
