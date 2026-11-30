@@ -75,7 +75,7 @@
     X(ctypes) \
     X(done) \
     X(fail) \
-    X(from_) \
+    X(_from_trusted_bytes) \
     X(future) \
     X(get) \
     X(kind) \
@@ -1042,7 +1042,7 @@ static PyObject *receive_into (PyObject *args, int mode)
         return NULL;
     }
     PyObject *routing = rid == Py_None ? Py_NewRef (Py_None)
-      : hot_call (routing_type, hp_from_, "(O)", rid);
+      : hot_call (routing_type, hp__from_trusted_bytes, "(O)", rid);
     Py_DECREF (rid);
     PyObject *parts = NULL, *token = Py_NewRef (Py_None);
     if (routing) {
