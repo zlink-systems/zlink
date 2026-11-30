@@ -388,6 +388,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
       };
       entry.resolveResult(entry.result);
     }
+    this.restartExpiry(entry, transferId);
     //  Spec 15 §4.2: Rejected admission or an explicit target abort
     //  removes the relocation temporary queue and fails whatever it was
     //  still holding, exactly once.

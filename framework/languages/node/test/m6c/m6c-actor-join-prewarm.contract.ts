@@ -297,6 +297,20 @@ test('admission retention uses the target default request timeout', (t) => {
   assert.equal(registry.get('configured-retention'), undefined);
 });
 
+test('aborted admission retention starts at the terminal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('aborted-retention'));
+  registry.abort('aborted-retention');
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('aborted-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('aborted-retention'), undefined);
+});
+
 /**
  * `dispatch()` yields at least one microtask tick before reaching the
  * missing-actor/park branch (its production code awaits an optional
