@@ -56,6 +56,17 @@ export class RelocationReplyStore {
     };
   }
 
+  static acceptedBatch(
+    identities: readonly RelocationReplyIdentity[],
+    writer: ZLinkLocationOwnerToken
+  ) {
+    const mutations = identities.map((identity) => RelocationReplyStore.accepted(identity, writer));
+    return {
+      conditions: mutations.map(({ key }) => ({ kind: 'missing' as const, key })),
+      mutations
+    };
+  }
+
   async complete(
     identity: RelocationReplyIdentity,
     writer: ZLinkLocationOwnerToken,

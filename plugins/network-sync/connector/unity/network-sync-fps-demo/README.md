@@ -1,7 +1,15 @@
 # Network Sync FPS demo
 
 The native Unity client joins a two-player duel over WebSocket STREAM. The Game
-view shows interpolated player positions, health and the server snapshot ticks.
+view predicts the local player's position and interpolates other players, health
+and the server snapshot ticks.
+
+## Prediction
+
+The local player runs one normalized movement step immediately for each input
+tick. Walls, map bounds and movement budgets remain server authoritative; when
+the local result differs from a server snapshot, Network Sync restores the server
+position and replays later inputs. Shooting remains server authoritative.
 
 1. From this directory, run `dotnet build Managed~/Demo.Managed.csproj -c Release`.
    This builds the demo's managed client and stages its STREAM connector and
@@ -16,8 +24,8 @@ view shows interpolated player positions, health and the server snapshot ticks.
    a standalone player. Enter the same endpoint and distinct player IDs in both
    instances and select **Join duel**.
 4. Use WASD to move. Click the play area to aim and fire. The server applies both on
-   its simulation ticks. The view uses the two received states and ratio returned
-   by the Network Sync client.
+   its simulation ticks. Other players use the two received states and ratio returned
+   by the Network Sync client; your player uses its predicted position.
 
 The Unity Test Runner's EditMode tab includes
 `Zlink.NetworkSync.Tests.ConsumerTests.AttachesToManagedConnector`.

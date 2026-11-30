@@ -1980,16 +1980,9 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
                   framework_error_kind_t::unavailable,
                   "Relocation target preparation has no source authority");
             const auto &target = staging->targets.front ();
-            const auto &fence = pending->prepare.target;
             spot = actor_relocation_target_spot (target, pending->prepare);
-            const object_creation_target_t placement{
-              target.mesh_name,
-              node_rid_t::from_string (target.node_id),
-              fence.target_node_generation,
-              {fence.target_owner_id,
-               static_cast<std::int64_t> (fence.target_owner_lease_generation)}};
             co_await _relocation_authority->verify_actor_target_inventory (
-              staging->sources.front (), pending->prepare, placement, spot);
+              staging->sources.front (), pending->prepare);
         }
         if (_actor_join_recovery_consumer) {
             const auto deadline =

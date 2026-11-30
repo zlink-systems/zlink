@@ -287,11 +287,8 @@ class authority_relocation_port_t
     {
         co_return true;
     }
-    virtual task_t<void>
-    verify_actor_target_inventory (const object_ref_t &,
-                                   const protocol::relocation_prepare_t &,
-                                   const object_creation_target_t &,
-                                   const std::optional<actor_relocation_spot_t> &)
+    virtual task_t<void> verify_actor_target_inventory (const object_ref_t &,
+                                                        const protocol::relocation_prepare_t &)
     {
         co_return;
     }
