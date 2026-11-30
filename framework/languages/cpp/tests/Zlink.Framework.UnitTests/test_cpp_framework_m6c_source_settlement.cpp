@@ -97,7 +97,9 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
           .application_version = 1,
           .prepare_target = [] (const std::vector<frozen_object_state_t> &,
                                 const relocation_payload_manifest_t &)
-            -> framework::task_t<relocation_reason_t> { co_return relocation_reason_t::none; },
+            -> framework::task_t<relocation_prepare_result_t> {
+              co_return relocation_reason_t::none;
+          },
           .send_state_chunk = [] (const protocol::relocation_state_t &) -> framework::task_t<bool> {
               co_return true;
           },

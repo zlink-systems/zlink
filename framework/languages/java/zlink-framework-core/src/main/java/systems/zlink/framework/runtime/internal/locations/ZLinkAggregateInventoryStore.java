@@ -163,6 +163,27 @@ final class ZLinkAggregateInventoryStore {
             int expectedCount,
             byte[] digest,
             ZLinkStoreCancellation cancellation) {
+        return loadEntries(fence, expectedCount, digest, cancellation)
+                .thenCompose(entries -> readParticipants(fence, entries, cancellation));
+    }
+
+    CompletionStage<Integer> representativeIndex(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation) {
+        return loadEntries(fence, expectedCount, digest, cancellation)
+                .thenApply(
+                        entries ->
+                                ZLinkAggregatePrepareRequest.representativeIndex(
+                                        entries, entry -> text(entry, "authorityKey")));
+    }
+
+    private CompletionStage<List<ObjectNode>> loadEntries(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation) {
         return readValue(rootKey(fence), cancellation)
                 .thenCompose(
                         bytes -> {
@@ -196,14 +217,14 @@ final class ZLinkAggregateInventoryStore {
                                                     pageIndices,
                                                     entries,
                                                     cancellation);
-                            return reads.thenCompose(
+                            return reads.thenApply(
                                     ignored -> {
                                         if (entries.size() != count
                                                 || !Arrays.equals(tree(entries).digest(), digest)) {
                                             throw dataLost(
                                                     "aggregate inventory root checksum or partition is invalid");
                                         }
-                                        return readParticipants(fence, entries, cancellation);
+                                        return entries;
                                     });
                         });
     }

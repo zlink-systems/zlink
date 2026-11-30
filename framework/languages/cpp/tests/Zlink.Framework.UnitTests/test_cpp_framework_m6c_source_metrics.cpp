@@ -81,7 +81,7 @@ void test_source_relocation_metric_outcomes (test_context_t &test)
           .application_version = 1,
           .prepare_target =
             [&] (const std::vector<frozen_object_state_t> &,
-                 const relocation_payload_manifest_t &) -> fw::task_t<relocation_reason_t> {
+                 const relocation_payload_manifest_t &) -> fw::task_t<relocation_prepare_result_t> {
               const auto &aggregate = store.snapshot->aggregate;
               test.require (
                 aggregate && aggregate->relocation && aggregate->relocation->phase == "captured"
@@ -246,7 +246,7 @@ void test_relocation_metric_starts_only_after_unit_admission (test_context_t &te
           objects, authority, std::make_shared<memory_relocation_repository_t> (),
           relocation_limits_t{.outbound_units = 1}, {},
           std::make_shared<memory_aggregate_authority_t> (authority));
-        fw::task_completion_source_t<relocation_reason_t> prepared;
+        fw::task_completion_source_t<relocation_prepare_result_t> prepared;
         eligible_relocation_unit_t::canonical_wire_context_t first_wire{
           .relocation = {0x2278, 2},
           .target_attempt_generation = 1,
@@ -279,8 +279,8 @@ void test_relocation_metric_starts_only_after_unit_admission (test_context_t &te
                       "fixture must reject the unit before preparation starts");
         test.require (provider.collect ().empty (),
                       "a unit not admitted to preparation must emit no relocation metrics");
-        prepared.complete (
-          fw::result_t<relocation_reason_t>::success (relocation_reason_t::restore_failed));
+        prepared.complete (fw::result_t<relocation_prepare_result_t>::success (
+          relocation_prepare_result_t{relocation_reason_t::restore_failed}));
         (void) await_task (std::move (occupied));
     }
 }
@@ -325,7 +325,7 @@ void test_source_relocation_failure_stops_state_chunks_and_unseals (test_context
       .application_version = 1,
       .prepare_target = [&] (const std::vector<frozen_object_state_t> &,
                              const relocation_payload_manifest_t &manifest)
-        -> framework::task_t<relocation_reason_t> {
+        -> framework::task_t<relocation_prepare_result_t> {
           planned_chunks = manifest.chunk_count;
           co_return co_await target_terminal->task ();
       },

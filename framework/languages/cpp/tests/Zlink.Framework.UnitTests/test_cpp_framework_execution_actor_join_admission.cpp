@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -32,7 +33,12 @@ using namespace std::chrono_literals;
 
 namespace zlink::framework::test::execution
 {
-bool verify_remote_actor_prepare_is_idempotent ()
+namespace
+{
+constexpr auto admission_wait_budget = 2s;
+}
+
+bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -50,8 +56,8 @@ bool verify_remote_actor_prepare_is_idempotent ()
     target->channel_runtime =
       zlink::framework::test::runtime_failure_fixture<channel_runtime_state_t> ();
     target->channel_runtime->serializers = &serializers;
-    target->serial_executor =
-      std::make_shared<runtime::offload_executor_t> (2, "actor-prepare-idempotency");
+    target->serial_executor = std::make_shared<runtime::offload_executor_t> (
+      contend_node_lane ? 1 : 2, "actor-prepare-idempotency");
     target->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
       *target->serial_executor, runtime::serial_execution_queue_options_t{},
       runtime::serial_execution_queue_t::error_handler_t{},
@@ -62,10 +68,13 @@ bool verify_remote_actor_prepare_is_idempotent ()
     factory.actor_type = std::type_index (typeid (int));
     node->actor_factories.emplace ("player", std::move (factory));
     int admission_calls = 0;
+    std::function<void ()> before_approval;
     spot_actor_admission_callbacks_t callbacks;
     callbacks.join = [&] (void *, std::string_view, const zlink::message_t &,
                           serializer_registry_t &) {
         ++admission_calls;
+        if (before_approval)
+            before_approval ();
         return spot_actor_join_result_t::accept (message_t::from (std::string ("accepted")));
     };
     target->actor_admissions.emplace (std::type_index (typeid (int)), std::move (callbacks));
@@ -119,6 +128,42 @@ bool verify_remote_actor_prepare_is_idempotent ()
                                      target->spot_id, request, 11, 17, 19, 23, 29)
         .result ();
 
+    const auto calls_after_resends = admission_calls;
+    bool released_worker = true;
+    if (contend_node_lane) {
+        auto node_waiting = std::make_shared<std::promise<void>> ();
+        auto waiting = node_waiting->get_future ();
+        auto worker_progressed = std::make_shared<std::promise<bool>> ();
+        auto progressed = worker_progressed->get_future ();
+        before_approval = [node, target, node_waiting, worker_progressed, &waiting] {
+            if (!node->lane.try_post ([target, node_waiting, worker_progressed] {
+                    auto probe = std::make_shared<std::promise<void>> ();
+                    auto completed = probe->get_future ();
+                    const bool posted = target->serial_executor->try_submit_internal (
+                      [probe] { probe->set_value (); });
+                    node_waiting->set_value ();
+                    worker_progressed->set_value (posted
+                                                  && completed.wait_for (admission_wait_budget)
+                                                       == std::future_status::ready);
+                })) {
+                worker_progressed->set_value (false);
+                return;
+            }
+            // The node lane is held before this callback returns approval.
+            waiting.wait ();
+        };
+        const auto replacement =
+          owner
+            .admit_remote_actor_to_spot ("transfer-2", actor, spot_id_t ("source-spot"),
+                                         target->spot_id, request, 11, 17, 19, 23, 29)
+            .result ();
+        released_worker =
+          replacement && replacement.value ().accepted
+          && progressed.wait_for (admission_wait_budget) == std::future_status::ready
+          && progressed.get ();
+        before_approval = {};
+    }
+
     target->serial_queue->close ();
     target->serial_queue->drain ();
     target->serial_executor->drain ();
@@ -128,7 +173,7 @@ bool verify_remote_actor_prepare_is_idempotent ()
                         && repeated.value ().reply->decode<std::string> () == "accepted"
                         && !conflicting
                         && conflicting.error_kind () == framework_error_kind_t::protocol_error
-                        && admission_calls == 1;
+                        && calls_after_resends == 1 && released_worker;
     zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
     return passed;
 }
@@ -275,7 +320,7 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         const auto target_descriptor = target_owner.topology ().local_descriptor ();
         source.expect_peer (target_descriptor);
         const bool connected = source.connect_peer (target_owner.endpoint (), target_descriptor);
-        const auto connect_deadline = std::chrono::steady_clock::now () + 2s;
+        const auto connect_deadline = std::chrono::steady_clock::now () + admission_wait_budget;
         const auto peer_ready = [&] {
             const auto peer = source.topology ().peer (target_descriptor.node_routing_id);
             return peer && peer->ready;
@@ -298,17 +343,17 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         const auto request = make_request (4211);
         std::atomic_bool settled{false};
         std::thread request_thread ([&] {
-            const auto result =
-              source
-                .request_actor_join (target_descriptor.node_routing_id, request, std::nullopt, 2s)
-                .result ();
+            const auto result = source
+                                  .request_actor_join (target_descriptor.node_routing_id, request,
+                                                       std::nullopt, admission_wait_budget)
+                                  .result ();
             if (result)
                 wire_outcome = result.value ();
             settled.store (true, std::memory_order_release);
         });
 
         std::shared_ptr<runtime::mesh::service_mailbox_claim_t> claim;
-        const auto claim_deadline = std::chrono::steady_clock::now () + 2s;
+        const auto claim_deadline = std::chrono::steady_clock::now () + admission_wait_budget;
         while (!claim && std::chrono::steady_clock::now () < claim_deadline) {
             claim = target_owner.mailbox ().try_claim (
               runtime::mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
@@ -321,7 +366,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         bool replied = false;
         if (claim && claim->records.size () == 1) {
             const auto &record = (*claim->records.front ());
-            first = admit_wire_actor_join (node, local_rid, request, std::nullopt, &serializers);
+            first = admit_wire_actor_join (node, local_rid, request, std::nullopt, &serializers)
+                      .result ()
+                      .value ();
             replied = target_owner.reply_actor_join (
               record, first.join_result, first.spot, first.membership_epoch,
               first.receive_chunk_limit_bytes, first.terminal_result, first.failure_code,
@@ -329,7 +376,7 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
             replied = target_owner.mailbox ().release (*claim) && replied;
         }
 
-        const auto settle_deadline = std::chrono::steady_clock::now () + 2s;
+        const auto settle_deadline = std::chrono::steady_clock::now () + admission_wait_budget;
         while (!settled.load (std::memory_order_acquire)
                && std::chrono::steady_clock::now () < settle_deadline) {
             (void) source.pump_one (runtime::mesh::service_liveness_registry_t::clock_t::now ())
@@ -382,25 +429,27 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
       && first.membership_epoch == 1 && first.receive_chunk_limit_bytes == 32768;
     // No lifecycle side effects during admission: no Actor instance was
     // constructed or installed, no membership was recorded, and no target
-    // location/commit state exists — only the temporary-queue registration
-    // (target_pending pending admission) on the coordinator.
+    // location or move slot exists. The coordinator retains the exact admission.
     const bool approval_only =
       node->actor_instances.empty () && node->actor_spot_ids.empty ()
       && node->core_actor_membership_epochs.empty ()
       && node->actor_transfer_coordinator->admission (transfer_id_for (4211)).has_value ()
-      && node->actor_transfer_coordinator->phase ("player:actor-1")
-           == actor_move_phase_t::target_pending;
+      && !node->actor_transfer_coordinator->phase ("player:actor-1");
 
     // A duplicate resend of the same attempt parks against the existing
     // preparation without re-running the application admission callback.
     const auto repeated =
-      admit_wire_actor_join (node, local_rid, make_request (4211), std::nullopt, &serializers);
+      admit_wire_actor_join (node, local_rid, make_request (4211), std::nullopt, &serializers)
+        .result ()
+        .value ();
     const bool duplicate_parked =
       repeated.join_result == runtime::protocol::actor_join_result_t::accepted
       && admission_calls == 1;
 
     const auto reply_without_serializers =
-      admit_wire_actor_join (node, local_rid, make_request (4211), std::nullopt, nullptr);
+      admit_wire_actor_join (node, local_rid, make_request (4211), std::nullopt, nullptr)
+        .result ()
+        .value ();
     const bool reply_requires_serializers =
       reply_without_serializers.terminal_result == 104
       && reply_without_serializers.failure_code
@@ -411,7 +460,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     // derived transfer identity) evicts the parked older attempt.
     return_application_reply = false;
     const auto newer =
-      admit_wire_actor_join (node, local_rid, make_request (4213), std::nullopt, nullptr);
+      admit_wire_actor_join (node, local_rid, make_request (4213), std::nullopt, nullptr)
+        .result ()
+        .value ();
     const bool later_attempt_wins =
       newer.join_result == runtime::protocol::actor_join_result_t::accepted
       && newer.terminal_result == 0 && !newer.application_reply
@@ -427,7 +478,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     auto unknown_request = make_request (4215);
     unknown_request.actor.actor_id = "actor-unknown";
     const auto unknown =
-      admit_wire_actor_join (node, local_rid, unknown_request, std::nullopt, &serializers);
+      admit_wire_actor_join (node, local_rid, unknown_request, std::nullopt, &serializers)
+        .result ()
+        .value ();
     const bool unknown_not_found =
       unknown.terminal_result == 102
       && unknown.failure_code
@@ -439,7 +492,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     auto stale_request = make_request (4216);
     ++stale_request.actor.authority_owner_generation;
     const auto stale =
-      admit_wire_actor_join (node, local_rid, stale_request, std::nullopt, &serializers);
+      admit_wire_actor_join (node, local_rid, stale_request, std::nullopt, &serializers)
+        .result ()
+        .value ();
     const bool stale_protocol_error =
       stale.terminal_result == 104
       && stale.failure_code
@@ -451,8 +506,11 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     // not exactly match the committed target Spot Authority row.
     auto stale_target_store_fence_request = make_request (4218);
     ++stale_target_store_fence_request.target_spot.authority_owner_generation;
-    const auto stale_target_store_fence = admit_wire_actor_join (
-      node, local_rid, stale_target_store_fence_request, std::nullopt, &serializers);
+    const auto stale_target_store_fence =
+      admit_wire_actor_join (node, local_rid, stale_target_store_fence_request, std::nullopt,
+                             &serializers)
+        .result ()
+        .value ();
     const bool stale_target_store_fence_protocol_error =
       stale_target_store_fence.terminal_result == 104
       && stale_target_store_fence.failure_code
@@ -465,7 +523,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         malformed.actor.actor_id = std::move (actor_id);
         malformed.target_spot.spot_id = std::move (spot_id);
         const auto result =
-          admit_wire_actor_join (node, local_rid, malformed, std::nullopt, &serializers);
+          admit_wire_actor_join (node, local_rid, malformed, std::nullopt, &serializers)
+            .result ()
+            .value ();
         return result.terminal_result == 104
                && result.failure_code
                     == static_cast<std::uint32_t> (
@@ -494,7 +554,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
       spot_id_t ("target-spot"), second_actor.actor.actor_id,
       [node, local_rid, second_actor, &serializers, second_promise] () -> task_t<void> {
           second_promise->set_value (
-            admit_wire_actor_join (node, local_rid, second_actor, std::nullopt, &serializers));
+            admit_wire_actor_join (node, local_rid, second_actor, std::nullopt, &serializers)
+              .result ()
+              .value ());
           co_return;
       },
       [second_promise] (result_t<void>) { second_promise->set_value ({}); });
@@ -510,7 +572,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     auto unavailable_provider = unavailable_services.build_provider ();
     owner.bind_service_provider (unavailable_provider);
     const auto unavailable =
-      admit_wire_actor_join (node, local_rid, make_request (4221), std::nullopt, &serializers);
+      admit_wire_actor_join (node, local_rid, make_request (4221), std::nullopt, &serializers)
+        .result ()
+        .value ();
     const bool unavailable_kind_preserved =
       unavailable.terminal_result == 105
       && unavailable.failure_code
@@ -650,7 +714,7 @@ bool verify_target_commit_stages_source_prefix_before_live_dispatch ()
                                                     + std::chrono::seconds (30),
                                         .completion_operation_id_high = 31,
                                         .completion_operation_id_low = 37};
-    if (!coordinator.try_add_admission ("transfer-cutover-order", admission)
+    if (!coordinator.try_add_admission ("transfer-cutover-order", admission).has_value ()
         || !coordinator.begin_commit ("transfer-cutover-order", source, "target-spot", discarded)) {
         return false;
     }
@@ -672,16 +736,8 @@ bool verify_target_commit_stages_source_prefix_before_live_dispatch ()
            && (*replay)[2].metadata.at ("sequence") == "D1";
 }
 
-// Spec 15 §4.2 step 2-4: an arrival for the joining Actor between
-// OnActorJoin Accepted (target_pending) and PREPARE (target_committing)
-// must park in the relocation temporary queue instead of being dropped, and
-// PREPARE must migrate it into the real queue in order — ahead of anything
-// that arrives after PREPARE starts. This drives the production admission
-// entry points directly (try_add_admission / try_append_backlog /
-// begin_commit / complete_commit_and_take_backlog), the same level this
-// suite already uses for
-// verify_target_commit_stages_source_prefix_before_live_dispatch.
-bool verify_actor_join_prewarm_parks_arrival_before_prepare ()
+// Join approval parks arrivals before Restore acquires the move slot.
+bool verify_actor_join_parks_arrivals_before_restore ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -698,48 +754,74 @@ bool verify_actor_join_prewarm_parks_arrival_before_prepare ()
                                                     + std::chrono::seconds (30),
                                         .completion_operation_id_high = 41,
                                         .completion_operation_id_low = 43};
-    if (!coordinator.try_add_admission ("transfer-prewarm", admission)) {
+    if (!coordinator.try_add_admission ("transfer-prewarm", admission).has_value ()) {
         return false;
     }
-    // Accepted has returned to source; PREPARE has not run yet. An arrival
-    // for this exact Actor must park here (spec 15 §4.2 "temporary
-    // queue가 등록되어 있어도 ... application handler를 실행하지 않는다") —
-    // before the fix, target_pending was not in try_append_backlog's
-    // allowed-phase set and this call returned not_moving, letting
-    // relay_actor_packet fall through to entry-spot auto-join or a
-    // not-found failure instead of parking.
-    if (coordinator.phase ("player:actor-prewarm") != actor_move_phase_t::target_pending) {
+    if (coordinator.phase ("player:actor-prewarm"))
         return false;
-    }
     const auto packet = [] (std::string sequence) {
         handoff_packet_t value;
         value.packet_name = "handoff";
         value.metadata.emplace ("sequence", std::move (sequence));
         return value;
     };
-    if (coordinator.try_append_backlog ("player:actor-prewarm", packet ("EARLY"))
-        != handoff_append_result_t::appended) {
+    bool submitted = false;
+    const auto arrival = coordinator.admit_dispatch_packet ("player:actor-prewarm", nullptr, true,
+                                                            packet ("BEFORE_RESTORE"), [&] {
+                                                                submitted = true;
+                                                                return true;
+                                                            });
+    if (arrival.append_result != handoff_append_result_t::appended || arrival.released_packet
+        || submitted) {
         return false;
     }
     if (!coordinator.begin_commit ("transfer-prewarm", source, "target-spot", discarded)) {
         return false;
     }
-    if (coordinator.try_append_backlog ("player:actor-prewarm", packet ("AFTER_PREPARE"))
-        != handoff_append_result_t::appended) {
+    // The verified source backlog already orders frozen work before boundary relay.
+    if (!coordinator.stage_commit_backlog (
+          "transfer-prewarm", {packet ("SOURCE_PREFIX"), packet ("BEFORE_RESTORE_RELAY")})) {
+        return false;
+    }
+    if (coordinator.try_append_backlog ("player:actor-prewarm", packet ("RESTORE_FIRST"))
+          != handoff_append_result_t::appended
+        || coordinator.try_append_backlog ("player:actor-prewarm", packet ("RESTORE_SECOND"))
+             != handoff_append_result_t::appended) {
         return false;
     }
     const auto replay =
       coordinator.complete_commit_and_take_backlog ("transfer-prewarm", source, "target-spot");
-    return replay && replay->size () == 2 && (*replay)[0].metadata.at ("sequence") == "EARLY"
-           && (*replay)[1].metadata.at ("sequence") == "AFTER_PREPARE";
+    if (!replay || replay->size () != 5 || (*replay)[0].metadata.at ("sequence") != "SOURCE_PREFIX"
+        || (*replay)[1].metadata.at ("sequence") != "BEFORE_RESTORE_RELAY"
+        || (*replay)[2].metadata.at ("sequence") != "BEFORE_RESTORE"
+        || (*replay)[3].metadata.at ("sequence") != "RESTORE_FIRST"
+        || (*replay)[4].metadata.at ("sequence") != "RESTORE_SECOND") {
+        return false;
+    }
+
+    if (!coordinator.try_add_admission ("expiring-approval", admission).has_value ()
+        || coordinator.try_append_backlog ("player:actor-prewarm", packet ("EXPIRED"))
+             != handoff_append_result_t::appended)
+        return false;
+    const auto &key = admission.actor_key;
+    if (!coordinator.try_begin_source_remote (key, "previous-source"))
+        return false;
+    const auto expired =
+      coordinator.cleanup_expired_async (admission.deadline, {}).result ().value ();
+    if (expired.expired_admissions.size () != 1
+        || expired.expired_admissions.front ().transfer_id != "expiring-approval"
+        || expired.expired_admissions.front ().discarded_backlog.size () != 1
+        || expired.expired_admissions.front ().discarded_backlog.front ().metadata.at ("sequence")
+             != "EXPIRED"
+        || coordinator.phase (key) != actor_move_phase_t::source_remote
+        || !coordinator.finish_move_replay (key).completed)
+        return false;
+    return !coordinator.begin_commit ("expiring-approval", source, "target-spot", discarded)
+           && !coordinator.phase (key);
 }
 
-// Spec 15 §4.2 "같은 object의 relocation temporary queue는 하나만 존재한다" /
-// "나중 attempt가 유효하며": a newer exact identity (different transfer_id)
-// for the same object displaces an admission-time placeholder that has not
-// started PREPARE yet, and any arrival parked for the displaced identity
-// does not leak into the new attempt's replay.
-bool verify_actor_join_prewarm_newest_attempt_evicts_placeholder ()
+// A newer approval replaces an admission that has not acquired a move slot.
+bool verify_actor_join_newest_attempt_replaces_pending_admission ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -759,7 +841,7 @@ bool verify_actor_join_prewarm_newest_attempt_evicts_placeholder ()
     pending_actor_admission_t second = first;
     second.completion_operation_id_low = 59;
 
-    if (!coordinator.try_add_admission ("transfer-evict-1", first)) {
+    if (!coordinator.try_add_admission ("transfer-evict-1", first).has_value ()) {
         return false;
     }
     const auto packet = [] (std::string sequence) {
@@ -772,27 +854,29 @@ bool verify_actor_join_prewarm_newest_attempt_evicts_placeholder ()
         != handoff_append_result_t::appended) {
         return false;
     }
-    // A newer exact identity for the same object arrives before the first
-    // reaches PREPARE — it must win, and the stale placeholder (including
-    // whatever it parked) must not survive.
-    if (!coordinator.admit_attempt ("player:actor-evict", "transfer-evict-2", discarded)
-        || !coordinator.try_add_admission ("transfer-evict-2", second)) {
+    const auto &key = first.actor_key;
+    if (!coordinator.try_begin_source_remote (key, "previous-source"))
+        return false;
+    if (!coordinator.try_add_admission ("transfer-evict-2", second, nullptr, &discarded)
+           .has_value ()) {
         return false;
     }
-    if (discarded.size () != 1 || discarded[0].metadata.at ("sequence") != "STALE")
+    if (discarded.size () != 1 || discarded.front ().metadata.at ("sequence") != "STALE")
         return false;
-    discarded.clear ();
-    if (coordinator.admission ("transfer-evict-1").has_value ()) {
-        return false;
-    }
-    if (coordinator.phase ("player:actor-evict") != actor_move_phase_t::target_pending) {
-        return false;
-    }
-    if (coordinator.try_append_backlog ("player:actor-evict", packet ("FRESH"))
-        != handoff_append_result_t::appended) {
+    if (coordinator.admission ("transfer-evict-1").has_value ()
+        || coordinator.is_current (key, "transfer-evict-1")
+        || !coordinator.is_current (key, "transfer-evict-2")
+        || coordinator.begin_commit ("transfer-evict-1", source, "target-spot", discarded)
+        || coordinator.phase (key) != actor_move_phase_t::source_remote
+        || !coordinator.finish_move_replay (key).completed
+        || coordinator.begin_commit ("transfer-evict-1", source, "target-spot", discarded)) {
         return false;
     }
-    if (!coordinator.begin_commit ("transfer-evict-2", source, "target-spot", discarded)) {
+    if (coordinator.phase ("player:actor-evict")) {
+        return false;
+    }
+    if (coordinator.try_append_backlog (key, packet ("FRESH")) != handoff_append_result_t::appended
+        || !coordinator.begin_commit ("transfer-evict-2", source, "target-spot", discarded)) {
         return false;
     }
     const auto replay =
@@ -803,7 +887,7 @@ bool verify_actor_join_prewarm_newest_attempt_evicts_placeholder ()
 // Rejected/expiry/prepare-failure cleanup must release a parked backlog
 // exactly once — not strand it under the actor_key for a later, unrelated
 // admission to inherit (spec 15 §4.2 cleanup requirement).
-bool verify_actor_join_prewarm_fail_commit_clears_parked_backlog ()
+bool verify_actor_join_fail_commit_clears_target_backlog ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -820,28 +904,40 @@ bool verify_actor_join_prewarm_fail_commit_clears_parked_backlog ()
                                                     + std::chrono::seconds (30),
                                         .completion_operation_id_high = 61,
                                         .completion_operation_id_low = 63};
-    if (!coordinator.try_add_admission ("transfer-fail", admission)) {
+    const auto &key = admission.actor_key;
+    handoff_packet_t early;
+    early.packet_name = "handoff";
+    early.metadata.emplace ("sequence", "BEFORE_RESTORE");
+    if (!coordinator.try_add_admission ("approval-only", admission).has_value ()
+        || coordinator.try_append_backlog (key, early) != handoff_append_result_t::appended
+        || coordinator.phase (key))
         return false;
-    }
+    const auto approval_backlog = coordinator.fail_commit ("approval-only", false);
+    if (approval_backlog.size () != 1
+        || approval_backlog.front ().metadata.at ("sequence") != "BEFORE_RESTORE"
+        || !coordinator.fail_commit ("approval-only", false).empty ())
+        return false;
+
+    if (!coordinator.try_add_admission ("transfer-fail", admission).has_value ()
+        || coordinator.try_append_backlog (key, std::move (early))
+             != handoff_append_result_t::appended
+        || !coordinator.begin_commit ("transfer-fail", source, "target-spot", discarded))
+        return false;
     handoff_packet_t stale;
     stale.packet_name = "handoff";
     stale.metadata.emplace ("sequence", "STRANDED");
-    if (coordinator.try_append_backlog ("player:actor-fail", stale)
-        != handoff_append_result_t::appended) {
+    if (coordinator.try_append_backlog (key, std::move (stale))
+        != handoff_append_result_t::appended)
         return false;
-    }
-    if (!coordinator.begin_commit ("transfer-fail", source, "target-spot", discarded)) {
+    const auto failed_backlog = coordinator.fail_commit ("transfer-fail", false);
+    if (failed_backlog.size () != 2
+        || failed_backlog[0].metadata.at ("sequence") != "BEFORE_RESTORE"
+        || failed_backlog[1].metadata.at ("sequence") != "STRANDED"
+        || !coordinator.fail_commit ("transfer-fail", false).empty () || coordinator.phase (key))
         return false;
-    }
-    auto failed_backlog = coordinator.fail_commit ("transfer-fail", false);
-    if (failed_backlog.size () != 1 || failed_backlog[0].metadata.at ("sequence") != "STRANDED")
-        return false;
-    if (coordinator.phase ("player:actor-fail").has_value ()) {
-        return false;
-    }
     // A later, unrelated admission for the same object must start clean.
     pending_actor_admission_t retry = admission;
-    if (!coordinator.try_add_admission ("transfer-fail-retry", retry)) {
+    if (!coordinator.try_add_admission ("transfer-fail-retry", retry).has_value ()) {
         return false;
     }
     if (!coordinator.begin_commit ("transfer-fail-retry", source, "target-spot", discarded)) {
@@ -855,14 +951,14 @@ bool verify_actor_join_prewarm_fail_commit_clears_parked_backlog ()
 // Spec 15 §4.2 newest-attempt-wins parity: a newer exact identity must
 // evict an older attempt even after that older attempt is past PREPARE
 // (target_committing) — not only the admission-time placeholder
-// (target_pending) verify_actor_join_prewarm_newest_attempt_evicts_placeholder
+// verify_actor_join_newest_attempt_replaces_pending_admission
 // already covers. Attempt A parks a frame, reaches target_committing (past
 // PREPARE) and parks a second frame there; attempt B then arrives with a
 // different transfer_id for the same object and must win: A's admission and
 // both of its parked frames are gone (failed exactly once — the same single
 // erase fail_commit/cleanup_expired already use to reclaim a dead attempt),
 // and B parks and replays its own arrival cleanly.
-bool verify_actor_join_prewarm_newest_attempt_evicts_live_attempt_past_prepare ()
+bool verify_actor_join_newest_attempt_replaces_target_slot ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -890,16 +986,13 @@ bool verify_actor_join_prewarm_newest_attempt_evicts_live_attempt_past_prepare (
         return value;
     };
 
-    if (!coordinator.try_add_admission ("transfer-evict-live-A", first)) {
+    if (!coordinator.try_add_admission ("transfer-evict-live-A", first).has_value ()) {
         return false;
     }
     if (coordinator.try_append_backlog (key, packet ("A_PARKED_EARLY"))
         != handoff_append_result_t::appended) {
         return false;
     }
-    // Attempt A reaches PREPARE (target_committing) — the "live attempt"
-    // case, distinct from the target_pending placeholder the other eviction
-    // test covers.
     if (!coordinator.begin_commit ("transfer-evict-live-A", source, "target-spot", discarded)
         || coordinator.phase (key) != actor_move_phase_t::target_committing
         || !coordinator.is_current (key, "transfer-evict-live-A")) {
@@ -912,8 +1005,8 @@ bool verify_actor_join_prewarm_newest_attempt_evicts_live_attempt_past_prepare (
 
     // A newer exact identity for the same object arrives — it must win even
     // though A is already past PREPARE.
-    if (!coordinator.admit_attempt (key, "transfer-evict-live-B", discarded)
-        || !coordinator.try_add_admission ("transfer-evict-live-B", second)) {
+    if (!coordinator.try_add_admission ("transfer-evict-live-B", second, nullptr, &discarded)
+           .has_value ()) {
         return false;
     }
     if (discarded.size () != 2 || discarded[0].metadata.at ("sequence") != "A_PARKED_EARLY"
@@ -924,20 +1017,56 @@ bool verify_actor_join_prewarm_newest_attempt_evicts_live_attempt_past_prepare (
     // exactly once, by the same single erase fail_commit/cleanup_expired
     // use) do not survive the eviction.
     if (coordinator.admission ("transfer-evict-live-A").has_value ()
-        || coordinator.is_current (key, "transfer-evict-live-A")
-        || coordinator.phase (key) != actor_move_phase_t::target_pending) {
+        || coordinator.is_current (key, "transfer-evict-live-A") || coordinator.phase (key)) {
         return false;
     }
-    // B starts clean and parks its own arrival.
     if (coordinator.try_append_backlog (key, packet ("B_PARKED"))
-        != handoff_append_result_t::appended) {
+          != handoff_append_result_t::appended
+        || !coordinator.begin_commit ("transfer-evict-live-B", source, "target-spot", discarded))
         return false;
-    }
-    if (!coordinator.begin_commit ("transfer-evict-live-B", source, "target-spot", discarded)) {
-        return false;
-    }
     const auto replay =
       coordinator.complete_commit_and_take_backlog ("transfer-evict-live-B", source, "target-spot");
     return replay && replay->size () == 1 && (*replay)[0].metadata.at ("sequence") == "B_PARKED";
+}
+
+bool verify_actor_join_source_slot_drains_before_target_commit ()
+{
+    using namespace zlink::framework::detail;
+
+    actor_transfer_coordinator_t coordinator;
+    const auto source = actor_ref_access_t::make (node_rid_t::from_string ("remote-source"),
+                                                  "player", "entry-return", 7);
+    const pending_actor_admission_t admission{.actor_key = "player:entry-return",
+                                              .source_actor = source,
+                                              .source_spot_id = "remote-spot",
+                                              .target_spot_id = "entry-spot",
+                                              .deadline = std::chrono::steady_clock::now () + 5s};
+    const auto &key = admission.actor_key;
+    std::vector<handoff_packet_t> discarded;
+    if (!coordinator.try_begin_source_remote (key, "previous-source")
+        || !coordinator.try_add_admission ("cancelled-target", admission).has_value ()
+        || !coordinator.fail_commit ("cancelled-target", false).empty ()
+        || coordinator.is_current (key, "cancelled-target")
+        || coordinator.phase (key) != actor_move_phase_t::source_remote)
+        return false;
+
+    handoff_packet_t packet;
+    packet.packet_name = "source-packet";
+    if (coordinator.try_append_backlog (key, std::move (packet))
+          != handoff_append_result_t::appended
+        || !coordinator.try_add_admission ("new-target", admission).has_value ()
+        || coordinator.begin_commit ("new-target", source, "entry-spot", discarded)
+        || !discarded.empty ())
+        return false;
+    const auto batch = coordinator.finish_move_replay (key);
+    if (batch.backlog.size () != 1 || batch.backlog.front ().packet_name != "source-packet"
+        || batch.completed || !coordinator.finish_move_replay (key).completed
+        || coordinator.begin_commit ("cancelled-target", source, "entry-spot", discarded)
+        || coordinator.phase (key)
+        || !coordinator.begin_commit ("new-target", source, "entry-spot", discarded))
+        return false;
+    const auto target =
+      coordinator.complete_commit_and_take_backlog ("new-target", source, "entry-spot");
+    return target && target->empty ();
 }
 }
