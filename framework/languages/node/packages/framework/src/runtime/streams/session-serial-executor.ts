@@ -13,6 +13,9 @@ import {
   bindApplicationJobPermit,
   hasApplicationJobPermit
 } from '../application-jobs/application-job-queue-scope';
+import { FrameworkContextField } from '../framework-context';
+
+export const sessionSerialTurn = new FrameworkContextField<ZLinkSessionSerialExecutor>();
 
 export class ZLinkSessionSerialExecutor {
   private readonly scheduler = new ZLinkSerialExecutionQueue(
@@ -68,10 +71,11 @@ export class ZLinkSessionSerialExecutor {
   ): boolean {
     if (this.scheduler.admissionClosed) return false;
     const serialOptions = { ...options, lane };
+    const turnWork = () => sessionSerialTurn.run(this, work);
     const submitted = hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(work, serialOptions, undefined, undefined, preparation)
+      ? this.scheduler.submitPreAdmitted(turnWork, serialOptions, undefined, undefined, preparation)
       : this.scheduler.submit(
-          bindApplicationJobPermit(work),
+          bindApplicationJobPermit(turnWork),
           serialOptions,
           undefined,
           undefined,
