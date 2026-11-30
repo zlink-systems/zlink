@@ -22,6 +22,15 @@ namespace zlink::framework::runtime
 {
 struct in_memory_location_repository_test_access_t
 {
+    static void stop_mesh_node (in_memory_location_repository_t &store,
+                                const std::string &mesh,
+                                const std::string &rid)
+    {
+        const auto key =
+          in_memory_location_repository_t::mesh_node_key (mesh, zlink::routing_id_t::from (rid));
+        store._mesh_nodes.at (key).state = framework_runtime_state_t::stopped;
+    }
+
     static void clear_actor_pending_capacity (in_memory_location_repository_t &store,
                                               const object_creation_target_t &target)
     {
@@ -1024,6 +1033,8 @@ TEST (ZLinkFrameworkInMemoryLocationStore, AggregateMovesCapacityOnce)
     const auto prepared = store.prepare_aggregate (request).result ().value ();
     const auto *fence = std::get_if<aggregate_prepared_t> (&prepared);
     ASSERT_NE (fence, nullptr);
+    zlink::framework::runtime::in_memory_location_repository_test_access_t::stop_mesh_node (
+      store, "play", "fence-target-node");
     const auto before_commit = store.list_mesh_nodes ("play").result ().value ();
     for (const auto &mutation : std::vector<authority_mutation_t>{
            authority_put_t{}, authority_reincarnate_t{}, authority_delete_t{}})
