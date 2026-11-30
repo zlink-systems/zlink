@@ -224,7 +224,7 @@ public sealed class PredictionTests
     }
 
     private static string Pong(ulong tick) => $$"""{"anchor":{"match_id":"match-1","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"probe_id":"0","t1_us":"0","hold_us":"5"}""";
-    private static string Snapshot(ulong tick, int state) => $$"""{"anchor":{"match_id":"match-1","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"state":{{state}},"last_applied_input_tick":null,"used_fallback_input":false,"input_feedback":null}""";
+    private static string Snapshot(ulong tick, int state) => $$"""{"anchor":{"match_id":"match-1","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"state":{{state}},"last_action_id":null,"last_applied_input_tick":null,"used_fallback_input":false,"input_feedback":null}""";
 
     private sealed class FakeSimulation : INetworkSyncPredictor<int, int>
     {

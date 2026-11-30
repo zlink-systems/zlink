@@ -55,6 +55,14 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
     protected virtual ValueTask OnPlayerLeftAsync(TActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
 
+    /// <summary>
+    /// Called when the Framework reports that the player's connection closed. The plugin keeps no timer: the
+    /// game decides when to pause or remove the player. If a new connection binds first, the old disconnect is
+    /// not reported (session-actor binding §7).
+    /// </summary>
+    protected virtual ValueTask OnPlayerDisconnectedAsync(TActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
     protected virtual ValueTask OnMatchClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct) =>
         ValueTask.CompletedTask;
 
@@ -111,6 +119,10 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
         return OnPlayerLeftAsync(actor, cancellationToken);
     }
 
+    ValueTask IZLinkSpotActorMembershipLifecycle<TActor>.OnDisconnectActorAsync(
+        TActor actor, CancellationToken cancellationToken) =>
+        OnPlayerDisconnectedAsync(actor, cancellationToken);
+
     ValueTask IZLinkSpot.OnClosingAsync(ZLinkSpotClosingContext context, CancellationToken cleanupCancellationToken)
     {
         foreach (var recipient in _recipients.Values)
@@ -129,11 +141,11 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
             if (result.SnapshotDue && _recipients.Count != 0)
             {
                 var snapshot = new FullSnapshot<TState>(result.LatestTick, CaptureSnapshot());
-                foreach (var recipient in _recipients.Values)
+                foreach (var (actorId, recipient) in _recipients)
                 {
                     if (result.SkippedTicks != 0)
                         recipient.ResetEpoch(result.LatestTick.Epoch);
-                    recipient.Replace(snapshot);
+                    recipient.Replace(snapshot, _match.GetLastActionId(actorId));
                 }
             }
         }

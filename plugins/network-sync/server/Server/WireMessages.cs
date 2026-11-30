@@ -49,6 +49,7 @@ internal sealed record NetworkSyncPingV1(
 internal sealed record NetworkSyncSnapshotV1<TState>(
     AnchorV1 Anchor,
     TState State,
+    [property: JsonPropertyName("last_action_id")] ulong? LastActionId,
     [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,
     [property: JsonPropertyName("used_fallback_input")] bool UsedFallbackInput,
     [property: JsonPropertyName("input_feedback")] FeedbackV1? InputFeedback);

@@ -65,6 +65,9 @@ namespace Zlink.NetworkSync
         [JsonRequired, JsonPropertyName("state")]
         public TState? State { get; set; }
 
+        [JsonRequired, JsonPropertyName("last_action_id")]
+        public ulong? LastActionId { get; set; }
+
         [JsonRequired, JsonPropertyName("last_applied_input_tick")]
         public ulong? LastAppliedInputTick { get; set; }
 
