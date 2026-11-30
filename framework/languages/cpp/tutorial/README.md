@@ -238,6 +238,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 docker rm -f zlink-tutorial-redis 2>$null | Out-Null
+# Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
+$global:LASTEXITCODE = 0
 ```
 
 ## Running from an IDE
