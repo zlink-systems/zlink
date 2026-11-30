@@ -398,6 +398,13 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/mesh/mesh_node_host_placement.cpp
   framework/src/runtime/mesh/mesh_node_host_user_spot.cpp
   framework/src/runtime/mesh/mesh_node_runtime.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_actor_sessions.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_configuration.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_peer.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_remote_actor_join.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_requests.cpp
   framework/src/runtime/mesh/route_mesh_runtime_service.cpp
   framework/src/runtime/mesh/route_mesh_runtime_options_service.cpp
   ${ZLINK_FRAMEWORK_CPP_SPOT_RUNTIME_SOURCES}
