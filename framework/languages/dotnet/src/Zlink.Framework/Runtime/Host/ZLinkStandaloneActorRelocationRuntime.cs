@@ -900,14 +900,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             throw new ArgumentOutOfRangeException(nameof(relocationId));
 
         var targetAuthority = PlanTargetAuthority(sourceAuthority, destination);
-        var relocatingAuthority = ZLinkActorRelocationAuthorityPayloadCodec.Encode(
-            new ZLinkActorRelocationAuthorityPayload(
-                relocationId,
-                ZLinkActorRelocationAuthorityPhase.Activated,
-                default,
-                ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority)
-            )
-        );
+        var targetAuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority);
         var sourceFence = new ZLinkServiceWireCodec.RequestSourceFence(
             sourceSnapshot.OwnerId,
             checked((ulong)sourceSnapshot.OwnerLeaseGeneration),
@@ -927,7 +920,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 sourceSnapshot.AuthorityOwnerGeneration,
                 sourceSnapshot.StoreVersion,
                 sourceAuthority.StableType,
-                relocatingAuthority,
+                targetAuthorityPayload,
                 ZLinkActorRelocationSourceFenceCodec.Encode(
                     new ZLinkActorRelocationSourceFence(
                         sourceFence.OwnerId,
@@ -1895,14 +1888,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     NodeRid = prepare.Target.NodeRid,
                     NodeGeneration = prepare.Target.NodeGeneration,
                 };
-                var derivedRelocating = ZLinkActorRelocationAuthorityPayloadCodec.Encode(
-                    new ZLinkActorRelocationAuthorityPayload(
-                        envelope.AggregateId,
-                        ZLinkActorRelocationAuthorityPhase.Activated,
-                        ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(savedRecovery.Request),
-                        ZLinkActorAuthorityPayloadCodec.Encode(target)
-                    )
-                );
+                var targetAuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(target);
                 recovery = new ZLinkCanonicalParticipantRecovery(
                     participant.AuthorityKey,
                     participant.ObjectKind,
@@ -1910,7 +1896,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     participant.AuthorityOwnerGeneration,
                     found.Snapshot.StoreVersion,
                     sourceAuthority.StableType,
-                    derivedRelocating,
+                    targetAuthorityPayload,
                     ZLinkActorRelocationSourceFenceCodec.Encode(sourceFence),
                     ReadOnlyMemory<byte>.Empty,
                     ZLinkObjectMaintenancePolicyKind.Snapshot
@@ -1958,14 +1944,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     prepare.Target.NodeRid,
                     prepare.Target.NodeGeneration
                 );
-                var derivedRelocating = ZLinkActorRelocationAuthorityPayloadCodec.Encode(
-                    new ZLinkActorRelocationAuthorityPayload(
-                        envelope.AggregateId,
-                        ZLinkActorRelocationAuthorityPhase.Activated,
-                        default,
-                        ZLinkActorAuthorityPayloadCodec.Encode(target)
-                    )
-                );
+                var targetAuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(target);
                 recovery = new ZLinkCanonicalParticipantRecovery(
                     participant.AuthorityKey,
                     participant.ObjectKind,
@@ -1973,7 +1952,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     participant.AuthorityOwnerGeneration,
                     found.Snapshot.StoreVersion,
                     stableType,
-                    derivedRelocating,
+                    targetAuthorityPayload,
                     ZLinkActorRelocationSourceFenceCodec.Encode(sourceFence),
                     ReadOnlyMemory<byte>.Empty,
                     ZLinkObjectMaintenancePolicyKind.Snapshot
@@ -2035,14 +2014,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             || prepare.Object.ObjectGeneration != participant.ObjectGeneration
             || prepare.Object.ExpectedAuthorityOwnerGeneration
                 != participant.AuthorityOwnerGeneration
-            || !ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            || !ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var relocating
-            )
-            || relocating.RelocationId != envelope.AggregateId
-            || relocating.Phase != ZLinkActorRelocationAuthorityPhase.Activated
-            || !ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocating.ApplicationPayload.Span,
+                envelope.AggregateId,
                 out var targetAuthority
             )
             || targetAuthority.ActorId != prepare.Object.ObjectId
