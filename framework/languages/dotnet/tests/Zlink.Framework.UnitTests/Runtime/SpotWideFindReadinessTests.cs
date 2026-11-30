@@ -418,7 +418,8 @@ public class SpotWideNormalizationGate : DispatchProxy
                 SecondActorNormalizationPrepare.TrySetResult((first, request));
         }
         if (
-            method.Name == nameof(IZLinkLocationRepository.CommitAggregateForRecoveryAsync)
+            method.Name == nameof(IZLinkLocationRepository.CommitAggregateAsync)
+            && args!.Length == 2
             && args![0] is ZLinkAggregateFence normalizationFence
             && normalizationFence.AggregateId == _actorNormalizationAggregateId
         )
@@ -436,10 +437,7 @@ public class SpotWideNormalizationGate : DispatchProxy
             }
             if (NormalizationFailed.Task.IsCompleted)
                 return ObserveNormalizationRetryAsync(
-                    _store.CommitAggregateForRecoveryAsync(
-                        normalizationFence,
-                        (CancellationToken)args[1]!
-                    )
+                    _store.CommitAggregateAsync(normalizationFence, (CancellationToken)args[1]!)
                 );
         }
         if (
@@ -451,7 +449,8 @@ public class SpotWideNormalizationGate : DispatchProxy
             return ReadBeforeLocalFenceAsync(spot, (CancellationToken)args[1]!);
         if (
             _sourceReadTarget is null
-            && method.Name == nameof(IZLinkLocationRepository.CommitAggregateForRecoveryAsync)
+            && method.Name == nameof(IZLinkLocationRepository.CommitAggregateAsync)
+            && args!.Length == 2
             && args![0] is ZLinkAggregateFence fence
             && (NormalizationAggregateId is null || NormalizationAggregateId == fence.AggregateId)
         )
@@ -513,7 +512,7 @@ public class SpotWideNormalizationGate : DispatchProxy
     {
         Entered.TrySetResult();
         await Release.Task.WaitAsync(cancellationToken);
-        var result = await _store.CommitAggregateForRecoveryAsync(fence, cancellationToken);
+        var result = await _store.CommitAggregateAsync(fence, cancellationToken);
         Settled.TrySetResult(result);
         return result;
     }
