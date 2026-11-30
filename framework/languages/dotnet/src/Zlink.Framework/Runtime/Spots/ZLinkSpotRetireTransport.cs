@@ -2128,7 +2128,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await ReleaseFinalRootAfterNormalizationAsync(
                 stage,
                 authorityAlreadyNormalized: false,
-                () => authorityStore.CommitAggregateForRecoveryAsync(fence, cancellationToken),
+                () => authorityStore.CommitAggregateAsync(fence, cancellationToken),
                 reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
             )
             .ConfigureAwait(false);

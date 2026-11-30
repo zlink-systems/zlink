@@ -144,6 +144,9 @@ test('canonical Join rejects missing targets as Unavailable and closing targets 
           resolve: () =>
             state === 'closing-user' ? closingActivations.resolve(MESH_NAME, SPOT_ID) : undefined
         },
+        isSpotClosing: (meshName: string, spotId: string) =>
+          state === 'closing-user' && closingManager.isSpotClosing(meshName, spotId),
+        requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
         async dispatchMeshActorJoinCore() {
           dispatched = true;
         },
@@ -373,6 +376,7 @@ function pendingCanonicalJoinHarness() {
     formalRemoteActorAdmissions: registry,
     formalRemoteTransfers: { has: () => false, delete() {} },
     activations: { resolve: () => undefined },
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     // The User Spot lifecycle-lane wrapper delegates to this body.
     dispatchMeshActorJoinCore: (
       DefaultZLinkSpotManager.prototype as unknown as { dispatchMeshActorJoinCore: unknown }
