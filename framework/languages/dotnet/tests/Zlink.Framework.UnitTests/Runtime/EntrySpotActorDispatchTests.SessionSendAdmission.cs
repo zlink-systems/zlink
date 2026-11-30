@@ -263,19 +263,20 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var barrier = state._dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier();
+            ZLinkFrameworkException error;
             using (await barrier.ClaimAsync())
             {
                 Assert.True(
                     runtime.TryGetSessionActorBinding(bound.ActorId, bound.BindingToken, out _)
                 );
-                var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     RelaySessionSend(bound, "second")
                 );
-                Assert.Equal(ZLinkFrameworkErrorKind.NotFound, error.Kind);
-                Assert.Empty(probe.Events);
             }
             await barrier.Completion;
             state._dispatchMailbox.ReopenAdmission();
+            Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
+            Assert.Empty(probe.Events);
         }
         finally
         {
