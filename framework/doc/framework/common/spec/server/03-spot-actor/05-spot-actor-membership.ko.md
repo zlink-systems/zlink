@@ -503,7 +503,9 @@ Actor handler가 `JoinSpot(...)` 또는 `JoinEntrySpot(...)`을 호출한 뒤 �
 승인이 `Accepted`여도 그 뒤의 relocation policy 검사(`DisableRelocation`), capacity
 충돌이나 state 호환성 실패로 이동이 시작되지 않을 수 있다. 준비 자원은 `RelocationId`와
 target attempt로 구성한 identity로 식별하며, 이동이 시작되지 않으면 준비
-유효시간이 지난 뒤 target이 제거한다. 준비만 된 target이 owner가 되는 경로는 없고,
+유효시간이 지난 뒤 target이 제거한다. 준비 유효시간은 target이 그 Join을 `Accepted`로 승인한 때부터
+target 자신의 기본 request timeout이다. `actorJoin`(28) 요청에는 deadline이 없으므로 source의 기한을 쓰지 않으며,
+따로 정한 보존 시간이나 상수 사본을 두지 않는다. 준비만 된 target이 owner가 되는 경로는 없고,
 temporary queue가 등록되어 있어도 Location Store CAS 전에는 application handler를
 실행하지 않는다.
 
@@ -511,6 +513,10 @@ temporary queue가 등록되어 있어도 Location Store CAS 전에는 applicati
 다른 identity의 승인이나 Restore가 도착하면 target은 기존 준비 상태를 먼저
 abort·정리한 뒤 새 identity의 준비를 만든다 — 나중 attempt가 유효하며, 이전 identity의
 늦은 chunk와 Restore는 조립에 연결하지 않고 폐기한다.
+
+같은 object의 이전 이동이 source 정리를 아직 끝내지 않았다는 것은 승인을 거절할 이유가 아니다.
+Target은 요청을 받아들이고, Restore 전에 그 source 정리가 끝나기를 기다린다. 남은 source 이동을
+충돌로 보고하지 않는다.
 
 Relay-ready 뒤 target staging 폐기와 source 재개는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 authority 판정을 따른다. Target
 commit(Location Store CAS)이 성공한 뒤부터는 이동이 확정된 것으로 보고, 실패해도 이미 이동한

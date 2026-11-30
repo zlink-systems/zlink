@@ -609,7 +609,11 @@ relocation policy check (`DisableRelocation`), a capacity conflict, or a
 state compatibility failure. Prepared resources are identified by an
 identity composed of `RelocationId` and target attempt, and if the move
 doesn't start, the target removes them once the preparation validity
-period passes. There's no path where a merely-prepared target becomes
+period passes. The preparation validity period is the target's own default
+request timeout, counted from when the target approves that Join as
+`Accepted`. The `actorJoin` (28) request carries no deadline, so the target
+doesn't use the source's deadline, and it keeps no separate retention time
+or copied constant. There's no path where a merely-prepared target becomes
 owner, and even with the temporary queue registered, no application
 handler runs before the Location Store CAS.
 
@@ -619,6 +623,11 @@ preparation is cleaned up, the target first aborts and cleans up the
 existing preparation state, then builds the preparation for the new
 identity — the later attempt wins, and late chunks and Restores of the
 previous identity are discarded without being linked to assembly.
+
+A previous move of the same object whose source cleanup hasn't finished
+yet isn't a reason to reject the approval. The target admits the request
+and waits for that source cleanup to finish before Restore; it doesn't
+report the remaining source move as a conflict.
 
 After relay-ready, target staging cleanup and source resumption follow authority
 settlement in [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). This is

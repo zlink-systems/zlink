@@ -2640,17 +2640,11 @@ public sealed partial class StatefulServiceRuntimeTests
             (uint)RequestResult.Ok,
             ServiceWireConstants.FrameworkErrorCode.None
         );
-        var stalePayload = new[] { Message.From(new byte[] { 113 }) };
-        try
-        {
-            var completion = restartedCaller.TryCompleteRelocationReply(oldRelay, stalePayload);
-            Assert.Equal(ZLinkRelocationReplyCompletionState.NotFound, completion.State);
-            Assert.Equal(default, completion.RequestSource);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(stalePayload);
-        }
+        using var stalePayload = Message.From(new byte[] { 113 });
+        var completion = restartedCaller.TryCompleteRelocationReply(oldRelay, [stalePayload]);
+        Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, completion.State);
+        Assert.Equal(restartedSource, completion.RequestSource);
+        Assert.True(MessageTestAssertions.IsDisposed(stalePayload));
 
         using var ready = new MeshReadyBatch();
         restartedCaller.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
@@ -5314,9 +5308,9 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken cancellationToken
         )
         {
-            cancellationToken.ThrowIfCancellationRequested();
             LastCreate = operation;
             Interlocked.Increment(ref _createCount);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(
                 new UserSpotOperationTerminal(
                     RequestResult.Ok,
@@ -5364,9 +5358,9 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken cancellationToken
         )
         {
-            cancellationToken.ThrowIfCancellationRequested();
             LastOperation = operation;
             Interlocked.Increment(ref _createCount);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,

@@ -1,6 +1,56 @@
 # SPDX-License-Identifier: MPL-2.0
 
+import asyncio
+
 import zlink
+
+
+def test_native_receive_inline_and_heap_parts_close_independently():
+    # 1 and 2 parts use the inline native storage, 3 parts the heap path.
+    with (
+        zlink.create_context() as context,
+        zlink.create_pair_socket(context) as sender,
+        zlink.create_pair_socket(context) as receiver,
+        zlink.create_received() as received,
+    ):
+        sender.options.linger_ms = receiver.options.linger_ms = 0
+        receiver.options.receive_timeout_ms = 1000
+        receiver.bind("inproc://inline-heap-parts")
+        sender.connect("inproc://inline-heap-parts")
+        for payloads in ([b"one"], [b"head", b""], [b"a", b"b", b"c"]):
+            sender.send().messages(*payloads).submit_sync()
+            assert receiver.recv_into(received)
+            parts = received.parts
+            assert [part.to_bytes() for part in parts] == payloads
+            parts[0].close()
+            assert [part.to_bytes() for part in parts[1:]] == payloads[1:]
+
+
+def test_router_recv_into_uses_trusted_core_routing_id(monkeypatch):
+    with (
+        zlink.create_context() as context,
+        zlink.create_dealer_socket(context) as dealer,
+        zlink.create_router_socket(context) as router,
+        zlink.create_received() as received,
+    ):
+        dealer.options.linger_ms = router.options.linger_ms = 0
+        dealer.set_routing_id(b"trusted-peer")
+        router.bind("inproc://trusted-router-rid")
+        dealer.connect("inproc://trusted-router-rid")
+
+        async def send():
+            submission = dealer.send().messages(b"payload", b"").submit()
+            return await submission.admitted
+
+        assert asyncio.run(send()) is None
+
+        def reject_revalidation(cls, value):
+            raise AssertionError("Core routing id was redundantly revalidated")
+
+        monkeypatch.setattr(zlink.RoutingId, "from_", classmethod(reject_revalidation))
+        assert router.recv_into(received)
+        assert received.routing_id == b"trusted-peer"
+        assert received.to_bytes_list() == [b"payload", b""]
 
 
 def test_multipart_receive_wraps_each_part_in_order_and_keeps_its_snapshot():

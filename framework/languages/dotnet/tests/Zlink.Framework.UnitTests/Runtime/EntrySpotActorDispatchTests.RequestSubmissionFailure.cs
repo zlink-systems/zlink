@@ -33,12 +33,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var route = new ZLinkRouteClient(runtime);
             var target = Assert.IsType<ZLinkResolvedSpotHandle>(
-                (
-                    await runtime.ResolveInstanceSpotAsync(
-                        new InstanceSpotIntentAddress(string.Empty, string.Empty, "spot-ready"),
-                        CancellationToken.None
-                    )
-                ).Handle
+                await runtime.ResolveSpotHandleAsync("spot-ready", CancellationToken.None)
             );
             var payload = new ProbeRouteMessage("stopped");
             IZLinkSendCall MakeSend() =>

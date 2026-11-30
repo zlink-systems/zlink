@@ -288,7 +288,7 @@ final class ZLinkStartupDescriptorPublicationTest {
                                 assertTrue(
                                         ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(
                                                 runtime));
-                                runtime.close();
+                                runtime.closeAsync();
                                 return null;
                             });
             store.publicationResponse.complete(null);

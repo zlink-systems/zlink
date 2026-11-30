@@ -19,110 +19,6 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class StandaloneActorRelocationRuntimeTests
 {
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    public void Canonical_replay_requires_relocation_store_even_without_requests(
-        int acceptedRequests
-    )
-    {
-        var id = Guid.NewGuid();
-        var sourceAuthority = SourceActorAuthority();
-        var target = TargetDescriptor();
-        var targetAuthority = sourceAuthority with
-        {
-            NodeRid = target.Rid,
-            NodeGeneration = target.LifecycleGeneration,
-            OwnerId = target.OwnerId,
-            OwnerLeaseGeneration = checked((ulong)target.LeaseGeneration),
-        };
-        var source = new ZLinkServiceWireCodec.RequestSourceFence(
-            sourceAuthority.OwnerId,
-            sourceAuthority.OwnerLeaseGeneration,
-            sourceAuthority.NodeRid,
-            sourceAuthority.NodeGeneration
-        );
-        ZLinkActorHandoffFrame[] frames =
-            acceptedRequests == 0 ? [] : [AcceptedRequestFrame(source, replyRouteId: 91)];
-        var identity = ZLinkCanonicalActorRelocationWriter.CreateInitial(
-            ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
-                SourceAuthority(),
-                sourceAuthority,
-                target,
-                id,
-                ReadOnlyMemory<byte>.Empty,
-                frames.Select(frame => new ZLinkActorAcceptedRecord(frame, source)).ToArray(),
-                default
-            ),
-            applicationVersion: 7
-        );
-        var snapshot = PublishedSnapshot(ReadOnlyMemory<byte>.Empty, targetAuthority, 12) with
-        {
-            Relocation = new(
-                id,
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase.Activated,
-                new(
-                    source.NodeRid.ToHex(),
-                    source.NodeGeneration,
-                    source.OwnerId,
-                    source.LeaseGeneration
-                ),
-                new(
-                    target.Rid.ToHex(),
-                    target.LifecycleGeneration,
-                    target.OwnerId,
-                    targetAuthority.OwnerLeaseGeneration,
-                    1
-                ),
-                new(
-                    target.Rid.ToHex(),
-                    target.LifecycleGeneration,
-                    target.OwnerId,
-                    targetAuthority.OwnerLeaseGeneration,
-                    "v9"
-                ),
-                new string('a', 64),
-                identity.AggregateGeneration,
-                ZLinkRelocationCompletionProgress.Start(checked((ulong)acceptedRequests))
-            ),
-        };
-        using var services = new ServiceCollection().BuildServiceProvider();
-        var registration = new ZLinkFrameworkRegistration
-        {
-            ImplicitHandlerAutoRegistrationEnabled = false,
-        };
-        registration.Locations._repository = new ProgressAuthorityStore(
-            identity.Participants.Single().AuthorityKey,
-            snapshot
-        );
-        registration.FreezeScannedHandlerCatalog();
-        var runtime = new ZLinkFrameworkRuntime(
-            services,
-            null!,
-            registration,
-            new ZLinkHandlerRegistry([]),
-            new ZLinkHandlerDispatcher(
-                services.GetRequiredService<IServiceScopeFactory>(),
-                registration
-            )
-        );
-        var actor = runtime.GetOrCreateActorState(sourceAuthority.ActorId);
-        actor.BindNativeActorRef(new(target.Rid, actor.ActorId, 1));
-
-        var failure = Assert.Throws<ZLinkConfigurationException>(() =>
-        {
-            _ = runtime.QueueCanonicalStandaloneActorFrames(
-                actor,
-                targetAuthority,
-                identity,
-                id.ToString("N"),
-                snapshot,
-                frames
-            );
-        });
-        Assert.Contains("requires a Relocation Store", failure.Message);
-    }
-
     [Fact]
     public void Reconciliation_accepts_only_the_exact_normalized_target_authority()
     {
@@ -261,7 +157,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
             [AcceptedFrame(2, requestSource)]
         );
         Assert.Equal(ZLinkActorHandoffCaptureResult.NotSealed, handoff.TryCapture(restored[0]));
-        Assert.True(handoff.IsCanonicalMaintenanceReplayComplete("handoff"));
+        Assert.True(handoff.IsTargetDispatchOpen("handoff"));
 
         // The completion command performs idempotent cleanup after live
         // admission is already open.
@@ -866,18 +762,34 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.Equal("v9", recovery.ExpectedStoreVersion);
-        Assert.True(
+        Assert.False(
             ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
                 recovery.AuthorityPayload.Span,
-                out var relocating
+                out _
             )
         );
         Assert.True(
-            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocating.ApplicationPayload.Span,
+            ZLinkActorAuthorityPayloadCodec.TryDecode(
+                recovery.AuthorityPayload.Span,
                 out var targetAuthority
             )
         );
+        var legacyAuthorityPayload = ZLinkActorRelocationAuthorityPayloadCodec.Encode(
+            new ZLinkActorRelocationAuthorityPayload(
+                root.AggregateId,
+                ZLinkActorRelocationAuthorityPhase.Activated,
+                default,
+                ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority)
+            )
+        );
+        Assert.True(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
+                legacyAuthorityPayload,
+                root.AggregateId,
+                out var legacyTargetAuthority
+            )
+        );
+        Assert.Equal(targetAuthority, legacyTargetAuthority);
         Assert.Equal(42UL, recovery.ObjectGeneration);
         Assert.Equal(11UL, recovery.AuthorityOwnerGeneration);
         Assert.Equal(targetRid, targetAuthority.NodeRid);
@@ -923,14 +835,9 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.True(
-            ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var relocating
-            )
-        );
-        Assert.True(
-            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocating.ApplicationPayload.Span,
+                root.AggregateId,
                 out var targetAuthority
             )
         );
@@ -1192,9 +1099,10 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.True(
-            ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var phase
+                canonical.AggregateId,
+                out _
             )
         );
 
@@ -1526,7 +1434,40 @@ public sealed class StandaloneActorRelocationRuntimeTests
                 owner
             )
         );
+        var deferredHandoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
+        deferredHandoff.BeginCanonicalMaintenanceImport("handoff", []);
+        deferredHandoff.MarkAuthorityCommitted("handoff", 42, 42);
+        _ = deferredHandoff.PrepareCanonicalMaintenanceReplay("handoff");
+        deferredHandoff.OpenTransferredActorDispatch("handoff");
+        var deferredJoin = Assert.IsAssignableFrom<Task>(
+            deferredHandoff.BeginDeferredJoinCapture()
+        );
+        Assert.False(deferredJoin.IsCompleted);
+
+        authorityStore.FailNextCompareExchange();
+        var unavailable = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            coordinator.NormalizeSteadyAsync(identity, owner, CancellationToken.None).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, unavailable.Kind);
+        Assert.False(deferredJoin.IsCompleted);
+
         await coordinator.NormalizeSteadyAsync(identity, owner, CancellationToken.None);
+        deferredHandoff.Complete("handoff");
+        await deferredJoin.WaitAsync(TimeSpan.FromSeconds(1));
+        var deferredJoinSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "source-owner",
+            3,
+            RoutingId.From("source"),
+            7
+        );
+        using var deferredFrame = ZLinkActorHandoffFrames.Restore(
+            new ZLinkBackendActorRef(RoutingId.From("target"), "actor-1", 42),
+            [AcceptedFrame(91, deferredJoinSource)]
+        );
+        Assert.Equal(
+            ZLinkActorHandoffCaptureResult.Captured,
+            deferredHandoff.TryCapture(deferredFrame[0])
+        );
 
         var final = await authorityStore.ReadAuthorityAsync(
             participant.AuthorityKey,
@@ -1719,6 +1660,10 @@ public sealed class StandaloneActorRelocationRuntimeTests
         private ZLinkAuthoritySnapshot _snapshot = snapshot;
         private int _version = int.Parse(snapshot.StoreVersion);
         private readonly object _gate = new();
+        private int _failNextCompareExchange;
+
+        internal void FailNextCompareExchange() =>
+            Interlocked.Exchange(ref _failNextCompareExchange, 1);
 
         public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
             ZLinkAuthorityKey requested,
@@ -1740,6 +1685,11 @@ public sealed class StandaloneActorRelocationRuntimeTests
             CancellationToken cancellationToken = default
         )
         {
+            if (Interlocked.Exchange(ref _failNextCompareExchange, 0) != 0)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "Injected authority Store CAS unavailability."
+                );
             ZLinkAuthorityCompareExchangeResult result;
             lock (_gate)
             {

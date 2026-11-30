@@ -815,8 +815,8 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
                                      request.fence.capacity_bundle, true);
               ready = authority->second;
           } else {
-              _authorities.erase (authority);
               release_pending (reservation->second);
+              _authorities.erase (authority);
               reservation->second.status = reservation_status_t::aborted;
           }
           _creation_terminals.insert_or_assign (terminal_key, terminal);
@@ -1021,8 +1021,8 @@ in_memory_location_repository_t::abort (object_abort_request_t request,
               authority == _authorities.end ()
                 ? authority_read_result_t{authority_missing_t{clock_t::now ()}}
                 : authority_read_result_t{authority->second}}});
-        _authorities.erase (authority);
         release_pending (reservation->second);
+        _authorities.erase (authority);
         reservation->second.status = reservation_status_t::aborted;
         return completed (object_abort_result_t{object_aborted_t{}});
     });
@@ -1157,13 +1157,7 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             node_rid_t::from_string (aggregate->second.request.target_descriptor.rid.to_string ()),
             aggregate->second.request.target_descriptor_lifecycle_generation,
             aggregate->second.request.target_owner};
-          const auto target_descriptor = live_target_descriptor (
-            target, placement_object_kind_t::user_spot,
-            aggregate->second.request.capacity_bundle.spot_type
-              ? aggregate->second.request.capacity_bundle.spot_type->stable_type
-              : std::string{},
-            now, true);
-          if (!target_descriptor
+          if (!owner_token_is_live (target.owner, now)
               || !capacity_bundle_present (_pending_by_placement, target,
                                            aggregate->second.request.capacity_bundle))
               return completed (aggregate_commit_result_t::stale);
@@ -1866,8 +1860,7 @@ std::string
 in_memory_location_repository_t::capacity_node_key (const object_creation_target_t &target)
 {
     return target.mesh_name + location_composite_key::separator
-           + std::string (target.node_rid.value ()) + location_composite_key::separator
-           + std::to_string (target.node_lifecycle_generation);
+           + std::string (target.node_rid.value ());
 }
 
 std::string
@@ -1971,6 +1964,9 @@ void in_memory_location_repository_t::apply_capacity_bundle (
   const placement_capacity_bundle_t &bundle,
   bool add)
 {
+    if (!add && !capacity_bundle_present (counters, target, bundle))
+        throw framework_exception_t (framework_error_kind_t::data_lost,
+                                     "Location Store capacity counter is corrupt");
     const auto apply = [&] (const std::string &key, std::uint32_t delta) {
         if (delta == 0)
             return;

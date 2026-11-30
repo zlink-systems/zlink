@@ -70,7 +70,7 @@ Options:
   --output PATH         Tee final rendered output to a file.
   --runs N              Iterations per configuration (default: 1).
   --duration N          Override single duration seconds (default: 5).
-  --msg-sizes LIST      Comma-separated sizes (default: 64,256,1024,65536,131072,262144).
+  --msg-sizes LIST      Comma-separated sizes (default: 64,256,1024,4096,16384,65536).
   --transports LIST     Comma-separated transports (default: policy transport set).
   --pin-cpu             Pin child benchmark processes to CPU 0 on Linux.
   --io-threads N        Override PERF_IO_THREADS for child cases.

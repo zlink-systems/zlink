@@ -16,21 +16,26 @@ import org.junit.jupiter.params.provider.MethodSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 final class ZLinkAggregateInventoryStoreTest {
@@ -60,24 +65,24 @@ final class ZLinkAggregateInventoryStoreTest {
     void exportStandaloneActorCommitGolden() throws java.io.IOException {
         var vector = GOLDEN.required("standaloneActorCommit");
         var input = vector.required("input");
-        var target = input.required("target");
-        var approved = target.required("approvedUserSpot");
+        var source = input.required("source");
+        var entry = source.required("entrySpot");
         String actorId = input.required("actorId").asText();
         String stableType = input.required("stableType").asText();
-        String owner = target.required("ownerId").asText();
-        long lease = target.required("ownerLeaseGeneration").asLong();
-        String mesh = target.required("meshName").asText();
-        var node = RoutingId.from(HEX.parseHex(target.required("routingIdHex").asText()));
-        long generation = target.required("nodeGeneration").asLong();
+        String owner = source.required("ownerId").asText();
+        long lease = source.required("ownerLeaseGeneration").asLong();
+        String mesh = source.required("meshName").asText();
+        var node = RoutingId.from(HEX.parseHex(source.required("routingIdHex").asText()));
+        long generation = source.required("nodeGeneration").asLong();
         byte[] payload =
                 new ZLinkActorAuthorityPayloadCodec()
                         .encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,
                                 stableType,
                                 actorId,
-                                approved.required("id").asText(),
-                                approved.required("generation").asLong(),
-                                ZLinkSpotKind.USER.value(),
+                                entry.required("id").asText(),
+                                entry.required("generation").asLong(),
+                                ZLinkSpotKind.ENTRY.value(),
                                 owner,
                                 lease,
                                 mesh,
@@ -96,7 +101,7 @@ final class ZLinkAggregateInventoryStoreTest {
         var mapper = new ObjectMapper();
         var expected =
                 mapper.createObjectNode()
-                        .put("targetAuthorityPayloadHex", HEX.formatHex(payload))
+                        .put("sourceAuthorityPayloadHex", HEX.formatHex(payload))
                         .put("digestSha256", digest);
         String output = System.getenv("ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT");
         if (output == null) {
@@ -195,17 +200,89 @@ final class ZLinkAggregateInventoryStoreTest {
                         .size());
     }
 
-    private static ZLinkAggregateParticipant participantWithMembership(int length) {
-        byte[] membership = new byte[length];
-        java.util.Arrays.fill(membership, (byte) 0xa5);
-        return new ZLinkAggregateParticipant(
-                "zla1:a:1:a",
-                1,
-                1,
-                "version",
-                ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                new byte[0],
-                membership);
+    @Test
+    void projectsCommittedAggregateAuthorityReadCases() {
+        JsonNode cases = GOLDEN.path("authorityReadCases");
+        assertTrue(cases.isArray() && !cases.isEmpty(), "authorityReadCases must not be empty");
+
+        for (JsonNode vector : cases) {
+            var participantRow = vector.path("participantRow");
+            String[] originalKeySegments =
+                    participantRow.path("originalKey").asText().split(Pattern.quote("\0"), -1);
+            ZLinkStoreKey participantKey =
+                    ZLinkOpaqueRecordKey.of(
+                            originalKeySegments[0],
+                            Arrays.copyOfRange(originalKeySegments, 1, originalKeySegments.length));
+            JsonNode aggregateRow = vector.path("aggregateRow");
+            JsonNode payloadRow = vector.path("participantPayloadRow");
+            var provider = new ZLinkInMemoryProviderLocationStore();
+            assertInstanceOf(
+                    ZLinkStoreWriteApplied.class,
+                    provider.write(
+                                    new ZLinkStoreWriteRequest(
+                                            List.of(),
+                                            List.of(
+                                                    new ZLinkStorePut(
+                                                            participantKey,
+                                                            participantRow
+                                                                    .path("record")
+                                                                    .toString()
+                                                                    .getBytes(
+                                                                            StandardCharsets.UTF_8),
+                                                            null),
+                                                    new ZLinkStorePut(
+                                                            providerKey(
+                                                                    aggregateRow
+                                                                            .path("key")
+                                                                            .asText()),
+                                                            HEX.parseHex(
+                                                                    aggregateRow
+                                                                            .path("jcsHex")
+                                                                            .asText()),
+                                                            null),
+                                                    new ZLinkStorePut(
+                                                            providerKey(
+                                                                    payloadRow
+                                                                            .path("key")
+                                                                            .asText()),
+                                                            HEX.parseHex(
+                                                                    payloadRow
+                                                                            .path("hex")
+                                                                            .asText()),
+                                                            null))),
+                                    () -> false)
+                            .toCompletableFuture()
+                            .join());
+
+            var result =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class,
+                            new ZLinkProviderLocationRepository(provider)
+                                    .read(vector.path("authorityKey").asText(), () -> false)
+                                    .toCompletableFuture()
+                                    .join());
+            JsonNode expected = vector.path("expected");
+            assertEquals(expected.path("ownerId").asText(), result.ownerId());
+            assertEquals(
+                    Long.parseUnsignedLong(expected.path("ownerLeaseGeneration").asText()),
+                    result.ownerLeaseGeneration());
+            assertEquals(
+                    Long.parseUnsignedLong(expected.path("authorityOwnerGeneration").asText()),
+                    result.authorityOwnerGeneration());
+            assertEquals(
+                    expected.path("descriptor").path("meshName").asText(),
+                    result.allocation().descriptor().meshName());
+            assertEquals(
+                    expected.path("descriptor").path("routingIdHex").asText(),
+                    result.allocation().descriptor().rid().toHex());
+            assertEquals(
+                    Long.parseUnsignedLong(expected.path("descriptorLifecycleGeneration").asText()),
+                    result.allocation().descriptorLifecycleGeneration());
+            assertEquals(
+                    Long.parseUnsignedLong(expected.path("objectGeneration").asText()),
+                    result.objectGeneration());
+            assertArrayEquals(HEX.parseHex(expected.path("payload").asText()), result.payload());
+        }
     }
 
     private static ZLinkAggregatePrepareRequest goldenRequest(JsonNode vector) {

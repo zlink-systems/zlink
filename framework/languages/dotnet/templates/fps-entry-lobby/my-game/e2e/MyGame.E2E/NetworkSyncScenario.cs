@@ -94,7 +94,10 @@ internal static class NetworkSyncScenario
         Action[] Actions);
 
     private sealed record Action(
-        [property: JsonPropertyName("action_id")] ulong ActionId, Vec3 Payload);
+        [property: JsonPropertyName("action_id")] ulong ActionId,
+        Vec3 Payload,
+        [property: JsonPropertyName("view")] object? View = null
+    );
 
     private sealed record NetworkSyncSnapshotV1(
         Anchor Anchor,

@@ -3,7 +3,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const modules = process.env.ZLINK_TEST_TELEMETRY_MODULE_DIR;
 const flow = require(path.join(modules, 'message-flow.js'));
@@ -19,11 +18,7 @@ function rows() {
 }
 
 async function until(predicate) {
-  const deadline = performance.now() + 10000;
-  while (!predicate()) {
-    assert.ok(performance.now() < deadline, 'telemetry observation deadline');
-    await delay(5);
-  }
+  while (!predicate()) await delay(5);
 }
 
 function makeTracer(messageFlow = 'normal', sampleRate = 1) {
@@ -211,9 +206,10 @@ async function stopHost(telemetryLease) {
     assert.equal(Number(Atomics.load(owner.counters, Counter.Overflow)), expectedOverflow);
     await delay(20);
     assert.equal(batches, 1, 'pending records do not wake the provider worker');
-    const started = performance.now();
     await stopHost(other.telemetryLease);
-    assert.ok(performance.now() - started < 100, 'retirement does not join blocked provider');
+    assert.equal(owner.executing, true, 'provider is still blocked when retirement completes');
+    assert.equal(fs.existsSync(process.env.ZLINK_TEST_TELEMETRY_GATE), false,
+      'provider barrier remains closed when retirement completes');
     submit(other.tracer, 'after-retirement');
     assert.equal(Atomics.load(owner.state, State.Pending), 8192);
     fs.writeFileSync(process.env.ZLINK_TEST_TELEMETRY_GATE, 'release');
