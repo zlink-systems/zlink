@@ -3572,14 +3572,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                               result ? result.value ().exception () : result.exception ())
                             failures->report (std::move (failure));
                     });
+                  throw framework_exception_t (
+                    unsettled_error, "Actor Join authority unsettled at stop deadline for "
+                                       + actor_submit_target (source->actor));
               }
               catch (...) {
                   failures->report (std::current_exception ());
                   throw;
               }
-              // Keep the gateway's source reference when settlement ends without a commit.
-              throw framework_exception_t (unsettled_error,
-                                           "Actor Join authority unsettled at stop deadline");
           }(this, s, cleanup, target_actor);
       }};
 }

@@ -766,10 +766,8 @@ provider_location_repository_t::compare_exchange_authority_core (
             if (membership_failure)
                 co_return co_await authority_conflict (std::move (current), membership_failure);
         }
-        if (retarget
-            && !relocation_completion::append_accepted (write_request,
-                                                        retarget->relocation_replies))
-            co_return relocation_reply_batch_rejected_t{};
+        if (retarget)
+            relocation_completion::append_accepted (write_request, retarget->relocation_replies);
         check_deadline ();
         if (source_allocation) {
             co_return co_await publish_retarget (
@@ -1849,7 +1847,7 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             const auto *row = std::get_if<store_found_t> (&read);
             if (!row)
                 co_return aggregate_commit_result_t::stale;
-            auto authority =
+            const auto authority =
               parse_canonical_record (row->value.bytes, location_record_fields::authority);
             const auto snapshot =
               decode_authority (authority, row->value.version.value, row->value.store_now);
@@ -1865,22 +1863,13 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                     co_return aggregate_commit_result_t::stale;
             }
             capacity.change (source_target, snapshot.allocation.capacity_bundle, 0, -1);
-            const auto committed =
-              authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
-            if (committed != snapshot.aggregate) {
-                authority[location_record_fields::aggregate] = committed->encoded;
-                commit.conditions.push_back (version_condition (authority_key, row->value.version));
-                commit.mutations.push_back (
-                  store_put_t{authority_key, to_bytes (authority.dump ()), std::nullopt});
-            }
         }
         for (const auto &[name, value] : descriptors)
             commit.conditions.push_back (version_condition (value.key, value.provider_version));
         capacity.append_to (commit);
-        if (!relocation_completion::append_accepted (commit, fence.relocation_replies))
-            co_return aggregate_commit_result_t::relocation_reply_batch_rejected;
+        relocation_completion::append_accepted (commit, fence.relocation_replies);
         if (!batch_fits (commit))
-            co_return aggregate_commit_result_t::stale;
+            co_return aggregate_commit_result_t::relocation_reply_batch_rejected;
         if (std::holds_alternative<store_write_applied_t> (
               co_await write_async (std::move (commit))))
             co_return aggregate_commit_result_t::committed;

@@ -6,6 +6,9 @@
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
 
+#include <filesystem>
+#include <fstream>
+
 namespace
 {
 using namespace zlink::framework::test::opaque_store;
@@ -92,7 +95,7 @@ class RelocationReplyRow : public ::testing::Test
                lease ("target")};
         store_write_request_t batch;
         const auto put = accepted (row);
-        ASSERT_TRUE (append_accepted (batch, std::span (&put, 1)));
+        append_accepted (batch, std::span (&put, 1));
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
           store.write (std::move (batch)).result ().value ()));
     }
@@ -111,13 +114,125 @@ class RelocationReplyRow : public ::testing::Test
     }
 };
 
+template <typename Action>
+void expect_data_lost (Action &&action, std::string_view expected_message = {})
+{
+    bool threw = false;
+    try {
+        action ();
+    }
+    catch (const framework_exception_t &error) {
+        threw = true;
+        EXPECT_EQ (error.kind (), framework_error_kind_t::data_lost);
+        if (!expected_message.empty ())
+            EXPECT_EQ (std::string_view{error.what ()}, expected_message);
+    }
+    catch (...) {
+        threw = true;
+        ADD_FAILURE () << "Expected a DataLost framework exception";
+    }
+    EXPECT_TRUE (threw) << "Expected malformed saved data to be rejected";
+}
+
+TEST_F (RelocationReplyRow, JavaGoldenRowsRoundTripAndRejectNumericFormatVersion)
+{
+    const auto golden_path = std::filesystem::path (__FILE__)
+                               .parent_path ()
+                               .parent_path ()
+                               .parent_path ()
+                               .parent_path ()
+                               .parent_path ()
+                             / "runtime/protocol/golden/relocation-reply-row-v1.json";
+    std::ifstream input (golden_path);
+    ASSERT_TRUE (input.good ()) << golden_path.string ();
+    const auto vectors = nlohmann::json::parse (input);
+    std::string accepted_bytes;
+    std::string pending_bytes;
+    for (const auto &vector : vectors.at ("cases")) {
+        if (vector.at ("expect") != "accept")
+            continue;
+        if (vector.at ("state") == "accepted")
+            accepted_bytes = vector.at ("bytes").get<std::string> ();
+        else if (vector.at ("state") == "pending")
+            pending_bytes = vector.at ("bytes").get<std::string> ();
+    }
+    ASSERT_FALSE (accepted_bytes.empty ());
+    ASSERT_FALSE (pending_bytes.empty ());
+    EXPECT_EQ (accepted (row).bytes, bytes (accepted_bytes));
+    for (const auto &vector : vectors.at ("cases")) {
+        if (vector.at ("expect") != "accept")
+            continue;
+        const auto encoded = vector.at ("bytes").get<std::string> ();
+        const auto expected_state = vector.at ("state").get<std::string> ();
+        store.clock = {};
+        const auto content = bytes (encoded);
+        const auto seeded =
+          store.write ({{}, {store_put_t{key (row), content, std::chrono::hours (24)}}}).result ();
+        ASSERT_TRUE (seeded);
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (seeded.value ()))
+          << expected_state;
+        if (expected_state == "pending")
+            store.clock += std::chrono::hours (12);
+        const auto decoded =
+          replies.record_result (row, bytes ("result"), bytes ("failure")).result ().value ();
+        ASSERT_TRUE (decoded) << expected_state;
+        if (expected_state == "accepted")
+            EXPECT_EQ (decoded->state, delivery_t::pending);
+        else
+            EXPECT_EQ (decoded->state, vector.at ("state") == "pending"
+                                         ? delivery_t::pending
+                                         : delivery_t::terminal_received);
+        const auto written = store.read (key (row)).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<store_found_t> (written));
+        const auto &stored = std::get<store_found_t> (written).value.bytes;
+        EXPECT_EQ (stored, expected_state == "accepted" ? bytes (pending_bytes) : content);
+    }
+
+    for (const auto &vector : vectors.at ("cases")) {
+        if (vector.at ("expect") != "reject")
+            continue;
+        const auto content = bytes (vector.at ("bytes").get<std::string> ());
+        const auto seeded =
+          store.write ({{}, {store_put_t{key (row), content, std::chrono::hours (24)}}}).result ();
+        ASSERT_TRUE (seeded);
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (seeded.value ()));
+        expect_data_lost ([&] {
+            (void) replies.record_result (row, bytes ("result"), bytes ("failure"))
+              .result ()
+              .value ();
+        });
+    }
+}
+
+TEST_F (RelocationReplyRow, MalformedAuthorityObjectKeyInSavedRowIsDataLost)
+{
+    auto malformed_identity = row;
+    malformed_identity.object_key = "zla1:a:x";
+    const auto valid = accepted (row);
+    std::string malformed (reinterpret_cast<const char *> (valid.bytes.data ()),
+                           valid.bytes.size ());
+    const auto authority_key = malformed.find (row.object_key);
+    ASSERT_NE (authority_key, std::string::npos);
+    malformed.replace (authority_key, row.object_key.size (), "zla1:a:x");
+    const auto seeded =
+      store.write ({{}, {store_put_t{key (row), bytes (malformed), std::chrono::hours (24)}}})
+        .result ();
+    ASSERT_TRUE (seeded);
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (seeded.value ()));
+
+    expect_data_lost ([&] {
+        (void) replies.record_result (malformed_identity, bytes ("result"), bytes ("failure"))
+          .result ()
+          .value ();
+    });
+}
+
 TEST_F (RelocationReplyRow, LostResultCASIsConfirmedByRereading)
 {
     EXPECT_EQ (key (row).value, "$zlink/relocation-reply/"
                                 "00000000-0000-0001-0000-000000000002/requester."
                                   + std::to_string (row.source.lease_generation)
                                   + ".73.3/00000000000000010000000000000002");
-    EXPECT_TRUE (replies.pending (row.relocation_id).result ().value ().empty ());
     store.lose_next_write = true;
     const auto reads = store.reply_reads;
     const auto stored = record ();
@@ -125,9 +240,6 @@ TEST_F (RelocationReplyRow, LostResultCASIsConfirmedByRereading)
     EXPECT_EQ (stored.state, delivery_t::pending);
     EXPECT_EQ (record (bytes ("different result")).reply, stored.reply);
     EXPECT_EQ (store.reply_writes, 2u);
-    const auto snapshot = replies.pending (row.relocation_id).result ().value ();
-    ASSERT_EQ (snapshot.size (), 1u);
-    EXPECT_EQ (snapshot.front ().reply, stored.reply);
 }
 
 TEST_F (RelocationReplyRow, AuthenticatedAckKeepsFirstTerminalAndExpiresInFiveMinutes)

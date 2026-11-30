@@ -20,6 +20,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_codec.hpp>
 #include <service_wire_constants.hpp>
@@ -2477,6 +2478,7 @@ bool public_host_runtime_t::register_relocation_completion (
   const std::optional<protocol::application_payload_t> &reply)
 {
     using relocation_completion::delivery_t;
+    auto saved_reply = std::make_shared<std::optional<std::vector<std::byte>>> ();
     const auto confirm = [this, identity] (delivery_t state) {
         return infrastructure_result (
                  [&] { return relocation_replies ().confirm (identity, state); })
@@ -2490,29 +2492,32 @@ bool public_host_runtime_t::register_relocation_completion (
                              : delivery_t::already_terminal);
        },
        [confirm] { return confirm (delivery_t::source_lease_expired); },
-       [this, identity = std::move (identity)] (
+       [this, identity = std::move (identity), saved_reply] (
          protocol::reply_relay_t &wire, std::optional<protocol::application_payload_t> &payload) {
            using stateful::raw_relocation_delivery_t;
            try {
-               auto &rows = relocation_replies ();
-               auto failure = wire;
-               failure.terminal_result =
-                 static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
-               failure.failure_code = protocol::framework_error_code::requestFailed;
-               const auto saved =
-                 infrastructure_result ([&] {
-                     return rows.record_result (
-                       identity, protocol::encode_relocation_completion_reply (wire, payload),
-                       protocol::encode_relocation_completion_reply (failure, std::nullopt));
-                 }).value ();
-               if (!saved || saved->state != delivery_t::pending)
-                   return raw_relocation_delivery_t::already_confirmed;
+               if (!*saved_reply) {
+                   auto &rows = relocation_replies ();
+                   auto failure = wire;
+                   failure.terminal_result =
+                     static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
+                   failure.failure_code = protocol::framework_error_code::requestFailed;
+                   const auto saved =
+                     infrastructure_result ([&] {
+                         return rows.record_result (
+                           identity, protocol::encode_relocation_completion_reply (wire, payload),
+                           protocol::encode_relocation_completion_reply (failure, std::nullopt));
+                     }).value ();
+                   if (!saved || saved->state != delivery_t::pending)
+                       return raw_relocation_delivery_t::already_confirmed;
+                   *saved_reply = saved->reply;
+               }
                if (!infrastructure_result ([&] {
-                        return rows.source_lease_live (identity.source);
+                        return relocation_replies ().source_lease_live (identity.source);
                     }).value ())
                    return raw_relocation_delivery_t::source_lease_expired;
                std::tie (wire, payload) =
-                 protocol::decode_relocation_completion_reply (saved->reply, capture_flow ());
+                 protocol::decode_relocation_completion_reply (**saved_reply, capture_flow ());
                return raw_relocation_delivery_t::ready;
            }
            catch (const framework_exception_t &error) {

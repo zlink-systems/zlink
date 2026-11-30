@@ -37,6 +37,8 @@ namespace aggregate_inventory
 struct tree_t;
 }
 
+struct provider_location_repository_test_access_t;
+
 namespace aggregate_status
 {
 inline constexpr char pending[] = "pending";
@@ -54,6 +56,7 @@ inline constexpr char aborted[] = "aborted";
 
 class provider_location_repository_t final : public location_repository_t
 {
+    friend struct provider_location_repository_test_access_t;
     friend class relocation_completion::repository_t;
     relocation_completion::repository_t _relocation_replies{*this};
     class provider_boundary_t final : public location_store_t
@@ -79,8 +82,6 @@ class provider_location_repository_t final : public location_repository_t
     };
 
   public:
-    static store_key_t key_aggregate (std::string_view suffix);
-
     relocation_completion::repository_t *relocation_replies () noexcept override
     {
         return &_relocation_replies;
@@ -395,6 +396,8 @@ class provider_location_repository_t final : public location_repository_t
     static store_key_t key_authority (std::string_view value);
 
     static store_key_t key_creation_terminal (const creation_operation_identity_t &operation);
+
+    static store_key_t key_aggregate (std::string_view suffix);
 
     static store_key_t key_aggregate (const aggregate_fence_t &fence);
 

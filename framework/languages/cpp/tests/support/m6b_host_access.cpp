@@ -92,9 +92,9 @@ bool public_host_runtime_test_access_t::restore_saved (
     if (!host.restore_relocation_assembly (pending, staging).result ().value ())
         return false;
     store_write_request_t batch;
-    return relocation_completion::append_accepted (batch, *staging->replies)
-           && std::holds_alternative<store_write_applied_t> (
-             store.write (std::move (batch)).result ().value ());
+    relocation_completion::append_accepted (batch, *staging->replies);
+    return std::holds_alternative<store_write_applied_t> (
+      store.write (std::move (batch)).result ().value ());
 }
 
 bool public_host_runtime_test_access_t::complete_saved (
@@ -106,6 +106,17 @@ bool public_host_runtime_test_access_t::complete_saved (
     return claim.first == stateful::stateful_error_t::none && claim.second
            && host._stateful_dispatch->complete (*claim.second, reply)
                 == stateful::stateful_error_t::none;
+}
+
+bool public_host_runtime_test_access_t::register_relocation_completion (
+  public_host_runtime_t &host,
+  relocation_completion::row_t identity,
+  const protocol::request_source_fence_t &source,
+  protocol::reply_relay_t relay,
+  const std::optional<protocol::application_payload_t> &reply)
+{
+    return host.register_relocation_completion (std::move (identity), source, std::move (relay),
+                                                reply);
 }
 
 bool public_host_runtime_test_access_t::dispatch_saved (

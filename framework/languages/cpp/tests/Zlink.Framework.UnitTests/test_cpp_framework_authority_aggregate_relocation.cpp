@@ -14,9 +14,21 @@
 #include <filesystem>
 #include <fstream>
 
+namespace zlink::framework::runtime
+{
+struct provider_location_repository_test_access_t
+{
+    static store_key_t key_aggregate (std::string_view suffix)
+    {
+        return provider_location_repository_t::key_aggregate (suffix);
+    }
+};
+} // namespace zlink::framework::runtime
+
 namespace
 {
 using namespace zlink::framework::test::opaque_store;
+using zlink::framework::runtime::provider_location_repository_test_access_t;
 using namespace zlink::framework::runtime::stateful;
 using stateful_relocation_reason_t = zlink::framework::runtime::stateful::relocation_reason_t;
 
@@ -277,8 +289,6 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
     EXPECT_EQ (adapter.observe_relocation (fence), relocation_authority_t::source_preserved);
 }
 
-constexpr std::string_view reply_prefix = "$zlink/relocation-reply/";
-
 template <typename Predicate>
 std::size_t count_rows (location_store_t &provider, const std::string &prefix, Predicate matches)
 {
@@ -301,11 +311,17 @@ class observed_commit_store_t final : public location_store_t
     explicit observed_commit_store_t (location_store_t &store) : inner (store) {}
 
     std::size_t commit_keys = 0;
-    std::size_t commit_participant_puts = 0;
-    std::vector<std::size_t> commit_reply_puts;
+    std::set<std::string> expected_reply_keys;
+    std::vector<std::set<std::string>> commit_reply_rows;
     unsigned rejected_commits = 0;
     std::size_t rows_after_rejection = 0;
     bool conflict_next_commit = false;
+
+    void expect_reply_rows (std::span<const store_put_t> rows)
+    {
+        for (const auto &row : rows)
+            expected_reply_keys.insert (row.key.value);
+    }
 
     task_t<store_read_result_t> read (store_key_t key) override
     {
@@ -319,7 +335,8 @@ class observed_commit_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
-        const auto aggregate_prefix = provider_location_repository_t::key_aggregate ("").value;
+        const auto aggregate_prefix =
+          provider_location_repository_test_access_t::key_aggregate ("").value;
         const store_put_t *aggregate = nullptr;
         for (const auto &mutation : request.mutations) {
             const auto *put = std::get_if<store_put_t> (&mutation);
@@ -332,17 +349,14 @@ class observed_commit_store_t final : public location_store_t
             for (const auto &condition : request.conditions)
                 for_each_condition_key (condition,
                                         [&] (const auto &key) { keys.insert (key.value); });
-            std::size_t reply_puts = 0;
-            commit_participant_puts = 0;
+            std::set<std::string> reply_rows;
             for (const auto &mutation : request.mutations) {
                 std::visit ([&] (const auto &item) { keys.insert (item.key.value); }, mutation);
                 const auto *put = std::get_if<store_put_t> (&mutation);
-                if (put && put->key.value.starts_with (reply_prefix))
-                    ++reply_puts;
-                if (put && put->key.value.starts_with (std::string_view{"authority\0", 10}))
-                    ++commit_participant_puts;
+                if (put && expected_reply_keys.contains (put->key.value))
+                    reply_rows.insert (put->key.value);
             }
-            commit_reply_puts.push_back (reply_puts);
+            commit_reply_rows.push_back (reply_rows);
             commit_keys = keys.size ();
             if (std::exchange (conflict_next_commit, false)) {
                 // A concurrent writer moves the aggregate row's version first.
@@ -359,8 +373,12 @@ class observed_commit_store_t final : public location_store_t
         auto written = co_await inner.write (std::move (request));
         if (committing && std::holds_alternative<store_write_conflict_t> (written)) {
             ++rejected_commits;
-            rows_after_rejection =
-              count_rows (inner, std::string (reply_prefix), [] (const auto &) { return true; });
+            rows_after_rejection = 0;
+            for (const auto &key : expected_reply_keys) {
+                const auto row = co_await inner.read ({key});
+                if (std::holds_alternative<store_found_t> (row))
+                    ++rows_after_rejection;
+            }
         }
         co_return written;
     }
@@ -545,6 +563,37 @@ class ActorAuthorityRelocation : public ::testing::Test
                target.owner}));
         }
         return rows;
+    }
+
+    void verify_full_commit_reply_batch (std::size_t count,
+                                         bool oversized_values,
+                                         authority_publish_status_t expected_status)
+    {
+        capture_until (false);
+        auto context = wire ();
+        const auto prepare = target_prepare (context);
+        auto rows = accepted_rows (prepare, count);
+        if (oversized_values)
+            for (auto &item : rows)
+                item.bytes.resize (location_store_limits::value_bytes);
+        context.prepare_target = [&] (const auto &,
+                                      const auto &) -> task_t<stateful_relocation_reason_t> {
+            EXPECT_TRUE (co_await authority->record_target_prepared (actor, prepare));
+            co_return stateful_relocation_reason_t::none;
+        };
+        context.send_cutover = [&] (const auto &) -> task_t<bool> {
+            EXPECT_EQ (publish (prepare, rows).status, expected_status);
+            const bool published = expected_status == authority_publish_status_t::published;
+            EXPECT_EQ (read ().owner.owner_id,
+                       published ? target.owner.owner_id : source.owner.owner_id);
+            EXPECT_EQ (stored_rows (prepare), published ? count : 0u);
+            co_return true;
+        };
+        context.restore_deadline = {};
+        const auto result =
+          runtime.relocate (actor, "t", target.owner, 1024, {}, context).result ().value ();
+        if (expected_status == authority_publish_status_t::published)
+            EXPECT_EQ (result.terminal, relocation_terminal_t::completed);
     }
 
     // Leaves the durable Prepared record a foreign coordinator writes before cutover.
@@ -779,12 +828,15 @@ class SpotWideAuthorityRelocation : public ActorAuthorityRelocation
         ASSERT_EQ (result.status, aggregate_publish_status_t::prepared);
         EXPECT_EQ (stored_rows (prepare), 0u);
         observed_commit_store_t observed (provider);
+        observed.expect_reply_rows (rows);
         observed.conflict_next_commit = true;
         provider_location_repository_t committing (observed);
         public_aggregate_authority_adapter_t adapter (committing);
         EXPECT_EQ (adapter.commit (result.fence).status, aggregate_publish_status_t::committed);
         EXPECT_EQ (observed.rejected_commits, 1u);
-        EXPECT_EQ (observed.commit_reply_puts, (std::vector<std::size_t>{count, count}));
+        EXPECT_EQ (observed.commit_reply_rows,
+                   (std::vector<std::set<std::string>>{observed.expected_reply_keys,
+                                                       observed.expected_reply_keys}));
         EXPECT_EQ (observed.rows_after_rejection, 0u);
         EXPECT_EQ (stored_rows (prepare), count);
         EXPECT_EQ (read ().owner.owner_id, target.owner.owner_id);
@@ -1068,38 +1120,18 @@ TEST_F (ActorAuthorityRelocation, ForeignPreparedTargetCanCommit)
 
 TEST_F (ActorAuthorityRelocation, FullCommitBatchRejectsBeforeOwnershipMoves)
 {
-    capture_until (false);
-    auto context = wire ();
-    const auto prepare = target_prepare (context);
-    context.prepare_target = [&] (const auto &,
-                                  const auto &) -> task_t<stateful_relocation_reason_t> {
-        EXPECT_TRUE (co_await authority->record_target_prepared (actor, prepare));
-        co_return stateful_relocation_reason_t::none;
-    };
-    context.send_cutover = [&] (const auto &) -> task_t<bool> {
-        const auto excessive = accepted_rows (prepare, location_store_limits::write_keys);
-        EXPECT_EQ (publish (prepare, excessive).status,
-                   authority_publish_status_t::reply_batch_rejected);
-        EXPECT_EQ (read ().owner.owner_id, source.owner.owner_id);
-        EXPECT_EQ (stored_rows (prepare), 0u);
+    verify_full_commit_reply_batch (location_store_limits::write_keys, false,
+                                    authority_publish_status_t::reply_batch_rejected);
+}
 
-        auto too_large = accepted_rows (prepare, 4);
-        for (auto &item : too_large)
-            item.bytes.resize (location_store_limits::value_bytes);
-        EXPECT_EQ (publish (prepare, too_large).status,
-                   authority_publish_status_t::reply_batch_rejected);
-        EXPECT_EQ (read ().owner.owner_id, source.owner.owner_id);
-        EXPECT_EQ (stored_rows (prepare), 0u);
+TEST_F (ActorAuthorityRelocation, FullCommitBatchRejectsOversizedRepliesBeforeOwnershipMoves)
+{
+    verify_full_commit_reply_batch (4, true, authority_publish_status_t::reply_batch_rejected);
+}
 
-        const auto rows = accepted_rows (prepare, 3);
-        EXPECT_EQ (publish (prepare, rows).status, authority_publish_status_t::published);
-        EXPECT_EQ (stored_rows (prepare), 3u);
-        co_return true;
-    };
-    context.restore_deadline = {};
-    const auto result =
-      runtime.relocate (actor, "t", target.owner, 1024, {}, context).result ().value ();
-    EXPECT_EQ (result.terminal, relocation_terminal_t::completed);
+TEST_F (ActorAuthorityRelocation, FullCommitBatchPublishesWithinLimits)
+{
+    verify_full_commit_reply_batch (3, false, authority_publish_status_t::published);
 }
 
 
@@ -1108,9 +1140,12 @@ struct retarget_observation_t
     authority_publish_status_t status = authority_publish_status_t::conflict;
     unsigned commit_writes = 0;
     std::size_t commit_keys = 0;
-    std::size_t participant_puts = 0;
+    std::size_t reply_rows_in_commit = 0;
+    std::set<std::string> expected_reply_keys;
+    std::set<std::string> reply_keys_in_commit;
     std::size_t rows = 0;
     std::size_t aborted_aggregates = 0;
+    std::string projected_phase;
     std::string owner_id;
     std::string seeded_owner_id;
     std::string store_version;
@@ -1139,18 +1174,27 @@ class RetargetTrial final : public ActorAuthorityRelocation
         auto context = wire ();
         context.application_version = 42;
         const auto prepare = target_prepare (context);
-        seen.status = publish (prepare, accepted_rows (prepare, count), &adapter).status;
-        seen.commit_writes = observed.commit_reply_puts.size ();
+        const auto rows = accepted_rows (prepare, count);
+        observed.expect_reply_rows (rows);
+        seen.status = publish (prepare, rows, &adapter).status;
+        seen.expected_reply_keys = observed.expected_reply_keys;
+        seen.commit_writes = observed.commit_reply_rows.size ();
+        if (!observed.commit_reply_rows.empty ()) {
+            seen.reply_keys_in_commit = observed.commit_reply_rows.back ();
+            seen.reply_rows_in_commit = seen.reply_keys_in_commit.size ();
+        }
         seen.commit_keys = observed.commit_keys;
-        seen.participant_puts = observed.commit_participant_puts;
         seen.rows = stored_rows (prepare);
-        seen.owner_id = read ().owner.owner_id;
-        seen.store_version = read ().store_version;
-        seen.aborted_aggregates =
-          count_rows (provider, provider_location_repository_t::key_aggregate ("").value,
-                      [] (const auto &item) {
-                          return nlohmann::json::parse (item.value.bytes).at ("state") == "aborted";
-                      });
+        const auto snapshot = read ();
+        seen.owner_id = snapshot.owner.owner_id;
+        seen.store_version = snapshot.store_version;
+        if (snapshot.aggregate && snapshot.aggregate->relocation)
+            seen.projected_phase = snapshot.aggregate->relocation->phase;
+        seen.aborted_aggregates = count_rows (
+          provider, provider_location_repository_test_access_t::key_aggregate ("").value,
+          [] (const auto &item) {
+              return nlohmann::json::parse (item.value.bytes).at ("state") == "aborted";
+          });
     }
 };
 
@@ -1161,16 +1205,20 @@ TEST (RetargetReplyBatchLimit, OverLimitCommitAbortsBeforeOwnershipMoves)
     RetargetTrial{}.run (probe_replies, probe);
     ASSERT_EQ (probe.status, authority_publish_status_t::published);
     ASSERT_EQ (probe.commit_writes, 1u);
-    ASSERT_EQ (probe.participant_puts, 1u);
-    ASSERT_GT (probe.commit_keys, probe.participant_puts + probe_replies);
-    const auto other_keys = probe.commit_keys - probe.participant_puts - probe_replies;
-    const auto largest = location_store_limits::write_keys - other_keys - probe.participant_puts;
+    EXPECT_EQ (probe.reply_rows_in_commit, probe_replies);
+    EXPECT_EQ (probe.reply_keys_in_commit, probe.expected_reply_keys);
+    EXPECT_EQ (probe.projected_phase, "committed");
+    ASSERT_GT (probe.commit_keys, probe_replies);
+    const auto other_keys = probe.commit_keys - probe_replies;
+    const auto largest = location_store_limits::write_keys - other_keys;
 
     retarget_observation_t fits;
     RetargetTrial{}.run (largest, fits);
     EXPECT_EQ (fits.status, authority_publish_status_t::published);
     EXPECT_EQ (fits.commit_writes, 1u);
-    EXPECT_EQ (fits.participant_puts, probe.participant_puts);
+    EXPECT_EQ (fits.reply_rows_in_commit, largest);
+    EXPECT_EQ (fits.reply_keys_in_commit, fits.expected_reply_keys);
+    EXPECT_EQ (fits.projected_phase, "committed");
     EXPECT_EQ (fits.commit_keys, location_store_limits::write_keys);
     EXPECT_EQ (fits.rows, largest);
     EXPECT_EQ (fits.aborted_aggregates, 0u);

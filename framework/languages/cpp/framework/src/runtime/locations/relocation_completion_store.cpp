@@ -35,10 +35,10 @@ std::string encode (const row_t &row)
 {
     const auto &source = row.source;
     if (!detail::is_lowercase_uuid_text (row.relocation_id)
-        || !authority_key_codec_detail::authority_key_kind (row.object_key)
+        || !authority_key_codec_detail::decode_authority_key (row.object_key)
         || !detail::is_valid_utf8 (row.object_key) || !valid_owner (source.owner_id)
         || source.lease_generation == 0
-        || source.lease_generation > static_cast<std::uint64_t> (location_counter_max)
+        || source.lease_generation > static_cast<std::uint64_t> (runtime::location_counter_max)
         || source.node_rid.empty () || source.node_rid.size () > 510
         || source.node_rid.size () % 2 != 0 || !authority::lower_hex (source.node_rid)
         || source.node_generation == 0 || row.operation_id.size () != detail::uuid_hex_length
@@ -48,7 +48,7 @@ std::string encode (const row_t &row)
         || (row.state == delivery_t::accepted) != row.reply.empty ())
         data_lost ("Invalid relocation reply row");
 
-    json_t result{{"formatVersion", 1},
+    json_t result{{"formatVersion", "1"},
                   {"objectKey", row.object_key},
                   {"operationId", row.operation_id},
                   {"relocationId", row.relocation_id}};
@@ -81,8 +81,10 @@ row_t decode (const store_key_t &stored_key, const store_value_t &value)
         const auto &writer = data.at ("writer");
         const auto writer_generation = authority::number (writer, "leaseGeneration");
         const auto state = std::ranges::find (states, authority::text (data, "state"));
-        if (data.at ("formatVersion") != 1 || state == states.end ()
-            || writer_generation > static_cast<std::uint64_t> (location_counter_max)
+        const auto &format_version = data.at ("formatVersion");
+        if (!format_version.is_string () || format_version.get<std::string> () != "1"
+            || state == states.end ()
+            || writer_generation > static_cast<std::uint64_t> (runtime::location_counter_max)
             || !value.expires_at)
             data_lost ("Invalid relocation reply row metadata");
         row_t row{
@@ -109,9 +111,21 @@ row_t decode (const store_key_t &stored_key, const store_value_t &value)
 }
 }
 
+std::string_view state_name (delivery_t state) noexcept
+{
+    const auto index = static_cast<std::size_t> (state);
+    return index < states.size () ? states[index] : std::string_view{};
+}
+
+bool is_terminal_state (std::string_view state) noexcept
+{
+    return state == state_name (delivery_t::terminal_received)
+           || state == state_name (delivery_t::already_terminal);
+}
+
 std::string prefix (std::string_view relocation_id)
 {
-    return "$zlink/relocation-reply/" + std::string (relocation_id) + "/";
+    return std::string (key_prefix) + std::string (relocation_id) + "/";
 }
 
 store_key_t key (const row_t &row)
@@ -127,23 +141,11 @@ store_put_t accepted (const row_t &row)
     return {key (row), bytes (encode (row)), active_retention};
 }
 
-bool append_accepted (store_write_request_t &batch, std::span<const store_put_t> rows)
+void append_accepted (store_write_request_t &batch, std::span<const store_put_t> rows)
 {
-    if (rows.empty ())
-        return true;
     for (const auto &row : rows) {
         batch.conditions.emplace_back (store_missing_condition_t{row.key});
         batch.mutations.emplace_back (row);
-    }
-    try {
-        validate_location_write (batch, [] (const auto &key) {
-            if (key.empty () || key.size () > location_store_limits::key_bytes)
-                throw std::invalid_argument ("Invalid Location Store key");
-        });
-        return true;
-    }
-    catch (const std::invalid_argument &) {
-        return false;
     }
 }
 
@@ -205,11 +207,12 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
         // longest state's spelling before choosing the one immutable reply.
         constexpr auto terminal_state_growth = states.back ().size () - states[1].size ();
         if (!renew && state == delivery_t::pending
-            && encoded.size () > location_store_limits::value_bytes - terminal_state_growth) {
+            && encoded.size ()
+                 > runtime::location_store_limits::value_bytes - terminal_state_growth) {
             row.reply = failure;
             encoded = encode (row);
         }
-        if (encoded.size () > location_store_limits::value_bytes)
+        if (encoded.size () > runtime::location_store_limits::value_bytes)
             data_lost ("Relocation reply row exceeds the Location Store value limit");
         const std::chrono::milliseconds retention =
           state == delivery_t::pending ? std::chrono::milliseconds (active_retention)
@@ -234,26 +237,6 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
             continue;
         (void) result.value ();
     }
-}
-
-task_t<std::vector<row_t>> repository_t::pending (std::string relocation_id)
-{
-    store_scan_request_t request{prefix (relocation_id), {}, 1000};
-    std::vector<row_t> output;
-    do {
-        const auto result = co_await _locations._store.scan (request);
-        const auto *page = std::get_if<store_scan_page_t> (&result);
-        if (!page)
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "Relocation reply scan expired");
-        for (const auto &item : page->items) {
-            auto row = decode (item.key, item.value);
-            if (row.state == delivery_t::pending)
-                output.push_back (std::move (row));
-        }
-        request.cursor = page->next_cursor;
-    } while (request.cursor);
-    co_return output;
 }
 
 }

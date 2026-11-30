@@ -4,6 +4,7 @@
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_packets.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
@@ -21,6 +22,8 @@
 
 namespace zlink::framework::test::actor_maintenance_join
 {
+namespace completion = fw::runtime::relocation_completion;
+
 namespace
 {
 // Hold the authenticated delivery CAS while the next Join runs. The relay
@@ -40,12 +43,11 @@ class suffix_location_store_t final : public fw::location_store_t
         if (_hold_ack.load ())
             for (const auto &mutation : request.mutations) {
                 const auto *put = std::get_if<fw::store_put_t> (&mutation);
-                if (!put || !put->key.value.starts_with ("$zlink/relocation-reply/"))
+                if (!put || !put->key.value.starts_with (completion::key_prefix))
                     continue;
                 const auto value = nlohmann::json::parse (std::string_view{
                   reinterpret_cast<const char *> (put->bytes.data ()), put->bytes.size ()});
-                if (value.at ("state") == "terminalReceived"
-                    || value.at ("state") == "alreadyTerminal")
+                if (completion::is_terminal_state (value.at ("state").get<std::string> ()))
                     throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
                                                      "Test holds relocation delivery confirmation");
             }
@@ -257,14 +259,16 @@ void next_join_suffix (bool remote,
         EXPECT_EQ (result.value (), 2);
     }
     if (join_from_captured_request) {
-        const auto scanned = store->scan ({"$zlink/relocation-reply/", {}, 10}).result ().value ();
+        const auto scanned =
+          store->scan ({std::string (completion::key_prefix), {}, 10}).result ().value ();
         const auto *page = std::get_if<fw::store_scan_page_t> (&scanned);
         ASSERT_NE (page, nullptr);
         ASSERT_EQ (page->items.size (), 1u);
         const auto &bytes = page->items.front ().value.bytes;
         const auto value = nlohmann::json::parse (
           std::string_view{reinterpret_cast<const char *> (bytes.data ()), bytes.size ()});
-        EXPECT_EQ (value.at ("state"), "pending");
+        EXPECT_EQ (value.at ("state").get<std::string> (),
+                   std::string (completion::state_name (completion::delivery_t::pending)));
         store->release_ack ();
     }
 }

@@ -37,6 +37,13 @@ struct public_host_runtime_test_access_t
                                 const stateful::object_ref_t &owner,
                                 const protocol::application_payload_t &reply);
 
+    static bool
+    register_relocation_completion (public_host_runtime_t &host,
+                                    relocation_completion::row_t identity,
+                                    const protocol::request_source_fence_t &source,
+                                    protocol::reply_relay_t relay,
+                                    const std::optional<protocol::application_payload_t> &reply);
+
     static bool dispatch_saved (public_host_runtime_t &host,
                                 stateful::stateful_delivery_t delivery,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);

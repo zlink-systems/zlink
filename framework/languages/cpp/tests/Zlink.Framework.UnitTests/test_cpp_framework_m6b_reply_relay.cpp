@@ -17,6 +17,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
@@ -44,6 +45,8 @@
 #include <vector>
 
 namespace foundation = zlink::framework::runtime::foundation;
+namespace runtime = zlink::framework::runtime;
+namespace relocation_completion = zlink::framework::runtime::relocation_completion;
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
 namespace stateful = zlink::framework::runtime::stateful;
@@ -962,5 +965,87 @@ void verify_public_host_dispatches_durable_reply_relay ()
 
     source->close ();
     target->close ();
+}
+
+void verify_reply_relay_rechecks_source_lease_on_retry ()
+{
+    reply_locations_t stores;
+    auto source_host = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor ("source-lease-retry-source"),
+        .runtime_failures =
+          std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor ("source-lease-retry-target"),
+        .runtime_failures =
+          std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
+    stores.configure (*target);
+    const auto source_owner = stores.claim ("source-lease-retry-source-owner");
+    const auto target_owner = stores.claim ("source-lease-retry-target-owner");
+    const auto source_lease = std::make_shared<const location_owner_token_t> (source_owner);
+    source_host->transport ().configure_request_sources (&stores.reader,
+                                                         [source_lease] { return source_lease; });
+    stores.observe_peer (target->transport ().topology ().local_descriptor (), target_owner);
+    stores.observe_peer (source_host->transport ().topology ().local_descriptor (), source_owner);
+    source_host->start ();
+    target->start ();
+    const auto source_status = source_host->status ();
+    const auto target_status = target->status ();
+    assert (
+      source_host->connect_peer (target->transport ().endpoint (), target_status.routing_id ()));
+    const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
+                                   std::vector<zlink::message_t>, auto) {};
+    const auto connect_deadline = mesh::service_liveness_registry_t::clock_t::now () + 5s;
+    while (
+      (!ready_peer (source_host->transport ().topology (), target_status.routing_id ().to_bytes ())
+       || !ready_peer (target->transport ().topology (), source_status.routing_id ().to_bytes ()))
+      && mesh::service_liveness_registry_t::clock_t::now () < connect_deadline) {
+        (void) source_host->dispatch_ready (noop_dispatch);
+        (void) target->dispatch_ready (noop_dispatch);
+    }
+    assert (
+      ready_peer (source_host->transport ().topology (), target_status.routing_id ().to_bytes ()));
+    assert (ready_peer (target->transport ().topology (), source_status.routing_id ().to_bytes ()));
+    const protocol::request_source_fence_t source{
+      source_owner.owner_id, static_cast<std::uint64_t> (source_owner.lease_generation),
+      source_status.routing_id ().to_bytes (), source_status.lifecycle_generation ()};
+    const protocol::relocation_coordinator_fence_t coordinator{
+      target_owner.owner_id, static_cast<std::uint64_t> (target_owner.lease_generation),
+      target_status.routing_id ().to_bytes (), target_status.lifecycle_generation (),
+      "source-lease-retry-store"};
+    protocol::reply_relay_t relay{{701, 702}, 703,         {704, 705},
+                                  1,          coordinator, 706,
+                                  707,        0,           protocol::framework_error_code::none};
+    relocation_completion::row_t identity{
+      "00000000-0000-02c0-0000-0000000002c1",
+      runtime::actor_authority_key ("source-lease-retry-actor").value,
+      {source.owner_id, static_cast<std::uint64_t> (source.lease_generation),
+       source_status.routing_id ().to_hex (), source_status.lifecycle_generation ()},
+      "00000000000002bd00000000000002be",
+      703,
+      target_owner};
+    auto accepted = relocation_completion::accepted (identity);
+    assert (std::holds_alternative<store_write_applied_t> (
+      stores.provider.write ({{}, {accepted}}).result ().value ()));
+    assert (host::public_host_runtime_test_access_t::register_relocation_completion (
+      *target, identity, source, relay,
+      protocol::application_payload_t{"Reply", "application/json", bytes ("saved-result")}));
+
+    using replay_clock = stateful::raw_relocation_replay_coordinator_t::clock_t;
+    const auto first = replay_clock::now ();
+    assert (target->relocation_wire ().retry_terminal_relays (first).result ().value () == 1u);
+    stores.locations->release_owner_lease (source_owner).result ().value ();
+    assert (target->relocation_wire ().retry_terminal_relays (first + 2s).result ().value () == 0u);
+    const auto saved =
+      stores.provider.read (relocation_completion::key (identity)).result ().value ();
+    assert (std::holds_alternative<store_found_t> (saved));
+    const auto &saved_bytes = std::get<store_found_t> (saved).value.bytes;
+    const auto value = nlohmann::json::parse (
+      std::string_view{reinterpret_cast<const char *> (saved_bytes.data ()), saved_bytes.size ()});
+    assert (value.at ("state") == "sourceLeaseExpired");
+    assert (target->relocation_wire ().pending_terminal_relays () == 0u);
+    target->close ();
+    source_host->close ();
 }
 }

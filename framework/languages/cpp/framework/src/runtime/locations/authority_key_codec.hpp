@@ -22,7 +22,6 @@ namespace authority_key_codec_detail
 inline constexpr std::string_view prefix = "zla1:";
 inline constexpr char actor_kind = 'a';
 inline constexpr char spot_kind = 's';
-inline constexpr char user_spot_kind = 'u';
 inline constexpr std::size_t kind_prefix_size = prefix.size () + 2;
 inline constexpr std::size_t identity_byte_limit = protocol::shortTextBytes;
 inline constexpr std::size_t percent_encoded_byte_width = 3;
@@ -36,17 +35,6 @@ struct decoded_authority_key_t
     char kind = 0;
     std::string object_id;
 };
-
-inline std::optional<char> authority_key_kind (std::string_view value)
-{
-    if (value.size () <= kind_prefix_size || !value.starts_with (prefix)
-        || value[prefix.size () + 1] != ':')
-        return std::nullopt;
-    const auto kind = value[prefix.size ()];
-    if (kind != actor_kind && kind != spot_kind && kind != user_spot_kind)
-        return std::nullopt;
-    return kind;
-}
 
 inline bool is_unreserved (unsigned char byte) noexcept
 {
@@ -82,9 +70,12 @@ inline authority_key_t encode_authority_key (char kind, std::string_view object_
 
 inline std::optional<decoded_authority_key_t> decode_authority_key (std::string_view value)
 {
-    const auto kind = authority_key_kind (value);
+    if (value.size () <= kind_prefix_size || !value.starts_with (prefix)
+        || value[prefix.size () + 1] != ':')
+        return std::nullopt;
+    const auto kind = value[prefix.size ()];
     // Authority rows use the spot kind for both spot types.
-    if (!kind || *kind == user_spot_kind || value.size () > encoded_key_byte_limit)
+    if ((kind != actor_kind && kind != spot_kind) || value.size () > encoded_key_byte_limit)
         return std::nullopt;
     const auto length_end = value.find (':', kind_prefix_size);
     if (length_end == std::string_view::npos)
@@ -134,7 +125,7 @@ inline std::optional<decoded_authority_key_t> decode_authority_key (std::string_
     if (decoded.size () != expected_size
         || !zlink::framework::detail::is_valid_non_nul_utf8 (decoded))
         return std::nullopt;
-    return decoded_authority_key_t{*kind, std::move (decoded)};
+    return decoded_authority_key_t{kind, std::move (decoded)};
 }
 
 } // namespace authority_key_codec_detail

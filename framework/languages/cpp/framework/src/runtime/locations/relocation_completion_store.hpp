@@ -46,10 +46,14 @@ struct row_t
     std::vector<std::byte> reply;
 };
 
+inline constexpr std::string_view key_prefix = "$zlink/relocation-reply/";
+
 std::string prefix (std::string_view relocation_id);
+std::string_view state_name (delivery_t state) noexcept;
+bool is_terminal_state (std::string_view state) noexcept;
 store_key_t key (const row_t &row);
 store_put_t accepted (const row_t &row);
-bool append_accepted (store_write_request_t &batch, std::span<const store_put_t> rows);
+void append_accepted (store_write_request_t &batch, std::span<const store_put_t> rows);
 
 class repository_t final
 {
@@ -61,7 +65,6 @@ class repository_t final
     record_result (row_t identity, std::vector<std::byte> reply, std::vector<std::byte> failure);
     task_t<bool> confirm (row_t identity, delivery_t state);
     task_t<bool> source_lease_live (const source_t &source);
-    task_t<std::vector<row_t>> pending (std::string relocation_id);
 
   private:
     task_t<std::optional<row_t>> update (row_t identity,
