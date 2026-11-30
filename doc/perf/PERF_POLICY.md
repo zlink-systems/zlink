@@ -66,6 +66,8 @@ bindings 성능 개선 계획 문서는 실행 규칙과 완료 기준을 정의
 선택 범위, duration, runs, client 수, option을 유지한다. Multi `STREAM`은 CCU를
 `100`으로 고정하며 `10000` CCU 기준은 사용하지 않는다.
 
+예외로 언어별 목표의 기준값(template §2.1 "새 크기 처리량 목표")은 `bindings/tools/baseline_campaign.py`로 전체 Single을 한 호스트에서 잰다. 칸마다 C 1회 → 언어 1회, 재실행·중앙값 없음이며, 기준값을 다시 잴 때도 이 드라이버를 쓴다.
+
 ## 1.1 공통 원칙
 
 아래 원칙은 `bindings/c/perf`를 기준으로 모든 bindings perf에 동일하게 적용한다.
