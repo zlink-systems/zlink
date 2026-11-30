@@ -90,13 +90,35 @@ namespace Zlink.NetworkSync
         public ulong HoldUs { get; set; }
     }
 
-    internal sealed class NetworkSyncAction<TAction>
+    internal sealed class NetworkSyncAction<TAction> : IJsonOnDeserialized
     {
         [JsonRequired, JsonPropertyName("action_id")]
         public ulong ActionId { get; set; }
 
         [JsonRequired, JsonPropertyName("payload")]
         public TAction? Payload { get; set; }
+
+        [JsonRequired, JsonPropertyName("view")]
+        public NetworkSyncView? View { get; set; }
+
+        public void OnDeserialized()
+        {
+            if (View is { } view && view.FromTick >= view.ToTick)
+                throw new JsonException("view.from_tick must be less than view.to_tick.");
+        }
+    }
+
+    internal sealed class NetworkSyncView
+    {
+        [JsonRequired, JsonPropertyName("from_tick")]
+        public ulong FromTick { get; set; }
+
+        [JsonRequired, JsonPropertyName("to_tick")]
+        public ulong ToTick { get; set; }
+
+        [JsonRequired, JsonPropertyName("fraction_q16"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)]
+        public ushort FractionQ16 { get; set; }
+
     }
 
     internal sealed class MatchTimelineAnchor

@@ -1,0 +1,140 @@
+using Zlink.NetworkSync.Simulation;
+
+namespace Zlink.NetworkSync.Server;
+
+public enum RewindFailurePolicy
+{
+    Reject,
+    Current,
+    Clamp
+}
+
+/// <summary>Validates client view-time claims against snapshots admitted for one recipient.</summary>
+internal sealed class RewindValidator(string matchId, long timestampFrequency, int tickRate,
+    TimeSpan maxInterpolationDelay)
+{
+    internal static readonly TimeSpan MaximumRewind = TimeSpan.FromMilliseconds(200);
+    private readonly Queue<(long Tick, long SentAt)> _sent = new(256);
+    private readonly Dictionary<long, long> _sentTicks = new(256);
+    private readonly Queue<(long Rtt, long ReceivedAt)> _samples = new(64);
+    private long _epoch = long.MinValue;
+    private long _lastSampleTick = long.MinValue;
+    private long _youngestSentTick = -1;
+
+    public int SampleCount => _samples.Count;
+    public long? OldestSampleExpiresAt => _samples.TryPeek(out var sample)
+        ? unchecked(sample.ReceivedAt + ToTimestampUnits(MaximumRewind))
+        : null;
+
+    public void ResetEpoch(long epoch)
+    {
+        _epoch = epoch;
+        _sent.Clear();
+        _sentTicks.Clear();
+        _samples.Clear();
+        _lastSampleTick = long.MinValue;
+        _youngestSentTick = -1;
+    }
+
+    public void RecordSent(long epoch, long tick, long sentAt)
+    {
+        EnsureEpoch(epoch);
+        var retention = ToTimestampUnits(MaximumRewind + maxInterpolationDelay);
+        PruneSent(sentAt, retention);
+        _sent.Enqueue((tick, sentAt));
+        _sentTicks[tick] = sentAt;
+        _youngestSentTick = tick;
+    }
+
+    public bool Observe(long epoch, string observedMatchId, long observedEpoch, long snapshotTick, long arrivedAt)
+    {
+        EnsureEpoch(epoch);
+        if (!string.Equals(matchId, observedMatchId, StringComparison.Ordinal)
+            || epoch != observedEpoch
+            || snapshotTick <= _lastSampleTick
+            || !_sentTicks.ContainsKey(snapshotTick))
+            return false;
+
+        _lastSampleTick = snapshotTick;
+        var rtt = Math.Max(0, unchecked(arrivedAt - _sentTicks[snapshotTick]));
+        _samples.Enqueue((rtt, arrivedAt));
+        return true;
+    }
+
+    public bool ObserveInput<TInput, TAction>(NetworkSyncInputV1<TInput, TAction> input,
+        long currentEpoch, long arrivedAt) =>
+        input.LastSnapshotTick is { } tick
+        && Observe(currentEpoch, input.MatchId, unchecked((long)input.Epoch), unchecked((long)tick), arrivedAt);
+
+    public NetworkSyncActionValidation Validate(long epoch, long arrivalTick, long claimedTick, long nextTick,
+        double fraction, long now, RewindFailurePolicy policy)
+    {
+        EnsureEpoch(epoch);
+        PruneSent(now, ToTimestampUnits(MaximumRewind + maxInterpolationDelay));
+        var sampleLifetime = ToTimestampUnits(MaximumRewind);
+        while (_samples.TryPeek(out var oldSample)
+               && unchecked(now - oldSample.ReceivedAt) > sampleLifetime)
+        {
+            _samples.Dequeue();
+        }
+
+        var oldestSent = _sent.TryPeek(out var oldest) ? oldest.Tick : -1;
+        var youngestSent = _youngestSentTick;
+
+        var sentClaim = claimedTick < nextTick
+            && _sentTicks.ContainsKey(claimedTick) && _sentTicks.ContainsKey(nextTick);
+        var sampleRtt = long.MaxValue;
+        foreach (var sample in _samples)
+            sampleRtt = Math.Min(sampleRtt, sample.Rtt);
+        var earliestTime = arrivalTick - (double)sampleRtt * tickRate / timestampFrequency
+            - maxInterpolationDelay.TotalSeconds * tickRate;
+        var earliest = Math.Max(arrivalTick - MaximumRewind.TotalSeconds * tickRate, earliestTime);
+        var claim = claimedTick + Math.Clamp(fraction, 0, 1);
+        var valid = sampleRtt != long.MaxValue && sentClaim
+            && claimedTick < arrivalTick && nextTick < arrivalTick
+            && fraction is >= 0 and < 1 && claim >= earliest;
+        if (valid)
+            return new(NetworkSyncActionValidationStatus.Accepted, claimedTick, nextTick, fraction);
+
+        return policy switch
+        {
+            RewindFailurePolicy.Reject => new(NetworkSyncActionValidationStatus.Rejected, arrivalTick, arrivalTick, 0),
+            RewindFailurePolicy.Current => new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0),
+            RewindFailurePolicy.Clamp when sampleRtt != long.MaxValue && youngestSent >= 0 =>
+                Clamp(claim, Math.Max(oldestSent, (long)Math.Ceiling(earliest)), Math.Min(arrivalTick - 1, youngestSent), arrivalTick),
+            RewindFailurePolicy.Clamp => new(NetworkSyncActionValidationStatus.Clamped, arrivalTick, arrivalTick, 0),
+            _ => throw new ArgumentOutOfRangeException(nameof(policy))
+        };
+    }
+
+    private void EnsureEpoch(long epoch)
+    {
+        if (_epoch != epoch)
+            ResetEpoch(epoch);
+    }
+
+    private void PruneSent(long now, long retention)
+    {
+        while (_sent.TryPeek(out var oldest) && unchecked(now - oldest.SentAt) > retention)
+        {
+            _sent.Dequeue();
+            _sentTicks.Remove(oldest.Tick);
+        }
+        if (_sent.Count == 0)
+            _youngestSentTick = -1;
+    }
+
+    private long ToTimestampUnits(TimeSpan duration) =>
+        checked((long)((Int128)duration.Ticks * timestampFrequency / TimeSpan.TicksPerSecond));
+
+    private static NetworkSyncActionValidation Clamp(double claim, long lower, long upper, long arrivalTick)
+    {
+        // An empty interval has no end inside the 200 ms rewind bound (§9), so judge at the arrival tick.
+        if (upper < lower)
+            return new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0);
+        var tick = Math.Clamp(claim, lower, upper);
+        var before = (long)Math.Floor(tick);
+        var after = (long)Math.Ceiling(tick);
+        return new(NetworkSyncActionValidationStatus.Clamped, before, after, tick - before);
+    }
+}

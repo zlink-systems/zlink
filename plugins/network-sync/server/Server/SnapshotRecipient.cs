@@ -9,7 +9,7 @@ internal readonly record struct FullSnapshot<TState>(TickContext Tick, TState St
 internal readonly record struct InputSample(ulong TargetTick, ulong T1Us, long ReceivedAt, InputFeedback Result);
 
 internal sealed class SnapshotRecipient<TState>(
-    string actorId, IZLinkBoundSession session, ILogger logger)
+    string actorId, IZLinkBoundSession session, ILogger logger, RewindValidator rewind)
 {
     private Task? _admission;
     private PendingSnapshot? _pending;
@@ -17,6 +17,7 @@ internal sealed class SnapshotRecipient<TState>(
     public ulong? LastAppliedInputTick { get; private set; }
     public bool UsedFallbackInput { get; private set; }
     public InputSample? Feedback { get; set; }
+    public RewindValidator Rewind { get; } = rewind;
 
     public void RecordAppliedInput(long? tick, bool usedFallback)
     {
@@ -24,8 +25,9 @@ internal sealed class SnapshotRecipient<TState>(
         UsedFallbackInput = usedFallback;
     }
 
-    public void ResetEpoch()
+    public void ResetEpoch(long epoch)
     {
+        Rewind.ResetEpoch(epoch);
         RecordAppliedInput(null, false);
         Feedback = null;
     }
@@ -40,6 +42,7 @@ internal sealed class SnapshotRecipient<TState>(
 
         _pending = null;
         var now = clock.GetTimestamp();
+        Rewind.RecordSent(snapshot.Full.Tick.Epoch, snapshot.Full.Tick.Tick, now);
         var feedback = Feedback is { } sample ? ToWireFeedback(sample, now, clock) : (FeedbackV1?)null;
         Feedback = null;
         Begin(session.Send(new NetworkSyncSnapshotV1<TState>(

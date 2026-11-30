@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.NetworkSync.Simulation;
@@ -16,7 +17,26 @@ internal sealed record NetworkSyncInputV1<TInput, TAction>(
 
 internal readonly record struct ActionV1<TAction>(
     [property: JsonPropertyName("action_id")] ulong Id,
-    TAction Payload);
+    TAction Payload,
+    [property: JsonRequired, JsonPropertyName("view")] ViewV1? View);
+
+internal sealed class ViewV1 : IJsonOnDeserialized
+{
+    [JsonRequired, JsonPropertyName("from_tick")]
+    public ulong FromTick { get; set; }
+
+    [JsonRequired, JsonPropertyName("to_tick")]
+    public ulong ToTick { get; set; }
+
+    [JsonRequired, JsonPropertyName("fraction_q16"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)]
+    public ushort FractionQ16 { get; set; }
+
+    public void OnDeserialized()
+    {
+        if (FromTick >= ToTick)
+            throw new JsonException("view.from_tick must be less than view.to_tick.");
+    }
+}
 
 internal sealed record NetworkSyncPingV1(
     [property: JsonPropertyName("match_id")] string MatchId,

@@ -17,6 +17,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Locations.Redis;
+using Zlink.NetworkSync.Simulation;
 
 namespace Zlink.NetworkSync.Server.Tests;
 
@@ -28,6 +29,14 @@ public sealed class SpotRelayTests
     private const string Actor = "player";
     private const string PlayerType = "player";
     private const string MatchType = "network-sync-match";
+
+    [Fact]
+    public void RewindSettingsUseTheConfiguredDefaults()
+    {
+        var defaults = new NetworkSyncMatchBuilder(TimeSpan.TicksPerSecond);
+        Assert.Equal(TimeSpan.FromMilliseconds(150), defaults.BuildMaxInterpolationDelay());
+        Assert.Equal(RewindFailurePolicy.Current, defaults.BuildRewindFailurePolicy());
+    }
 
     [Theory]
     [InlineData(false)]
@@ -135,7 +144,7 @@ public sealed class SpotRelayTests
         Assert.True(snapshot.UsedFallbackInput);
 
         await client.Send(new NetworkSyncInputV1(Match, 1, 8, 456, snapshot.Anchor.Tick, 7,
-            [new TestAction(ulong.MaxValue, 5)])).Async(ct);
+            [new TestAction(ulong.MaxValue, 5, new TestView(1, 2, 0))])).Async(ct);
         await client.Send(new InputBarrier()).Async(ct);
         await fixture.Barriers.Reader.ReadAsync(ct);
         fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
@@ -153,6 +162,7 @@ public sealed class SpotRelayTests
         Assert.Equal(456UL, accepted.T1Us);
         Assert.Equal(66_667, accepted.ArrivalMarginUs);
         Assert.Equal(8UL, snapshot.LastAppliedInputTick);
+        Assert.Contains(fixture.ActionValidations, result => result?.Status == NetworkSyncActionValidationStatus.Current);
         // Tick 8 applies input 7 and action 5; each later tick reuses the held input 7.
         Assert.InRange(snapshot.Anchor.Tick, 8UL, 13UL);
         Assert.Equal(12 + 7 * (int)(snapshot.Anchor.Tick - 8), snapshot.State);
@@ -278,6 +288,7 @@ public sealed class SpotRelayTests
         public Channel<long> Steps { get; } = Channel.CreateUnbounded<long>();
         public Channel<bool> Barriers { get; } = Channel.CreateUnbounded<bool>();
         public ConcurrentQueue<ulong> Submissions { get; } = new();
+        public ConcurrentQueue<NetworkSyncActionValidation?> ActionValidations { get; } = new();
     }
 
     public sealed class ManualClock : TimeProvider
@@ -393,12 +404,12 @@ public sealed class SpotRelayTests
     public sealed class Room(IZLinkSpotContext context, MatchFixture fixture, ILogger<Room> logger)
         : NetworkSyncSpot<Room, Player, int, int, int>(context, logger,
             actor => fixture.DelayAdmission ? new HoldingSession(actor.Context.BoundSession, fixture) : actor.Context.BoundSession,
-            clock: fixture.Clock)
+            fixture.Clock)
     {
         private int _state;
         private MatchFixture Fixture { get; } = fixture;
 
-        protected override void ConfigureMatch() =>
+        protected override void ConfigureMatch(NetworkSyncMatchBuilder match) =>
             Context.Handlers.AddActorPacket<BarrierHandler, Player>(nameof(InputBarrier));
 
         protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
@@ -421,7 +432,11 @@ public sealed class SpotRelayTests
                 Assert.Equal(Actor, input.ActorId);
                 _state += input.Input;
                 for (var action = 0; action < input.ActionCount; action++)
-                    _state += input.GetAction(action).Payload;
+                {
+                    var appliedAction = input.GetAction(action);
+                    _state += appliedAction.Payload;
+                    Fixture.ActionValidations.Enqueue(appliedAction.ViewValidation);
+                }
             }
             Fixture.Steps.Writer.TryWrite(tick);
         }
@@ -448,7 +463,14 @@ public sealed class SpotRelayTests
 
     public sealed record JoinMatch;
     public sealed record InputBarrier(bool Hold = false);
-    public sealed record TestAction([property: JsonPropertyName("action_id")] ulong Id, int Payload);
+    public sealed record TestAction(
+        [property: JsonPropertyName("action_id")] ulong Id,
+        int Payload,
+        [property: JsonPropertyName("view")] TestView? View = null);
+    public sealed record TestView(
+        [property: JsonPropertyName("from_tick")] ulong FromTick,
+        [property: JsonPropertyName("to_tick")] ulong ToTick,
+        [property: JsonPropertyName("fraction_q16"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)] ushort FractionQ16);
     public sealed record NetworkSyncInputV1(
         [property: JsonPropertyName("match_id")] string MatchId,
         ulong Epoch,
