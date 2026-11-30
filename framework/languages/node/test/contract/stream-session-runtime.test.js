@@ -147,6 +147,90 @@ test('onConnected turn close returns before final cleanup', { timeout: 5000 }, a
   assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
 });
 
+test('onDisconnected close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => {
+    recordClosed = resolve;
+  });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onDisconnected() {
+          await context.close();
+          closeReturned = true;
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('disconnected-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  runtime.findSession('disconnected-close-metric-session').enqueueDisconnected();
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(
+    counts.some((x) => x.name === 'zlink.stream.connections.closed'),
+    true
+  );
+});
+
+test('onError close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => {
+    recordClosed = resolve;
+  });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onError() {
+          await context.close();
+          closeReturned = true;
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('error-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  runtime.findSession('error-close-metric-session').enqueueDisconnected(new Error('closed'));
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(
+    counts.some((x) => x.name === 'zlink.stream.connections.closed'),
+    true
+  );
+});
+
 test('outside async close waits while a handler turn is active', { timeout: 5000 }, async (t) => {
   const counts = [];
   let recordClosed;

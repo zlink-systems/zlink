@@ -57,9 +57,10 @@ export class ZLinkSessionSerialExecutor {
         )
       );
     }
+    const turnWork = () => sessionSerialTurn.run(this, work);
     return hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(work, { lane: 'application' })
-      : this.scheduler.submit(bindApplicationJobPermit(work), { lane: 'application' });
+      ? this.scheduler.submitPreAdmitted(turnWork, { lane: 'application' })
+      : this.scheduler.submit(bindApplicationJobPermit(turnWork), { lane: 'application' });
   }
 
   private submit(
