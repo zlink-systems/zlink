@@ -41,8 +41,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
     private static final String CALLBACK = "join callbackNanos";
     private static final String POOL_ENTERED = "completion worker enteredNanos";
     private static final String POOL_RELEASED = "completion worker releasedNanos";
-    // Covers thread wake-up and clock-read jitter after the measured occupation ends; it is not
-    // a spec deadline (01-submit-and-completion.ko.md §10.1 allows the late visit itself).
     private static final String MESH = "deadline-actors";
     private static final String TARGET = "deadline-target";
     private static final String SOURCE = "deadline-source";
