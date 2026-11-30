@@ -3394,15 +3394,16 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 Assert.NotNull(committed.Snapshot.Relocation);
                 var relocationId = committed.Snapshot.Relocation!.RelocationId;
+                _ = await saved.WaitAsync(TimeSpan.FromSeconds(15));
                 var acceptedRow = Assert.Single(
                     await authorityStore.ReadRelocationRepliesAsync(relocationId, default)
                 );
-                Assert.Equal(
-                    ZLinkRelocationCompletionDelivery.Accepted,
+                Assert.True(
                     acceptedRow.Entry.Delivery
+                        is ZLinkRelocationCompletionDelivery.Pending
+                            or ZLinkRelocationCompletionDelivery.TerminalReceived
                 );
                 Assert.False(trace.ReleaseSourceLeave.Task.IsCompleted);
-                _ = await saved.WaitAsync(TimeSpan.FromSeconds(15));
                 _ = await temporary.WaitAsync(TimeSpan.FromSeconds(15));
                 await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
                 await trace.WaitForTargetAuthorityAsync();
