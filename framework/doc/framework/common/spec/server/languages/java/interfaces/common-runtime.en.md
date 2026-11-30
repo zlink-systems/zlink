@@ -141,8 +141,10 @@ Java maps an invalid mode/version combination to `IllegalArgumentException`.
 `close()` starts the same termination as `shutdown()` and **returns only after that termination has finished** —
 the return is the completion signal the caller waits on, and records the termination produces reach the instrument
 before it ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)).
-Calling `close()` from this runtime's handler turn, completion callback, or lane thread would wait for its own
-termination, so it fails immediately with `IllegalStateException` without waiting and does not close the runtime
+Calling `close()` from a runtime context (a Framework runtime's handler turn, completion callback, or lane thread —
+the same context in which synchronous `submit_sync()` is `InvalidOperation`, [channel messaging](channel-messaging.en.md))
+would block the lane and may wait for its own termination, so it fails immediately with `IllegalStateException`
+without waiting and does not close the runtime
 (the same rule as the completion-turn rule for C++ `close()`,
 [C++ common runtime](../../cpp/interfaces/01-common-runtime.en.md)). Use the `CompletionStage` from `shutdown()` there.
 
