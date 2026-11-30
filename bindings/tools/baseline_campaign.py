@@ -20,6 +20,8 @@ DEFAULT_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_PATTERNS = ['PAIR', 'PUBSUB', 'DEALER_DEALER', 'DEALER_ROUTER', 'ROUTER_ROUTER',
                     'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP']
 DEFAULT_TRANSPORTS = ['tcp', 'ws', 'wss', 'tls', 'inproc', 'ipc']
+# Multi defaults follow bindings/c/perf/run_benchmarks_multi.sh: PATTERNS :58, TRANSPORTS :59,
+# sizes :60 (DEFAULT_MULTI_MSG_SIZES) and STREAM sizes :794 (STREAM_MSG_SIZES).
 MULTI_PATTERNS = ['DEALER_DEALER', 'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND',
                   'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP', 'PUBSUB', 'STREAM']
 MULTI_SIZES = [64, 256, 1024, 4096, 16384, 65536]
@@ -210,6 +212,9 @@ def parse(log):
             runtime = line.split('Perf runtime libzlink:', 1)[1].strip()
         elif 'Go package runtime:' in line:
             runtime = line.split('Go package runtime:', 1)[1].strip()
+        elif 'Rust perf runtime:' in line:
+            # bindings/rust/perf/core_runtime.sh:41 (the Multi runner prints this form).
+            runtime = line.split('Rust perf runtime:', 1)[1].strip()
     start = re.search(r'GATE attempt=1 start_load1=([0-9.]+)', content)
     end = re.search(r'GATE attempt=1 end_load1=([0-9.]+).*exit=([0-9-]+)', content)
     unsupported = bool(re.search(r'(^|[, :])UNSUPPORTED[, :]|unsupported_transport|unsupported pattern|not supported|protocol not supported', content, re.I))

@@ -356,6 +356,15 @@ public final class ZLinkActorCreationCoordinator
                                                 + result.getClass().getSimpleName());
                             }
                             ZLinkObjectReservation reservation = reserved.reservation();
+                            if (terminal.isDone()) {
+                                return locations
+                                        .abort(reservation, OPEN)
+                                        .thenCompose(
+                                                ignored ->
+                                                        CompletableFuture.failedFuture(
+                                                                ZLinkObjectCreationDeadline
+                                                                        .exceeded(null)));
+                            }
                             var fence = reservationFence(reservation);
                             var intent =
                                     new ZLinkInternalMeshNode.ActorCreateIntent(
