@@ -10,6 +10,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.runtime.internal.locations.ZLinkCapacityCounters;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOpaqueRecordKey;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -93,7 +96,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     }
 
     boolean placementPublished(String mesh, RoutingId rid, int weight) {
-        var descriptorKey = key("mesh-node", mesh, rid.toHex());
+        var descriptorKey = ZLinkOpaqueRecordKey.of("mesh-node", mesh, rid.toHex());
         return await(redis.read(descriptorKey, ACTIVE)) instanceof ZLinkStoreReadFound found
                 && json(found.value().bytes()).path("descriptor").path("placementWeight").asInt(-1)
                         == weight;
@@ -233,7 +236,14 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
         }
         if (owner
                 && request.mutations().stream()
-                        .anyMatch(mutation -> mutation.key().value().startsWith("owner-lease\0"))) {
+                        .anyMatch(
+                                mutation ->
+                                        mutation.key()
+                                                .value()
+                                                .startsWith(
+                                                        ZLinkOpaqueRecordKey.of("owner-lease")
+                                                                        .value()
+                                                                + "\0"))) {
             return writeLease(request, cancellation);
         }
         return writeBackend(request, cancellation);
@@ -297,8 +307,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
             ZLinkStoreCancellation cancellation,
             Authority authority) {
         String mesh = text(authority.row().path("allocation").path("descriptor"), "meshName");
-        var descriptor = key("mesh-node", mesh, authority.ridHex());
-        var capacity = key("zlink:v12:capacity", mesh, authority.ridHex(), "actors", "active");
+        var descriptor = ZLinkOpaqueRecordKey.of("mesh-node", mesh, authority.ridHex());
+        var capacity = ZLinkCapacityCounters.key(
+                new ZLinkMeshNodeDescriptorKey(mesh, RoutingId.fromHex(authority.ridHex())),
+                "actors",
+                "active");
         var version =
                 request.conditions().stream()
                         .filter(
@@ -323,7 +336,11 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                         .flatMap(condition -> condition.keys().stream())
                         .anyMatch(
                                 key ->
-                                        key.value().startsWith("mesh-node\0")
+                                        key.value()
+                                                        .startsWith(
+                                                                ZLinkOpaqueRecordKey.of("mesh-node")
+                                                                                .value()
+                                                                        + "\0")
                                                 && !key.equals(descriptor));
         return redis.read(actorKey, cancellation)
                 .thenCombine(redis.read(authority.leaseKey(), cancellation), ReleaseReads::new)
@@ -429,7 +446,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
         }
 
         ZLinkStoreKey leaseKey() {
-            return key("owner-lease", ownerId());
+            return ZLinkOpaqueRecordKey.of("owner-lease", ownerId());
         }
 
         boolean closing() {

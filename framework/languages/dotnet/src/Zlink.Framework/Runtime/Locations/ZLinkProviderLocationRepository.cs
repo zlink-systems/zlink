@@ -974,7 +974,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
     internal static ZLinkStoreKey MeshKey(string meshName, RoutingId rid) =>
         OpaqueRecordKey("mesh-node", meshName, rid.ToHex());
 
-    private static string MeshPrefix(string meshName) => OpaqueRecordPrefix("mesh-node", meshName);
+    internal static string MeshPrefix(string meshName) => OpaqueRecordPrefix("mesh-node", meshName);
 
     internal static ZLinkStoreKey ClientServerKey(string channelName, RoutingId rid) =>
         OpaqueRecordKey("client-server", channelName, rid.ToHex());
