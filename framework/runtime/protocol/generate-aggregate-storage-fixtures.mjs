@@ -249,6 +249,122 @@ export function generateAggregateStorageFixtures(schema) {
     })),
   ];
 
+  const authorityId = "user:42";
+  const readAggregateId = "44444444-4444-4444-8444-444444444444";
+  const readKeyFields = { prefix: "zlink:v11:", aggregateId: readAggregateId, aggregateGeneration: "1" };
+  // Encoded with ZLinkActorAuthorityPayloadCodec for this vector's target owner and node.
+  const authorityReadPayloadHex = "5a4c415501000000000055000100230a47616d652e4163746f7207757365723a34320105656e747279000000000000000301096f776e65722d746774000000000000000806746172676574020c0d000000000000000500000000000000000000264c8230";
+  const authorityReadPayloadSha256 = sha256(Buffer.from(authorityReadPayloadHex, "hex"));
+  const readAggregateRecord = {
+    "aggregateId": readAggregateId,
+    "aggregateGeneration": "1",
+    "state": "committed",
+    "participantCount": 1,
+    "inventoryDigestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "targetDescriptor": {
+      "meshName": "target",
+      "routingIdHex": "0c0d"
+    },
+    "targetDescriptorLifecycleGeneration": "5",
+    "targetOwner": {
+      "ownerId": "owner-tgt",
+      "ownerLeaseGeneration": "8"
+    },
+    "capacity": {
+      "actors": 1,
+      "spots": 0,
+      "spotType": null
+    }
+  };
+  const authorityReadCases = [{
+    "name": "committed-aggregate-prepared-participant",
+    "notes": "§8.1, §8.2, §8.3: aggregate commit determines owner and payload; storeVersion and phase are not asserted.",
+    "authorityKey": `zla1:a:${Buffer.byteLength(authorityId)}:${encodeURIComponent(authorityId)}`,
+    "participantRow": {
+      "originalKey": `authority\u0000actor\u0000${authorityId}`,
+      "record": {
+        "recordVersion": 1,
+        "payload": "3q2+78r+8A0=",
+        "objectGeneration": "7",
+        "authorityOwnerGeneration": "3",
+        "ownerId": "owner-a",
+        "ownerLeaseGeneration": "5",
+        "allocation": {
+          "state": "active",
+          "objectKind": "actor",
+          "stableType": "chat",
+          "descriptor": {
+            "meshName": "main",
+            "routingIdHex": "01020304"
+          },
+          "descriptorLifecycleGeneration": "1",
+          "capacity": {
+            "actors": 1,
+            "spots": 0,
+            "spotType": null
+          }
+        },
+        "pendingCreation": null,
+        "aggregate": {
+          "aggregateId": readAggregateId,
+          "aggregateGeneration": "1",
+          "index": 0,
+          "expectedStoreVersion": "9",
+          "ownerTransition": "newOwner",
+          "targetAuthorityOwnerGeneration": "4",
+          "authorityPayloadSha256": authorityReadPayloadSha256,
+          "membershipMutationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "relocation": {
+            "relocationId": readAggregateId,
+            "phase": "prepared",
+            "source": {
+              "nodeRid": "0a0b",
+              "nodeGeneration": "3",
+              "ownerId": "owner-a",
+              "ownerLeaseGeneration": "5"
+            },
+            "target": {
+              "nodeRid": "0c0d",
+              "nodeGeneration": "5",
+              "ownerId": "owner-tgt",
+              "ownerLeaseGeneration": "8",
+              "attemptGeneration": "2"
+            },
+            "coordinator": {
+              "nodeRid": "0a0b",
+              "nodeGeneration": "3",
+              "ownerId": "owner-a",
+              "ownerLeaseGeneration": "5",
+              "expectedStoreVersion": "opaque-v1"
+            },
+            "sourceInventorySha256": "abababababababababababababababababababababababababababababababab",
+            "applicationVersion": "42"
+          }
+        },
+        "visibleStoreVersion": "9"
+      },
+      "storeVersion": "10"
+    },
+    "aggregateRow": {
+      "key": keyFor("aggregate", readKeyFields),
+      "jcsHex": jcsBytes(readAggregateRecord).toString("hex"),
+      "record": readAggregateRecord
+    },
+    "participantPayloadRow": {
+      "key": keyFor("authorityPayload", { ...readKeyFields, index: 0 }),
+      "hex": authorityReadPayloadHex
+    },
+    "expected": {
+      "ownerId": readAggregateRecord.targetOwner.ownerId,
+      "ownerLeaseGeneration": readAggregateRecord.targetOwner.ownerLeaseGeneration,
+      "authorityOwnerGeneration": "4",
+      "descriptor": readAggregateRecord.targetDescriptor,
+      "descriptorLifecycleGeneration": readAggregateRecord.targetDescriptorLifecycleGeneration,
+      "objectGeneration": "7",
+      "payload": authorityReadPayloadHex
+    }
+  }];
+
   return {
     spec: storage.spec, canonicalization: "RFC8785 (canonicalize@2.1.0)",
     byteEncoding: "jcsHex is exact UTF-8 storage bytes; no BOM or trailing newline",
@@ -260,6 +376,7 @@ export function generateAggregateStorageFixtures(schema) {
       inventory("no-membership-change-1", 1, false, undefined, NO_MEMBERSHIP_CHANGE_HEX)],
     rejected,
     directJoin: inventory("direct-join-1", 1, false, directJoinKeyFields),
+    authorityReadCases,
   };
 }
 

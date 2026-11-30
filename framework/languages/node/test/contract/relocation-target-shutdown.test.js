@@ -86,16 +86,33 @@ function targetFixture(runtime = new ZLinkHostServiceRelocationRuntime({}), mesh
   };
   const events = [];
   const authority = { kind: 'snapshot', ownerId: 'target-owner' };
-  const prepared = {
-    fence: { aggregateId: { value: 'aggregate' }, aggregateGeneration: 1n },
-    plan: { targetDescriptor: { meshName } }
-  };
   const stage = {
     offer: {
       prepare,
       authenticatedSourceNodeRid: 'source',
       prepareFingerprint: 'exact-prepare',
-      reservation: { prepared }
+      reservation: {
+        plan: {
+          targetDescriptor: { meshName, rid: 'target' },
+          targetDescriptorLifecycleGeneration: 6n,
+          targetOwner: { ownerId: 'target-owner', leaseGeneration: 14n },
+          participants: []
+        },
+        prepared: {
+          plan: {
+            envelope: { aggregateId: '00000000-0000-0000-0000-000000000017', aggregateGeneration: 1n },
+            participants: [],
+            targetDescriptor: { meshName, rid: 'target' },
+            targetDescriptorLifecycleGeneration: 6n,
+            capacity: { actors: 0, spots: 0 },
+            targetOwner: { ownerId: 'target-owner', leaseGeneration: 14n }
+          },
+          fence: {
+            aggregateId: { value: '00000000-0000-0000-0000-000000000017' },
+            aggregateGeneration: 1n
+          }
+        }
+      }
     },
     staging: {
       primaryAuthorityKey: { value: 'actor-key' },

@@ -49,6 +49,20 @@ internal sealed class ZLinkRuntimeTaskRunner
     }
 
     private static readonly AsyncLocal<ExecutionLease?> AmbientExecution = new();
+    internal static ExecutionLease? CurrentExecution => AmbientExecution.Value;
+
+    internal static ExecutionScope EnterExecution(ExecutionLease? lease)
+    {
+        var previous = AmbientExecution.Value;
+        AmbientExecution.Value = lease ?? previous;
+        return new ExecutionScope(previous);
+    }
+
+    internal readonly struct ExecutionScope(ExecutionLease? previous) : IDisposable
+    {
+        public void Dispose() => AmbientExecution.Value = previous;
+    }
+
     private readonly HashSet<Task> _active = [];
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly object _executionOwner;
@@ -255,16 +269,8 @@ internal sealed class ZLinkRuntimeTaskRunner
         TState state
     )
     {
-        var previous = AmbientExecution.Value;
-        AmbientExecution.Value = lease;
-        try
-        {
-            await callback(state, ShutdownToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            AmbientExecution.Value = previous;
-        }
+        using var scope = EnterExecution(lease);
+        await callback(state, ShutdownToken).ConfigureAwait(false);
     }
 
     private void RemoveCompletedTask(Task completed)
