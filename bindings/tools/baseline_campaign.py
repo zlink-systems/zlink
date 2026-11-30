@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the Single baselines that set each language's throughput targets.
+"""Measure the Single or Multi baselines that set each language's throughput targets.
 
 Usage: baseline_campaign.py --out DIR [--worktree REPO] [--preflight|--dry-run]
 Per cell: C once, then the language once; no reruns or medians (doc/perf/PERF_POLICY.md §1,
@@ -20,6 +20,11 @@ DEFAULT_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_PATTERNS = ['PAIR', 'PUBSUB', 'DEALER_DEALER', 'DEALER_ROUTER', 'ROUTER_ROUTER',
                     'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP']
 DEFAULT_TRANSPORTS = ['tcp', 'ws', 'wss', 'tls', 'inproc', 'ipc']
+MULTI_PATTERNS = ['DEALER_DEALER', 'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND',
+                  'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP', 'PUBSUB', 'STREAM']
+MULTI_SIZES = [64, 256, 1024, 4096, 16384, 65536]
+MULTI_STREAM_SIZES = [64, 256, 1024, 65536]
+MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
 PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
 TOOLCHAIN = [('python3', ['--version']), ('java', ['-version']), ('node', ['--version']),
@@ -32,7 +37,8 @@ def csv_values(value, convert=str):
 
 
 def result_dir(args, lang, pattern, transport, size):
-    return args.out / lang / pattern / transport / str(size)
+    root = args.out / 'multi' if args.suite == 'multi' else args.out
+    return root / lang / pattern / transport / str(size)
 
 
 def core_path(args):
@@ -74,22 +80,32 @@ def base_cmd(args, lang, role, pattern, transport, size):
     target = lang if role == 'lang' else 'c'
     root = args.worktree
     out = args.out / 'runner-artifacts' / target
+    if args.suite == 'multi':
+        out = args.out / 'runner-artifacts' / 'multi' / target
+    suite = '_multi' if args.suite == 'multi' else ''
     argv = ['--pattern', pattern, '--transports', transport, '--msg-sizes', str(size),
             '--runs', '1', '--duration', str(args.duration), '--results-dir', str(out),
             '--results-tag', f'baseline-{lang}-{pattern}-{transport}-{size}']
+    if args.suite == 'multi' and target == 'c' and args.c_build_dir:
+        argv += ['--build-dir', str(args.c_build_dir)]
     if target == 'c':
+        runner = root / f'bindings/c/perf/run_benchmarks{suite}.sh'
+        if args.suite == 'multi':
+            return [str(runner), *argv, '--reuse-build', '--core-version', args.core_version]
         build = args.c_build_dir or root / f'bindings/c/build-release-{args.core_version}'
-        return [str(root/'bindings/c/perf/run_benchmarks.sh'), *argv, '--build-dir', str(build),
-                '--reuse-build', '--core-version', args.core_version]
+        return [str(runner), *argv, '--build-dir', str(build), '--reuse-build', '--core-version', args.core_version]
     argv += ['--core-version', args.core_version]
-    if target in ('cpp', 'java', 'node', 'dotnet'):
+    if args.suite == 'multi' and target in ('cpp', 'java', 'node', 'dotnet', 'python'):
         argv += ['--reuse-build']
-    if target == 'go' and (root/'bindings/go/perf/build/single/perf_single').is_file():
+    elif target in ('cpp', 'java', 'node', 'dotnet'):
+        argv += ['--reuse-build']
+    if target == 'go' and (root/f'bindings/go/perf/build/{"multi/perf_multi" if args.suite == "multi" else "single/perf_single"}').is_file():
         argv += ['--reuse-build']
     rust_target = Path(os.environ.get('CARGO_TARGET_DIR', str(args.out/'rust-target')))
-    if target == 'rust' and (rust_target/'release/perf_pair').is_file():
+    rust_binary = 'perf_multi_dealer_dealer_server' if args.suite == 'multi' else 'perf_pair'
+    if target == 'rust' and (rust_target/'release'/rust_binary).is_file():
         argv += ['--reuse-build']
-    return [str(root/f'bindings/{target}/perf/run_benchmarks.sh'), *argv]
+    return [str(root/f'bindings/{target}/perf/run_benchmarks{suite}.sh'), *argv]
 
 
 def descendants(pid):
@@ -192,6 +208,8 @@ def parse(log):
             runtime = line.split(',', 2)[2].strip()
         elif 'Perf runtime libzlink:' in line:
             runtime = line.split('Perf runtime libzlink:', 1)[1].strip()
+        elif 'Go package runtime:' in line:
+            runtime = line.split('Go package runtime:', 1)[1].strip()
     start = re.search(r'GATE attempt=1 start_load1=([0-9.]+)', content)
     end = re.search(r'GATE attempt=1 end_load1=([0-9.]+).*exit=([0-9-]+)', content)
     unsupported = bool(re.search(r'(^|[, :])UNSUPPORTED[, :]|unsupported_transport|unsupported pattern|not supported|protocol not supported', content, re.I))
@@ -243,7 +261,10 @@ def ratio_for(args, lang, pat, tr, size):
 
 
 def write_report(args):
-    lines = ['# Single 기준값 캠페인 결과', '', '## 실행 설정', '',
+    multi = args.suite == 'multi'
+    suite_label = 'Multi' if multi else 'Single'
+    report_path = args.out / ('multi/report.md' if multi else 'report.md')
+    lines = [f'# {suite_label} 기준값 캠페인 결과', '', '## 실행 설정', '',
              f'- worktree: `{args.worktree}`', f'- Core version: `{args.core_version}`',
              f'- Core runtime: `{runtime_path(args)}`',
              '- 각 칸은 C 1회 직후 언어 1회, runs 1. timeout은 hang으로 기록하며 재실행하지 않음.', '']
@@ -252,6 +273,8 @@ def write_report(args):
         for pat in args.patterns:
             for tr in args.transports:
                 for size in args.sizes:
+                    if multi and pat == 'STREAM' and size not in MULTI_STREAM_SIZES:
+                        continue
                     x = load_info(args, lang, pat, tr, size, 'lang').get('runtime')
                     if x:
                         runtimes.add(x)
@@ -267,26 +290,34 @@ def write_report(args):
                     cl, al = c.get('latency'), a.get('latency')
                     lat = al/cl if al is not None and cl else None
                     state = f'{a.get("status", "미완료")}/C:{c.get("status", "미완료")}'
+                    if multi and pat == 'STREAM' and size not in MULTI_STREAM_SIZES:
+                        c = a = {'status': '해당 없음'}
+                        state, rv, cl, al, lat = '해당 없음', None, None, None, None
                     lines.append(f'| {tr} | {size} | {fmt(c.get("throughput"))} | {fmt(a.get("throughput"))} | {fmt(rv)}% | {fmt(cl,3)} | {fmt(al,3)} | {fmt(lat,2)}× | {fmt(c.get("start_load"),2)}/{fmt(a.get("start_load"),2)} | {fmt(c.get("end_load"),2)}/{fmt(a.get("end_load"),2)} | {state} |')
             lines.append('')
-        lines += [f'### {lang} 구간 요약 (inproc 포함, 판정 제외)', '', '| Pattern | Transport | ≤1KiB 비율 평균 | ≥4KiB 비율 최소 | 6칸 latency 배수 평균 | 메모 |', '|---|---|---:|---:|---:|---|']
+        latency_summary = 'latency 배수 평균' if multi else '6칸 latency 배수 평균'
+        lines += [f'### {lang} 구간 요약 (inproc 포함, 판정 제외)', '', f'| Pattern | Transport | ≤1KiB 비율 평균 | ≥4KiB 비율 최소 | {latency_summary} | 메모 |', '|---|---|---:|---:|---:|---|']
         for pat in args.patterns:
             for tr in args.transports:
-                small = [ratio_for(args, lang, pat, tr, s) for s in args.sizes if s <= 1024]
-                large = [ratio_for(args, lang, pat, tr, s) for s in args.sizes if s >= 4096]
+                pat_sizes = [s for s in args.sizes if not (multi and pat == 'STREAM' and s not in MULTI_STREAM_SIZES)]
+                small = [ratio_for(args, lang, pat, tr, s) for s in pat_sizes if s <= 1024]
+                large = [ratio_for(args, lang, pat, tr, s) for s in pat_sizes if s >= 4096]
                 vals = []
-                for s in args.sizes:
+                for s in pat_sizes:
                     c = load_info(args, lang, pat, tr, s, 'c')
                     a = load_info(args, lang, pat, tr, s, 'lang')
                     if c.get('latency') and a.get('latency'):
                         vals.append(a['latency']/c['latency'])
                 avgsmall = sum(small)/len(small) if small and all(x is not None for x in small) else None
                 ming = min(large) if large and all(x is not None for x in large) else None
-                avglat = sum(vals)/len(vals) if len(vals) == len(args.sizes) and vals else None
+                avglat = sum(vals)/len(vals) if len(vals) == len(pat_sizes) and vals else None
                 lines.append(f'| {pat} | {tr} | {fmt(avgsmall)}% | {fmt(ming)}% | {fmt(avglat,2)}× | {"판정 제외" if tr == "inproc" else ""} |')
         lines += ['', f'### {lang} 분류별 요약 (inproc 제외)', '', '| 분류 | ≤1KiB 최소 / 중앙값 | ≥4KiB 최소 / 중앙값 |', '|---|---:|---:|']
-        groups = [('단순', ['PAIR', 'PUBSUB', 'DEALER_DEALER']), ('routed', ['DEALER_ROUTER', 'ROUTER_ROUTER']),
-                  ('req-reply', ['DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP'])]
+        groups = ([('단순', ['DEALER_DEALER', 'PUBSUB', 'STREAM']),
+                   ('routed echo', ['DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND']),
+                   ('request/reply', ['DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP'])] if multi else
+                  [('단순', ['PAIR', 'PUBSUB', 'DEALER_DEALER']), ('routed', ['DEALER_ROUTER', 'ROUTER_ROUTER']),
+                   ('req-reply', ['DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP'])])
         for cat, pats in groups:
             band_vals = []
             for band in ([s for s in args.sizes if s <= 1024], [s for s in args.sizes if s >= 4096]):
@@ -297,7 +328,11 @@ def write_report(args):
                     for tr in args.transports:
                         if tr == 'inproc' or not band:
                             continue
-                        arr = [ratio_for(args, lang, pat, tr, s) for s in band]
+                        # Multi STREAM has no 4096/16384 cells; judge it on the sizes it runs.
+                        arr = [ratio_for(args, lang, pat, tr, s) for s in band
+                               if not (multi and pat == 'STREAM' and s not in MULTI_STREAM_SIZES)]
+                        if not arr:
+                            continue
                         v = (sum(arr)/len(arr) if all(x is not None for x in arr) else None) if band[0] <= 1024 else (min(arr) if all(x is not None for x in arr) else None)
                         if v is not None:
                             vals.append(v)
@@ -306,7 +341,8 @@ def write_report(args):
                 band_vals.append(f'{fmt(min(vals) if vals else None)}% / {fmt(med)}%')
             lines.append(f'| {cat} | {band_vals[0]} | {band_vals[1]} |')
         lines.append('')
-    (args.out/'report.md').write_text('\n'.join(lines) + '\n')
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text('\n'.join(lines) + '\n')
 
 
 def selected_cells(args, langs=None):
@@ -314,6 +350,8 @@ def selected_cells(args, langs=None):
         for pat in args.patterns:
             for tr in args.transports:
                 for size in args.sizes:
+                    if args.suite == 'multi' and pat == 'STREAM' and size not in MULTI_STREAM_SIZES:
+                        continue
                     yield lang, pat, tr, size
 
 
@@ -338,14 +376,15 @@ def write_toolchain(args):
 
 def run_preflight(args, runtime):
     for lang in args.langs:
-        for tr in ('tcp', 'wss'):
-            if tr not in args.transports:
+        preflight_pattern = MULTI_PATTERNS[0] if args.suite == 'multi' else 'PAIR'
+        for tr in (('tcp',) if args.suite == 'multi' else ('tcp', 'wss')):
+            if args.suite == 'single' and tr not in args.transports:
                 continue
-            d = result_dir(args, lang, 'PAIR', tr, 64)
-            c = execute(args, runtime, lang, 'c', 'PAIR', tr, 64)
-            a = execute(args, runtime, lang, 'lang', 'PAIR', tr, 64)
+            d = result_dir(args, lang, preflight_pattern, tr, 64)
+            c = execute(args, runtime, lang, 'c', preflight_pattern, tr, 64)
+            a = execute(args, runtime, lang, 'lang', preflight_pattern, tr, 64)
             ratio = a.get('throughput')/c.get('throughput')*100 if a.get('throughput') and c.get('throughput') else None
-            print(f'PREFLIGHT {lang} PAIR {tr} 64 c={c.get("status")}:{fmt(c.get("throughput"))} lang={a.get("status")}:{fmt(a.get("throughput"))} ratio={fmt(ratio)}%', flush=True)
+            print(f'PREFLIGHT {lang} {preflight_pattern} {tr} 64 c={c.get("status")}:{fmt(c.get("throughput"))} lang={a.get("status")}:{fmt(a.get("throughput"))} ratio={fmt(ratio)}%', flush=True)
             if c.get('status') != 'complete' or a.get('status') != 'complete' or c.get('runtime') != str(runtime) or a.get('runtime') != str(runtime):
                 stamp = time.strftime('%Y%m%d-%H%M%S')
                 for role, info in [('c', c), ('lang', a)]:
@@ -369,11 +408,12 @@ def main():
     ap.add_argument('--core-dir', type=Path)
     ap.add_argument('--core-version', default='1.26.0')
     ap.add_argument('--langs', default=','.join(DEFAULT_LANGS))
-    ap.add_argument('--patterns', default=','.join(DEFAULT_PATTERNS))
-    ap.add_argument('--transports', default=','.join(DEFAULT_TRANSPORTS))
-    ap.add_argument('--sizes', default=','.join(map(str, DEFAULT_SIZES)))
+    ap.add_argument('--suite', choices=('single', 'multi'), default='single')
+    ap.add_argument('--patterns')
+    ap.add_argument('--transports')
+    ap.add_argument('--sizes')
     ap.add_argument('--duration', type=int, default=5)
-    ap.add_argument('--timeout', type=int, default=120)
+    ap.add_argument('--timeout', type=int)
     ap.add_argument('--c-build-dir', type=Path)
     ap.add_argument('--preflight', action='store_true')
     ap.add_argument('--dry-run', action='store_true')
@@ -382,9 +422,10 @@ def main():
     args.worktree = args.worktree.expanduser().resolve()
     args.c_build_dir = args.c_build_dir.expanduser().resolve() if args.c_build_dir else None
     args.langs = csv_values(args.langs)
-    args.patterns = csv_values(args.patterns)
-    args.transports = csv_values(args.transports)
-    args.sizes = csv_values(args.sizes, int)
+    args.patterns = csv_values(args.patterns) if args.patterns else (MULTI_PATTERNS if args.suite == 'multi' else DEFAULT_PATTERNS)
+    args.transports = csv_values(args.transports) if args.transports else (MULTI_TRANSPORTS if args.suite == 'multi' else DEFAULT_TRANSPORTS)
+    args.sizes = csv_values(args.sizes, int) if args.sizes else (MULTI_SIZES if args.suite == 'multi' else DEFAULT_SIZES)
+    args.timeout = args.timeout if args.timeout is not None else (300 if args.suite == 'multi' else 120)
     runtime = runtime_path(args)
     if args.dry_run:
         for lang, pat, tr, size in selected_cells(args):
