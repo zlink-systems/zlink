@@ -52,12 +52,6 @@ export type ZLinkAuthorityMutation =
   | (AuthorityContract.ZLinkAuthorityMutation & {
       readonly relocation?: AuthorityRelocation | null;
     })
-  | {
-      readonly kind: 'relocate';
-      readonly target: AuthorityContract.ZLinkObjectCreationTarget;
-      readonly payload: Uint8Array;
-      readonly relocation: AuthorityRelocation;
-    }
   | ZLinkAuthorityNewOwnerMutation;
 export type ZLinkAuthorityCompareExchangeResult =
   | ({ readonly kind: 'stored' } & Omit<ZLinkAuthoritySnapshot, 'kind'>)

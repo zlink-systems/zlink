@@ -235,31 +235,7 @@ export class ZLinkInMemoryAuthorityStore {
       this.scanRevision++;
       return this.stored(row.snapshot);
     }
-    const ownerChange = mutation.kind === 'relocate' ? mutation.target : undefined;
-    const sourceAllocation = row.snapshot.allocation;
-    const allocation =
-      ownerChange === undefined
-        ? sourceAllocation
-        : {
-            ...sourceAllocation,
-            descriptor: { meshName: ownerChange.meshName, rid: ownerChange.nodeRid },
-            descriptorLifecycleGeneration: ownerChange.nodeLifecycleGeneration
-          };
-    if (ownerChange === undefined) {
-      if (!this.isOwnerLive(row.snapshot))
-        return { kind: 'conflict', current: this.read(keyValue) };
-    } else if (
-      !this.validation.isTargetLive(
-        allocation.descriptor,
-        allocation.descriptorLifecycleGeneration,
-        ownerChange.owner
-      ) ||
-      ((sourceAllocation.descriptor.meshName !== allocation.descriptor.meshName ||
-        !routingIdsEqual(sourceAllocation.descriptor.rid, allocation.descriptor.rid) ||
-        sourceAllocation.descriptorLifecycleGeneration !==
-          allocation.descriptorLifecycleGeneration) &&
-        !this.hasPlacementCapacity(allocation))
-    ) {
+    if (!this.isOwnerLive(row.snapshot)) {
       return { kind: 'conflict', current: this.read(keyValue) };
     }
     const actor =
@@ -276,8 +252,7 @@ export class ZLinkInMemoryAuthorityStore {
           );
     if (
       actor?.currentSpotKind === ZLinkSpotKind.User &&
-      (ownerChange !== undefined ||
-        previousActor?.currentSpotKind !== ZLinkSpotKind.User ||
+      (previousActor?.currentSpotKind !== ZLinkSpotKind.User ||
         previousActor.currentSpotId !== actor.currentSpotId ||
         previousActor.currentSpotGeneration !== actor.currentSpotGeneration)
     ) {
@@ -290,7 +265,7 @@ export class ZLinkInMemoryAuthorityStore {
     }
     const reincarnating =
       mutation.kind === 'put' && mutation.generationTransition === 'reincarnate';
-    const advancesOwner = reincarnating || ownerChange !== undefined;
+    const advancesOwner = reincarnating;
     if (
       (reincarnating && this.objectGeneration >= MAX_GENERATION) ||
       (advancesOwner && this.ownerGeneration >= MAX_GENERATION)
@@ -299,19 +274,8 @@ export class ZLinkInMemoryAuthorityStore {
     }
     const nextVersion = this.tryNextStoreVersion();
     if (nextVersion === undefined) return { kind: 'generationExhausted' };
-    if (ownerChange !== undefined) {
-      this.adjustCapacity('active', sourceAllocation, -1);
-      this.adjustCapacity('active', allocation, 1);
-    }
     row.snapshot = {
       ...row.snapshot,
-      ...(ownerChange === undefined
-        ? {}
-        : {
-            allocation,
-            ownerId: ownerChange.owner.ownerId,
-            ownerLeaseGeneration: ownerChange.owner.leaseGeneration
-          }),
       ...(reincarnating ? { objectGeneration: ++this.objectGeneration } : {}),
       ...(advancesOwner ? { authorityOwnerGeneration: ++this.ownerGeneration } : {}),
       storeVersion: version(nextVersion),
@@ -1251,8 +1215,7 @@ export class ZLinkInMemoryAuthorityStore {
 export function validateAuthorityMutation(mutation: ZLinkAuthorityMutation): void {
   if (mutation.kind === 'newOwner') return;
   if (mutation.relocation != null) encodeAuthorityAggregate(undefined, mutation.relocation);
-  if (mutation.kind === 'delete' || mutation.kind === 'restore' || mutation.kind === 'relocate')
-    return;
+  if (mutation.kind === 'delete' || mutation.kind === 'restore') return;
   if (mutation.kind === 'rebindOwnerLease') {
     if (
       mutation.expectedOwner.ownerId !== mutation.targetOwner.ownerId ||

@@ -13,6 +13,7 @@ import {
   encodeAuthorityAggregate,
   standaloneActorOwnerChange
 } from '../../packages/framework/src/runtime/locations/authority-relocation-record';
+import { decodeRoutingId } from '../../packages/framework/src/runtime/routing-id';
 import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
 import { MessageChannel } from 'node:worker_threads';
 import path from 'node:path';
@@ -4543,14 +4544,37 @@ function actorJoinLocationStore(
     async compareExchangeAuthority(_key: unknown, expected: any, mutation: any) {
       if (removed || expected.value !== current.storeVersion.value)
         return { kind: 'conflict', current: await this.readAuthority() };
-      if (mutation.kind === 'relocate') {
-        const target = mutation.target;
+      if (mutation.kind === 'newOwner') {
+        const relocation = current.relocation;
+        assert.ok(relocation);
+        assert.equal(relocation.relocationId, mutation.relocationId);
+        const target = relocation.target;
+        assert.ok(target);
+        assert.equal(target.attemptGeneration, mutation.targetAttemptGeneration);
+        const owner = {
+          ownerId: target.ownerId,
+          leaseGeneration: target.ownerLeaseGeneration
+        };
+        const replies = mutation.acceptedReplies.map((request: any) =>
+          RelocationReplyStore.accepted(request, owner)
+        );
+        if (replies.length > 0) {
+          const writer = writerCondition(owner);
+          const saved = await replyProvider.write({
+            conditions: replies.map((reply: any) => ({ kind: 'missing' as const, key: reply.key })),
+            mutations: [{ kind: 'put', key: writer.key, bytes: writer.expected }, ...replies]
+          });
+          assert.equal(saved.kind, 'applied');
+        }
         publishOwnerChange(
           mutation.payload,
-          mutation.relocation,
-          target.owner,
-          { meshName: target.meshName, rid: target.nodeRid },
-          target.nodeLifecycleGeneration
+          commitAuthorityRelocation(relocation, mutation.relocationId),
+          owner,
+          {
+            meshName: current.allocation.descriptor.meshName,
+            rid: decodeRoutingId('', target.nodeRid)
+          },
+          target.nodeGeneration
         );
         return { ...current, kind: 'stored' };
       }

@@ -489,7 +489,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       validatePayloadSize(mutation.payload, 'Authority payload');
     }
     const rowKey = authorityKey(requireText(key.value, 'authority key'));
-    let capacityConflict = false;
     for (;;) {
       signal?.throwIfAborted();
       const current = await this.provider.read(rowKey, signal);
@@ -608,40 +607,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         ownerId: record.snapshot.ownerId,
         leaseGeneration: record.snapshot.ownerLeaseGeneration
       };
-      const ownerChange = mutation.kind === 'relocate' ? mutation : undefined;
-      const sourceAllocation = record.snapshot.allocation;
-      const targetAllocation =
-        ownerChange === undefined
-          ? sourceAllocation
-          : {
-              ...sourceAllocation,
-              descriptor: {
-                meshName: ownerChange.target.meshName,
-                rid: ownerChange.target.nodeRid
-              },
-              descriptorLifecycleGeneration: ownerChange.target.nodeLifecycleGeneration
-            };
-      const owner = ownerChange?.target.owner ?? currentOwner;
-      const leaseKey = ownerKey(owner.ownerId);
-      const targetFence =
-        ownerChange === undefined
-          ? undefined
-          : await this.readTargetCapacity(
-              ownerChange.target,
-              capacityScope(sourceAllocation.descriptor) ===
-                capacityScope(targetAllocation.descriptor)
-                ? { actors: 0, spots: 0 }
-                : sourceAllocation.capacity,
-              signal
-            );
-      if (ownerChange !== undefined) {
-        if (
-          targetFence === undefined ||
-          (capacityConflict && !(await this.capacityStillAvailable(targetFence.limits, signal)))
-        ) {
-          return { kind: 'conflict', current: snapshot };
-        }
-      } else if (
+      const leaseKey = ownerKey(currentOwner.ownerId);
+      if (
         mutation.kind !== 'restore' &&
         !sameLiveOwner(await this.provider.read(leaseKey, signal), record.snapshot)
       ) {
@@ -651,24 +618,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         mutation.kind === 'put' && mutation.generationTransition === 'reincarnate';
       const counters: readonly AuthorityCounter[] = reincarnating
         ? [OBJECT_COUNTER, AUTHORITY_OWNER_COUNTER]
-        : ownerChange === undefined
-          ? []
-          : [AUTHORITY_OWNER_COUNTER];
+        : [];
       const generations =
         counters.length === 0
           ? undefined
           : await this.issueAuthorityGenerations(key, counters, signal);
       if (counters.length !== 0 && generations === undefined)
         return { kind: 'generationExhausted' };
-      if (
-        ownerChange !== undefined &&
-        generations!.values[0]! <= snapshot.authorityOwnerGeneration
-      ) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.DataLost,
-          'The Location Store authority owner counter precedes its authority.'
-        );
-      }
       const nextRecord: AuthorityRecord | undefined =
         mutation.kind === 'delete'
           ? undefined
@@ -678,13 +634,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               visibleStoreVersion: undefined,
               snapshot: {
                 ...record.snapshot,
-                ...(ownerChange === undefined
-                  ? {}
-                  : {
-                      ownerId: owner.ownerId,
-                      ownerLeaseGeneration: owner.leaseGeneration,
-                      allocation: targetAllocation
-                    }),
                 ...(reincarnating ? { objectGeneration: generations!.values[0]! } : {}),
                 ...(generations === undefined
                   ? {}
@@ -714,15 +663,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             );
       const membershipConditions =
         actor?.currentSpotKind === ZLinkSpotKind.User &&
-        (ownerChange !== undefined ||
-          previousActor?.currentSpotKind !== ZLinkSpotKind.User ||
+        (previousActor?.currentSpotKind !== ZLinkSpotKind.User ||
           previousActor.currentSpotId !== actor.currentSpotId ||
           previousActor.currentSpotGeneration !== actor.currentSpotGeneration)
           ? await this.userSpotMembershipConditions(
               actor.currentSpotId,
               actor.currentSpotGeneration,
               signal,
-              owner
+              currentOwner
             )
           : [];
       if (!Array.isArray(membershipConditions))
@@ -737,11 +685,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             { kind: 'version', key: rowKey, expected: current.value.version },
             ...membershipConditions,
             ...(aggregateAbort?.conditions ?? []),
-            ...(targetFence !== undefined
-              ? [...targetFence.conditions, ...targetFence.limits]
-              : mutation.kind === 'restore'
-                ? []
-                : [leaseValueCondition(leaseKey, owner)]),
+            ...(mutation.kind === 'restore' ? [] : [leaseValueCondition(leaseKey, currentOwner)]),
             ...(generations?.conditions ?? [])
           ],
           mutations:
@@ -753,19 +697,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               : [
                   { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(nextRecord!) },
                   ...(aggregateAbort?.mutations ?? []),
-                  ...(generations?.mutations ?? []),
-                  ...(ownerChange === undefined
-                    ? []
-                    : capacityMutations(
-                        { ...sourceAllocation, active: -1 },
-                        { ...targetAllocation, active: 1 }
-                      ))
+                  ...(generations?.mutations ?? [])
                 ]
         },
         signal
       );
       if (result.kind === 'conflict') {
-        capacityConflict = ownerChange !== undefined;
         await macrotaskBoundary();
         continue;
       }

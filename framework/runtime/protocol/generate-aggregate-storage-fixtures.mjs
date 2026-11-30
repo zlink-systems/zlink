@@ -252,7 +252,9 @@ export function generateAggregateStorageFixtures(schema) {
   const authorityId = "user:42";
   const readAggregateId = "44444444-4444-4444-8444-444444444444";
   const readKeyFields = { prefix: "zlink:v11:", aggregateId: readAggregateId, aggregateGeneration: "1" };
-  const authorityPayloadHex = small.participantHashInputs.authorityPayloadHex;
+  // Encoded with ZLinkActorAuthorityPayloadCodec for this vector's target owner and node.
+  const authorityReadPayloadHex = "5a4c415501000000000055000100230a47616d652e4163746f7207757365723a34320105656e747279000000000000000301096f776e65722d746774000000000000000806746172676574020c0d000000000000000500000000000000000000264c8230";
+  const authorityReadPayloadSha256 = sha256(Buffer.from(authorityReadPayloadHex, "hex"));
   const readAggregateRecord = {
     "aggregateId": readAggregateId,
     "aggregateGeneration": "1",
@@ -310,7 +312,7 @@ export function generateAggregateStorageFixtures(schema) {
           "expectedStoreVersion": "9",
           "ownerTransition": "newOwner",
           "targetAuthorityOwnerGeneration": "4",
-          "authorityPayloadSha256": sha256(Buffer.from(authorityPayloadHex, "hex")),
+          "authorityPayloadSha256": authorityReadPayloadSha256,
           "membershipMutationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "relocation": {
             "relocationId": readAggregateId,
@@ -350,7 +352,7 @@ export function generateAggregateStorageFixtures(schema) {
     },
     "participantPayloadRow": {
       "key": keyFor("authorityPayload", { ...readKeyFields, index: 0 }),
-      "hex": authorityPayloadHex
+      "hex": authorityReadPayloadHex
     },
     "expected": {
       "ownerId": readAggregateRecord.targetOwner.ownerId,
@@ -359,7 +361,7 @@ export function generateAggregateStorageFixtures(schema) {
       "descriptor": readAggregateRecord.targetDescriptor,
       "descriptorLifecycleGeneration": readAggregateRecord.targetDescriptorLifecycleGeneration,
       "objectGeneration": "7",
-      "payload": authorityPayloadHex
+      "payload": authorityReadPayloadHex
     }
   }];
 
