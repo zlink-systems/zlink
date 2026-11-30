@@ -43,7 +43,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
     private static final String POOL_RELEASED = "completion worker releasedNanos";
     // Covers thread wake-up and clock-read jitter after the measured occupation ends; it is not
     // a spec deadline (01-submit-and-completion.ko.md §10.1 allows the late visit itself).
-    private static final long SCHEDULING_SLACK_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     private static final String MESH = "deadline-actors";
     private static final String TARGET = "deadline-target";
     private static final String SOURCE = "deadline-source";
@@ -125,10 +124,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
         }
         assertTrue(terminal <= dispatcher && occupation.end() <= dispatcher, output);
         assertTrue(dispatcher <= callback, output);
-        long bound = occupation.boundFrom(terminal);
-        assertTrue(
-                callback <= bound,
-                () -> "Join callback exceeded boundNanos=" + bound + "\n" + output);
     }
 
     private static long timestamp(String output, String field) {
@@ -261,16 +256,11 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
         }
         var occupation = new Occupation(poolEntered, stopped.get());
         System.out.println(POOL_RELEASED + ": " + occupation.end());
-        long bound = occupation.boundFrom(terminalObserved);
-        var callback = JOINS.poll(Math.max(0, bound - System.nanoTime()), TimeUnit.NANOSECONDS);
+        // Hang guard only: no callback latency is specified.
+        var callback = JOINS.poll(5, TimeUnit.SECONDS);
         System.out.println(CALLBACK + ": " + (callback == null ? "missing" : callback.arrival()));
         assertNotNull(
-                callback,
-                () ->
-                        "Join callback missing at boundNanos="
-                                + bound
-                                + ", terminalObservedNanos="
-                                + terminalObserved);
+                callback, () -> "Join callback missing, terminalObservedNanos=" + terminalObserved);
         assertEquals("local-player", callback.actorId());
         assertEquals(
                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
@@ -278,12 +268,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
                         .kind());
     }
 
-    private record Occupation(long start, long end) {
-        long boundFrom(long terminal) {
-            long occupiedAfterTerminal = Math.max(0, end - Math.max(terminal, start));
-            return terminal + occupiedAfterTerminal + SCHEDULING_SLACK_NANOS;
-        }
-    }
+    private record Occupation(long start, long end) {}
 
     private record JoinCallback(
             String actorId, ZLinkActorJoinCompletion completion, long arrival) {}
