@@ -101,7 +101,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
             RewindFailurePolicy.Reject => new(NetworkSyncActionValidationStatus.Rejected, arrivalTick, arrivalTick, 0),
             RewindFailurePolicy.Current => new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0),
             RewindFailurePolicy.Clamp when sampleRtt != long.MaxValue && youngestSent >= 0 =>
-                Clamp(claim, Math.Max(oldestSent, (long)Math.Ceiling(earliest)), Math.Min(arrivalTick - 1, youngestSent)),
+                Clamp(claim, Math.Max(oldestSent, (long)Math.Ceiling(earliest)), Math.Min(arrivalTick - 1, youngestSent), arrivalTick),
             RewindFailurePolicy.Clamp => new(NetworkSyncActionValidationStatus.Clamped, arrivalTick, arrivalTick, 0),
             _ => throw new ArgumentOutOfRangeException(nameof(policy))
         };
@@ -127,10 +127,11 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
     private long ToTimestampUnits(TimeSpan duration) =>
         checked((long)((Int128)duration.Ticks * timestampFrequency / TimeSpan.TicksPerSecond));
 
-    private static NetworkSyncActionValidation Clamp(double claim, long lower, long upper)
+    private static NetworkSyncActionValidation Clamp(double claim, long lower, long upper, long arrivalTick)
     {
+        // An empty interval has no end inside the 200 ms rewind bound (§9), so judge at the arrival tick.
         if (upper < lower)
-            return new(NetworkSyncActionValidationStatus.Clamped, upper, upper, 0);
+            return new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0);
         var tick = Math.Clamp(claim, lower, upper);
         var before = (long)Math.Floor(tick);
         var after = (long)Math.Ceiling(tick);

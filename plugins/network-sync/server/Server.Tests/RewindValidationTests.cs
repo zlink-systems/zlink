@@ -67,8 +67,8 @@ public sealed class RewindValidationTests
         validator.RecordSent(1, 701, 750_000);
         validator.Observe(1, "match", 1, 700, 1_000_000);
         var result = validator.Validate(1, 1_000, 700, 701, 0.5, 1_000_000, RewindFailurePolicy.Clamp);
-        Assert.Equal(NetworkSyncActionValidationStatus.Clamped, result.Status);
-        Assert.Equal(new NetworkSyncActionValidation(NetworkSyncActionValidationStatus.Clamped, 701, 701, 0), result);
+        // Sent snapshots end at 701 but the 200 ms bound starts at 800: no allowed moment, judge at arrival.
+        Assert.Equal(new NetworkSyncActionValidation(NetworkSyncActionValidationStatus.Current, 1_000, 1_000, 0), result);
     }
 
     [Fact]

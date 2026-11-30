@@ -155,6 +155,7 @@ public sealed class TimelineTests : IDisposable
         var first = Assert.IsType<JsonObject>(DecodeLastInput());
         Assert.Equal("49", (string?)first["target_tick"]);
         Assert.Equal("47", (string?)first["last_snapshot_tick"]);
+        Assert.True(first["actions"]![0]!.AsObject().ContainsKey("view"));
         Assert.Null(first["actions"]![0]!["view"]);
         Assert.Equal("0", (string?)first["actions"]![0]!["action_id"]);
         Assert.Equal("1", (string?)first["actions"]![1]!["action_id"]);
@@ -198,7 +199,9 @@ public sealed class TimelineTests : IDisposable
         _now = 250_000;
         Assert.False(_client.TryGetInterpolation(out _));
         Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
-        Assert.Null(DecodeLastInput()["actions"]![0]!["view"]);
+        var lastAction = DecodeLastInput()["actions"]![0]!.AsObject();
+        Assert.True(lastAction.ContainsKey("view"));
+        Assert.Null(lastAction["view"]);
     }
 
     [Theory]
