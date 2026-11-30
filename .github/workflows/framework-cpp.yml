@@ -47,6 +47,17 @@ on:
         required: false
         type: boolean
         default: false
+      windows_test_regex:
+        # Flaky closing rule (supervisor guide 5, 2026-11-30): repeat one Windows test under its own CI conditions.
+        description: Windows only - run just the ctest tests matching this regex instead of the unit and contract labels.
+        required: false
+        type: string
+        default: ''
+      windows_test_repeat:
+        description: Windows only - with windows_test_regex, repeat until the first failure up to this many runs.
+        required: false
+        type: number
+        default: 1
   workflow_call:
     inputs:
       skip_tests:
@@ -591,11 +602,15 @@ jobs:
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         run: |
+          $selection = @('-L', '^(unit|contract)$')
+          if ('${{ inputs.windows_test_regex }}' -ne '') {
+            $selection = @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}")
+          }
           ctest `
             --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
             -C Release `
             --output-on-failure `
-            -L "^(unit|contract)$"
+            @selection
           if ($LASTEXITCODE -ne 0) {
             throw "Framework C++ tests failed with exit code $LASTEXITCODE"
           }
