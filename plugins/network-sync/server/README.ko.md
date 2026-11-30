@@ -12,6 +12,10 @@
 - `match.OverloadPolicy(NetworkSyncOverloadPolicy.Resync)`가 기본값입니다. 다른 과부하 방식이 지원될 때만 바꾸십시오.
 - `match.LateActionPolicy(NetworkSyncLateActionPolicy.Drop)`가 기본값입니다. 협동·퍼즐 게임처럼 늦은 일회성 행동도 실행해야 하면 `NextTick`을 고르십시오.
 
+## Metrics
+
+서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. tag는 없습니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
+
 ## 검증
 
 `dotnet test Simulation.Tests`와 `dotnet test Server.Tests`(Server.Tests는 `ZLINK_REDIS_TEST_ENDPOINT`의 Redis가 필요합니다. 기본 `127.0.0.1:6379`). CI는 `.github/workflows/network-sync-server.yml`입니다.

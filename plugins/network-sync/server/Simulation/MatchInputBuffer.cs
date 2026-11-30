@@ -73,6 +73,18 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
                     player.Pending.Add(nextTick, new(default!, actions.ToArray(), false));
                 }
             }
+            else if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.Drop && !actions.IsEmpty)
+            {
+                var hasAcceptedAction = _lastActionIds.TryGetValue(actorId, out var lastActionId);
+                long dropped = 0;
+                foreach (var action in actions)
+                {
+                    if (!hasAcceptedAction || action.Id > lastActionId)
+                        dropped++;
+                }
+                if (dropped != 0)
+                    NetworkSyncMetrics.RecordLateDroppedActions(dropped);
+            }
             return new(InputDisposition.Late, timeline.Duration(clockMargin));
         }
         // Bound retained input even when the logical clock advances without a wakeup.
