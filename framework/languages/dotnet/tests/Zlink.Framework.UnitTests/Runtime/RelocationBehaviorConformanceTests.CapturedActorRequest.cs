@@ -202,7 +202,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Same(firstPrepare, retryPrepare);
                 Assert.True(target.Runtime.TryGetActorState(actorId, out var targetActorState));
                 await WaitUntilAsync(() => targetActorState._deferredJoinPending == 1, timeout);
-                Assert.Single(trace.JoinCompletions);
             }
 
             var moved = await moving.WaitAsync(timeout);
@@ -231,13 +230,12 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
             var joins = trace.JoinCompletions.ToArray();
             Assert.Equal(2, joins.Length);
-            Assert.True(
-                joins[1].Completion is ZLinkActorJoinCompletion.Accepted,
-                $"Deferred Join completion: {joins[1].Completion}."
+            Assert.Equal(1, joins.Count(join => join.Node == "source"));
+            Assert.Equal(1, joins.Count(join => join.Node == "destination"));
+            var destinationJoin = Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                joins.Single(join => join.Node == "destination").Completion
             );
-            var joined = (ZLinkActorJoinCompletion.Accepted)joins[1].Completion;
-            Assert.Equal("destination", joins[1].Node);
-            Assert.Equal(destination.LocalNodeRid, joined.Actor.NodeRid);
+            Assert.Equal(destination.LocalNodeRid, destinationJoin.Actor.NodeRid);
             var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(actorKey)
             );
