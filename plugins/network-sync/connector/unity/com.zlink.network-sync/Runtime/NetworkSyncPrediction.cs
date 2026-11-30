@@ -58,6 +58,7 @@ namespace Zlink.NetworkSync
         Matched,
         Replayed,
         Reset,
+        Ignored,
     }
 
     /// <summary>Runs a continuous local simulation and reconciles it with authoritative snapshots.</summary>
@@ -78,6 +79,7 @@ namespace Zlink.NetworkSync
         private int _count;
         private long _bufferedBytes;
         private ulong _tick;
+        private ulong? _firstPredictionTick;
 
         internal NetworkSyncPrediction(
             ulong tickUs,
@@ -122,6 +124,7 @@ namespace Zlink.NetworkSync
             if (totalSize > _maxBytes)
             {
                 Clear();
+                _firstPredictionTick = tick;
                 _tick = tick;
                 return;
             }
@@ -135,6 +138,7 @@ namespace Zlink.NetworkSync
             record.Size = (int)totalSize;
             _count++;
             _bufferedBytes += record.Size;
+            _firstPredictionTick ??= tick;
             _tick = tick;
             Trim();
         }
@@ -142,8 +146,11 @@ namespace Zlink.NetworkSync
         /// <summary>Compares a post-tick server snapshot and replays retained inputs when needed.</summary>
         internal PredictionReconcileResult Reconcile(ulong snapshotTick, TState? serverState)
         {
+            if (!_firstPredictionTick.HasValue || snapshotTick < _firstPredictionTick.Value)
+                return PredictionReconcileResult.Ignored;
+
             var record = Find(snapshotTick);
-            if (record is null || snapshotTick > _tick)
+            if (snapshotTick > _tick || record is null)
             {
                 Reset(serverState, snapshotTick);
                 return PredictionReconcileResult.Reset;
@@ -271,6 +278,7 @@ namespace Zlink.NetworkSync
         private void Clear()
         {
             while (_count != 0) RemoveOldest();
+            _firstPredictionTick = null;
         }
 
         private static ulong DivideRoundUp(decimal value, ulong divisor) => decimal.ToUInt64(decimal.Ceiling(value / divisor));
