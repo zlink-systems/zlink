@@ -34,15 +34,17 @@ def check(value, kind, definition, path):
             if name not in value:
                 raise ValueError(f'{path}.{name}: required')
             check(value[name], field_type, definition, f'{path}.{name}')
+        if kind == 'View' and int(value['from_tick']) >= int(value['to_tick']):
+            raise ValueError(f'{path}: from_tick must be less than to_tick')
     elif kind in definition['enums']:
         if value not in definition['enums'][kind]:
             raise ValueError(f'{path}: expected a declared {kind} name as a JSON string')
-    elif kind in ('u64', 'positive_u64', 'i64'):
+    elif kind in ('u64', 'positive_u64', 'i64', 'u16'):
         pattern = r'(?:0|[1-9][0-9]*)' if kind != 'i64' else r'(?:0|-?[1-9][0-9]*)'
         if not isinstance(value, str) or not re.fullmatch(pattern, value):
             raise ValueError(f'{path}: expected canonical decimal string')
         number = int(value)
-        lower, upper = (-(2**63), 2**63 - 1) if kind == 'i64' else (0, 2**64 - 1)
+        lower, upper = (-(2**63), 2**63 - 1) if kind == 'i64' else (0, 2**16 - 1 if kind == 'u16' else 2**64 - 1)
         if not lower <= number <= upper or (kind == 'positive_u64' and number == 0):
             raise ValueError(f'{path}: out of range')
     elif kind == 'string':

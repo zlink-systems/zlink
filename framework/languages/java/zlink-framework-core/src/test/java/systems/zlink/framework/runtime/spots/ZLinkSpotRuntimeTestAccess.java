@@ -1,11 +1,14 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
@@ -17,6 +20,10 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -27,7 +34,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -232,8 +238,8 @@ public final class ZLinkSpotRuntimeTestAccess {
     }
 
     public static CompletionStage<?> selectInstanceSpotTarget(
-            ZLinkSpotRuntime runtime, String meshName, String stableType, long deadline) {
-        return runtime.selectInstanceSpotTarget(meshName, stableType, OptionalLong.of(deadline));
+            ZLinkSpotRuntime runtime, String meshName, String stableType) {
+        return runtime.selectInstanceSpotTarget(meshName, stableType, null);
     }
 
     public static Map<String, ZLinkInternalMeshNode> routeMeshNodesByName(
@@ -247,5 +253,44 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static ZLinkLocationRepository authorityStore(Object operationHandler) {
         return ((ZLinkUserSpotOperationHandler) operationHandler).authorityStore;
+    }
+
+    public static CompletionStage<List<Message>> requestInstanceSpot(
+            ZLinkFrameworkRuntime runtime,
+            String spotId,
+            String stableType,
+            String meshName,
+            Message payload,
+            Optional<String> packetName,
+            String contentType,
+            Map<String, String> metadata,
+            Duration timeout,
+            SpotTransportAddress readyRoute,
+            SpotTransportAddressResolver resolver,
+            CompletableFuture<Void> requestAdmission) {
+        var owner = ZLinkFrameworkRuntimeTestAccess.channels(runtime).spotRequestOperations();
+        var operation =
+                ZLinkServiceOperationRegistry.<List<Message>>prepareRequestOperation(
+                        ZLinkServiceOperationIds.next());
+        var calls = ZLinkFrameworkRuntimeTestAccess.spots(runtime).instanceSpotCalls();
+        return owner.submit(
+                operation,
+                timeout,
+                () ->
+                        calls.request(
+                                spotId,
+                                stableType,
+                                meshName,
+                                payload,
+                                packetName,
+                                contentType,
+                                metadata,
+                                owner,
+                                operation,
+                                reply -> reply,
+                                readyRoute,
+                                resolver,
+                                requestAdmission),
+                Message::closeAll);
     }
 }

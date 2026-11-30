@@ -210,6 +210,41 @@ TEST (ActorMaintenanceJoin, DeferredJoinReleasesClaimBeforeNextActorTurn)
     EXPECT_TRUE (accepted);
 }
 
+TEST (ActorMaintenanceJoin, HostDrainWaitsForDeferredBarrierReleaseBeforeExecutorDrain)
+{
+    join_claim_fixture_t fixture;
+    auto reserved = fixture.owner.reserve_actor_join_barrier (fixture.actor);
+    ASSERT_TRUE (reserved);
+    std::promise<fw::detail::deferred_barrier_t::async_completion_t> callback;
+    ASSERT_TRUE (reserved.value ()->activate_async (
+      [&] (auto complete) { callback.set_value (std::move (complete)); }));
+    auto complete = callback.get_future ().get ();
+
+    std::promise<void> following_turn;
+    auto following_turn_done = following_turn.get_future ();
+    ASSERT_TRUE (
+      fixture.queue->try_post ("after-join-barrier", [&] { following_turn.set_value (); }));
+    std::promise<void> drain_waiting;
+    auto drain_waiting_done = drain_waiting.get_future ();
+    fixture.node->join_delivery_drain_wait_probe = [&] { drain_waiting.set_value (); };
+    auto drained = std::async (std::launch::async, [&] {
+        fw::detail::drain_spot_node_executors (*fixture.node,
+                                               std::chrono::steady_clock::now () + 2 * wait_budget);
+    });
+
+    const auto drain_wait_observed = drain_waiting_done.wait_for (wait_budget);
+    EXPECT_EQ (drain_wait_observed, std::future_status::ready)
+      << "Host drain did not register the deferred Actor join barrier";
+    EXPECT_EQ (following_turn_done.wait_for (0ms), std::future_status::timeout)
+      << "Actor turn advanced before the barrier release";
+
+    complete (fw::result_t<void>::success ());
+    fixture.settlement->flush ();
+    EXPECT_EQ (following_turn_done.wait_for (wait_budget), std::future_status::ready);
+    EXPECT_EQ (drained.wait_for (wait_budget), std::future_status::ready);
+    drained.get ();
+}
+
 TEST (ActorMaintenanceJoin, DeferredJoinCompletionKeepsSuccessorClaim)
 {
     join_claim_fixture_t fixture;

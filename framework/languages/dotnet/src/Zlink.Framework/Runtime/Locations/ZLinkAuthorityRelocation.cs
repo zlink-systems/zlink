@@ -113,8 +113,27 @@ internal sealed record ZLinkAuthorityRelocation(
         Fence coordinator,
         string originalStoreVersion
     ) =>
+        Phase == ServiceWireCodec.RelocationPhase.Captured
+        && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
+
+    internal bool HoldsRestoreSource(
+        Guid relocationId,
+        ZLinkAuthoritySnapshot authority,
+        Fence coordinator,
+        string originalStoreVersion
+    ) =>
+        Phase
+            is ServiceWireCodec.RelocationPhase.Captured
+                or ServiceWireCodec.RelocationPhase.Prepared
+        && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
+
+    private bool HoldsSourceFence(
+        Guid relocationId,
+        ZLinkAuthoritySnapshot authority,
+        Fence coordinator,
+        string originalStoreVersion
+    ) =>
         RelocationId == relocationId
-        && Phase == ServiceWireCodec.RelocationPhase.Captured
         && Source.NodeRid == authority.Allocation.Descriptor.Rid.ToHex()
         && Source.NodeGeneration == authority.Allocation.DescriptorLifecycleGeneration
         && Source.OwnerId == authority.OwnerId
@@ -125,6 +144,19 @@ internal sealed record ZLinkAuthorityRelocation(
         && Coordinator.OwnerId == coordinator.OwnerId
         && Coordinator.OwnerLeaseGeneration == coordinator.OwnerLeaseGeneration
         && Coordinator.ExpectedStoreVersion == originalStoreVersion;
+
+    internal bool AcceptsAttempt(TargetFence target) =>
+        (
+            Phase == ServiceWireCodec.RelocationPhase.Captured
+            || Phase == ServiceWireCodec.RelocationPhase.Prepared
+                && Target?.Identity == target.Identity
+        )
+        && (
+            Target?.AttemptGeneration is { } current
+                ? target.AttemptGeneration == current
+                    || current < long.MaxValue && target.AttemptGeneration == current + 1
+                : target.AttemptGeneration == 1
+        );
 
     internal static ZLinkAuthorityRelocation FromState(
         Guid id,

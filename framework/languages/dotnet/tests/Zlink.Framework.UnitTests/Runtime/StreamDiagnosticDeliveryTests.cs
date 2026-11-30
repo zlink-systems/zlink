@@ -34,10 +34,11 @@ public sealed class StreamDiagnosticDeliveryTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            options
-                .AddStreamNode("diagnostic-delivery")
-                .Bind("tcp://127.0.0.1:0")
-                .AddSession<FailingSession>();
+            var node = options.AddStreamNode("diagnostic-delivery").Bind("tcp://127.0.0.1:0");
+            if (failCreation)
+                node.AddSession<FailingSession>();
+            else
+                node.AddSession<SuccessfulSession>();
         });
         using var host = builder.Build();
         await host.StartAsync();
@@ -121,6 +122,22 @@ public sealed class StreamDiagnosticDeliveryTests
         }
 
         public IZLinkSessionContext Context { get; }
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    private sealed class SuccessfulSession(IZLinkSessionContext context) : IZLinkSession
+    {
+        public IZLinkSessionContext Context { get; } = context;
 
         public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;

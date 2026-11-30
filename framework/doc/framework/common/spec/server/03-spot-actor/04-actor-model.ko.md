@@ -335,6 +335,12 @@ Caller는 target RID, predicate, factory class 또는 placement callback을 지�
 
 Terminal submit을 시작할 때 end-to-end [deadline](../00-foundation/02-glossary.ko.md#deadline) 하나를 고정한다. 이 deadline은
 resolve, reservation, factory 실행과 Ready barrier 전체에 적용된다.
+Deadline까지 생성 terminal(Ready commit의 Store 응답 포함)이 확정되지 않으면 caller는 deadline에
+`DeadlineExceeded`로 끝나며 Store 응답을 기다리지 않는다. Deadline 전에 보낸 commit이 deadline 뒤에
+accepted되어도 그 caller의 결과는 바꾸지 않고, Store에 들어간 authority와 terminal record도 되돌리거나 다시 쓰지
+않는다. Actor가 실제로 생성됐는지는 Store authority가 정하며 이후 `Find`·create가 Store를 읽어 판정한다
+([Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)의
+timeout이 원격 업무를 되돌리지 않는 규칙과 같다).
 
 다음 .NET 발췌는 fluent call에서 required 값과 optional 값을 나누는 방법을 보여준다.
 
@@ -651,7 +657,9 @@ Gate·Yield·Actor claim과 self-request의 관찰은
   cleanup 뒤 새 reservation을 경쟁하며 앞선 application reply를 공유하지 않는다.
 - 같은 source Node RID·lifecycle generation·`OperationId`로 다시 보낸 create는 original deadline 뒤
   5분 안에서는 처음과 같은 semantic 결과(`Created`·`Rejected`·`Failed`와 optional reply)를 받고,
-  그 뒤 Ready authority가 없으면 새 reservation으로 다시 생성된다.
+  그 뒤 Ready authority가 없으면 새 reservation으로 다시 생성된다. 처음 caller가 deadline에
+  `DeadlineExceeded`로 끝난 뒤 terminal이 accepted된 경우에는 재전송이 저장된 terminal의 결과를 받으므로 처음
+  결과와 다를 수 있다(`DeadlineExceeded`는 terminal record가 아니다).
 - `Rejected`·`Failed` 뒤에는 `Find`가 Actor를 찾지 못하고 reserved capacity가 반환된다.
 - Durable lifecycle operation(Actor create·join, session bind)은 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)의
   판정 순서를 따르며 binding request를 0번 또는 1번 시작한다. 검증에는 선택 route가 준비된 상태에서 무관한

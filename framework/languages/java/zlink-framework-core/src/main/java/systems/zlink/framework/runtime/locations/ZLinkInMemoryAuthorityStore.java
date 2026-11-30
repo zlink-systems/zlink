@@ -46,11 +46,7 @@ final class ZLinkInMemoryAuthorityStore {
             relocationReplies = new HashMap<>();
     private final Map<UUID, AggregateState> aggregates = new HashMap<>();
     private final Map<String, byte[]> membershipMutations = new HashMap<>();
-    private final Map<AllocationCounterKey, CapacityCounter> actorAllocationCounters =
-            new HashMap<>();
-    private final Map<AllocationCounterKey, CapacityCounter> spotAllocationCounters =
-            new HashMap<>();
-    private final Map<TypeAllocationCounterKey, CapacityCounter> typeAllocationCounters =
+    private final Map<ZLinkCapacityCounters.Identity, CapacityCounter> capacityCounters =
             new HashMap<>();
     private long revision;
     private long objectGeneration;
@@ -1374,12 +1370,11 @@ final class ZLinkInMemoryAuthorityStore {
 
     private boolean canReserve(
             ZLinkMeshNodeDescriptor descriptor, ZLinkPlacementCapacityBundle bundle) {
-        AllocationCounterKey nodeKey =
-                new AllocationCounterKey(
-                        new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
-                        descriptor.lifecycleGeneration());
-        CapacityCounter actors = actorAllocationCounters.get(nodeKey);
-        CapacityCounter spots = spotAllocationCounters.get(nodeKey);
+        var nodeKey = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
+        CapacityCounter actors =
+                capacityCounters.get(ZLinkCapacityCounters.identity(nodeKey, "actors"));
+        CapacityCounter spots =
+                capacityCounters.get(ZLinkCapacityCounters.identity(nodeKey, "spots"));
         if (!hasCapacity(actors, descriptor.capacity().actors().limit(), bundle.actorSlots())
                 || !hasCapacity(spots, descriptor.capacity().spots().limit(), bundle.spotSlots())) {
             return false;
@@ -1402,13 +1397,27 @@ final class ZLinkInMemoryAuthorityStore {
             return false;
         }
         CapacityCounter type =
-                typeAllocationCounters.get(
-                        new TypeAllocationCounterKey(
-                                nodeKey.descriptor(),
-                                nodeKey.lifecycleGeneration(),
-                                delta.objectKind(),
-                                delta.stableType()));
+                capacityCounters.get(
+                        ZLinkCapacityCounters.identity(
+                                nodeKey,
+                                ZLinkCapacityCounters.spotType(
+                                        delta.objectKind(), delta.stableType())));
         return hasCapacity(type, capability.spotLimit(), delta.slots());
+    }
+
+    private DescriptorAdmission descriptorAdmissionForStandaloneCommit(
+            ZLinkMeshNodeDescriptorKey descriptorKey,
+            long lifecycleGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementCapacityBundle capacityBundle) {
+        ZLinkMeshNodeDescriptor descriptor =
+                descriptorLookup.find(descriptorKey, lifecycleGeneration, owner);
+        if (descriptor == null) {
+            return DescriptorAdmission.UNAVAILABLE;
+        }
+        return canReserve(descriptor, capacityBundle)
+                ? DescriptorAdmission.ACCEPTED
+                : DescriptorAdmission.CAPACITY_EXHAUSTED;
     }
 
     private static boolean hasCapacity(CapacityCounter counter, int limit, int requested) {
@@ -1445,7 +1454,7 @@ final class ZLinkInMemoryAuthorityStore {
         if (!move.matches(snapshot)
                 || participantIsPrepared(key)
                 || !ownerLeaseIsLive.test(target)
-                || descriptorAdmission(
+                || descriptorAdmissionForStandaloneCommit(
                                 move.targetDescriptor(),
                                 move.targetDescriptorLifecycleGeneration(),
                                 target,
@@ -1605,27 +1614,29 @@ final class ZLinkInMemoryAuthorityStore {
             ZLinkPlacementCapacityBundle bundle,
             int direction,
             boolean active) {
-        AllocationCounterKey nodeKey =
-                new AllocationCounterKey(
-                        allocation.descriptor(), allocation.descriptorLifecycleGeneration());
+        var nodeKey = allocation.descriptor();
         adjustCounter(
-                actorAllocationCounters.computeIfAbsent(nodeKey, ignored -> new CapacityCounter()),
+                capacityCounters.computeIfAbsent(
+                        ZLinkCapacityCounters.identity(nodeKey, "actors"),
+                        ignored -> new CapacityCounter()),
                 (long) direction * bundle.actorSlots(),
                 active);
         adjustCounter(
-                spotAllocationCounters.computeIfAbsent(nodeKey, ignored -> new CapacityCounter()),
+                capacityCounters.computeIfAbsent(
+                        ZLinkCapacityCounters.identity(nodeKey, "spots"),
+                        ignored -> new CapacityCounter()),
                 (long) direction * bundle.spotSlots(),
                 active);
         bundle.spotType()
                 .ifPresent(
                         delta ->
                                 adjustCounter(
-                                        typeAllocationCounters.computeIfAbsent(
-                                                new TypeAllocationCounterKey(
-                                                        nodeKey.descriptor(),
-                                                        nodeKey.lifecycleGeneration(),
-                                                        delta.objectKind(),
-                                                        delta.stableType()),
+                                        capacityCounters.computeIfAbsent(
+                                                ZLinkCapacityCounters.identity(
+                                                        nodeKey,
+                                                        ZLinkCapacityCounters.spotType(
+                                                                delta.objectKind(),
+                                                                delta.stableType())),
                                                 ignored -> new CapacityCounter()),
                                         (long) direction * delta.slots(),
                                         active));
@@ -1649,9 +1660,10 @@ final class ZLinkInMemoryAuthorityStore {
 
     private long activeCapacityOnLane(
             ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {
-        AllocationCounterKey key = new AllocationCounterKey(descriptor, lifecycleGeneration);
-        CapacityCounter actors = actorAllocationCounters.get(key);
-        CapacityCounter spots = spotAllocationCounters.get(key);
+        CapacityCounter actors =
+                capacityCounters.get(ZLinkCapacityCounters.identity(descriptor, "actors"));
+        CapacityCounter spots =
+                capacityCounters.get(ZLinkCapacityCounters.identity(descriptor, "spots"));
         return (actors == null ? 0 : actors.active) + (spots == null ? 0 : spots.active);
     }
 
@@ -1661,9 +1673,10 @@ final class ZLinkInMemoryAuthorityStore {
 
     private long pendingCapacityOnLane(
             ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {
-        AllocationCounterKey key = new AllocationCounterKey(descriptor, lifecycleGeneration);
-        CapacityCounter actors = actorAllocationCounters.get(key);
-        CapacityCounter spots = spotAllocationCounters.get(key);
+        CapacityCounter actors =
+                capacityCounters.get(ZLinkCapacityCounters.identity(descriptor, "actors"));
+        CapacityCounter spots =
+                capacityCounters.get(ZLinkCapacityCounters.identity(descriptor, "spots"));
         return (actors == null ? 0 : actors.pending) + (spots == null ? 0 : spots.pending);
     }
 
@@ -1675,8 +1688,8 @@ final class ZLinkInMemoryAuthorityStore {
     long[] kindCapacityOnLane(
             ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration, boolean actors) {
         CapacityCounter counter =
-                (actors ? actorAllocationCounters : spotAllocationCounters)
-                        .get(new AllocationCounterKey(descriptor, lifecycleGeneration));
+                capacityCounters.get(
+                        ZLinkCapacityCounters.identity(descriptor, actors ? "actors" : "spots"));
         return counter == null ? new long[] {0, 0} : new long[] {counter.active, counter.pending};
     }
 
@@ -1695,9 +1708,9 @@ final class ZLinkInMemoryAuthorityStore {
             ZLinkPlacementObjectKind kind,
             String stableType) {
         CapacityCounter counter =
-                typeAllocationCounters.get(
-                        new TypeAllocationCounterKey(
-                                descriptor, lifecycleGeneration, kind, stableType));
+                capacityCounters.get(
+                        ZLinkCapacityCounters.identity(
+                                descriptor, ZLinkCapacityCounters.spotType(kind, stableType)));
         return counter == null ? new long[] {0, 0} : new long[] {counter.active, counter.pending};
     }
 
@@ -1874,15 +1887,6 @@ final class ZLinkInMemoryAuthorityStore {
                     relocation);
         }
     }
-
-    private record AllocationCounterKey(
-            ZLinkMeshNodeDescriptorKey descriptor, long lifecycleGeneration) {}
-
-    private record TypeAllocationCounterKey(
-            ZLinkMeshNodeDescriptorKey descriptor,
-            long lifecycleGeneration,
-            ZLinkPlacementObjectKind objectKind,
-            String stableType) {}
 
     private static final class CapacityCounter {
         private long active;

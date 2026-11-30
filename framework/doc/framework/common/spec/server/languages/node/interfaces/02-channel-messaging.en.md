@@ -528,6 +528,13 @@ export interface ZLinkSessionSendCall {
 }
 ```
 
+The promise returned by `ZLinkSessionContext.close()` resolves after the session has finished closing,
+including the records the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)).
+When it is **called inside a handler turn of that session (including the connection callback), or inside asynchronous work started by such a turn**, the close finishes on the same session serial after
+that turn, so waiting would wait for its own turn. In that case it only starts the close and resolves the promise
+immediately (it does not reject — closing one's own session from a handler is a normal use). The close records are
+written by the close work after that turn.
+
 `onActorBindingReplaced(...)` is an optional callback run once on the previous session when the same
 Actor is bound to a new session. Before the callback, the framework moves the session to closing and
 rejects new inbound application dispatch. The application may notify the client through

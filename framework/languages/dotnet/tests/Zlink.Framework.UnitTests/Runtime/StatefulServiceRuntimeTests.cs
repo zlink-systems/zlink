@@ -5308,9 +5308,9 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken cancellationToken
         )
         {
-            cancellationToken.ThrowIfCancellationRequested();
             LastCreate = operation;
             Interlocked.Increment(ref _createCount);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(
                 new UserSpotOperationTerminal(
                     RequestResult.Ok,
@@ -5358,9 +5358,9 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken cancellationToken
         )
         {
-            cancellationToken.ThrowIfCancellationRequested();
             LastOperation = operation;
             Interlocked.Increment(ref _createCount);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,

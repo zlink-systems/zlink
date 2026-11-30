@@ -73,7 +73,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     {
         var deadline = Stopwatch.GetElapsedTime(0) + (absoluteDeadline - DateTimeOffset.UtcNow);
         var sourceActivation = actorState.LiveActivation;
-        var destination = ResolveDestination(sourceActivation, target);
         var actor = actorState.Actor;
         var sourceRef = actorState.NativeActorRef;
         var actorType = actorState.ActorType;
@@ -260,12 +259,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 .BeginPreparingAsync(
                     found.Snapshot,
                     sourceAuthority,
-                    PlanTargetAuthority(sourceAuthority, destination),
                     relocationId,
                     registration.ApplicationVersion,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            var destination = ResolveDestination(sourceActivation, target);
             var initialEnvelope = ZLinkCanonicalActorRelocationWriter.CreateInitial(
                 CreateImmutableRoot(
                     precommitSnapshot,
@@ -568,7 +567,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             //  is. The source neither reads nor writes the Store for it again; the
             //  next owner lookup decides from the Store authority.
             if (stopDeadline.IsCancellationRequested)
-                throw new ZLinkAuthorityUnsettledAtStopException();
+                throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                    sourcePreserved: false
+                );
             //  The Restore deadline is reached by time or by the caller's
             //  cancellation; from then on the Store calls that settle the
             //  attempt are no longer cancelled, and the source lease bounds
@@ -588,7 +589,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             {
                 //  Host relocation §14: a read that fails or is cancelled after the
                 //  stop deadline ends the settlement without another Store call.
-                throw new ZLinkAuthorityUnsettledAtStopException();
+                throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                    sourcePreserved: false
+                );
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -654,10 +657,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             )
                             .ConfigureAwait(false);
                     }
-                    catch (Exception) when (stopDeadline.IsCancellationRequested)
+                    catch (Exception error) when (stopDeadline.IsCancellationRequested)
                     {
                         //  A Preserve failure after the stop deadline is not retried.
-                        throw new ZLinkAuthorityUnsettledAtStopException();
+                        throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                            sourcePreserved: false,
+                            error: error
+                        );
                     }
                     catch (Exception error)
                         when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
@@ -673,7 +679,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 }
                 catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
                 {
-                    throw new ZLinkAuthorityUnsettledAtStopException();
+                    throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                        sourcePreserved: false
+                    );
                 }
                 continue;
             }
@@ -973,16 +981,21 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             CanonicalParticipantId = ZLinkCanonicalActorRelocationWriter.ParticipantId,
             SessionBinding = ZLinkSessionRelocationWire.CaptureBinding(boundSessionRoute),
         };
-        var publicationParticipant = new ZLinkAggregateRelocationParticipant(
-            participant,
-            sourceSnapshot.StoreVersion,
-            ZLinkAuthorityGenerationTransition.NewOwner,
-            relocatingAuthority,
-            ReadOnlyMemory<byte>.Empty
+        var digest = Convert.FromHexString(
+            sourceSnapshot.Relocation?.SourceInventorySha256
+                ?? ZLinkDirectRelocationInventory.Digest(
+                    participant.AuthorityKey,
+                    sourceSnapshot.StoreVersion,
+                    sourceSnapshot.Payload
+                )
         );
-        var digest = ZLinkAggregateInventoryDigest.Compute([publicationParticipant]);
         var relocationBytes = relocationId.ToByteArray(bigEndian: true);
-        return new ZLinkRelocationEnvelope(relocationId, 1, digest, [participant])
+        return new ZLinkRelocationEnvelope(
+            relocationId,
+            ZLinkAggregateInventory.RelocationFence(relocationId).AggregateGeneration,
+            digest,
+            [participant]
+        )
         {
             CanonicalRelocationHigh = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(
                 relocationBytes.AsSpan(0, 8)
@@ -1982,19 +1995,36 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             || !ZLinkStandaloneActorRelocationPrecommitCoordinator.HoldsTargetCommitFence(
                 current.Snapshot,
                 envelope,
-                prepare
+                prepare,
+                acceptReplacement: true
             )
         )
+        {
+            if (
+                authority
+                    is ZLinkAuthorityReadResult.Found
+                    {
+                        Snapshot.Relocation:
+                        { Phase: ServiceWireCodec.RelocationPhase.Prepared } progress,
+                    }
+                && progress.RelocationId == envelope.AggregateId
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.AlreadyExists,
+                    "The Actor representative authority has a different target attempt."
+                );
             throw new ZLinkRelocationTargetSettledException(
                 "Standalone Actor PREPARE no longer holds its expected source fence."
             );
+        }
 
         var effectiveTargetAuthorityOwnerGeneration =
             remoteJoinRecovery?.TargetAuthorityOwnerGeneration
             ?? participant.AuthorityOwnerGeneration;
         if (
             ToWireId(envelope.AggregateId) != prepare.RelocationId
-            || envelope.AggregateGeneration != 1
+            || envelope.AggregateGeneration
+                != ZLinkAggregateInventory.RelocationFence(envelope.AggregateId).AggregateGeneration
             || participant.ObjectKind != ZLinkPlacementObjectKind.Actor
             || recovery.ObjectKind != ZLinkPlacementObjectKind.Actor
             || recovery.AuthorityKey != participant.AuthorityKey
@@ -2030,6 +2060,29 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             throw DataLost(
                 "Standalone Actor reservation returned an invalid target authority generation."
             );
+
+        var precommit = new ZLinkStandaloneActorRelocationPrecommitCoordinator(authorityStore);
+        ZLinkStandaloneActorRelocationPrecommitCoordinator.VerifyCapturedInventory(
+            current.Snapshot,
+            participant.AuthorityKey,
+            prepare.Coordinator.ExpectedAuthorityStoreVersion
+        );
+
+        if (
+            current.Snapshot.Relocation?.Target is { } previous
+            && previous.AttemptGeneration != prepare.TargetAttemptGeneration
+        )
+        {
+            await DiscardSupersededTargetAsync(
+                    new(
+                        prepare.RelocationId.High,
+                        prepare.RelocationId.Low,
+                        previous.AttemptGeneration
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
 
         var node = runtime.GetSpotNodeRuntime(prepare.Target.NodeRid);
         var targetActivation = remoteJoinRecovery is null
@@ -2128,6 +2181,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         remoteJoinRecovery!.TargetSpotId,
                         actorState,
                         remoteJoinRequest,
+                        current.Snapshot.Relocation?.Phase
+                            == ServiceWireCodec.RelocationPhase.Prepared,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -2150,6 +2205,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 created,
                 admission
             );
+            await precommit
+                .PrepareTargetAsync(current.Snapshot, envelope, prepare, cancellationToken)
+                .ConfigureAwait(false);
             if (!slot.TrySetStage(stage))
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
@@ -2613,6 +2671,37 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         return steady == targetAuthority;
     }
 
+    private async ValueTask DiscardSupersededTargetAsync(
+        AttemptKey key,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!TryAcquireTargetAttempt(key, out var lease))
+            return;
+        using var attemptLease = lease;
+        var terminal = await lease
+            .Slot.RunAsync(() =>
+            {
+                if (lease.Slot.Abort is { } abort)
+                    return abort.Terminal;
+                if (lease.Slot.Stage is not { } stage)
+                    return null;
+                if (
+                    stage.AuthorityPublished
+                    || stage.TryBeginSettledCleanup(() => lease.Slot.TryRemoveStage(stage))
+                        is not { } previousPhase
+                )
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.AlreadyExists,
+                        "The previous Actor target attempt has already submitted cutover."
+                    );
+                return RegisterTargetAbortLocked(key, lease.Slot, stage, previousPhase).Terminal;
+            })
+            .ConfigureAwait(false);
+        if (terminal is not null)
+            await terminal.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     internal async ValueTask AbortTargetAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         RoutingId authenticatedSourceNodeRid
@@ -2798,8 +2887,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     && stage.RemoteJoinRecovery is { } remoteJoinRecovery
                 )
                 {
-                    if (!stage.CreatedTransferredActor)
-                        DetachTargetMembership(stage);
                     await runtime
                         .RollbackCanonicalRoutedActorJoinPreparationAsync(
                             remoteJoinRecovery.TargetSpotId,

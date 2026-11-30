@@ -615,7 +615,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     {
         _spot_queue = std::move (spot_queue);
         if (!_spot_queue && _worker_executor) {
-            _spot_queue = std::make_shared<queue_t> (*_worker_executor,
+            _spot_queue = std::make_shared<queue_t> (_worker_executor,
                                                      runtime::serial_execution_queue_options_t{},
                                                      queue_t::error_handler_t{}, _spot_policy);
         }
@@ -2016,13 +2016,18 @@ class spot_node_runtime_t
     struct spot_relocation_unit_t
     {
         spot_id_t spot_id;
+        placement_object_kind_t kind;
         std::string spot_type;
+        std::uint64_t object_generation;
+        bool per_actor_shell = false;
         std::vector<actor_ref_t> actors;
     };
     struct relocation_units_t
     {
         std::vector<spot_relocation_unit_t> spots;
         std::vector<actor_ref_t> standalone_actors;
+
+        bool empty () const noexcept { return spots.empty () && standalone_actors.empty (); }
     };
     explicit spot_node_runtime_t (std::shared_ptr<spot_node_builder_state_t> state);
 
@@ -2405,7 +2410,8 @@ class spot_node_runtime_t
     task_t<result_t<void>>
     deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                    const actor_join_completion_t &completion,
-                                   std::optional<spot_id_t> source_spot_id = std::nullopt);
+                                   std::optional<spot_id_t> source_spot_id = std::nullopt,
+                                   const char *stop_deadline_message = nullptr);
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     actor_application_queue (std::string_view actor_id) const;
     task_t<bool> notify_actor_application_ready (
@@ -2788,7 +2794,8 @@ class spot_node_runtime_t
       std::optional<spot_id_t> source_spot_id,
       std::function<void (result_t<void>)> completed,
       std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery =
-        {});
+        {},
+      const char *stop_deadline_message = nullptr);
     void enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
                                        std::vector<handoff_packet_t> backlog,
                                        service_provider_t &services,

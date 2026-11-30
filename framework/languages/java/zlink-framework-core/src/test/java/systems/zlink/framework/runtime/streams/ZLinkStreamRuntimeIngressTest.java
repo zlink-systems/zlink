@@ -1036,6 +1036,8 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.enqueue(PEER_A, frame("packet", "{}"));
         logger.addHandler(handler);
         try (var runtime = start(stream, 0)) {
+            // AutoCloseable.close() initiates async shutdown; teardown must await completion.
+            runtimes.add(runtime);
             long receivedAt = nextRead.get(5, TimeUnit.SECONDS);
             long elapsed = receivedAt - firstRead.get();
             System.err.println("Missing routing ID reader gap: " + elapsed / 1_000_000.0 + " ms");
