@@ -33,7 +33,7 @@ function descriptor(kind, state = 0) {
   };
 }
 
-async function fixture(t, kind, initial) {
+async function fixture(t, kind, initial, timeoutMs = 1000) {
   let rows = initial;
   let live = true;
   let routeReady = false;
@@ -86,8 +86,8 @@ async function fixture(t, kind, initial) {
   const { placementCreate } = host.createActorManagerOptions();
   const create = () =>
     kind === 'actor'
-      ? placementCreate('actor', 'room', false, { meshName: 'play', timeoutMs: 1000 })
-      : spots.getOrCreate('spot', 'room').inMesh('play').timeout(1000).submit();
+      ? placementCreate('actor', 'room', false, { meshName: 'play', timeoutMs })
+      : spots.getOrCreate('spot', 'room').inMesh('play').timeout(timeoutMs).submit();
   return {
     reservations,
     makeRouteReady() {
@@ -108,7 +108,10 @@ for (let iteration = 1; iteration <= 40; iteration++) {
     for (const change of ['serving', 'removed', 'weight', 'capacity', 'lease', 'deadline']) {
       test(`${iteration}: ${kind} Preparing discovery -> ${change}`, async (t) => {
         const row = descriptor(kind);
-        const f = await fixture(t, kind, [row]);
+        // Only the 'deadline' change reaches the creation deadline, under mock timers.
+        // The other changes test discovery, so their real-time deadline must not fire
+        // while the event loop is slow; the caller ends at its deadline (#6065).
+        const f = await fixture(t, kind, [row], change === 'deadline' ? 1000 : 60_000);
         if (change === 'deadline') t.mock.timers.enable({ apis: ['setTimeout'] });
         let settled = false;
         const result = f
