@@ -244,6 +244,71 @@ public sealed class InstanceSpotCreatingFollowTests
     }
 
     [Fact]
+    public async Task Request_deadline_cancels_a_store_read_owned_by_the_operation()
+    {
+        const string spotId = "instance-spot-deadline-held-read";
+        var time = new ControllableTimeProvider();
+        await using var target = await SpotCloseHost.StartAsync();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var initializing = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseInitialization = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        target.State.StoredMarker = "initial";
+        var initializationCalls = 0;
+        target.State.OnReinitialize = async _ =>
+        {
+            if (Interlocked.Increment(ref initializationCalls) == 1)
+            {
+                initializing.TrySetResult();
+                await releaseInitialization.Task;
+            }
+        };
+
+        try
+        {
+            var originalAttempt = target.RequestInstanceAsync(spotId);
+            await initializing.Task.WaitAsync(watchdog.Token);
+            await using var source = await SpotCloseHost.StartAsync(
+                target.Store,
+                timeProvider: time
+            );
+            target.Store.HoldAuthorityReadFor = spotId;
+            var timerCreated = time.WaitForNextTimerAsync(TimeSpan.FromMilliseconds(150));
+            var request = source.RequestInstanceAsync(
+                spotId,
+                "held-read-deadline",
+                TimeSpan.FromMilliseconds(150)
+            );
+            await timerCreated.WaitAsync(watchdog.Token);
+            await target.Store.AuthorityReadHeld.Task.WaitAsync(watchdog.Token);
+
+            time.AdvanceMonotonic(TimeSpan.FromMilliseconds(150));
+
+            var failure =
+                await Assert.ThrowsAsync<Zlink.Framework.Contracts.Errors.ZLinkFrameworkException>(
+                    () =>
+                        request.WaitAsync(watchdog.Token)
+                );
+            Assert.Equal(
+                Zlink.Framework.Contracts.Errors.ZLinkFrameworkErrorKind.DeadlineExceeded,
+                failure.Kind
+            );
+            await target.Store.AuthorityReadCanceled.Task.WaitAsync(watchdog.Token);
+            target.Store.HoldAuthorityReadFor = null;
+            releaseInitialization.TrySetResult();
+            _ = await originalAttempt.WaitAsync(watchdog.Token);
+        }
+        finally
+        {
+            target.Store.HoldAuthorityReadFor = null;
+            releaseInitialization.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task Instance_intent_waits_for_the_creating_activation_on_another_server()
     {
         const string spotId = "instance-spot-creating-follow";
