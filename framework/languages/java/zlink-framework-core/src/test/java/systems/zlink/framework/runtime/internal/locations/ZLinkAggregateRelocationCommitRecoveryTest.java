@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.locations;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -15,7 +16,9 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateR
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.Fixture;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.PausedCommitProvider;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
@@ -64,6 +67,47 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
     @Test
     void inMemoryLostReplyConfirmsTheRecordedAttempt() {
         confirmsTheRecordedAttempt(new ZLinkInMemoryLocationStore());
+    }
+
+    @Test
+    void providerNormalizesTheRemainingParticipantAfterRepresentativeCleanup() {
+        var provider = new PausedCommitProvider();
+        var store = new ZLinkProviderLocationRepository(provider);
+        var fixture = new Fixture(store, true);
+        var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
+        var memberKey = ZLinkProviderAuthorityRepository.authorityKey(MEMBER);
+        provider.failRow = memberKey;
+        var interrupted =
+                assertThrows(
+                        CompletionException.class, () -> commit(store, fixture.primary, prepared));
+        assertEquals("normalization stopped", interrupted.getCause().getCause().getMessage());
+
+        replaceRelocation(fixture, fixture.primary, null).toCompletableFuture().join();
+        var representative = fixture.read(fixture.primary);
+        assertNull(representative.relocation());
+        var memberBefore =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(memberKey, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        var ownerGeneration = fixture.read(MEMBER).authorityOwnerGeneration();
+        assertEquals(
+                ZLinkAggregateCommitResult.ALREADY_COMMITTED,
+                commit(store, fixture.primary, prepared));
+        var memberAfter =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(memberKey, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        assertNotEquals(memberBefore.version(), memberAfter.version());
+        assertEquals(ownerGeneration, fixture.read(MEMBER).authorityOwnerGeneration());
+        assertEquals(representative.storeVersion(), fixture.read(fixture.primary).storeVersion());
+        removeProgress(store);
+        assertEquals(fixture.targetOwner.ownerId(), fixture.read(MEMBER).ownerId());
     }
 
     private static void confirmsTheRecordedAttempt(ZLinkLocationRepository store) {
@@ -121,6 +165,20 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
                                                 PRIMARY,
                                                 0,
                                                 current.storeVersion())
+                                        .toCompletableFuture()
+                                        .join()),
+                () ->
+                        assertEquals(
+                                ZLinkAggregateCommitResult.STALE,
+                                store.commitAggregate(
+                                                FENCE,
+                                                List.of(),
+                                                OPEN,
+                                                PRIMARY,
+                                                2,
+                                                fixture.captured
+                                                        .relocation()
+                                                        .coordinatorExpectedStoreVersion())
                                         .toCompletableFuture()
                                         .join()),
                 () -> assertEquals(current.storeVersion(), fixture.read(PRIMARY).storeVersion()));
@@ -186,12 +244,15 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
                                                                     CompletableFuture.failedFuture(
                                                                             lost));
                                         }));
+        assertNotEquals(fixture.owner, fixture.targetOwner);
         var published = fixture.coordinator.commit(second, List.of(), OPEN).toCompletableFuture();
         assertNull(fixture.read(PRIMARY).relocation());
         assertEquals(FENCE, published.join().fence());
 
         var next = nextRelocation(fixture.read(PRIMARY));
         replaceRepresentativeRelocation(fixture, next).toCompletableFuture().join();
+        var representativeBeforeProbe = fixture.read(PRIMARY);
+        var memberBeforeProbe = fixture.read(MEMBER);
         ZLinkAggregateRelocationCoordinatorTestAccess.interceptCommit(
                 fixture.coordinator, ignored -> CompletableFuture.failedFuture(lost));
         assertEquals(
@@ -202,6 +263,8 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
                         .join()
                         .fence());
         assertEquals(next, fixture.read(PRIMARY).relocation());
+        assertProbePreservedAuthority(fixture, PRIMARY, representativeBeforeProbe);
+        assertProbePreservedAuthority(fixture, MEMBER, memberBeforeProbe);
 
         var wrongDigest = second.inventoryDigest();
         wrongDigest[0] ^= 1;
@@ -220,6 +283,15 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
         assertSame(lost, assertThrows(CompletionException.class, rejected::join).getCause());
     }
 
+    private static void assertProbePreservedAuthority(
+            Fixture fixture, String key, ZLinkAuthoritySnapshot before) {
+        var after = fixture.read(key);
+        assertEquals(fixture.targetOwner.ownerId(), after.ownerId());
+        assertEquals(fixture.targetOwner.leaseGeneration(), after.ownerLeaseGeneration());
+        assertEquals(before.storeVersion(), after.storeVersion());
+        assertEquals(before.authorityOwnerGeneration(), after.authorityOwnerGeneration());
+    }
+
     private static ZLinkAuthorityRelocation nextRelocation(ZLinkAuthoritySnapshot steady) {
         return ZLinkAuthorityRelocation.preparing(
                 steady, steady, new UUID(0, 99), "00".repeat(32), 1);
@@ -227,13 +299,18 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
 
     private static CompletionStage<Void> replaceRepresentativeRelocation(
             Fixture fixture, ZLinkAuthorityRelocation relocation) {
+        return replaceRelocation(fixture, PRIMARY, relocation);
+    }
+
+    private static CompletionStage<Void> replaceRelocation(
+            Fixture fixture, String key, ZLinkAuthorityRelocation relocation) {
         return fixture.store
-                .read(PRIMARY, OPEN)
+                .read(key, OPEN)
                 .thenCompose(
                         read -> {
                             var current = assertInstanceOf(ZLinkAuthoritySnapshot.class, read);
                             return fixture.store.compareExchange(
-                                    PRIMARY,
+                                    key,
                                     new ZLinkAuthorityExpectFound(current.storeVersion()),
                                     ZLinkAuthorityPut.relocation(current.payload(), relocation),
                                     OPEN);
@@ -251,13 +328,20 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
 
     private static ZLinkAggregateCommitResult commit(
             ZLinkLocationRepository store, ZLinkAggregateRelocationCoordinator.Prepared prepared) {
+        return commit(store, PRIMARY, prepared);
+    }
+
+    private static ZLinkAggregateCommitResult commit(
+            ZLinkLocationRepository store,
+            String primary,
+            ZLinkAggregateRelocationCoordinator.Prepared prepared) {
         return store.commitAggregate(
                         FENCE,
                         List.of(),
                         OPEN,
-                        PRIMARY,
+                        primary,
                         prepared.request().targetAttemptGeneration(),
-                        prepared.expectedStoreVersion(PRIMARY))
+                        prepared.expectedStoreVersion(primary))
                 .toCompletableFuture()
                 .join();
     }

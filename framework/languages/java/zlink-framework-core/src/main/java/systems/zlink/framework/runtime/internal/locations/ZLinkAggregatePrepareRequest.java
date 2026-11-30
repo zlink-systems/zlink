@@ -70,20 +70,42 @@ public record ZLinkAggregatePrepareRequest(
         }
     }
 
+    public int participantIndex(String authorityKey) {
+        int start = 0;
+        int end = participants.size();
+        while (start < end) {
+            int index = (start + end) >>> 1;
+            int order =
+                    ZLinkAggregateInventoryStore.compareKeys(
+                            participants.get(index).authorityKey(), authorityKey);
+            if (order == 0) return index;
+            if (order < 0) start = index + 1;
+            else end = index;
+        }
+        return -1;
+    }
+
     public int representativeIndex() {
         return representativeIndex(participants, ZLinkAggregateParticipant::authorityKey);
     }
 
-    static <T> int representativeIndex(List<T> participants, Function<T, String> key) {
-        // SpotWide has one Spot authority. An Actor-only aggregate uses its first authority.
-        for (int index = 0; index < participants.size(); index++) {
-            if (ZLinkAuthorityKeyCodec.decode(key.apply(participants.get(index)))
-                    .kind()
-                    .equals("spot")) {
-                return index;
+    /** A Spot is the root of its aggregate. Otherwise use the first canonical Actor key. */
+    public static <T> int representativeIndex(List<T> participants, Function<T, String> key) {
+        int selected = 0;
+        String selectedKey = key.apply(participants.getFirst());
+        boolean selectedSpot = ZLinkAuthorityKeyCodec.isSpot(selectedKey);
+        for (int index = 1; index < participants.size(); index++) {
+            String candidate = key.apply(participants.get(index));
+            boolean candidateSpot = ZLinkAuthorityKeyCodec.isSpot(candidate);
+            // Canonical authority keys contain only ASCII, including their escaped identities.
+            if ((candidateSpot && !selectedSpot)
+                    || (candidateSpot == selectedSpot && candidate.compareTo(selectedKey) < 0)) {
+                selected = index;
+                selectedKey = candidate;
+                selectedSpot = candidateSpot;
             }
         }
-        return 0;
+        return selected;
     }
 
     @Override

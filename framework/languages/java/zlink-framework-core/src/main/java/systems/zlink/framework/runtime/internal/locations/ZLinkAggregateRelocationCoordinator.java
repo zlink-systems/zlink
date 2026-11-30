@@ -722,6 +722,18 @@ public final class ZLinkAggregateRelocationCoordinator {
             String primaryKey,
             ZLinkAuthoritySnapshot primary,
             ZLinkStoreCancellation cancellation) {
+        if (entries.isEmpty()
+                || !entries.get(
+                                ZLinkAggregatePrepareRequest.representativeIndex(
+                                        entries,
+                                        ZLinkAggregateInventoryStore.StoredParticipant
+                                                ::authorityKey))
+                        .authorityKey()
+                        .equals(primaryKey)) {
+            return failed(
+                    new RelocationDataLostException(
+                            "sealed inventory representative differs from the relocation object"));
+        }
         List<SealedParticipant> result = new ArrayList<>(entries.size());
         CompletionStage<Void> reads = CompletableFuture.completedFuture(null);
         for (var entry : entries) {
@@ -760,15 +772,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                         });
                             });
         }
-        return reads.thenApply(
-                ignored -> {
-                    if (result.stream()
-                            .noneMatch(entry -> entry.authority().key().equals(primaryKey))) {
-                        throw new RelocationDataLostException(
-                                "sealed inventory omits the primary authority");
-                    }
-                    return List.copyOf(result);
-                });
+        return reads.thenApply(ignored -> List.copyOf(result));
     }
 
     public CompletionStage<Void> abortSource(

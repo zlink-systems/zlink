@@ -120,11 +120,17 @@ public final class ZLinkAuthorityRelocation {
     public boolean permitsAttemptReplacement(ZLinkAuthorityRelocation next) {
         if (!prepared() || next == null || !next.prepared()) return false;
         long attempt = integer(value.get("target").get("attemptGeneration"));
-        if (attempt == -1L) return false;
+        long requested = integer(next.value.get("target").get("attemptGeneration"));
+        if (attempt == requested || !acceptsTargetAttempt(attempt, requested)) return false;
         ObjectNode expected = json();
         ((ObjectNode) expected.get("target"))
-                .put("attemptGeneration", Long.toUnsignedString(attempt + 1));
+                .put("attemptGeneration", Long.toUnsignedString(requested));
         return expected.equals(next.value);
+    }
+
+    public static boolean acceptsTargetAttempt(long current, long requested) {
+        return requested != 0
+                && (requested == current || (current != -1L && requested == current + 1));
     }
 
     /** Compares the prepared record with the same record observed in another phase. */
@@ -306,7 +312,8 @@ public final class ZLinkAuthorityRelocation {
                         request.targetAttemptGeneration());
         var prepared = withPreparedTarget(value, target);
         if (existing != null
-                && !(existing.captured() && request.targetAttemptGeneration() == 1)
+                && !(existing.captured()
+                        && acceptsTargetAttempt(0, request.targetAttemptGeneration()))
                 && !existing.equals(prepared)
                 && !existing.permitsAttemptReplacement(prepared)) {
             throw new ZLinkAggregateRelocationCoordinator.AuthorityConflictException(

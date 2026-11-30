@@ -14,9 +14,12 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
@@ -77,11 +80,14 @@ final class ZLinkAggregateRelocationAttemptTest {
         }
     }
 
-    private static final class PausedCommitProvider implements ZLinkLocationStore {
+    static final class PausedCommitProvider implements ZLinkLocationStore {
         private final ZLinkInMemoryProviderLocationStore delegate =
                 new ZLinkInMemoryProviderLocationStore();
         private final AtomicBoolean pauseNextMarkerWrite = new AtomicBoolean();
-        private final CompletableFuture<Void> entered = new CompletableFuture<>();
+        ZLinkStoreKey pauseRow;
+        ZLinkStoreKey failRow;
+        final CompletableFuture<ZLinkStoreWriteResult> resumedWrite = new CompletableFuture<>();
+        private final CompletableFuture<ZLinkStoreWriteRequest> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> resume = new CompletableFuture<>();
 
         @Override
@@ -102,17 +108,25 @@ final class ZLinkAggregateRelocationAttemptTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            if (request.mutations().stream()
-                            .anyMatch(
-                                    mutation ->
-                                            mutation instanceof ZLinkStorePut put
-                                                    && put.key()
-                                                            .equals(
-                                                                    ZLinkProviderAuthorityRepository
-                                                                            .aggregateKey(FENCE)))
-                    && pauseNextMarkerWrite.compareAndSet(true, false)) {
-                entered.complete(null);
-                return resume.thenCompose(ignored -> delegate.write(request, cancellation));
+            for (var mutation : request.mutations()) {
+                if (!(mutation instanceof ZLinkStorePut put)) continue;
+                if (put.key().equals(failRow)) {
+                    failRow = null;
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("normalization stopped"));
+                }
+                if (put.key().equals(pauseRow)
+                        || (put.key().equals(ZLinkProviderAuthorityRepository.aggregateKey(FENCE))
+                                && pauseNextMarkerWrite.compareAndSet(true, false))) {
+                    pauseRow = null;
+                    entered.complete(request);
+                    return resume.thenCompose(ignored -> delegate.write(request, cancellation))
+                            .whenComplete(
+                                    (result, failure) -> {
+                                        if (failure == null) resumedWrite.complete(result);
+                                        else resumedWrite.completeExceptionally(failure);
+                                    });
+                }
             }
             return delegate.write(request, cancellation);
         }
@@ -121,7 +135,7 @@ final class ZLinkAggregateRelocationAttemptTest {
     private static void exercise(java.util.function.Supplier<ZLinkLocationRepository> store) {
         assertAll(
                 () -> replacesAttemptAndFencesCommit(new Fixture(store.get())),
-                () -> onePrepareWinsTheSameStoreVersion(new Fixture(store.get())),
+                () -> onlyOneRequestAdvancesToTheSameAttempt(new Fixture(store.get())),
                 () -> rejectsDifferentTarget(new Fixture(store.get())),
                 () -> {
                     var fixture = new Fixture(store.get());
@@ -144,7 +158,7 @@ final class ZLinkAggregateRelocationAttemptTest {
                         .readCapturedAuthority(
                                 FENCE.aggregateId(),
                                 PRIMARY,
-                                fixture.owner,
+                                fixture.targetOwner,
                                 fixture.target.rid(),
                                 fixture.target.lifecycleGeneration(),
                                 OPEN)
@@ -156,6 +170,7 @@ final class ZLinkAggregateRelocationAttemptTest {
 
         assertAll(
                 () -> assertEquals(2, attemptOf(fixture.read(PRIMARY))),
+                () -> assertEquals(observed.storeVersion(), fixture.read(PRIMARY).storeVersion()),
                 () -> assertEquals(member.storeVersion(), fixture.read(MEMBER).storeVersion()),
                 () -> assertEquals(member.relocation(), fixture.read(MEMBER).relocation()),
                 () -> assertArrayEquals(first.inventoryDigest(), second.inventoryDigest()),
@@ -195,7 +210,67 @@ final class ZLinkAggregateRelocationAttemptTest {
                                 .join());
     }
 
-    private static void onePrepareWinsTheSameStoreVersion(Fixture fixture) {
+    @Test
+    void providerRejectsTheSecondWriteFromTheSameRepresentativeVersion() {
+        var provider = new PausedCommitProvider();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var observed = fixture.read(PRIMARY);
+        var key = ZLinkProviderAuthorityRepository.authorityKey(PRIMARY);
+        var physical =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(key, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        provider.pauseRow = key;
+        var first = fixture.prepare(2, observed, fixture.target);
+        try {
+            CompletableFuture.anyOf(provider.entered, first).join();
+            assertTrue(provider.entered.isDone());
+            assertTrue(
+                    provider.entered
+                            .join()
+                            .conditions()
+                            .contains(new ZLinkStoreVersionCondition(key, physical.version())));
+            var winner = fixture.prepare(2, observed, fixture.target).join();
+            provider.resume.complete(null);
+            assertConflict(first::join);
+            assertInstanceOf(ZLinkStoreWriteConflict.class, provider.resumedWrite.join());
+            assertEquals(2, attemptOf(fixture.read(PRIMARY)));
+            fixture.coordinator.commit(winner, List.of(), OPEN).toCompletableFuture().join();
+        } finally {
+            provider.resume.complete(null);
+        }
+    }
+
+    @Test
+    void providerReplacementPreservesAggregateRecord() {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var key = ZLinkProviderAuthorityRepository.aggregateKey(FENCE);
+        var before =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(key, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        fixture.prepare(2, fixture.read(PRIMARY), fixture.target).join();
+        var after =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(key, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        assertArrayEquals(before.bytes(), after.bytes());
+        assertEquals(before.version(), after.version());
+    }
+
+    private static void onlyOneRequestAdvancesToTheSameAttempt(Fixture fixture) {
         fixture.prepare(1, fixture.captured, fixture.target).join();
         var observed = fixture.read(PRIMARY);
         var start = new CompletableFuture<Void>();
@@ -223,7 +298,7 @@ final class ZLinkAggregateRelocationAttemptTest {
                                                 .readCapturedAuthority(
                                                         FENCE.aggregateId(),
                                                         PRIMARY,
-                                                        fixture.owner,
+                                                        fixture.targetOwner,
                                                         fixture.other.rid(),
                                                         fixture.other.lifecycleGeneration(),
                                                         OPEN)
@@ -246,45 +321,64 @@ final class ZLinkAggregateRelocationAttemptTest {
     static final class Fixture {
         final ZLinkLocationRepository store;
         final ZLinkAggregateRelocationCoordinator coordinator;
-        private final ZLinkLocationOwnerToken owner;
+        final ZLinkLocationOwnerToken owner;
+        final ZLinkLocationOwnerToken targetOwner;
+        final String primary;
+        private final ZLinkMeshNodeDescriptor source;
+        private final boolean actorOnly;
         final ZLinkMeshNodeDescriptor target;
         private final ZLinkMeshNodeDescriptor other;
         final ZLinkAuthoritySnapshot captured;
         private final List<ZLinkAggregateRelocationCoordinator.SealedParticipant> inventory;
 
         Fixture(ZLinkLocationRepository store) {
+            this(store, false);
+        }
+
+        Fixture(ZLinkLocationRepository store, boolean actorOnly) {
+            this.actorOnly = actorOnly;
+            primary = actorOnly ? ZLinkAuthorityKeyCodec.actor("attempt-a") : PRIMARY;
             this.store = store;
             coordinator = new ZLinkAggregateRelocationCoordinator(store);
-            owner =
-                    assertInstanceOf(
-                                    ZLinkOwnerLeaseClaimed.class,
-                                    store.claimOwnerLease("attempt-owner", Duration.ofHours(1))
-                                            .toCompletableFuture()
-                                            .join())
-                            .token();
-            target = descriptor("attempt-target");
-            other = descriptor("attempt-other");
+            owner = claim("attempt-owner");
+            targetOwner = claim("attempt-target-owner");
+            source = descriptor("attempt-source", owner);
+            target = descriptor("attempt-target", targetOwner);
+            other = descriptor("attempt-other", targetOwner);
+            createSpot();
+            var member = createActor(MEMBER, "attempt-b", 2);
             List<ZLinkAggregateRelocationCoordinator.ExpectedParticipant> expected =
-                    List.of(createSpot(), createActor());
+                    List.of(
+                            actorOnly ? createActor(primary, "attempt-a", 3) : expected(PRIMARY),
+                            member);
             coordinator
                     .prepareSource(
-                            expected, PRIMARY, FENCE, 1, ZLinkAuthoritySnapshot::payload, OPEN)
+                            expected, primary, FENCE, 1, ZLinkAuthoritySnapshot::payload, OPEN)
                     .toCompletableFuture()
                     .join();
             captured =
                     coordinator
-                            .captureSource(expected, PRIMARY, FENCE, 1, OPEN)
+                            .captureSource(expected, primary, FENCE, 1, OPEN)
                             .toCompletableFuture()
                             .join();
             inventory =
                     coordinator
                             .readSealedInventory(
-                                    FENCE, new ZLinkAuthorityEntry(PRIMARY, captured), OPEN)
+                                    FENCE, new ZLinkAuthorityEntry(primary, captured), OPEN)
                             .toCompletableFuture()
                             .join();
         }
 
-        private ZLinkMeshNodeDescriptor descriptor(String rid) {
+        private ZLinkLocationOwnerToken claim(String ownerId) {
+            return assertInstanceOf(
+                            ZLinkOwnerLeaseClaimed.class,
+                            store.claimOwnerLease(ownerId, Duration.ofHours(1))
+                                    .toCompletableFuture()
+                                    .join())
+                    .token();
+        }
+
+        private ZLinkMeshNodeDescriptor descriptor(String rid, ZLinkLocationOwnerToken owner) {
             var descriptor =
                     ZLinkProviderAuthorityRepositoryTest.capacityDescriptor(
                             owner,
@@ -312,7 +406,7 @@ final class ZLinkAggregateRelocationAttemptTest {
                     kind == ZLinkPlacementObjectKind.ACTOR ? 0 : 8);
         }
 
-        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant createSpot() {
+        private void createSpot() {
             byte[] payload =
                     new ZLinkServiceAuthorityPayloadCodec()
                             .encodeUser(
@@ -321,25 +415,27 @@ final class ZLinkAggregateRelocationAttemptTest {
                                     "attempt-a",
                                     owner.ownerId(),
                                     owner.leaseGeneration(),
-                                    target.meshName(),
-                                    target.rid(),
-                                    target.lifecycleGeneration());
-            return create(
-                    ZLinkProviderAuthorityRepositoryTest.capacityRequest(PRIMARY, target, owner),
-                    payload);
+                                    source.meshName(),
+                                    source.rid(),
+                                    source.lifecycleGeneration());
+            create(
+                    ZLinkProviderAuthorityRepositoryTest.capacityRequest(PRIMARY, source, owner),
+                    payload,
+                    1);
         }
 
-        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant createActor() {
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant createActor(
+                String key, String id, int operation) {
             var request =
                     new ZLinkObjectReservationRequest(
                             ZLinkPlacementObjectKind.ACTOR,
-                            MEMBER,
+                            key,
                             "room",
                             "inline-v1:test",
                             new byte[32],
                             4,
-                            new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
-                            target.lifecycleGeneration(),
+                            new ZLinkMeshNodeDescriptorKey(source.meshName(), source.rid()),
+                            source.lifecycleGeneration(),
                             owner,
                             new byte[] {1},
                             ZLinkPlacementCapacityBundle.actor(1));
@@ -348,20 +444,20 @@ final class ZLinkAggregateRelocationAttemptTest {
                             .encode(
                                     ZLinkActorAuthorityPayloadCodec.State.READY,
                                     "room",
-                                    "attempt-b",
+                                    id,
                                     "attempt-a",
                                     read(PRIMARY).objectGeneration(),
                                     ZLinkSpotKind.USER.value(),
                                     owner.ownerId(),
                                     owner.leaseGeneration(),
-                                    target.meshName(),
-                                    target.rid(),
-                                    target.lifecycleGeneration());
-            return create(request, payload);
+                                    source.meshName(),
+                                    source.rid(),
+                                    source.lifecycleGeneration());
+            return create(request, payload, operation);
         }
 
         private ZLinkAggregateRelocationCoordinator.ExpectedParticipant create(
-                ZLinkObjectReservationRequest request, byte[] payload) {
+                ZLinkObjectReservationRequest request, byte[] payload, int operation) {
             var reservation =
                     assertInstanceOf(
                                     ZLinkObjectReserved.class,
@@ -370,10 +466,7 @@ final class ZLinkAggregateRelocationAttemptTest {
             var terminal =
                     new ZLinkCreationOperationTerminal(
                             new ZLinkCreationOperationIdentity(
-                                    target.rid(),
-                                    target.lifecycleGeneration(),
-                                    1,
-                                    request.objectKind() == ZLinkPlacementObjectKind.ACTOR ? 2 : 1),
+                                    source.rid(), source.lifecycleGeneration(), 1, operation),
                             reservation,
                             ZLinkCreationTerminalState.CREATED,
                             payload,
@@ -383,7 +476,10 @@ final class ZLinkAggregateRelocationAttemptTest {
                     store.commit(reservation, payload, terminal, OPEN)
                             .toCompletableFuture()
                             .join());
-            var key = request.authorityKey();
+            return expected(request.authorityKey());
+        }
+
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant expected(String key) {
             var snapshot = read(key);
             return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
                     key, snapshot.objectGeneration(), snapshot.authorityOwnerGeneration());
@@ -412,11 +508,12 @@ final class ZLinkAggregateRelocationAttemptTest {
                                                 inventoryEntry.ownerTransition(),
                                                 inventoryEntry.authorityPayload(),
                                                 inventoryEntry.membershipMutation(),
-                                                entry.key().equals(PRIMARY)
+                                                entry.key().equals(primary)
                                                         ? observed.storeVersion()
                                                         : inventoryEntry.expectedStoreVersion());
                                     })
                             .toList();
+            if (actorOnly) participants = participants.reversed();
             var request =
                     new ZLinkAggregateRelocationCoordinator.Request(
                             FENCE.aggregateId(),
@@ -426,15 +523,17 @@ final class ZLinkAggregateRelocationAttemptTest {
                             ZLinkProviderAuthorityRepositoryTest.goldenRoot(),
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             descriptor.lifecycleGeneration(),
-                            new ZLinkPlacementCapacityBundle(
-                                    1,
-                                    1,
-                                    java.util.Optional.of(
-                                            new ZLinkSpotTypeCapacityDelta(
-                                                    ZLinkPlacementObjectKind.USER_SPOT,
-                                                    "room",
-                                                    1))),
-                            owner,
+                            actorOnly
+                                    ? ZLinkPlacementCapacityBundle.actor(2)
+                                    : new ZLinkPlacementCapacityBundle(
+                                            1,
+                                            1,
+                                            java.util.Optional.of(
+                                                    new ZLinkSpotTypeCapacityDelta(
+                                                            ZLinkPlacementObjectKind.USER_SPOT,
+                                                            "room",
+                                                            1))),
+                            targetOwner,
                             captured.relocation().coordinatorExpectedStoreVersion());
             return coordinator.prepare(request, observed, OPEN).toCompletableFuture();
         }

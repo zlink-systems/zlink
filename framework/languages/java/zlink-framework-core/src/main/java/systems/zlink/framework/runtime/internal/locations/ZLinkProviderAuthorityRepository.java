@@ -812,7 +812,24 @@ final class ZLinkProviderAuthorityRepository {
                             conditions.add(
                                     new ZLinkStoreVersionCondition(
                                             marker, markerFound.value().version()));
-                            return requireLiveOwner(owner, conditions, cancellation)
+                            var representative =
+                                    preserve
+                                            ? completed(true)
+                                            : aggregateInventory
+                                                    .representativeIndex(
+                                                            fence,
+                                                            aggregate.participantCount(),
+                                                            aggregate.inventoryDigest(),
+                                                            cancellation)
+                                                    .thenApply(
+                                                            index -> index == participant.index());
+                            return representative
+                                    .thenCompose(
+                                            matches ->
+                                                    matches
+                                                            ? requireLiveOwner(
+                                                                    owner, conditions, cancellation)
+                                                            : completed(false))
                                     .thenCompose(
                                             live -> {
                                                 if (!live) {
@@ -2609,18 +2626,11 @@ final class ZLinkProviderAuthorityRepository {
                                                             Optional.of(
                                                                     ZLinkAggregateCommitResult
                                                                             .ALREADY_COMMITTED);
-                                                    return attempt
-                                                                    == ZLinkAuthorityRelocation
-                                                                            .CommitAttemptMatch
-                                                                            .CLEARED
-                                                            ? completed(alreadyCommitted)
-                                                            : normalizeAggregateParticipants(
-                                                                            fence,
-                                                                            request,
-                                                                            opaqueCancellation)
-                                                                    .thenApply(
-                                                                            ignored ->
-                                                                                    alreadyCommitted);
+                                                    return normalizeAggregateParticipants(
+                                                                    fence,
+                                                                    request,
+                                                                    opaqueCancellation)
+                                                            .thenApply(ignored -> alreadyCommitted);
                                                 }
                                                 if (!aggregateMarkersMatch(request, fence, rows)) {
                                                     return completed(
@@ -3669,17 +3679,13 @@ final class ZLinkProviderAuthorityRepository {
                             }
                             AuthorityRecord current = decode(found.value().bytes());
                             AggregateParticipantMarker marker = current.aggregate();
-                            if (marker == null) {
-                                return isNormalizedAggregateParticipant(
-                                                current, participant, request, committedPayload)
-                                        ? completed(null)
-                                        : failed(
-                                                new IllegalStateException(
-                                                        "aggregate participant was normalized to an unexpected state"));
+                            if (marker == null
+                                    || !marker.aggregateId().equals(fence.aggregateId())
+                                    || marker.aggregateGeneration()
+                                            != fence.aggregateGeneration()) {
+                                return completed(null);
                             }
-                            if (!marker.aggregateId().equals(fence.aggregateId())
-                                    || marker.aggregateGeneration() != fence.aggregateGeneration()
-                                    || marker.index() != index
+                            if (marker.index() != index
                                     || !marker.expectedStoreVersion()
                                             .equals(participant.expectedStoreVersion())
                                     || marker.ownerTransition() != participant.ownerTransition()) {
@@ -3733,27 +3739,6 @@ final class ZLinkProviderAuthorityRepository {
                                                         retry + 1);
                                             });
                         });
-    }
-
-    private static boolean isNormalizedAggregateParticipant(
-            AuthorityRecord current,
-            ZLinkAggregateParticipant participant,
-            ZLinkAggregatePrepareRequest request,
-            byte[] committedPayload) {
-        if (!Arrays.equals(current.payload(), committedPayload)
-                || current.objectGeneration() != participant.objectGeneration()
-                || current.allocation().state() != ZLinkPlacementAllocationState.ACTIVE
-                || current.visibleStoreVersion() != null) {
-            return false;
-        }
-        if (participant.ownerTransition() == ZLinkAuthorityGenerationTransition.NEW_OWNER) {
-            return current.ownerId().equals(request.targetOwner().ownerId())
-                    && current.ownerLeaseGeneration() == request.targetOwner().leaseGeneration()
-                    && current.allocation().descriptor().equals(request.targetDescriptor())
-                    && current.allocation().descriptorLifecycleGeneration()
-                            == request.targetDescriptorLifecycleGeneration();
-        }
-        return current.authorityOwnerGeneration() == participant.sourceAuthorityOwnerGeneration();
     }
 
     private CompletionStage<AggregateMarkerInstallation> installAggregateMarkers(
