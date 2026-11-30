@@ -31,7 +31,11 @@ for (const mode of ['progress', 'overflow', 'failure']) {
     );
     t.diagnostic(result.stdout + result.stderr);
     assert.ifError(result.error);
-    assert.equal(result.status, 0);
+    assert.equal(
+      result.status,
+      0,
+      `child status=${result.status} signal=${result.signal}\n${result.stdout}${result.stderr}`
+    );
     if (mode === 'failure') {
       assert.equal(
         result.stderr,

@@ -360,10 +360,7 @@ for (const staleMember of [false, true]) {
 
 async function spotWideMatrix(provider, staleMember, write) {
   const framework = require('../../packages/framework/dist');
-  const {
-    ZLinkLocationStoreRepository,
-    ZLinkLocationWriteIntent
-  } = require('../../packages/framework/dist/internal');
+  const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
   const {
     encodeAuthorityKey
   } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -375,9 +372,11 @@ async function spotWideMatrix(provider, staleMember, write) {
     ServiceRelocationDataLostError
   } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
   const {
-    aggregateDescriptor,
-    createReadyUserSpot
-  } = require('./helpers/location-aggregate-fixture');
+    registerAggregateActorNode,
+    createReadyActor,
+    readyUserSpotPayload
+  } = require('./helpers/location-aggregate-actor-fixture');
+  const { createReadyUserSpot } = require('./helpers/location-aggregate-fixture');
   const repository = new ZLinkLocationStoreRepository(provider);
   const aggregateId = '00000000-0000-4000-8000-000000005354';
   const spotId = 'matrix-room';
@@ -386,34 +385,18 @@ async function spotWideMatrix(provider, staleMember, write) {
   const actorKey = encodeAuthorityKey('actor', actorId);
   const source = { meshName: 'matrix', nodeRid: 'source', nodeLifecycleGeneration: 1n };
   if (write) {
-    const claimed = await repository.claimOwnerLease('source-owner', 60_000);
-    assert.equal(claimed.kind, 'claimed');
-    const target = { ...source, owner: claimed.token };
-    const descriptor = aggregateDescriptor(target, 4);
-    descriptor.populationCapacity.actors.limit = 4;
-    descriptor.objectCapabilities.push({
-      objectKind: 'actor',
-      stableType: 'player',
-      policy: 'recreate',
-      hasSnapshotAdapter: false,
-      limit: 4
-    });
-    await repository.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NewClaim);
-    const spot = await createReadyUserSpot(repository, spotId, target);
-    const key = { kind: 'actor', globalId: actorId };
-    const reserved = await repository.reserve({
-      key,
-      intent: {
-        stableType: 'player',
-        requestContentReference: 'matrix',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
-      },
+    const { allocation: target } = await registerAggregateActorNode(
+      repository,
+      source,
+      'source-owner',
+      'player'
+    );
+    const spot = await createReadyUserSpot(
+      repository,
+      spotId,
       target,
-      creatingPayload: Buffer.from('creating'),
-      capacity: { actors: 1, spots: 0 }
-    });
-    assert.equal(reserved.kind, 'reserved');
+      readyUserSpotPayload(spotId, target)
+    );
     const readyPayload = encodeActorAuthorityIdentity({
       actor: { actorId, nodeRid: source.nodeRid },
       actorType: 'player',
@@ -424,15 +407,7 @@ async function spotWideMatrix(provider, staleMember, write) {
       meshName: source.meshName,
       ownerNodeGeneration: 1n
     });
-    const committed = await repository.commit({
-      key,
-      reservationId: reserved.reservationId,
-      expectedStoreVersion: reserved.creating.storeVersion.value,
-      target,
-      readyPayload
-    });
-    assert.equal(committed.kind, 'committed');
-    const actor = committed.ready;
+    const actor = await createReadyActor(repository, actorId, 'player', target, readyPayload);
     const digest = await repository.storeAggregateInventory({
       aggregateId: { value: aggregateId },
       aggregateGeneration: 1n,

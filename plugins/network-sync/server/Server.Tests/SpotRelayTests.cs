@@ -108,6 +108,8 @@ public sealed class SpotRelayTests
 
         await fixture.Disconnected.Task.WaitAsync(ct);
         Assert.Equal(1, fixture.DisconnectCount);
+        if (delayAdmission)
+            Assert.Equal(0, fixture.CaptureCount);
     }
 
     private static async Task CheckLateInputAsync(
@@ -195,6 +197,14 @@ public sealed class SpotRelayTests
         Assert.Equal(2UL, snapshot.LastActionId);
         Assert.True(fixture.ActionValidations.Any(result => result?.Status == expectedValidation),
             $"Expected {expectedValidation} for view {fromTick}->{toTick} at snapshot {snapshot.Anchor.Tick}; observed {string.Join(", ", fixture.ActionValidations.Select(result => result?.Status))}.");
+        if (validView)
+        {
+            Assert.True(fixture.RewindFrames.TryPeek(out var frame));
+            Assert.Equal((long)fromTick, frame.FromTick);
+            Assert.Equal((long)toTick, frame.ToTick);
+            Assert.Equal(0.9999847412109375, frame.Fraction);
+            Assert.True(fixture.CaptureCount > 0);
+        }
         // The selected tick applies input 7 and action 5; later ticks reuse the held input 7.
         Assert.InRange(snapshot.Anchor.Tick, actionTargetTick, actionTargetTick + 5);
         Assert.Equal(12 + 7 * (int)(snapshot.Anchor.Tick - actionTargetTick), snapshot.State);
@@ -326,6 +336,8 @@ public sealed class SpotRelayTests
         public Channel<bool> Barriers { get; } = Channel.CreateUnbounded<bool>();
         public ConcurrentQueue<ulong> Submissions { get; } = new();
         public ConcurrentQueue<NetworkSyncActionValidation?> ActionValidations { get; } = new();
+        public ConcurrentQueue<NetworkSyncRewindFrame<int>> RewindFrames { get; } = new();
+        public int CaptureCount;
     }
 
     public sealed class ManualClock : TimeProvider
@@ -444,6 +456,7 @@ public sealed class SpotRelayTests
             fixture.Clock)
     {
         private int _state;
+        private NetworkSyncRewindHistory<int>? _history;
         private MatchFixture Fixture { get; } = fixture;
 
         protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
@@ -452,6 +465,8 @@ public sealed class SpotRelayTests
             match.RewindFailurePolicy(Fixture.RewindFailurePolicy);
             if (Fixture.EveryTickSnapshots)
                 match.SnapshotRate(30).MaxInterpolationDelay(TimeSpan.FromMilliseconds(200));
+            if (Fixture.EveryTickSnapshots)
+                _history = match.RewindHistory(() => { Interlocked.Increment(ref Fixture.CaptureCount); return _state; });
         }
 
         protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
@@ -485,6 +500,8 @@ public sealed class SpotRelayTests
                     var appliedAction = input.GetAction(action);
                     _state += appliedAction.Payload;
                     Fixture.ActionValidations.Enqueue(appliedAction.ViewValidation);
+                    if (_history is not null && _history.TryGet(appliedAction.ViewValidation, out var frame))
+                        Fixture.RewindFrames.Enqueue(frame);
                 }
             }
             Fixture.Steps.Writer.TryWrite(tick);

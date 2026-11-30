@@ -55,7 +55,7 @@ CORE_LIB="${ZLINK_LOCAL_CORE_RUNTIME}"
 RESULTS_ROOT="${DOTNET_DIR}/perf/results"
 PATTERN="ALL"
 TRANSPORTS="${PERF_TRANSPORTS:-}"
-MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,65536,131072,262144}"
+MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,4096,16384,65536}"
 DURATION="${PERF_SINGLE_DURATION_SECONDS:-5}"
 PART_COUNT="${PERF_PART_COUNT:-2}"
 RUNS="${PERF_RUNS:-1}"
@@ -158,7 +158,7 @@ Options:
   --pattern NAME        Pattern list (comma-separated) or ALL.
   --duration N          Active duration seconds (default: 5).
   --part-count N        Application frame count per measured message (1 or 2; default: 2).
-  --msg-sizes LIST      Message size list (default: 64,256,1024,65536,131072,262144).
+  --msg-sizes LIST      Message size list (default: 64,256,1024,4096,16384,65536).
   --transports LIST     Transport list override.
   --runs N              Iterations per configuration (default: 1).
   --build-dir PATH      Accepted for policy compatibility.

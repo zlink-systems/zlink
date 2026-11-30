@@ -60,6 +60,235 @@ test('node monitor adapter preserves the opaque native session routing id', () =
   assert.equal(observed.routingId, routingId);
 });
 
+test('session close records closed metric before its completion resolves', async (t) => {
+  const counts = [];
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) { counts.push({ name, value, labels }); }
+    },
+    sessionFactory(context) { return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  await runtime.findSession('close-metric-session').close();
+
+  assert.deepEqual(
+    counts
+      .filter((x) => x.name === 'zlink.stream.connections.closed')
+      .map(({ name, value }) => ({ name, value })),
+    [{ name: 'zlink.stream.connections.closed', value: 1 }]
+  );
+});
+
+test('handler turn close starts disconnect and returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  let context;
+  let closeReturned = false;
+  const socket = new FakeStreamSocket();
+  const runtime = createStreamRuntime({
+    socket,
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return { context, async onDispatch() { await context.close(); closeReturned = true; } };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('handler-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emitPacket('handler-close-metric-session', fakeHeader({ name: 'Close' }), fakeMessage('p'));
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
+});
+
+test('onConnected turn close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onConnected() { await context.close(); closeReturned = true; }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('connected-close-metric-session');
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
+});
+
+test('onDisconnected close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => {
+    recordClosed = resolve;
+  });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onDisconnected() {
+          await context.close();
+          closeReturned = true;
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('disconnected-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  runtime.findSession('disconnected-close-metric-session').enqueueDisconnected();
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(
+    counts.some((x) => x.name === 'zlink.stream.connections.closed'),
+    true
+  );
+});
+
+test('onError close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => {
+    recordClosed = resolve;
+  });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onError() {
+          await context.close();
+          closeReturned = true;
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('error-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  runtime.findSession('error-close-metric-session').enqueueDisconnected(new Error('closed'));
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(
+    counts.some((x) => x.name === 'zlink.stream.connections.closed'),
+    true
+  );
+});
+
+test('outside async close waits while a handler turn is active', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  let context;
+  let entered;
+  const enteredPromise = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let invokeClose;
+  const invokeClosePromise = new Promise((resolve) => { invokeClose = resolve; });
+  let closeStarted;
+  const closeStartedPromise = new Promise((resolve) => { closeStarted = resolve; });
+  let disconnected;
+  const disconnectedPromise = new Promise((resolve) => { disconnected = resolve; });
+  const socket = new FakeStreamSocket();
+  const runtime = createStreamRuntime({
+    socket,
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onDispatch() { entered(); await held; },
+        async onDisconnected() { disconnected(); }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('outside-close-metric-session');
+  const externalClose = (async () => {
+    await invokeClosePromise;
+    const closing = context.close();
+    closeStarted();
+    await closing;
+  })();
+  const externalCloseRecordedMetric = externalClose.then(() =>
+    counts.some((x) => x.name === 'zlink.stream.connections.closed')
+  );
+  socket.emitPacket('outside-close-metric-session', fakeHeader({ name: 'Hold' }), fakeMessage('p'));
+  await enteredPromise;
+  invokeClose();
+  await closeStartedPromise;
+  release();
+  await externalClose;
+  assert.equal(await externalCloseRecordedMetric, true);
+  await closedRecorded;
+  assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
+  await disconnectedPromise;
+});
+
 test('STREAM monitor ready snapshots do not create phantom sessions', async (t) => {
   const nativeEvents = [];
   const monitor = nodeMonitorBackend.wrapMonitorSocket({
@@ -2949,6 +3178,38 @@ test('stream session runtime replies with the admission error when a new request
     code: 'shutting_down',
     message: 'STREAM dispatch was rejected because the framework is draining.'
   });
+});
+
+test('route disconnect on a one-way packet completes session close', { timeout: 5000 }, async (t) => {
+  const socket = new FakeStreamSocket();
+  let disconnected;
+  const disconnectedPromise = new Promise((resolve) => { disconnected = resolve; });
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    headerDecoder: (header) => JSON.parse(header.getString(), streamHeaderReviver),
+    metrics: {
+      change() {},
+      count(name) { if (name === 'zlink.stream.connections.closed') recordClosed(); }
+    },
+    sessionFactory(context) {
+      return {
+        context,
+        async onDispatch() {
+          throw new framework.ZLinkRouteDisconnectedError('test.route', 512, 4);
+        },
+        async onDisconnected() { disconnected(); }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('session-route-disconnect');
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emitPacket('session-route-disconnect', fakeHeader({ name: 'OneWay' }), fakeMessage('p'));
+  await disconnectedPromise;
+  await closedRecorded;
 });
 
 test('stream session runtime keeps request streams open after route disconnect error replies', async () => {

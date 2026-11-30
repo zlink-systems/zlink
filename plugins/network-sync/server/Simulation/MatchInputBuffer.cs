@@ -57,30 +57,89 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
 
         var clockMargin = timeline.ClockTicksUntil(targetTick, receivedAt);
         if (clockMargin <= 0)
+        {
+            if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.NextTick && !actions.IsEmpty)
+            {
+                if (!AcceptActions(actorId, actions))
+                    return new(InputDisposition.DuplicateAction, timeline.Duration(clockMargin));
+
+                var nextTick = timeline.LatestTick.Tick + 1;
+                if (player.Pending.TryGetValue(nextTick, out var nextPending))
+                {
+                    player.Pending[nextTick] = nextPending with { Actions = MergeActions(nextPending.Actions, actions) };
+                }
+                else
+                {
+                    player.Pending.Add(nextTick, new(default!, actions.ToArray(), false));
+                }
+            }
             return new(InputDisposition.Late, timeline.Duration(clockMargin));
+        }
         // Bound retained input even when the logical clock advances without a wakeup.
         if (targetTick - timeline.LatestTick.Tick > _futureTicks)
             return new(InputDisposition.TooFarAhead);
 
         var margin = timeline.Duration(clockMargin);
-        if (player.Pending.ContainsKey(targetTick))
-            return new(InputDisposition.DuplicateTick, margin);
-
-        if (!actions.IsEmpty)
+        if (player.Pending.TryGetValue(targetTick, out var pending))
         {
-            ulong? previous = _lastActionIds.TryGetValue(actorId, out var last) ? last : null;
-            foreach (var action in actions)
-            {
-                if (previous is { } floor && action.Id <= floor)
-                    return new(InputDisposition.DuplicateAction, margin);
-                previous = action.Id;
-            }
+            if (pending.HasInput)
+                return new(InputDisposition.DuplicateTick, margin);
+            if (!AcceptActions(actorId, actions))
+                return new(InputDisposition.DuplicateAction, margin);
 
-            _lastActionIds[actorId] = previous!.Value;
+            player.Pending[targetTick] = pending with
+            {
+                Input = input,
+                Actions = MergeActions(pending.Actions, actions),
+                HasInput = true
+            };
+            return new(InputDisposition.Accepted, margin);
         }
 
-        player.Pending.Add(targetTick, new(input, actions.ToArray()));
+        if (!AcceptActions(actorId, actions))
+            return new(InputDisposition.DuplicateAction, margin);
+
+        player.Pending.Add(targetTick, new(input, actions.ToArray(), true));
         return new(InputDisposition.Accepted, margin);
+    }
+
+    private static SimulationAction<TAction>[] MergeActions(
+        SimulationAction<TAction>[] existing,
+        ReadOnlySpan<SimulationAction<TAction>> incoming)
+    {
+        var merged = new SimulationAction<TAction>[existing.Length + incoming.Length];
+        var existingIndex = 0;
+        var incomingIndex = 0;
+        var mergedIndex = 0;
+        while (existingIndex < existing.Length && incomingIndex < incoming.Length)
+        {
+            if (existing[existingIndex].Id < incoming[incomingIndex].Id)
+                merged[mergedIndex++] = existing[existingIndex++];
+            else
+                merged[mergedIndex++] = incoming[incomingIndex++];
+        }
+
+        existing.AsSpan(existingIndex).CopyTo(merged.AsSpan(mergedIndex));
+        mergedIndex += existing.Length - existingIndex;
+        incoming[incomingIndex..].CopyTo(merged.AsSpan(mergedIndex));
+        return merged;
+    }
+
+    private bool AcceptActions(string actorId, ReadOnlySpan<SimulationAction<TAction>> actions)
+    {
+        if (actions.IsEmpty)
+            return true;
+
+        ulong? previous = _lastActionIds.TryGetValue(actorId, out var last) ? last : null;
+        foreach (var action in actions)
+        {
+            if (previous is { } floor && action.Id <= floor)
+                return false;
+            previous = action.Id;
+        }
+
+        _lastActionIds[actorId] = previous!.Value;
+        return true;
     }
 
     public void Step(TickContext tick, INetworkSyncSimulation<TInput, TAction> simulation)
@@ -89,7 +148,8 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         {
             foreach (var (actorId, player) in _players)
             {
-                if (player.Pending.TryGetValue(tick.Tick, out var pending))
+                var hasPending = player.Pending.TryGetValue(tick.Tick, out var pending);
+                if (hasPending && pending.HasInput)
                 {
                     _tickInputs.Add(new(actorId, pending.Input, pending.Actions, tick.Tick, false));
                     continue;
@@ -98,18 +158,18 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
                 var input = player.LastAppliedTick is { } applied && tick.Tick - applied <= settings.MaxHeldTicks
                     ? player.LastInput
                     : simulation.GetMissingInput(actorId);
-                _tickInputs.Add(new(actorId, input, default, player.LastAppliedTick, true));
+                _tickInputs.Add(new(actorId, input, hasPending ? pending.Actions : default,
+                    player.LastAppliedTick, true));
             }
 
             simulation.Step(tick, CollectionsMarshal.AsSpan(_tickInputs));
 
             foreach (var input in _tickInputs)
             {
-                if (input.UsedFallbackInput)
-                    continue;
-
                 var player = _players[input.ActorId];
                 player.Pending.Remove(tick.Tick);
+                if (input.UsedFallbackInput)
+                    continue;
                 player.LastInput = input.Input;
                 player.LastAppliedTick = tick.Tick;
             }
@@ -131,7 +191,7 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         }
     }
 
-    private readonly record struct PendingInput(TInput Input, SimulationAction<TAction>[] Actions);
+    private readonly record struct PendingInput(TInput Input, SimulationAction<TAction>[] Actions, bool HasInput);
 
     private sealed class Player
     {
