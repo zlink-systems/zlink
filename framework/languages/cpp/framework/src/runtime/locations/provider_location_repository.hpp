@@ -437,10 +437,12 @@ class provider_location_repository_t final : public location_repository_t
   private:
     static std::optional<std::string> capacity_scope_from_key (std::string_view key);
 
+  public:
     static std::string capacity_counter_key (std::string_view scope,
                                              std::string_view dimension,
                                              std::string_view state);
 
+  private:
     static std::string capacity_scope (const object_creation_target_t &target);
 
     static std::string prefix_client_server (std::string_view channel_name);

@@ -166,7 +166,7 @@ internal sealed class ActorDestroyStore(
                 events.Write("closingCommitted");
             if (events.Owner && deleting && original is not null)
                 events.WriteAt(committed.StoreNow, "ownerDeleteCommitted");
-            if (!events.Owner && deleting && original is not null && events.Scenario is "d" or "f")
+            if (!events.Owner && deleting && original is not null)
                 RecordRelease(request, committed, original);
             if (
                 !events.Owner

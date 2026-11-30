@@ -425,22 +425,23 @@ class store_t final : public fw::location_store_t
         bool authority_delete = false;
         bool lease_put = false;
         bool lease_delete = false;
-        const bool observe_lease = owner && scenario == "f";
+        const auto captured_owner = original.load ();
+        const auto lease_prefix = [&] {
+            if (!captured_owner)
+                return std::string{};
+            const auto lease_key = owner_lease_key (captured_owner->owner);
+            return lease_key.value.substr (0, lease_key.value.find ('\0') + 1);
+        }();
+        const bool observe_lease = owner;
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<fw::store_put_t> (&mutation)) {
                 authority_put |= put->key.value == key.value;
-                const auto owner = original.load ();
-                const auto lease_prefix =
-                  owner ? owner_lease_key (owner->owner)
-                            .value.substr (0, owner_lease_key (owner->owner).value.find ('\0') + 1)
-                        : std::string{};
-                lease_put |= observe_lease && owner && put->key.value.starts_with (lease_prefix);
+                lease_put |=
+                  observe_lease && captured_owner && put->key.value.starts_with (lease_prefix);
             } else if (const auto *remove = std::get_if<fw::store_delete_t> (&mutation)) {
                 authority_delete |= remove->key.value == key.value;
             }
         }
-        if (lease_put)
-            co_return co_await write_lease (std::move (request));
         if (observe_lease) {
             std::lock_guard lock (lease_mutex);
             lease_delete =
@@ -469,13 +470,14 @@ class store_t final : public fw::location_store_t
         }
 
         std::optional<release_evidence_t> release;
-        if (authority_delete && previous && !owner && (scenario == "d" || scenario == "f"))
+        if (authority_delete && previous && !owner)
             release = co_await inspect_release (request, *previous);
         if (release && release->invalid_lease && scenario == "f"
             && !invalid_closing.exchange (true))
             events.emit ("callerObservedClosingForRelease");
 
-        auto result = co_await backend->write (std::move (request));
+        auto result = lease_put ? co_await write_lease (std::move (request))
+                                : co_await backend->write (std::move (request));
         if (const auto *applied = std::get_if<fw::store_write_applied_t> (&result)) {
             if (lease_delete)
                 events.emit ("ownerLeaseEnded", {}, applied->store_now);
@@ -637,9 +639,9 @@ class store_t final : public fw::location_store_t
         const auto payload = runtime::decode_direct_actor_authority_payload (row->payload);
         const auto lease = co_await repository.read_owner_lease (previous.owner.owner_id);
 
-        const auto capacity_key =
-          runtime::provider_location_repository_t::capacity_prefix (target.mesh_name, rid_hex)
-          + std::string ("actors\0active", 13);
+        const auto capacity_key = runtime::provider_location_repository_t::capacity_counter_key (
+          runtime::provider_location_repository_t::capacity_prefix (target.mesh_name, rid_hex),
+          "actors", "active");
         std::int64_t delta = 0;
         for (const auto &mutation : request.mutations) {
             const auto *add = std::get_if<fw::store_add_t> (&mutation);
@@ -880,6 +882,9 @@ class worker_t final : public fw::hosted_service_t
             } else if (verb == "fail-cas") {
                 _store->fail_cas ();
             } else if (verb == "destroy") {
+                if (arg != "remote" && arg != "duplicate" && arg != "stale" && arg != "fail"
+                    && arg != "retry" && arg != "admission")
+                    throw std::logic_error ("unknown destroy label " + arg);
                 if (_destroy.contains (arg))
                     throw std::logic_error ("Destroy label already started: " + arg);
                 const auto started = std::chrono::system_clock::now ();
@@ -916,6 +921,8 @@ class worker_t final : public fw::hosted_service_t
             } else if (verb == "end-lease") {
                 _store->end_lease ();
             } else if (verb == "allow-admission") {
+                if (_store->is_owner () || _args.at ("actor-destroy-scenario") != "admissionCheck")
+                    throw std::logic_error ("allow-admission requires the admissionCheck caller");
                 std::ofstream admission (prefix + ".admission");
                 admission << run;
                 admission.close ();
