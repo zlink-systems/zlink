@@ -1083,7 +1083,11 @@ final class ZLinkInMemoryAuthorityStore {
                                                     ZLinkAggregateRelocationCoordinator
                                                             .committedAuthorityPayload(
                                                                     participant.authorityPayload(),
-                                                                    state.request,
+                                                                    state.request
+                                                                            .targetDescriptor(),
+                                                                    state.request
+                                                                            .targetDescriptorLifecycleGeneration(),
+                                                                    state.request.targetOwner(),
                                                                     participant.ownerTransition()))
                                     .toList();
                     relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));

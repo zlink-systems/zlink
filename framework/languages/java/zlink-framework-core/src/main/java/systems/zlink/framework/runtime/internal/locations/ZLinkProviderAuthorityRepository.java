@@ -2563,7 +2563,10 @@ final class ZLinkProviderAuthorityRepository {
                                                     ZLinkAggregateRelocationCoordinator
                                                             .committedAuthorityPayload(
                                                                     participant.authorityPayload(),
-                                                                    request,
+                                                                    request.targetDescriptor(),
+                                                                    request
+                                                                            .targetDescriptorLifecycleGeneration(),
+                                                                    request.targetOwner(),
                                                                     participant.ownerTransition());
                                                 }
                                                 List<ZLinkStoreCondition> conditions =
@@ -3634,29 +3637,14 @@ final class ZLinkProviderAuthorityRepository {
                                             cancellation)
                                     .thenCompose(
                                             payload -> {
-                                                boolean moves =
-                                                        marker.ownerTransition()
-                                                                == ZLinkAuthorityGenerationTransition
-                                                                        .NEW_OWNER;
-                                                byte[] committedPayload =
-                                                        ZLinkAggregateRelocationCoordinator
-                                                                .committedAuthorityPayload(
-                                                                        payload,
-                                                                        request,
-                                                                        marker.ownerTransition());
                                                 AuthorityRecord next =
-                                                        moves
-                                                                ? current.relocatedTo(
-                                                                        committedPayload,
-                                                                        marker
-                                                                                .targetAuthorityOwnerGeneration(),
-                                                                        request.targetOwner(),
-                                                                        request.targetDescriptor(),
-                                                                        request
-                                                                                .targetDescriptorLifecycleGeneration())
-                                                                : current.normalizePreserved(
-                                                                        committedPayload,
-                                                                        Optional.empty());
+                                                        current.committedAggregateParticipant(
+                                                                payload,
+                                                                request.targetDescriptor(),
+                                                                request
+                                                                        .targetDescriptorLifecycleGeneration(),
+                                                                request.targetOwner(),
+                                                                Optional.empty());
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         List.of(
@@ -3703,7 +3691,11 @@ final class ZLinkProviderAuthorityRepository {
             byte[] payload) {
         byte[] committedPayload =
                 ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
-                        payload, request, participant.ownerTransition());
+                        payload,
+                        request.targetDescriptor(),
+                        request.targetDescriptorLifecycleGeneration(),
+                        request.targetOwner(),
+                        participant.ownerTransition());
         if (!Arrays.equals(current.payload(), committedPayload)
                 || current.objectGeneration() != participant.objectGeneration()
                 || current.allocation().state() != ZLinkPlacementAllocationState.ACTIVE
@@ -4624,21 +4616,13 @@ final class ZLinkProviderAuthorityRepository {
                                     .thenApply(
                                             payload -> {
                                                 AuthorityRecord projected =
-                                                        marker.ownerTransition()
-                                                                        == ZLinkAuthorityGenerationTransition
-                                                                                .NEW_OWNER
-                                                                ? record.relocatedTo(
-                                                                        payload,
-                                                                        marker
-                                                                                .targetAuthorityOwnerGeneration(),
-                                                                        aggregate.targetOwner(),
-                                                                        aggregate
-                                                                                .targetDescriptor(),
-                                                                        aggregate
-                                                                                .targetDescriptorLifecycleGeneration())
-                                                                : record.normalizePreserved(
-                                                                        payload,
-                                                                        record.pendingCreation());
+                                                        record.committedAggregateParticipant(
+                                                                payload,
+                                                                aggregate.targetDescriptor(),
+                                                                aggregate
+                                                                        .targetDescriptorLifecycleGeneration(),
+                                                                aggregate.targetOwner(),
+                                                                record.pendingCreation());
                                                 return snapshot(
                                                         projected,
                                                         found.value().version().value(),
@@ -5284,19 +5268,33 @@ final class ZLinkProviderAuthorityRepository {
                     .withCommittedRelocation(relocation);
         }
 
-        AuthorityRecord normalizePreserved(
-                byte[] next, Optional<ZLinkPendingObjectCreation> nextPendingCreation) {
+        AuthorityRecord committedAggregateParticipant(
+                byte[] sealedPayload,
+                ZLinkMeshNodeDescriptorKey target,
+                long targetLifecycleGeneration,
+                ZLinkLocationOwnerToken owner,
+                Optional<ZLinkPendingObjectCreation> nextPendingCreation) {
+            var transition = aggregate.ownerTransition();
+            byte[] payload =
+                    ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
+                            sealedPayload, target, targetLifecycleGeneration, owner, transition);
+            if (transition == ZLinkAuthorityGenerationTransition.NEW_OWNER) {
+                return relocatedTo(
+                        payload,
+                        aggregate.targetAuthorityOwnerGeneration(),
+                        owner,
+                        target,
+                        targetLifecycleGeneration);
+            }
             return new AuthorityRecord(
-                    next,
-                    objectGeneration,
-                    authorityOwnerGeneration,
-                    ownerId,
-                    ownerLeaseGeneration,
-                    allocation,
-                    nextPendingCreation,
-                    null,
-                    null,
-                    relocation == null ? null : relocation.phase("committed"));
+                            payload,
+                            objectGeneration,
+                            authorityOwnerGeneration,
+                            ownerId,
+                            ownerLeaseGeneration,
+                            allocation,
+                            nextPendingCreation)
+                    .withCommittedRelocation(relocation);
         }
 
         AuthorityRecord withCommittedRelocation(ZLinkAuthorityRelocation value) {

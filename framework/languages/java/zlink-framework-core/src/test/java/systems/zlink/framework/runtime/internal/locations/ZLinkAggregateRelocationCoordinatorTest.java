@@ -251,7 +251,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                         participant.authorityKey(),
                         new ZLinkAuthoritySnapshot(
                                 "committed-" + participant.authorityKey(),
-                                ZLinkAggregateRelocationCoordinator.projectAuthorityPayload(
+                                ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
                                         participant.authorityPayload(),
                                         prepared.targetDescriptor(),
                                         prepared.targetDescriptorLifecycleGeneration(),

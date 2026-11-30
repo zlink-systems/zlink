@@ -1013,14 +1013,18 @@ public final class ZLinkAggregateRelocationCoordinator {
         return writes;
     }
 
-    public static byte[] projectAuthorityPayload(
-            byte[] payload,
+    /** Returns the authority payload bytes that an aggregate commit publishes. */
+    public static byte[] committedAuthorityPayload(
+            byte[] sealedPayload,
             ZLinkMeshNodeDescriptorKey targetDescriptor,
             long targetGeneration,
             ZLinkLocationOwnerToken targetOwner,
             ZLinkAuthorityGenerationTransition transition) {
+        Objects.requireNonNull(sealedPayload, "sealedPayload");
+        Objects.requireNonNull(transition, "transition");
         byte[] application =
-                ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(payload);
+                ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(
+                        sealedPayload);
         var actorCodec =
                 new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec();
         var actor = actorCodec.decode(application);
@@ -1050,7 +1054,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                     || generation != targetGeneration)
                 throw new IllegalArgumentException(
                         "Preserved authority owner differs from target fence");
-            return payload;
+            return sealedPayload;
         }
         if (actor.isPresent()) {
             var value = actor.orElseThrow();
@@ -1088,22 +1092,6 @@ public final class ZLinkAggregateRelocationCoordinator {
                         targetDescriptor.rid(),
                         targetGeneration,
                         value.activationRecoveryState());
-    }
-
-    /** Returns the authority payload bytes that an aggregate commit publishes. */
-    public static byte[] committedAuthorityPayload(
-            byte[] sealedPayload,
-            ZLinkAggregatePrepareRequest request,
-            ZLinkAuthorityGenerationTransition transition) {
-        Objects.requireNonNull(sealedPayload, "sealedPayload");
-        Objects.requireNonNull(request, "request");
-        Objects.requireNonNull(transition, "transition");
-        return projectAuthorityPayload(
-                sealedPayload,
-                request.targetDescriptor(),
-                request.targetDescriptorLifecycleGeneration(),
-                request.targetOwner(),
-                transition);
     }
 
     private CompletionStage<Prepared> prepareAuthority(
