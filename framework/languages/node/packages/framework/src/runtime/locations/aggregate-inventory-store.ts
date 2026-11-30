@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
 import type { ZLinkLocationStore, ZLinkStoreKey } from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -60,6 +61,68 @@ type InventoryRequest = ZLinkAggregateFence & {
 
 export class ZLinkAggregateInventoryError extends Error {}
 
+export function standaloneActorInventoryDigest(
+  authorityKey: ZLinkAggregateParticipant['authorityKey'],
+  expectedStoreVersion: ZLinkAggregateParticipant['expectedStoreVersion'],
+  authorityPayload: Uint8Array
+): string {
+  return planAggregateInventory([
+    {
+      authorityKey,
+      expectedStoreVersion,
+      ownerTransition: 'newOwner',
+      authorityPayload,
+      membershipMutation: encodeMembershipMutation(undefined)
+    }
+  ]).tree.root.digestSha256;
+}
+
+const EMPTY_MEMBERSHIP_MUTATION = Buffer.from('[]', 'utf8');
+
+export function encodeMembershipMutation(
+  membership: ServiceRelocationMembership | undefined
+): Buffer {
+  if (membership === undefined) return EMPTY_MEMBERSHIP_MUTATION;
+  return Buffer.from(
+    JSON.stringify([
+      {
+        ...membership,
+        spotObjectGeneration: membership.spotObjectGeneration.toString(),
+        membershipEpoch: membership.membershipEpoch.toString()
+      }
+    ])
+  );
+}
+
+function planAggregateInventory(inputs: readonly ZLinkAggregateParticipant[]) {
+  const participants = inputs.map((participant, index) => {
+    const authorityPayload = Buffer.from(participant.authorityPayload);
+    const membershipMutation = Buffer.from(participant.membershipMutation);
+    if (!validMembershipMutationLength(membershipMutation)) {
+      throw new RangeError(
+        'Aggregate inventory participant membership mutation length is invalid.'
+      );
+    }
+    return {
+      authorityPayload,
+      membershipMutation,
+      entry: {
+        index,
+        authorityKey: participant.authorityKey.value,
+        expectedStoreVersion: participant.expectedStoreVersion.value,
+        ownerTransition: participant.ownerTransition,
+        authorityPayloadSha256: sha256(authorityPayload),
+        membershipMutationSha256: sha256(membershipMutation)
+      }
+    };
+  });
+  const entries = participants.map(({ entry }) => entry);
+  const entryError = invalidEntry(entries);
+  if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
+  const tree = buildTree(entries);
+  return { participants, entries, tree };
+}
+
 /** Owns §8.3 inventory records above the opaque Location Store provider. */
 export class ZLinkAggregateInventoryStore {
   constructor(private readonly provider: ZLinkLocationStore) {}
@@ -72,31 +135,7 @@ export class ZLinkAggregateInventoryStore {
 
   plan(request: InventoryRequest) {
     validateFence(request);
-    const participants = request.participants.map((participant, index) => {
-      const authorityPayload = Buffer.from(participant.authorityPayload);
-      const membershipMutation = Buffer.from(participant.membershipMutation);
-      if (!validMembershipMutationLength(membershipMutation)) {
-        throw new RangeError(
-          'Aggregate inventory participant membership mutation length is invalid.'
-        );
-      }
-      return {
-        authorityPayload,
-        membershipMutation,
-        entry: {
-          index,
-          authorityKey: participant.authorityKey.value,
-          expectedStoreVersion: participant.expectedStoreVersion.value,
-          ownerTransition: participant.ownerTransition,
-          authorityPayloadSha256: sha256(authorityPayload),
-          membershipMutationSha256: sha256(membershipMutation)
-        }
-      };
-    });
-    const entries = participants.map(({ entry }) => entry);
-    const entryError = invalidEntry(entries);
-    if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
-    const tree = buildTree(entries);
+    const { participants, entries, tree } = planAggregateInventory(request.participants);
     return {
       digest: tree.root.digestSha256,
       entries,

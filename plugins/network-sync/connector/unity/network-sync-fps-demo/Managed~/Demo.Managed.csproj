@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../com.zlink.network-sync/Runtime/Zlink.NetworkSync.csproj" />
     <Compile Include="../Assets/Scripts/DemoClient.cs" />
+    <Compile Include="../Assets/Scripts/DemoPredictor.cs" />
   </ItemGroup>
   <Target Name="InstallUnityDependencies" AfterTargets="Build">
     <ItemGroup>

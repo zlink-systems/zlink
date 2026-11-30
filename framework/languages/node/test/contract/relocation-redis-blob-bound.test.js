@@ -116,3 +116,21 @@ test('Redis relocation does not submit EVAL after a canceled EVALSHA', async () 
     await store.dispose();
   }
 });
+
+test('Redis relocation defaults operation timeout to 5000 ms', async () => {
+  const client = {
+    isReady: true,
+    sendCommand() {
+      return new Promise(() => {});
+    }
+  };
+  const store = new ZLinkRedisRelocationStore({ client, keyPrefix: 'default-timeout' });
+  try {
+    await assert.rejects(
+      store.read({ value: 'subject' }),
+      /timed out after 5000 ms/
+    );
+  } finally {
+    await store.dispose();
+  }
+});

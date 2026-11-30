@@ -163,6 +163,7 @@ final class ZLinkFrameworkActorSubsystem {
                                     .ZLinkActorCreationCoordinator(
                                     meshActorNode.meshName(),
                                     meshNode,
+                                    channels.spotRequestOperations(),
                                     locationStore,
                                     storeLocationResolvers,
                                     actors,

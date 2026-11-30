@@ -1,10 +1,21 @@
 import { RelocationReplyStore } from './relocation-reply-store';
 import {
+  addCapacity,
+  capacityAvailable,
+  capacityKey,
+  emptyCapacityRecord,
+  projectCapacity,
+  subtractCapacity,
+  type CapacityRecord,
+  type CapacityUsage
+} from './placement-capacity';
+import {
   type AuthorityAggregateMarker as AggregateParticipantFenceRecord,
   encodeAuthorityAggregate,
   decodeAuthorityAggregate,
   commitAuthorityRelocation,
-  isPreparedAuthorityRelocation
+  isPreparedAuthorityRelocation,
+  standaloneActorOwnerChange
 } from './authority-relocation-record';
 import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
@@ -162,17 +173,6 @@ interface EndedSpotMember {
   readonly ownerId: string;
   readonly leaseGeneration: bigint;
   readonly allocation: StoredAuthoritySnapshot['allocation'];
-}
-
-interface CapacityRecord {
-  readonly active: CapacityUsage;
-  readonly pending: CapacityUsage;
-}
-
-interface CapacityUsage {
-  readonly actors: number;
-  readonly spots: number;
-  readonly spotTypes: Readonly<Record<string, number>>;
 }
 
 interface AggregateRecord {
@@ -425,6 +425,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         snapshot.storeVersion.value !== expectedStoreVersion.value
       ) {
         return { kind: 'conflict', current: snapshot };
+      }
+      if (mutation.kind === 'newOwner') {
+        const result = await this.publishStandaloneActorOwner(
+          key,
+          current.value.version,
+          record,
+          snapshot,
+          mutation,
+          signal
+        );
+        if (result !== undefined) return result;
+        await macrotaskBoundary();
+        continue;
       }
       const aggregateAbort =
         record.aggregate === undefined
@@ -701,6 +714,148 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const { kind: _kind, ...withoutKind } = stored;
       return { kind: 'stored', ...withoutKind };
     }
+  }
+
+  private async publishStandaloneActorOwner(
+    key: ZLinkAuthorityKey,
+    version: ZLinkStoreVersion,
+    record: AuthorityRecord,
+    current: ZLinkAuthoritySnapshot,
+    mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>,
+    signal?: AbortSignal
+  ): Promise<ZLinkAuthorityCompareExchangeResult | undefined> {
+    if (record.aggregate !== undefined) return { kind: 'conflict', current };
+    const change = standaloneActorOwnerChange(key, current, mutation);
+    if (change === undefined) return { kind: 'conflict', current };
+    const { actor, owner, allocation, relocation } = change;
+    const rowKey = authorityKey(key.value);
+    const { meshName, rid: nodeRid } = allocation.descriptor;
+    const descriptorKey = meshKey(meshName, nodeRid);
+    const leaseKey = ownerKey(owner.ownerId);
+    const sourceCapacityKey = capacityKey(meshName, String(current.allocation.descriptor.rid));
+    const targetCapacityKey = capacityKey(meshName, String(nodeRid));
+    const sameCapacityRow = sourceCapacityKey.value === targetCapacityKey.value;
+    const [leaseRead, counter, capacityReads] = await Promise.all([
+      this.provider.read(leaseKey, signal),
+      this.provider.read(AUTHORITY_OWNER_COUNTER_KEY, signal),
+      sameCapacityRow
+        ? undefined
+        : Promise.all([
+            this.provider.read(descriptorKey, signal),
+            this.provider.read(targetCapacityKey, signal),
+            this.provider.read(sourceCapacityKey, signal)
+          ])
+    ]);
+    if (
+      leaseRead.kind === 'missing' ||
+      !matchesLiveOwnerLease(leaseRead, owner.ownerId, owner.leaseGeneration)
+    ) {
+      return { kind: 'conflict', current };
+    }
+    const authorityOwnerGeneration = counterNextValue(counter);
+    if (authorityOwnerGeneration >= MAX_GENERATION) return { kind: 'generationExhausted' };
+    const membershipConditions =
+      actor.currentSpotKind === ZLinkSpotKind.User
+        ? await this.userSpotMembershipConditions(
+            actor.currentSpotId,
+            actor.currentSpotGeneration,
+            signal,
+            owner
+          )
+        : [];
+    if (!Array.isArray(membershipConditions)) {
+      return { kind: 'conflict', current, membershipFailure: membershipConditions.failureKind };
+    }
+
+    const next: StoredAuthoritySnapshot = {
+      ...record.snapshot,
+      payload: Buffer.from(mutation.payload),
+      authorityOwnerGeneration,
+      ownerId: owner.ownerId,
+      ownerLeaseGeneration: owner.leaseGeneration,
+      allocation,
+      relocation
+    };
+    const conditions: ZLinkStoreCondition[] = [
+      { kind: 'version', key: rowKey, expected: version },
+      leaseValueCondition(leaseKey, owner),
+      conditionFor(AUTHORITY_OWNER_COUNTER_KEY, counter),
+      ...membershipConditions
+    ];
+    const mutations: ZLinkStoreMutation[] = [
+      {
+        kind: 'put',
+        key: rowKey,
+        bytes: encodeAuthorityRecord({
+          ...record,
+          visibleStoreVersion: undefined,
+          snapshot: next
+        })
+      },
+      {
+        kind: 'put',
+        key: AUTHORITY_OWNER_COUNTER_KEY,
+        bytes: encodeText((authorityOwnerGeneration + 1n).toString())
+      }
+    ];
+    const replyBatch = RelocationReplyStore.acceptedBatch(mutation.acceptedReplies, owner);
+    conditions.push(...replyBatch.conditions);
+    mutations.push(...replyBatch.mutations);
+    if (capacityReads !== undefined) {
+      const [descriptorRead, targetRead, sourceRead] = capacityReads;
+      if (descriptorRead.kind === 'missing') return { kind: 'conflict', current };
+      // The prepared attempt owns the target incarnation. The descriptor supplies capacity limits.
+      const descriptor = reviveMeshDescriptor(
+        decodeCanonicalDescriptorRecord<ZLinkMeshNodeDescriptor>(descriptorRead.value.bytes)
+          .descriptor
+      );
+      const capacity = allocation.capacity;
+      const targetUsage =
+        targetRead.kind === 'missing'
+          ? emptyCapacityRecord()
+          : decodeJson<CapacityRecord>(targetRead.value.bytes);
+      if (!capacityAvailable(descriptor, capacity, targetUsage))
+        return { kind: 'conflict', current };
+      conditions.push(
+        versionCondition(descriptorKey, descriptorRead),
+        conditionFor(targetCapacityKey, targetRead),
+        conditionFor(sourceCapacityKey, sourceRead)
+      );
+      mutations.push({
+        kind: 'put',
+        key: targetCapacityKey,
+        bytes: encodeJson({ ...targetUsage, active: addCapacity(targetUsage.active, capacity) })
+      });
+      if (sourceRead.kind === 'found') {
+        const sourceUsage = decodeJson<CapacityRecord>(sourceRead.value.bytes);
+        let active: CapacityUsage;
+        try {
+          active = subtractCapacity(sourceUsage.active, capacity);
+        } catch (error) {
+          if (
+            !(error instanceof ZLinkFrameworkException) ||
+            error.kind !== ZLinkFrameworkErrorKind.DataLost
+          )
+            throw error;
+          const latest = await this.provider.read(rowKey, signal);
+          if (latest.kind === 'missing' || latest.value.version.value !== version.value)
+            return undefined;
+          throw error;
+        }
+        mutations.push({
+          kind: 'put',
+          key: sourceCapacityKey,
+          bytes: encodeJson({ ...sourceUsage, active })
+        });
+      }
+    }
+    const result = await this.provider.write({ conditions, mutations }, signal);
+    if (result.kind === 'conflict') return undefined;
+    const storedVersion = result.putVersions.find(({ key }) => key.value === rowKey.value)?.version;
+    if (storedVersion === undefined)
+      throw new Error('Standalone Actor relocation did not return an authority version.');
+    const { kind: _kind, ...stored } = authoritySnapshot(next, storedVersion, result.storeNow);
+    return { kind: 'stored', ...stored };
   }
 
   override async prepareAggregate(
@@ -1269,8 +1424,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           })
         });
       }
-      const replies = (fence.capturedRequests ?? []).map((request) =>
-        RelocationReplyStore.accepted(request, aggregate.targetOwner)
+      const replyBatch = RelocationReplyStore.acceptedBatch(
+        fence.capturedRequests ?? [],
+        aggregate.targetOwner
       );
       const published = await this.provider
         .write(
@@ -1279,7 +1435,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
               leaseValueCondition(targetLeaseKey, aggregate.targetOwner),
               ...membershipConditions,
-              ...replies.map(({ key }) => ({ kind: 'missing' as const, key })),
+              ...replyBatch.conditions,
               ...authorityRows.map((row) => ({
                 kind: 'version' as const,
                 key: row.key,
@@ -1299,7 +1455,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               },
               ...relocationMutations,
               ...capacityMutations,
-              ...replies
+              ...replyBatch.mutations
             ]
           },
           signal
@@ -4195,12 +4351,6 @@ function aggregateKey(fence: ZLinkAggregateFence): ZLinkStoreKey {
   );
 }
 
-function capacityKey(meshName: string, nodeRid: string) {
-  return storeKey(
-    `${PREFIX}capacity:${encodeURIComponent(meshName)}:${encodeURIComponent(nodeRid)}`
-  );
-}
-
 function creationTerminalKey(operation: ZLinkCreationOperationIdentity) {
   validateCreationOperation(operation);
   return storeKey(creationTerminalPreimage(operation));
@@ -4850,84 +5000,6 @@ function leaseValueCondition(
   return { kind: 'value', key, expected: encodeOwnerRecord(owner.ownerId, owner.leaseGeneration) };
 }
 
-function emptyCapacityRecord(): CapacityRecord {
-  return {
-    active: { actors: 0, spots: 0, spotTypes: {} },
-    pending: { actors: 0, spots: 0, spotTypes: {} }
-  };
-}
-
-function capacityAvailable(
-  descriptor: ZLinkMeshNodeDescriptor,
-  requested: ZLinkCapacityVector,
-  capacity: CapacityRecord
-): boolean {
-  const spotType = requested.spotType;
-  const typeCapacity =
-    spotType === undefined
-      ? undefined
-      : descriptor.populationCapacity.spotTypes.find(
-          (candidate) =>
-            candidate.objectKind === spotType.objectKind &&
-            candidate.stableType === spotType.stableType
-        );
-  const typeKey = spotType === undefined ? undefined : capacityTypeKey(spotType);
-  return (
-    (descriptor.populationCapacity.actors.limit === 0 ||
-      capacity.active.actors + capacity.pending.actors + requested.actors <=
-        descriptor.populationCapacity.actors.limit) &&
-    (descriptor.populationCapacity.spots.limit === 0 ||
-      capacity.active.spots + capacity.pending.spots + requested.spots <=
-        descriptor.populationCapacity.spots.limit) &&
-    (spotType === undefined ||
-      (typeCapacity !== undefined &&
-        (typeCapacity.limit === 0 ||
-          (capacity.active.spotTypes[typeKey!] ?? 0) +
-            (capacity.pending.spotTypes[typeKey!] ?? 0) +
-            spotType.count <=
-            typeCapacity.limit)))
-  );
-}
-
-function addCapacity(usage: CapacityUsage, delta: ZLinkCapacityVector): CapacityUsage {
-  return adjustCapacity(usage, delta, 1);
-}
-
-function subtractCapacity(usage: CapacityUsage, delta: ZLinkCapacityVector): CapacityUsage {
-  return adjustCapacity(usage, delta, -1);
-}
-
-function adjustCapacity(
-  usage: CapacityUsage,
-  delta: ZLinkCapacityVector,
-  direction: 1 | -1
-): CapacityUsage {
-  const spotTypes = { ...usage.spotTypes };
-  if (delta.spotType !== undefined) {
-    const key = capacityTypeKey(delta.spotType);
-    const next = (spotTypes[key] ?? 0) + direction * delta.spotType.count;
-    if (next < 0)
-      throw new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.DataLost,
-        'Provider capacity counter underflow.'
-      );
-    if (next === 0) delete spotTypes[key];
-    else spotTypes[key] = next;
-  }
-  const actors = usage.actors + direction * delta.actors;
-  const spots = usage.spots + direction * delta.spots;
-  if (actors < 0 || spots < 0)
-    throw new ZLinkFrameworkException(
-      ZLinkFrameworkErrorKind.DataLost,
-      'Provider capacity counter underflow.'
-    );
-  return { actors, spots, spotTypes };
-}
-
-function capacityTypeKey(value: NonNullable<ZLinkCapacityVector['spotType']>): string {
-  return `${value.objectKind}\0${value.stableType}`;
-}
-
 function cloneCapacity(value: ZLinkCapacityVector): ZLinkCapacityVector {
   return {
     actors: value.actors,
@@ -5363,34 +5435,4 @@ function locationStoreProviderFailure(error: unknown, signal?: AbortSignal): unk
     'Location Store provider is unavailable.',
     error
   );
-}
-
-function projectCapacity(
-  limits: ZLinkMeshNodeDescriptor['populationCapacity'],
-  capacity: CapacityRecord
-): ZLinkMeshNodeDescriptor['populationCapacity'] {
-  return {
-    actors: {
-      ...limits.actors,
-      active: capacity.active.actors,
-      reserved: capacity.pending.actors
-    },
-    spots: {
-      ...limits.spots,
-      active: capacity.active.spots,
-      reserved: capacity.pending.spots
-    },
-    spotTypes: limits.spotTypes.map((value) => {
-      const key = capacityTypeKey({
-        objectKind: value.objectKind,
-        stableType: value.stableType,
-        count: 0
-      });
-      return {
-        ...value,
-        active: capacity.active.spotTypes[key] ?? 0,
-        reserved: capacity.pending.spotTypes[key] ?? 0
-      };
-    })
-  };
 }

@@ -16,6 +16,11 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
     internal static readonly TimeSpan MaximumRewind = TimeSpan.FromMilliseconds(200);
     // RTT sampling and the maximum rewind bound are separate decisions with the same current duration.
     internal static readonly TimeSpan RttSampleWindow = TimeSpan.FromMilliseconds(200);
+    internal static int HistoryCapacity(int tickRate, TimeSpan maxInterpolationDelay)
+    {
+        var ticks = (Int128)(MaximumRewind + maxInterpolationDelay).Ticks * tickRate;
+        return checked((int)((ticks + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond + 1));
+    }
     private readonly Queue<(long Tick, long SentAt)> _sent = new(256);
     private readonly Dictionary<long, long> _sentTicks = new(256);
     private readonly Queue<(long Rtt, long ReceivedAt)> _samples = new(64);

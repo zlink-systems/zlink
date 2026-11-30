@@ -77,7 +77,7 @@ CORE_LIB="${ZLINK_LOCAL_CORE_RUNTIME}"
 RESULTS_ROOT="${DOTNET_DIR}/perf/results"
 PATTERN="ALL"
 TRANSPORTS="${PERF_TRANSPORTS:-tcp,tls,ws,wss}"
-DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,65536,131072"
+DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,16384,65536"
 DEFAULT_MULTI_STREAM_MSG_SIZES="64,256,1024,65536"
 MSG_SIZES="${PERF_MSG_SIZES:-}"
 STREAM_MSG_SIZES="${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-${DEFAULT_MULTI_STREAM_MSG_SIZES}}}"
@@ -489,7 +489,7 @@ for pattern in patterns:
     if pattern == "STREAM":
         sizes.update(stream_sizes)
     else:
-        sizes.update([64, 256, 1024, 4096, 65536, 131072])
+        sizes.update([64, 256, 1024, 4096, 16384, 65536])
 print(",".join(str(v) for v in sorted(sizes)))
 PY
 }
@@ -522,7 +522,7 @@ default_msg_sizes_for_pattern() {
   if [[ "${pattern}" == "STREAM" ]]; then
     printf '%s' "${STREAM_MSG_SIZES:-${DEFAULT_MULTI_STREAM_MSG_SIZES}}"
   else
-    printf '%s' "64,256,1024,4096,65536,131072"
+    printf '%s' "64,256,1024,4096,16384,65536"
   fi
 }
 
