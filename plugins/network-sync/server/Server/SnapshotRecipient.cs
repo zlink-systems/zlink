@@ -32,8 +32,8 @@ internal sealed class SnapshotRecipient<TState>(
         Feedback = null;
     }
 
-    public void Replace(FullSnapshot<TState> snapshot) =>
-        _pending = new(snapshot, LastAppliedInputTick, UsedFallbackInput);
+    public void Replace(FullSnapshot<TState> snapshot, ulong? lastActionId) =>
+        _pending = new(snapshot, lastActionId, LastAppliedInputTick, UsedFallbackInput);
 
     public void Flush(string matchId, ulong tickUs, TimeProvider clock)
     {
@@ -47,7 +47,8 @@ internal sealed class SnapshotRecipient<TState>(
         Feedback = null;
         Begin(session.Send(new NetworkSyncSnapshotV1<TState>(
             Anchor(matchId, snapshot.Full.Tick, tickUs, now, clock),
-            snapshot.Full.State, snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback)));
+            snapshot.Full.State, snapshot.LastActionId, snapshot.LastAppliedInputTick,
+            snapshot.UsedFallbackInput, feedback)));
     }
 
     public void ReplyToPing(NetworkSyncPingV1 ping, TickContext tick, ulong tickUs,
@@ -92,7 +93,7 @@ internal sealed class SnapshotRecipient<TState>(
     }
 
     private readonly record struct PendingSnapshot(
-        FullSnapshot<TState> Full, ulong? LastAppliedInputTick, bool UsedFallbackInput);
+        FullSnapshot<TState> Full, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);
 
     private static AnchorV1 Anchor(string matchId, TickContext tick, ulong tickUs, long now, TimeProvider clock) =>
         new(matchId, (ulong)tick.Epoch, (ulong)tick.Tick, tickUs, ElapsedUs(clock, tick.LogicalStartTimestamp, now));

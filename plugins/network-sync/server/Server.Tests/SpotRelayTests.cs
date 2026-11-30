@@ -71,7 +71,7 @@ public sealed class SpotRelayTests
         Assert.NotEqual(match.Endpoint(ZLinkListenerKind.RouteMesh, Mesh),
             session.Endpoint(ZLinkListenerKind.RouteMesh, Mesh));
 
-        await using var client = ZlinkStreamConnectorFactory.Create(new ZlinkStreamConnectorOptions
+        var client = ZlinkStreamConnectorFactory.Create(new ZlinkStreamConnectorOptions
         {
             Endpoint = new Uri(session.Endpoint(ZLinkListenerKind.Stream, Stream)),
             DispatchMode = ZlinkStreamDispatchMode.Immediate,
@@ -103,7 +103,11 @@ public sealed class SpotRelayTests
         {
             fixture.ReleaseAdmission.TrySetResult();
             fixture.ReleaseTurn.TrySetResult();
+            await client.DisposeAsync();
         }
+
+        await fixture.Disconnected.Task.WaitAsync(ct);
+        Assert.Equal(1, fixture.DisconnectCount);
     }
 
     private static async Task CheckLateInputAsync(
@@ -147,6 +151,7 @@ public sealed class SpotRelayTests
         Assert.Equal(1UL, feedback.TargetTick);
         Assert.Equal(Match, snapshot.Anchor.MatchId);
         Assert.Null(snapshot.LastAppliedInputTick);
+        Assert.Null(snapshot.LastActionId);
         Assert.True(snapshot.UsedFallbackInput);
 
         var validView = expectedValidation == NetworkSyncActionValidationStatus.Accepted;
@@ -167,7 +172,9 @@ public sealed class SpotRelayTests
         var actionTargetTick = validView ? snapshot.Anchor.Tick + 1 : 8;
         var fractionQ16 = validView ? ushort.MaxValue : (ushort)32768;
         await client.Send(new NetworkSyncInputV1(Match, 1, actionTargetTick, 456, snapshot.Anchor.Tick, 7,
-            [new TestAction(ulong.MaxValue, 5, new TestView(fromTick, toTick, fractionQ16))])).Async(ct);
+            [new TestAction(0, 1, new TestView(fromTick, toTick, fractionQ16)),
+             new TestAction(1, 2, new TestView(fromTick, toTick, fractionQ16)),
+             new TestAction(2, 2, new TestView(fromTick, toTick, fractionQ16))])).Async(ct);
         await client.Send(new InputBarrier()).Async(ct);
         await fixture.Barriers.Reader.ReadAsync(ct);
         fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
@@ -185,6 +192,7 @@ public sealed class SpotRelayTests
         Assert.Equal(456UL, accepted.T1Us);
         Assert.Equal(validView ? 33_334 : 66_667, accepted.ArrivalMarginUs);
         Assert.Equal(actionTargetTick, snapshot.LastAppliedInputTick);
+        Assert.Equal(2UL, snapshot.LastActionId);
         Assert.True(fixture.ActionValidations.Any(result => result?.Status == expectedValidation),
             $"Expected {expectedValidation} for view {fromTick}->{toTick} at snapshot {snapshot.Anchor.Tick}; observed {string.Join(", ", fixture.ActionValidations.Select(result => result?.Status))}.");
         // The selected tick applies input 7 and action 5; later ticks reuse the held input 7.
@@ -308,6 +316,8 @@ public sealed class SpotRelayTests
         public bool EveryTickSnapshots { get; } = everyTickSnapshots;
         public ManualClock Clock { get; } = new();
         public TaskCompletionSource Joined { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int DisconnectCount;
         public TaskCompletionSource ReleaseAdmission { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource TurnHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseTurn { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -454,6 +464,13 @@ public sealed class SpotRelayTests
             return ValueTask.CompletedTask;
         }
 
+        protected override ValueTask OnPlayerDisconnectedAsync(Player actor, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Fixture.DisconnectCount);
+            Fixture.Disconnected.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+
         protected override int GetMissingInput(string actorId) => 0;
 
         protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
@@ -514,6 +531,7 @@ public sealed class SpotRelayTests
 
     public sealed record NetworkSyncSnapshotV1(
         Anchor Anchor, int State,
+        [property: JsonPropertyName("last_action_id")] ulong? LastActionId,
         [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,
         [property: JsonPropertyName("used_fallback_input")] bool UsedFallbackInput,
         [property: JsonPropertyName("input_feedback")] Feedback? InputFeedback);

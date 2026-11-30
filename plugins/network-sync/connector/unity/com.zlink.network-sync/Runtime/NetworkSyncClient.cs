@@ -323,6 +323,8 @@ namespace Zlink.NetworkSync
                 return default;
 
             EnterEpoch(snapshot.Anchor);
+            if (snapshot.LastActionId is { } actionId && (_lastActionId is null || actionId > _lastActionId))
+                _lastActionId = actionId;
             UpdatePrediction(snapshot);
             if (_snapshots.Count == 0 || snapshot.Anchor.Tick > _snapshots[_snapshots.Count - 1].Anchor.Tick)
             {

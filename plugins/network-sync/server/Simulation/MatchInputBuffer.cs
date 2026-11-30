@@ -20,6 +20,9 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         return _players.TryAdd(actorId, new());
     }
 
+    public ulong? GetLastActionId(string actorId) =>
+        _lastActionIds.TryGetValue(actorId, out var last) ? last : null;
+
     // A rejoining Actor starts a new action sequence; its earlier actions were already applied or dropped.
     public bool RemovePlayer(string actorId)
     {

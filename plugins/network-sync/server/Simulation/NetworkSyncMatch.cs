@@ -37,6 +37,8 @@ internal sealed class NetworkSyncMatch<TInput, TAction>
 
     public bool RemovePlayer(string actorId) => _inputs.RemovePlayer(actorId);
 
+    public ulong? GetLastActionId(string actorId) => _inputs.GetLastActionId(actorId);
+
     /// <param name="matchId">Match identifier from the input message.</param>
     /// <param name="epoch">Epoch from the input message.</param>
     /// <param name="actorId">Current actor identity supplied by the authenticated caller.</param>
