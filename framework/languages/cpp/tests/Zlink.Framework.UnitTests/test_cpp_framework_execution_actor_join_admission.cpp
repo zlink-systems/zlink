@@ -50,6 +50,7 @@ bool verify_remote_actor_prepare_is_idempotent ()
     target->channel_runtime =
       zlink::framework::test::runtime_failure_fixture<channel_runtime_state_t> ();
     target->channel_runtime->serializers = &serializers;
+    target->channel_runtime->default_request_timeout = 250ms;
     target->serial_executor =
       std::make_shared<runtime::offload_executor_t> (2, "actor-prepare-idempotency");
     target->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
@@ -119,6 +120,16 @@ bool verify_remote_actor_prepare_is_idempotent ()
                                      target->spot_id, request, 11, 17, 19, 23, 29)
         .result ();
 
+    const auto preparation = node->actor_transfer_coordinator->admission ("transfer-1");
+    const auto remaining = preparation
+                             ? std::chrono::duration_cast<std::chrono::milliseconds> (
+                                 preparation->deadline - std::chrono::steady_clock::now ())
+                             : std::chrono::milliseconds::zero ();
+    const bool preparation_timeout_matches_target =
+      preparation && remaining > 0ms && remaining <= 250ms;
+    if (preparation)
+        owner.cleanup_expired_actor_admissions_at (preparation->deadline);
+
     target->serial_queue->close ();
     target->serial_queue->drain ();
     target->serial_executor->drain ();
@@ -128,7 +139,8 @@ bool verify_remote_actor_prepare_is_idempotent ()
                         && repeated.value ().reply->decode<std::string> () == "accepted"
                         && !conflicting
                         && conflicting.error_kind () == framework_error_kind_t::protocol_error
-                        && admission_calls == 1;
+                        && admission_calls == 1 && preparation_timeout_matches_target
+                        && !node->actor_transfer_coordinator->admission ("transfer-1");
     zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
     return passed;
 }

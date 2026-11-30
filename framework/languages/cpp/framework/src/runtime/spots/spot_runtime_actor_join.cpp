@@ -2205,10 +2205,9 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
               && (target_state->is_entry_spot () || found_admission->second.join)) {
               admission = found_admission->second;
           }
-          admission_timeout =
-            _state->channel_runtime
-              ? _state->channel_runtime->default_request_timeout
-              : std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::seconds (30));
+          admission_timeout = target_state->channel_runtime
+                                ? target_state->channel_runtime->default_request_timeout
+                                : runtime::configuration::default_request_timeout;
       })
       .get ();
     if (!actor_factory) {
