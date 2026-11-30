@@ -6,12 +6,19 @@ const internal = require('../dist/internal');
 test('capacity reservations survive descriptor lifecycle changes and release on the shared counter', async () => {
   let lifecycleGeneration = 1n;
   const descriptor = { meshName: 'play', rid: zlink.RoutingId.from('node-a') };
+  const capacityDescriptor = {
+    ...descriptor,
+    populationCapacity: {
+      actors: { limit: 1, active: 0, reserved: 0 },
+      spots: { limit: 0, active: 0, reserved: 0 },
+      spotTypes: []
+    }
+  };
   const owner = { ownerId: 'owner-a', leaseGeneration: 1n };
   const store = new internal.ZLinkInMemoryAuthorityStore({
     isOwnerLive: () => true,
-    isTargetLive: (_descriptor, generation) => generation === lifecycleGeneration,
-    placementCapacityAvailable: (_descriptor, requested, reserved, active) =>
-      requested.actors + reserved.actors + active.actors <= 1
+    readMeshNode: () => capacityDescriptor,
+    isTargetLive: (_descriptor, generation) => generation === lifecycleGeneration
   });
   const request = (globalId, generation) => ({
     key: { kind: 'actor', globalId },
@@ -38,10 +45,7 @@ test('capacity reservations survive descriptor lifecycle changes and release on 
   lifecycleGeneration = 2n;
   const second = await store.reserve(request('second', 2n));
   assert.equal(second.kind, 'placementCapacityExhausted');
-  assert.deepEqual(store.capacityUsage(descriptor, 'actor', ''), {
-    active: 0,
-    reserved: 1
-  });
+  assert.equal(store.projectCapacity(capacityDescriptor).actors.reserved, 1);
 
   const released = await store.abort({
     key: firstRequest.key,
@@ -50,18 +54,24 @@ test('capacity reservations survive descriptor lifecycle changes and release on 
     target: firstRequest.target
   });
   assert.equal(released.kind, 'aborted');
-  assert.deepEqual(store.capacityUsage(descriptor, 'actor', ''), {
-    active: 0,
-    reserved: 0
-  });
+  assert.equal(store.projectCapacity(capacityDescriptor).actors.reserved, 0);
 });
 
 test('capacity underflow leaves earlier counters and the reservation unchanged', async () => {
   const lifecycleGeneration = 1n;
   const descriptor = { meshName: 'play', rid: zlink.RoutingId.from('node-b') };
+  const capacityDescriptor = {
+    ...descriptor,
+    populationCapacity: {
+      actors: { limit: 0, active: 0, reserved: 0 },
+      spots: { limit: 0, active: 0, reserved: 0 },
+      spotTypes: []
+    }
+  };
   const owner = { ownerId: 'owner-b', leaseGeneration: 1n };
   const store = new internal.ZLinkInMemoryAuthorityStore({
     isOwnerLive: () => true,
+    readMeshNode: () => capacityDescriptor,
     isTargetLive: (_descriptor, generation) => generation === lifecycleGeneration
   });
   const request = {
@@ -84,8 +94,12 @@ test('capacity underflow leaves earlier counters and the reservation unchanged',
   const reservation = await store.reserve(request);
   assert.equal(reservation.kind, 'reserved');
 
-  const spotKey = `${descriptor.meshName}\0${String(descriptor.rid)}\0spot\0`;
-  store.pendingCapacity.delete(spotKey);
+  const capacityKey = [...store.capacities.keys()][0];
+  const capacity = store.capacities.get(capacityKey);
+  store.capacities.set(capacityKey, {
+    ...capacity,
+    pending: { ...capacity.pending, spots: 0 }
+  });
   const abort = {
     key: request.key,
     reservationId: reservation.reservationId,
@@ -93,10 +107,20 @@ test('capacity underflow leaves earlier counters and the reservation unchanged',
     target: request.target
   };
   await assert.rejects(store.abort(abort), /counter underflow/u);
-  assert.deepEqual(store.capacityUsage(descriptor, 'actor', ''), { active: 0, reserved: 1 });
+  assert.equal(
+    store.projectCapacity({
+      ...descriptor,
+      populationCapacity: capacityDescriptor.populationCapacity
+    }).actors.reserved,
+    1
+  );
 
-  store.pendingCapacity.set(spotKey, 1);
+  store.capacities.set(capacityKey, capacity);
   assert.equal((await store.abort(abort)).kind, 'aborted');
-  assert.deepEqual(store.capacityUsage(descriptor, 'actor', ''), { active: 0, reserved: 0 });
-  assert.deepEqual(store.capacityUsage(descriptor, 'spot', ''), { active: 0, reserved: 0 });
+  const projected = store.projectCapacity({
+    ...descriptor,
+    populationCapacity: capacityDescriptor.populationCapacity
+  });
+  assert.equal(projected.actors.reserved, 0);
+  assert.equal(projected.spots.reserved, 0);
 });

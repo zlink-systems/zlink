@@ -9784,16 +9784,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
-        if (remaining <= 0)
-            return new UserSpotOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
-            );
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             _stop?.Token ?? CancellationToken.None
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal =
@@ -10263,16 +10258,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
-        if (remaining <= 0)
-            return new ActorCreateOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
-            );
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             _stop?.Token ?? CancellationToken.None
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal = await target

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.RepeatedTest;
-import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.*;
@@ -14,6 +13,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.*;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -24,7 +24,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 final class ZLinkPlacementDiscoveryTest {
-    @Test
+    @RepeatedTest(20)
     void sharedDiscoveryTransitions() throws Exception {
         var cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         Path fixturePath;
@@ -45,9 +45,11 @@ final class ZLinkPlacementDiscoveryTest {
                     runtime.weight = initial.equals("zeroWeight") ? 0 : 100;
                     runtime.refresh();
                     int discoveryScans = runtime.lists.get();
-                    long deadline =
-                            System.currentTimeMillis()
-                                    + (result.equals("deadlineExceeded") ? 100 : 1000);
+                    if (result.equals("deadlineExceeded")) {
+                        assertPlacementDeadlineStopsDiscovery(
+                                runtime, discoveryScans + scenario.get("requestScans").asInt());
+                        continue;
+                    }
                     var selected =
                             runtime.resolver
                                     .selectPlacement(
@@ -57,7 +59,7 @@ final class ZLinkPlacementDiscoveryTest {
                                             kind == ZLinkPlacementObjectKind.ACTOR,
                                             runtime.source,
                                             Set.of(),
-                                            deadline)
+                                            null)
                                     .toCompletableFuture();
                     if (initial.equals("preparing")) {
                         assertFalse(selected.isDone());
@@ -78,11 +80,7 @@ final class ZLinkPlacementDiscoveryTest {
                     if (result.equals("placed")) assertEquals(runtime.rid, selected.join().rid());
                     else {
                         if (result.equals("unavailable")) assertTrue(selected.isDone(), initial);
-                        assertFailure(
-                                selected,
-                                result.equals("unavailable")
-                                        ? ZLinkFrameworkErrorKind.UNAVAILABLE
-                                        : ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED);
+                        assertFailure(selected, ZLinkFrameworkErrorKind.UNAVAILABLE);
                     }
                     assertEquals(
                             discoveryScans + scenario.get("requestScans").asInt(),
@@ -102,9 +100,9 @@ final class ZLinkPlacementDiscoveryTest {
                 fixture.rid = RoutingId.from("replacement");
                 fixture.state = ZLinkFrameworkRuntimeState.SERVING;
                 fixture.weight = 100;
-                assertEquals(fixture.rid, fixture.select(1000).join().rid());
+                assertEquals(fixture.rid, fixture.select().join().rid());
                 assertEquals(2, fixture.lists.get());
-                assertEquals(fixture.rid, fixture.select(1000).join().rid());
+                assertEquals(fixture.rid, fixture.select().join().rid());
                 assertEquals(2, fixture.lists.get());
             }
         }
@@ -116,11 +114,7 @@ final class ZLinkPlacementDiscoveryTest {
             for (String type : Arrays.asList("type", null)) {
                 var selected =
                         fixture.resolver
-                                .selectInstancePlacement(
-                                        "mesh",
-                                        type,
-                                        Set.of(fixture.rid),
-                                        OptionalLong.of(System.currentTimeMillis() + 1000))
+                                .selectInstancePlacement("mesh", type, Set.of(fixture.rid), null)
                                 .toCompletableFuture()
                                 .join();
                 assertEquals(fixture.rid, selected.descriptor().rid());
@@ -131,20 +125,105 @@ final class ZLinkPlacementDiscoveryTest {
     }
 
     @RepeatedTest(40)
-    void placementRefreshUsesTheRequestDeadline() {
+    void placementRefreshStopsAtCallerDeadline() throws Exception {
         try (var fixture = new Fixture(ZLinkPlacementObjectKind.USER_SPOT)) {
             fixture.deleted = true;
             fixture.refresh();
             var page = new CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>();
             fixture.heldPage = page;
-            var selected = fixture.select(25);
-            assertFailure(selected, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED);
-            assertEquals(2, fixture.lists.get());
 
-            fixture.state = ZLinkFrameworkRuntimeState.SERVING;
-            page.complete(new ZLinkLocationPage<>(List.of(fixture.descriptor()), null));
-            assertFailure(fixture.select(1000), ZLinkFrameworkErrorKind.UNAVAILABLE);
-            assertEquals(3, fixture.lists.get());
+            assertPlacementDeadline(
+                    fixture,
+                    2,
+                    () -> {
+                        fixture.state = ZLinkFrameworkRuntimeState.SERVING;
+                        page.complete(new ZLinkLocationPage<>(List.of(fixture.descriptor()), null));
+                        assertFailure(fixture.select(), ZLinkFrameworkErrorKind.UNAVAILABLE);
+                        assertEquals(3, fixture.lists.get());
+                    });
+        }
+    }
+
+    @RepeatedTest(20)
+    void resolverDoesNotFinishAtItsEarlierPlacementDeadline() throws Exception {
+        var clock = new AtomicLong();
+        var timeout =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, "operation deadline exceeded");
+        try (var fixture = new Fixture(ZLinkPlacementObjectKind.USER_SPOT);
+                var registry =
+                        new ZLinkServiceOperationRegistry(
+                                new IllegalStateException("closed"), () -> timeout, clock::get)) {
+            var operation =
+                    ZLinkServiceOperationRegistry.<ZLinkMeshNodeDescriptor>prepareOperation(
+                            UUID.randomUUID());
+            var started = new CompletableFuture<CompletableFuture<ZLinkMeshNodeDescriptor>>();
+            var caller =
+                    registry.submit(
+                            operation,
+                            Duration.ofMillis(100),
+                            () -> {
+                                var selected = fixture.select(operation.completion());
+                                started.complete(selected);
+                                return selected;
+                            },
+                            ignored -> {});
+            var selected = started.get(5, TimeUnit.SECONDS);
+
+            // The former resolver deadline falls before the operation deadline.
+            clock.set(Duration.ofMillis(25).toNanos());
+            assertEquals(Duration.ofMillis(75), registry.remainingTimeout(operation.id()));
+            assertFalse(selected.isDone());
+            assertFalse(caller.isDone());
+
+            clock.set(Duration.ofMillis(100).toNanos());
+            assertSame(
+                    timeout,
+                    assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS))
+                            .getCause());
+        }
+    }
+
+    @RepeatedTest(20)
+    void registryDeadlineStopsDiscoveryReselection() throws Exception {
+        var clock = new AtomicLong();
+        var timeout =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, "operation deadline exceeded");
+        try (var fixture = new Fixture(ZLinkPlacementObjectKind.USER_SPOT);
+                var registry =
+                        new ZLinkServiceOperationRegistry(
+                                new IllegalStateException("closed"), () -> timeout, clock::get)) {
+            fixture.refresh();
+            var operation =
+                    ZLinkServiceOperationRegistry.<ZLinkMeshNodeDescriptor>prepareOperation(
+                            UUID.randomUUID());
+            var started = new CompletableFuture<CompletableFuture<ZLinkMeshNodeDescriptor>>();
+            var caller =
+                    registry.submit(
+                            operation,
+                            Duration.ofMillis(10),
+                            () -> {
+                                var selected = fixture.select(operation.completion());
+                                started.complete(selected);
+                                return selected;
+                            },
+                            ignored -> {});
+            var selected = started.get(5, TimeUnit.SECONDS);
+            assertFalse(caller.isDone());
+
+            clock.set(Duration.ofMillis(10).toNanos());
+            assertSame(
+                    timeout,
+                    assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS))
+                            .getCause());
+
+            fixture.refresh();
+            fixture.deleted = true;
+            fixture.refresh();
+            assertAll(
+                    () -> assertTrue(selected.isCompletedExceptionally(), "placement kept waiting"),
+                    () -> assertEquals(3, fixture.lists.get(), "terminal request started a scan"));
         }
     }
 
@@ -154,7 +233,7 @@ final class ZLinkPlacementDiscoveryTest {
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
             for (boolean localPublication : List.of(false, true)) {
                 try (var fixture = new Fixture(kind)) {
-                    var selected = fixture.select(1000);
+                    var selected = fixture.select();
                     assertFalse(
                             selected.isDone(), "unobserved mesh must wait for first publication");
                     assertEquals(0, fixture.lists.get());
@@ -184,7 +263,7 @@ final class ZLinkPlacementDiscoveryTest {
                 fixture.heldPage = page;
                 var scan =
                         fixture.resolver.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null);
-                var selected = fixture.select(1000);
+                var selected = fixture.select();
                 assertFalse(selected.isDone());
                 page.complete(new ZLinkLocationPage<>(List.of(fixture.descriptor()), null));
                 scan.toCompletableFuture().join();
@@ -201,7 +280,7 @@ final class ZLinkPlacementDiscoveryTest {
             try (var fixture = new Fixture(kind)) {
                 fixture.deleted = true;
                 fixture.refresh();
-                var selected = fixture.select(1000);
+                var selected = fixture.select();
                 assertTrue(selected.isDone(), "observed empty snapshot must not wait");
                 assertFailure(selected, ZLinkFrameworkErrorKind.UNAVAILABLE);
                 assertEquals(2, fixture.lists.get());
@@ -211,14 +290,13 @@ final class ZLinkPlacementDiscoveryTest {
     }
 
     @RepeatedTest(40)
-    void unobservedMeshPreservesDeadlineAndCloseCancellation() {
+    void unobservedMeshPreservesCallerDeadlineAndShutdown() throws Exception {
         for (var kind :
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
             try (var fixture = new Fixture(kind)) {
-                assertFailure(fixture.select(20), ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED);
-                assertEquals(0, fixture.lists.get());
+                assertPlacementDeadline(fixture, 0, () -> {});
                 assertEquals(0, fixture.leaseReads.get());
-                var waiting = fixture.select(1000);
+                var waiting = fixture.select();
                 assertFalse(waiting.isDone());
                 fixture.resolver.close();
                 assertTrue(waiting.isCompletedExceptionally());
@@ -237,7 +315,7 @@ final class ZLinkPlacementDiscoveryTest {
                         () -> {
                             throw new IllegalStateException("source closing");
                         };
-                var selected = assertDoesNotThrow(() -> fixture.select(1000));
+                var selected = assertDoesNotThrow(() -> fixture.select());
                 assertFalse(selected.isDone());
                 fixture.refresh();
                 assertEquals(fixture.rid, selected.join().rid());
@@ -253,7 +331,7 @@ final class ZLinkPlacementDiscoveryTest {
                 try (var fixture = new Fixture(kind)) {
                     fixture.refresh();
                     var requests = new ArrayList<CompletableFuture<ZLinkMeshNodeDescriptor>>();
-                    for (int i = 0; i < 13; i++) requests.add(fixture.select(1000));
+                    for (int i = 0; i < 13; i++) requests.add(fixture.select());
                     requests.forEach(
                             request -> assertFalse(request.isDone(), "Preparing must wait"));
                     assertEquals(1, fixture.lists.get());
@@ -289,7 +367,7 @@ final class ZLinkPlacementDiscoveryTest {
     }
 
     @RepeatedTest(40)
-    void emptyZeroUnknownAndFullAreTerminalWhilePreparingDeadlineIsPreserved() {
+    void emptyZeroUnknownAndFullAreTerminalWhilePreparingWaitsForCallerDeadline() throws Exception {
         for (var kind :
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
             for (String input :
@@ -312,8 +390,11 @@ final class ZLinkPlacementDiscoveryTest {
                         fixture.live = false;
                         fixture.nanos.addAndGet(Duration.ofSeconds(31).toNanos());
                     }
-                    long deadline =
-                            System.currentTimeMillis() + (input.equals("deadline") ? 50 : 1000);
+                    if (input.equals("deadline")) {
+                        assertPlacementDeadlineStopsDiscovery(fixture, 1);
+                        assertEquals(1, fixture.leaseReads.get());
+                        continue;
+                    }
                     var selected =
                             fixture.resolver
                                     .selectPlacement(
@@ -327,15 +408,11 @@ final class ZLinkPlacementDiscoveryTest {
                                                             new ZLinkMeshNodeDescriptorKey(
                                                                     "mesh", fixture.rid))
                                                     : Set.of(),
-                                            deadline)
+                                            null)
                                     .toCompletableFuture();
-                    if (!input.equals("deadline")) assertTrue(selected.isDone(), input);
-                    assertFailure(
-                            selected,
-                            input.equals("deadline")
-                                    ? ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
-                                    : ZLinkFrameworkErrorKind.UNAVAILABLE);
-                    assertEquals(input.equals("deadline") ? 1 : 2, fixture.lists.get());
+                    assertTrue(selected.isDone(), input);
+                    assertFailure(selected, ZLinkFrameworkErrorKind.UNAVAILABLE);
+                    assertEquals(2, fixture.lists.get());
                     assertEquals(
                             input.equals("empty") ? 0 : input.equals("expired") ? 2 : 1,
                             fixture.leaseReads.get());
@@ -350,24 +427,24 @@ final class ZLinkPlacementDiscoveryTest {
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
             try (var fixture = new Fixture(kind)) {
                 fixture.refresh();
-                var first = fixture.select(1000);
-                var cancelled = fixture.select(1000);
+                var first = fixture.select();
+                var cancelled = fixture.select();
                 cancelled.cancel(false);
-                var second = fixture.select(1000);
+                var second = fixture.select();
                 fixture.state = ZLinkFrameworkRuntimeState.SERVING;
                 fixture.refresh();
                 assertEquals(fixture.rid, first.join().rid());
                 assertEquals(fixture.rid, second.join().rid());
                 assertTrue(cancelled.isCancelled());
-                assertEquals(fixture.rid, fixture.select(1000).join().rid());
+                assertEquals(fixture.rid, fixture.select().join().rid());
                 fixture.state = ZLinkFrameworkRuntimeState.PREPARING;
                 fixture.refresh();
-                var waiting = fixture.select(1000);
+                var waiting = fixture.select();
                 fixture.resolver.close();
                 assertTrue(waiting.isCompletedExceptionally());
                 fixture.state = ZLinkFrameworkRuntimeState.SERVING;
                 fixture.refresh();
-                assertTrue(fixture.select(1000).isCompletedExceptionally());
+                assertTrue(fixture.select().isCompletedExceptionally());
             }
             try (var fixture = new Fixture(kind)) {
                 fixture.state = ZLinkFrameworkRuntimeState.SERVING;
@@ -377,7 +454,7 @@ final class ZLinkPlacementDiscoveryTest {
                             fixture.deleted = true;
                             fixture.refresh();
                         };
-                assertFailure(fixture.select(1000), ZLinkFrameworkErrorKind.UNAVAILABLE);
+                assertFailure(fixture.select(), ZLinkFrameworkErrorKind.UNAVAILABLE);
                 assertEquals(3, fixture.lists.get());
             }
         }
@@ -389,7 +466,7 @@ final class ZLinkPlacementDiscoveryTest {
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
             try (var fixture = new Fixture(kind)) {
                 fixture.refresh();
-                var pending = fixture.select(1000);
+                var pending = fixture.select();
                 var old = fixture.descriptor();
                 var heldPage = new CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>();
                 fixture.heldPage = heldPage;
@@ -407,14 +484,14 @@ final class ZLinkPlacementDiscoveryTest {
                 fixture.resolver.observePublishedMeshNode(old).toCompletableFuture().join();
                 heldPage.complete(new ZLinkLocationPage<>(List.of(old), null));
                 read.join();
-                assertEquals(fixture.rid, fixture.select(1000).join().rid());
+                assertEquals(fixture.rid, fixture.select().join().rid());
                 fixture.weight = 0;
                 fixture.revision = 3;
                 fixture.resolver
                         .observePublishedMeshNode(fixture.descriptor())
                         .toCompletableFuture()
                         .join();
-                assertFailure(fixture.select(1000), ZLinkFrameworkErrorKind.UNAVAILABLE);
+                assertFailure(fixture.select(), ZLinkFrameworkErrorKind.UNAVAILABLE);
                 assertEquals(3, fixture.lists.get());
             }
         }
@@ -429,9 +506,9 @@ final class ZLinkPlacementDiscoveryTest {
                 fixture.full = true;
                 fixture.refresh();
                 fixture.full = false;
-                assertEquals(fixture.rid, fixture.select(1000).join().rid());
+                assertEquals(fixture.rid, fixture.select().join().rid());
                 assertEquals(2, fixture.lists.get());
-                assertEquals(fixture.rid, fixture.select(1000).join().rid());
+                assertEquals(fixture.rid, fixture.select().join().rid());
                 assertEquals(2, fixture.lists.get());
             }
         }
@@ -452,11 +529,69 @@ final class ZLinkPlacementDiscoveryTest {
                                     false,
                                     fixture.source,
                                     Set.of(),
-                                    System.currentTimeMillis() + 1000)
+                                    null)
                             .toCompletableFuture();
             assertEquals(fixture.rid, existing.join().rid());
-            assertFailure(fixture.select(1000), ZLinkFrameworkErrorKind.UNAVAILABLE);
+            assertFailure(fixture.select(), ZLinkFrameworkErrorKind.UNAVAILABLE);
             assertEquals(2, fixture.lists.get());
+        }
+    }
+
+    private static void assertPlacementDeadlineStopsDiscovery(Fixture fixture, int expectedScans)
+            throws Exception {
+        assertPlacementDeadline(
+                fixture,
+                expectedScans,
+                () -> {
+                    fixture.deleted = true;
+                    fixture.refresh();
+                    assertEquals(
+                            expectedScans + 1,
+                            fixture.lists.get(),
+                            "only the explicit discovery update may scan after the deadline");
+                });
+    }
+
+    private static void assertPlacementDeadline(
+            Fixture fixture, int expectedScans, Runnable afterDeadline) throws Exception {
+        var clock = new AtomicLong();
+        var timeout = Duration.ofMillis(100);
+        try (var registry =
+                new ZLinkServiceOperationRegistry(
+                        new IllegalStateException("closed"),
+                        () ->
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                        "placement timed out"),
+                        clock::get)) {
+            var operation =
+                    ZLinkServiceOperationRegistry.<ZLinkMeshNodeDescriptor>prepareOperation(
+                            UUID.randomUUID());
+            var started = new CompletableFuture<CompletableFuture<ZLinkMeshNodeDescriptor>>();
+            var caller =
+                    registry.submit(
+                            operation,
+                            timeout,
+                            () -> {
+                                var selected = fixture.select(operation.completion());
+                                started.complete(selected);
+                                return selected;
+                            },
+                            ignored -> {});
+            var selected = started.get(5, TimeUnit.SECONDS);
+            assertFalse(selected.isDone());
+            assertFalse(caller.isDone());
+            assertEquals(expectedScans, fixture.lists.get());
+
+            clock.set(timeout.toNanos());
+            var failure =
+                    assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertEquals(expectedScans, fixture.lists.get(), "scans at caller deadline");
+
+            afterDeadline.run();
         }
     }
 
@@ -610,7 +745,11 @@ final class ZLinkPlacementDiscoveryTest {
                     .join();
         }
 
-        CompletableFuture<ZLinkMeshNodeDescriptor> select(long timeout) {
+        CompletableFuture<ZLinkMeshNodeDescriptor> select() {
+            return select(null);
+        }
+
+        CompletableFuture<ZLinkMeshNodeDescriptor> select(CompletableFuture<?> terminal) {
             return resolver.selectPlacement(
                             "mesh",
                             kind,
@@ -618,7 +757,7 @@ final class ZLinkPlacementDiscoveryTest {
                             kind == ZLinkPlacementObjectKind.ACTOR,
                             source,
                             Set.of(),
-                            System.currentTimeMillis() + timeout)
+                            terminal)
                     .toCompletableFuture();
         }
 

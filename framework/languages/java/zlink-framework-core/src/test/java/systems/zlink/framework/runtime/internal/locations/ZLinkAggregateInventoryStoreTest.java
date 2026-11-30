@@ -60,24 +60,24 @@ final class ZLinkAggregateInventoryStoreTest {
     void exportStandaloneActorCommitGolden() throws java.io.IOException {
         var vector = GOLDEN.required("standaloneActorCommit");
         var input = vector.required("input");
-        var target = input.required("target");
-        var approved = target.required("approvedUserSpot");
+        var source = input.required("source");
+        var entry = source.required("entrySpot");
         String actorId = input.required("actorId").asText();
         String stableType = input.required("stableType").asText();
-        String owner = target.required("ownerId").asText();
-        long lease = target.required("ownerLeaseGeneration").asLong();
-        String mesh = target.required("meshName").asText();
-        var node = RoutingId.from(HEX.parseHex(target.required("routingIdHex").asText()));
-        long generation = target.required("nodeGeneration").asLong();
+        String owner = source.required("ownerId").asText();
+        long lease = source.required("ownerLeaseGeneration").asLong();
+        String mesh = source.required("meshName").asText();
+        var node = RoutingId.from(HEX.parseHex(source.required("routingIdHex").asText()));
+        long generation = source.required("nodeGeneration").asLong();
         byte[] payload =
                 new ZLinkActorAuthorityPayloadCodec()
                         .encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,
                                 stableType,
                                 actorId,
-                                approved.required("id").asText(),
-                                approved.required("generation").asLong(),
-                                ZLinkSpotKind.USER.value(),
+                                entry.required("id").asText(),
+                                entry.required("generation").asLong(),
+                                ZLinkSpotKind.ENTRY.value(),
                                 owner,
                                 lease,
                                 mesh,
@@ -96,7 +96,7 @@ final class ZLinkAggregateInventoryStoreTest {
         var mapper = new ObjectMapper();
         var expected =
                 mapper.createObjectNode()
-                        .put("targetAuthorityPayloadHex", HEX.formatHex(payload))
+                        .put("sourceAuthorityPayloadHex", HEX.formatHex(payload))
                         .put("digestSha256", digest);
         String output = System.getenv("ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT");
         if (output == null) {

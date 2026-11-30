@@ -11,6 +11,8 @@ internal static class ZLinkAggregateInventory
     private const int MaxTreeLevels = 32;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    internal static readonly ReadOnlyMemory<byte> NoMembershipMutation = "[]"u8.ToArray();
+
     // Record properties are declared in RFC 8785 order. All numeric fields are Int32.
     internal sealed record Entry(
         string AuthorityKey,
@@ -188,6 +190,11 @@ internal static class ZLinkAggregateInventory
                 }
             )
             .ToArray();
+
+    internal static string Plan(IReadOnlyList<ZLinkAggregateParticipant> participants) =>
+        Build(
+            Prepare(participants).Select(static participant => participant.Entry).ToArray()
+        ).Root.DigestSha256;
 
     private static Tree Build(IReadOnlyList<Entry> entries)
     {

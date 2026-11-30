@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -38,12 +39,16 @@ public sealed class AuthorityAggregateRelocationTests
     [Fact]
     public void Single_actor_inventory_hashes_the_canonical_utf8_of_opaque_store_versions()
     {
+        using var fixture = AggregateInventoryGoldenConformanceTests.LoadFixture();
+        var vector = fixture.RootElement.GetProperty("standaloneActorOpaqueStoreVersion");
+        var input = vector.GetProperty("input");
+        var expected = vector.GetProperty("expected");
         var digest = ZLinkDirectRelocationInventory.Digest(
-            new("zla1:a:golden-actor"),
-            "v\"\u2028\U0001f680\n\u0001",
-            "abc"u8
+            ZLinkAuthorityKeyCodec.EncodeActor(input.GetProperty("actorId").GetString()!),
+            input.GetProperty("expectedStoreVersion").GetString()!,
+            Convert.FromHexString(input.GetProperty("payloadHex").GetString()!)
         );
-        Assert.Equal("41caf8f396eaff59b4500fbdda6f4bc7651522c4b375d40602ee851e77504446", digest);
+        Assert.Equal(expected.GetProperty("digestSha256").GetString(), digest);
     }
 
     private static JsonDocument ReadGolden()
@@ -135,7 +140,6 @@ public sealed class AuthorityAggregateRelocationTests
         var preparing = await coordinator.BeginPreparingAsync(
             steady,
             actor,
-            StandaloneActorRelocationPrecommitTests.Authority(actor.ActorId, target, targetOwner),
             relocationId,
             42,
             CancellationToken.None
@@ -317,8 +321,29 @@ public sealed class AuthorityAggregateRelocationTests
             targetOwner
         );
         var exactTarget = foreignPrepare with { TargetAttemptGeneration = 2 };
+        var exactPreparedSource = snapshot with
+        {
+            Relocation = snapshot.Relocation! with
+            {
+                Phase = Systems
+                    .Zlink
+                    .Framework
+                    .Runtime
+                    .Protocol
+                    .ServiceWireCodec
+                    .RelocationPhase
+                    .Prepared,
+                Target = new(
+                    exactTarget.Target.NodeRid.ToHex(),
+                    exactTarget.Target.NodeGeneration,
+                    exactTarget.Target.OwnerId,
+                    exactTarget.Target.OwnerLeaseGeneration,
+                    exactTarget.TargetAttemptGeneration
+                ),
+            },
+        };
         var observed = await coordinator.CommitTargetAsync(
-            snapshot,
+            exactPreparedSource,
             root,
             exactTarget,
             targetAuthority,
@@ -330,7 +355,7 @@ public sealed class AuthorityAggregateRelocationTests
         Assert.Equal((ulong)2, observed.Relocation!.Target!.AttemptGeneration);
         await Assert.ThrowsAsync<ZLinkRelocationTargetSettledException>(async () =>
             await coordinator.CommitTargetAsync(
-                snapshot,
+                exactPreparedSource,
                 root,
                 exactTarget with
                 {
@@ -361,7 +386,7 @@ public sealed class AuthorityAggregateRelocationTests
         );
         await Assert.ThrowsAsync<ZLinkRelocationTargetSettledException>(async () =>
             await coordinator.CommitTargetAsync(
-                snapshot,
+                exactPreparedSource,
                 root,
                 exactTarget,
                 targetAuthority,

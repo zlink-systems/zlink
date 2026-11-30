@@ -34,7 +34,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -239,8 +238,8 @@ public final class ZLinkSpotRuntimeTestAccess {
     }
 
     public static CompletionStage<?> selectInstanceSpotTarget(
-            ZLinkSpotRuntime runtime, String meshName, String stableType, long deadline) {
-        return runtime.selectInstanceSpotTarget(meshName, stableType, OptionalLong.of(deadline));
+            ZLinkSpotRuntime runtime, String meshName, String stableType) {
+        return runtime.selectInstanceSpotTarget(meshName, stableType, null);
     }
 
     public static Map<String, ZLinkInternalMeshNode> routeMeshNodesByName(

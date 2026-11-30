@@ -866,18 +866,34 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.Equal("v9", recovery.ExpectedStoreVersion);
-        Assert.True(
+        Assert.False(
             ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
                 recovery.AuthorityPayload.Span,
-                out var relocating
+                out _
             )
         );
         Assert.True(
-            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocating.ApplicationPayload.Span,
+            ZLinkActorAuthorityPayloadCodec.TryDecode(
+                recovery.AuthorityPayload.Span,
                 out var targetAuthority
             )
         );
+        var legacyAuthorityPayload = ZLinkActorRelocationAuthorityPayloadCodec.Encode(
+            new ZLinkActorRelocationAuthorityPayload(
+                root.AggregateId,
+                ZLinkActorRelocationAuthorityPhase.Activated,
+                default,
+                ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority)
+            )
+        );
+        Assert.True(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
+                legacyAuthorityPayload,
+                root.AggregateId,
+                out var legacyTargetAuthority
+            )
+        );
+        Assert.Equal(targetAuthority, legacyTargetAuthority);
         Assert.Equal(42UL, recovery.ObjectGeneration);
         Assert.Equal(11UL, recovery.AuthorityOwnerGeneration);
         Assert.Equal(targetRid, targetAuthority.NodeRid);
@@ -923,14 +939,9 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.True(
-            ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var relocating
-            )
-        );
-        Assert.True(
-            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocating.ApplicationPayload.Span,
+                root.AggregateId,
                 out var targetAuthority
             )
         );
@@ -1192,9 +1203,10 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.True(
-            ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var phase
+                canonical.AggregateId,
+                out _
             )
         );
 
