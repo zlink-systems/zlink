@@ -1475,7 +1475,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     internal ValueTask<(long Pending, long Active)> GetPlacementCapacityUsageAsync(
         ZLinkMeshNodeDescriptorKey descriptor,
-        ulong descriptorLifecycleGeneration,
         ZLinkPlacementObjectKind objectKind,
         string stableType
     )
