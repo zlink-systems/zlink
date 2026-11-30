@@ -1822,14 +1822,9 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                  != record.at (location_record_fields::participantCount).get<std::size_t> ())
             co_return aggregate_commit_result_t::stale;
         const auto target = decode_aggregate_target (record);
-        const auto descriptor = co_await read_target_descriptor_async (target);
-        bool target_live = false;
-        if (descriptor)
-            target_live = co_await owner_is_live_async (target.owner);
-        if (!target_live)
+        if (!(co_await owner_is_live_async (target.owner)))
             co_return aggregate_commit_result_t::stale;
         std::map<std::string, stored_target_t> descriptors;
-        descriptors.emplace (descriptor->key.value, *descriptor);
         capacity_changes_t capacity;
         capacity.change (target, decode_bundle (record.at (location_record_fields::capacity)), -1,
                          1);

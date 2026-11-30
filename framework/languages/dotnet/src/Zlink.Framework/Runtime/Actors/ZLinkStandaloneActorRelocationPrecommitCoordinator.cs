@@ -27,7 +27,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         ZLinkActorAuthorityPayload sourceAuthority,
         Guid relocationId,
         long applicationVersion,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken = default
     )
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -82,14 +83,16 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 Relocation = relocation,
             },
             current => Matches(current, relocationId, phase: 1, source, target: null, attempt: 0),
-            cancellationToken
+            cancellationToken,
+            forceStopToken
         );
     }
 
     internal async ValueTask<ZLinkAuthoritySnapshot> CaptureAsync(
         ZLinkAuthoritySnapshot preparing,
         ZLinkRelocationEnvelope root,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken = default
     )
     {
         var projection = RequirePhase(preparing, root.AggregateId, 1);
@@ -122,7 +125,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                         target: null,
                         attempt: 0
                     ),
-                cancellationToken
+                cancellationToken,
+                forceStopToken
             )
             .ConfigureAwait(false);
     }
@@ -149,7 +153,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         ZLinkAuthoritySnapshot source,
         ZLinkRelocationEnvelope envelope,
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken = default
     )
     {
         var target = Attempt(prepare);
@@ -180,7 +185,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 Relocation = prepared,
             },
             current => current.Relocation == prepared,
-            cancellationToken
+            cancellationToken,
+            forceStopToken
         );
     }
 
@@ -656,7 +662,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         ZLinkAuthoritySnapshot expected,
         ZLinkAuthorityMutation mutation,
         Func<ZLinkAuthoritySnapshot, bool> reconcile,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken
     )
     {
         for (var attempt = 0; attempt < MaxConflictRetries; attempt++)
@@ -676,8 +683,9 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             catch (Exception error)
                 when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
             {
+                // Once the CAS outcome is uncertain, only forced teardown can cancel read-back.
                 var readBack = await store
-                    .ReadAuthorityAsync(key, CancellationToken.None)
+                    .ReadAuthorityAsync(key, forceStopToken)
                     .ConfigureAwait(false);
                 if (readBack is ZLinkAuthorityReadResult.Found found && reconcile(found.Snapshot))
                     return found.Snapshot;

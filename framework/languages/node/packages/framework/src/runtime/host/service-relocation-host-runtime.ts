@@ -108,8 +108,8 @@ import {
 } from '../foundation/service-maintenance-runtime';
 import {
   ServiceRelocationAggregateCommitter,
-  type ServicePreparedRelocationAggregate,
-  type ServiceRelocationAggregatePlan
+  type ServiceRelocationAggregatePlan,
+  type ServicePreparedRelocationAggregate
 } from '../foundation/service-relocation-aggregate-committer';
 import {
   ServiceRelocationAuthorityError,
@@ -421,6 +421,10 @@ interface StandaloneActorReservation {
 }
 
 interface TargetRelocationReservation {
+  readonly plan: Pick<
+    ServiceRelocationAggregatePlan,
+    'targetDescriptor' | 'targetDescriptorLifecycleGeneration' | 'targetOwner'
+  >;
   readonly prepared: ServicePreparedRelocationAggregate | StandaloneActorReservation;
 }
 
@@ -807,7 +811,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             return terminal;
           }
           return this.beginTargetFinalize(
-            stage.offer.reservation.prepared.plan.targetDescriptor.meshName,
+            stage.offer.reservation.plan.targetDescriptor.meshName,
             stagingId,
             stage
           );
@@ -2714,7 +2718,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             throw new Error('Relocation source authority changed before capture publication.');
           }
           if (isStandaloneActorRelocation(current.allocation.objectKind, units.length)) {
-            digest = standaloneActorInventoryDigest(key, primary.storeVersion, current.payload);
+            digest = standaloneActorInventoryDigest(key, current.storeVersion, current.payload);
           } else {
             const authorities = new Map([[keyValue, current]]);
             for (const unit of units.slice(1)) {
@@ -3805,10 +3809,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       validatePrepareEnvelope(request, inventoryEnvelope);
       releaseActivation =
         (await this.options.activationAdmission?.acquire(meshName, signal)) ?? (() => undefined);
-      // Deferred Join completion publishes into the source authority's
-      // canonical relocation slot. Do that while the row is still CAS-able;
-      // the aggregate marker installed by reserveTargetForPrepare deliberately
-      // rejects unrelated authority CAS until commit/abort.
+      // Restore deferred Join completion into the source authority's relocation
+      // slot before reserving the target's authority fence.
       materialized = await this.materializeTargetEnvelope(meshName, inventoryEnvelope, signal);
       await materialized.owner.restoreSavedWork(materialized.staging, signal);
       for (const participant of inventoryEnvelope.participants) {
@@ -4981,7 +4983,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               prepare.deadlineUnixMs,
               signal
             );
-      return { prepared: { plan: targetPlan, actor: { key, expected: prepared, membership } } };
+      return {
+        plan: targetPlan,
+        prepared: { plan: targetPlan, actor: { key, expected: prepared, membership } }
+      };
     }
     const authorities = await this.readTargetParticipantAuthorities(prepare, envelope, signal);
     const participants = entries.map((entry) => {
@@ -5034,6 +5039,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       )
     };
     return {
+      plan,
       prepared: await new ServiceRelocationAggregateCommitter(this.requireLocationStore()).prepare(
         plan,
         signal,
@@ -5239,7 +5245,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       const { prepare, reservation } = stage.offer;
       const target = prepare.target;
       if (
-        reservation.prepared.plan.targetDescriptor.meshName !== meshName ||
+        reservation.plan.targetDescriptor.meshName !== meshName ||
         !routingIdsEqual(target.nodeRid, nodeRid) ||
         target.nodeGeneration !== fence.targetNodeGeneration
       )
@@ -5310,7 +5316,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
       const targetSpotId = request.target.spot.spotId;
       const { expected } = participant;
-      const plan = reservation.prepared.plan;
+      const plan = reservation.plan;
       return {
         kind: 'instanceSpot',
         activation,
@@ -5575,7 +5581,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     readonly digest: string;
   }> {
     const store = this.requireLocationStore();
-    const manager = this.options.spotManager();
     const primaryKey =
       request.object.kind === 'actor'
         ? encodeAuthorityKey('actor', request.object.actorId)
@@ -5724,7 +5729,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const memberships =
       request.object.kind === 'actor'
         ? actorRootTargetMembership(
-            manager,
+            this.options.spotManager()!,
             { ...envelope, participants },
             this.options.localDescriptor?.(meshName),
             decodeRelocatingActorAuthorityIdentity(primary.payload, primary.objectGeneration)

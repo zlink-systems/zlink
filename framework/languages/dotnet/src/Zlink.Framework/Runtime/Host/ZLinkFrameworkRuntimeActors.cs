@@ -1293,7 +1293,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         string spotId,
         ZLinkActorRuntimeState actorState,
         ZLinkRemoteActorJoinRequest request,
-        bool createdTransferredActor
+        bool createdTransferredActor,
+        CancellationToken cancellationToken
     )
     {
         var rejected = CreateRejectedHandoffReply(request.ActorId);
@@ -1310,7 +1311,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 await DiscardStagedRoutedActorJoinAsync(
                         actorState,
                         createdTransferredActor,
-                        CancellationToken.None
+                        cancellationToken
                     )
                     .ConfigureAwait(false);
             }
