@@ -34,25 +34,16 @@ public sealed partial class EntrySpotActorDispatchTests
             var manager = new ZLinkActorManagerService(runtime);
             var create = manager.GetOrCreate(actorId, "probe").InMesh("entry").Async().AsTask();
             await store.ReservationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await Task.Delay(timeoutMs + 100);
-
-            store.ReleaseReservation.TrySetResult();
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await create.WaitAsync(TimeSpan.FromSeconds(5))
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+            store.ReleaseReservation.TrySetResult();
             await store.ReservationFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await store.AbortWriteObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
-            var cleanupDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-            ZLinkAuthorityReadResult authority;
-            do
-            {
-                authority = await locationStore.ReadAuthorityAsync(authorityKey);
-                if (authority is ZLinkAuthorityReadResult.Missing)
-                    break;
-                await Task.Delay(10);
-            } while (Stopwatch.GetTimestamp() < cleanupDeadline);
+            var authority = await locationStore.ReadAuthorityAsync(authorityKey);
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(authority);
         }
         finally
@@ -184,6 +175,9 @@ public sealed partial class EntrySpotActorDispatchTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReservationFinished { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource AbortWriteObserved { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int reservationReleased;
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -208,8 +202,33 @@ public sealed partial class EntrySpotActorDispatchTests
                 }
                 finally
                 {
+                    Interlocked.Exchange(ref reservationReleased, 1);
                     ReservationFinished.TrySetResult();
                 }
+            }
+            else if (
+                Volatile.Read(ref reservationReleased) != 0
+                && request.Mutations.Any(mutation =>
+                    mutation switch
+                    {
+                        ZLinkStoreMutation.Put put => put.Key.Value.Contains(
+                            actorId,
+                            StringComparison.Ordinal
+                        ),
+                        ZLinkStoreMutation.Delete delete => delete.Key.Value.Contains(
+                            actorId,
+                            StringComparison.Ordinal
+                        ),
+                        ZLinkStoreMutation.Add add => add.Key.Value.Contains(
+                            actorId,
+                            StringComparison.Ordinal
+                        ),
+                        _ => false,
+                    }
+                )
+            )
+            {
+                AbortWriteObserved.TrySetResult();
             }
             return result;
         }
