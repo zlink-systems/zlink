@@ -45,6 +45,68 @@ using namespace framework_instance_spot_activation_fixture;
 
 namespace
 {
+struct creation_gate_t
+{
+    void enter ()
+    {
+        std::unique_lock lock (mutex);
+        entered = true;
+        changed.notify_all ();
+        changed.wait (lock, [&] { return released; });
+    }
+
+    bool wait_until_entered (std::chrono::steady_clock::time_point deadline)
+    {
+        std::unique_lock lock (mutex);
+        return changed.wait_until (lock, deadline, [&] { return entered; });
+    }
+
+    void release ()
+    {
+        {
+            std::lock_guard lock (mutex);
+            released = true;
+        }
+        changed.notify_all ();
+    }
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered = false;
+    bool released = false;
+};
+
+class gated_instance_spot_t final : public zlink::framework::instance_spot_t
+{
+  public:
+    gated_instance_spot_t (zlink::framework::instance_spot_context_t context,
+                           std::shared_ptr<creation_gate_t> gate,
+                           std::atomic_int &initializations) :
+        _context (std::move (context))
+    {
+        ++initializations;
+        gate->enter ();
+    }
+
+    zlink::framework::instance_spot_context_t &context () noexcept override { return _context; }
+    const zlink::framework::instance_spot_context_t &context () const noexcept override
+    {
+        return _context;
+    }
+    void configure () override
+    {
+        _context.handlers ().add_handler<&gated_instance_spot_t::on_request> ();
+    }
+    framework_instance_spot_activation_fixture::traced_reply_t
+    on_request (const framework_instance_spot_activation_fixture::traced_request_t &request)
+    {
+        return {request.value + 1};
+    }
+
+  private:
+    zlink::framework::instance_spot_context_t _context;
+};
+
 // Spot address messaging §9: authority following stays within one logical request.
 TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
 {
@@ -191,6 +253,179 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
                 EXPECT_EQ (1, attempts);
         }
     }
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, ResolverPreservesPendingCreationAuthority)
+{
+    namespace fw = zlink::framework;
+    class creating_repository_t final : public fw::runtime::in_memory_location_repository_t
+    {
+      public:
+        fw::task_t<fw::authority_read_result_t> read_authority_core (fw::authority_key_t,
+                                                                     std::stop_token = {}) override
+        {
+            fw::authority_snapshot_t snapshot;
+            snapshot.store_version = "creating-version";
+            snapshot.object_generation = 17;
+            snapshot.payload = fw::runtime::encode_instance_spot_authority_payload (
+              {.state = fw::runtime::instance_spot_authority_state_t::cold_activating,
+               .stable_type = "player-quest",
+               .spot_id = "player-alice",
+               .owner_id = "creation-owner",
+               .owner_lease_generation = 1,
+               .mesh_name = "gamequest",
+               .node_rid = fw::node_rid_t::from_string ("creation-owner"),
+               .node_generation = 29});
+            snapshot.allocation.state = fw::placement_allocation_state_t::reserved;
+            snapshot.allocation.object_kind = fw::placement_object_kind_t::instance_spot;
+            snapshot.allocation.stable_type = "player-quest";
+            snapshot.allocation.target = {
+              "gamequest", fw::node_rid_t::from_string ("creation-owner"), 29, {}};
+            snapshot.pending_creation.emplace ().reservation_id = "creation-attempt";
+            co_return snapshot;
+        }
+    } repository;
+
+    fw::runtime::store_location_resolvers_t resolver (repository);
+    const auto address = resolver.resolve_spot_address ({}, "player-alice", true).result ();
+    ASSERT_TRUE (address);
+    ASSERT_TRUE (address.value ());
+    EXPECT_EQ ("creating-version", address.value ()->store_version);
+    EXPECT_EQ ("player-quest", address.value ()->stable_type);
+    EXPECT_EQ (fw::runtime::user_spot_authority_state_t::creating,
+               address.value ()->authority_state);
+    EXPECT_EQ (zlink::routing_id_t::from ("creation-owner"), address.value ()->node_rid);
+    EXPECT_EQ (29u, address.value ()->node_generation);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcrossObjectServers)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto gate_a = std::make_shared<creation_gate_t> ();
+    auto gate_b = std::make_shared<creation_gate_t> ();
+    std::atomic_int initializations_a{0};
+    std::atomic_int initializations_b{0};
+    const auto make_app = [&] (std::string routing_id, const auto &gate, auto &initializations) {
+        auto app = fw::app_t::create ();
+        auto &options = app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().polling_interval = 5ms;
+        options.add_location_store (store);
+        options.add_relocation_store (
+          std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        auto mesh = options.add_route_mesh ("creating-follow");
+        mesh.set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (routing_id))
+          .listen ("tcp://127.0.0.1:0")
+          .set_default_request_timeout (500ms)
+          .add_instance_spot_factory<gated_instance_spot_t> (
+            "gated-player",
+            [gate, &initializations] (fw::instance_spot_context_t context) {
+                return std::make_shared<gated_instance_spot_t> (std::move (context), gate,
+                                                                initializations);
+            },
+            [] (auto &factory) { factory.disable_relocation (); });
+        return app;
+    };
+    auto app_a = make_app ("creating-follow-a", gate_a, initializations_a);
+    auto app_b = make_app ("creating-follow-b", gate_b, initializations_b);
+    char command[] = "creating-follow";
+    char *argv[] = {command};
+    int exit_a = -1;
+    int exit_b = -1;
+    std::thread host_a ([&] { exit_a = app_a.run (1, argv); });
+    std::thread host_b ([&] { exit_b = app_b.run (1, argv); });
+    auto cleanup = std::unique_ptr<void, std::function<void (void *)>> (
+      reinterpret_cast<void *> (1), [&] (void *) {
+          gate_a->release ();
+          gate_b->release ();
+          app_a.stop ();
+          app_b.stop ();
+          host_a.join ();
+          host_b.join ();
+      });
+    const auto ready_deadline = std::chrono::steady_clock::now () + 5s;
+    while ((!app_a.is_ready () || !app_b.is_ready ())
+           && std::chrono::steady_clock::now () < ready_deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (app_a.is_ready ());
+    ASSERT_TRUE (app_b.is_ready ());
+    auto provider_a = app_a.advanced ().services ().build_provider ();
+    auto provider_b = app_b.advanced ().services ().build_provider ();
+    auto &client_a = provider_a.get_required<fw::route_client_t> ();
+    auto &client_b = provider_b.get_required<fw::route_client_t> ();
+    auto first = std::async (std::launch::async, [&] {
+        return client_a.request_to_spot ("same-attempt", traced_request_t{8})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .timeout (5s)
+          .async<traced_reply_t> ()
+          .result_for (6s);
+    });
+    const auto gate_deadline = std::chrono::steady_clock::now () + 5s;
+    bool entered_a = false;
+    bool entered_b = false;
+    while (std::chrono::steady_clock::now () < gate_deadline) {
+        entered_a = gate_a->wait_until_entered (std::chrono::steady_clock::now ());
+        entered_b = gate_b->wait_until_entered (std::chrono::steady_clock::now ());
+        if (entered_a || entered_b)
+            break;
+        std::this_thread::yield ();
+    }
+    ASSERT_NE (entered_a, entered_b);
+    auto second = std::async (std::launch::async, [&] {
+        auto &client = entered_a ? client_b : client_a;
+        return client.request_to_spot ("same-attempt", traced_request_t{8})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .timeout (5s)
+          .async<traced_reply_t> ()
+          .result_for (6s);
+    });
+    const auto second_read_deadline = std::chrono::steady_clock::now () + 1s;
+    while (second.wait_for (0ms) == std::future_status::timeout
+           && std::chrono::steady_clock::now () < second_read_deadline)
+        std::this_thread::yield ();
+    auto request_deadline = std::async (std::launch::async, [&] {
+        auto &client = entered_a ? client_b : client_a;
+        return client.request_to_spot ("same-attempt", traced_request_t{8})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .timeout (150ms)
+          .async<traced_reply_t> ()
+          .result_for (2s);
+    });
+    const auto request_result = request_deadline.get ();
+    ASSERT_TRUE (request_result.has_value ());
+    ASSERT_FALSE (*request_result);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, request_result->error_kind ());
+    auto send_deadline = std::async (std::launch::async, [&] {
+        auto &client = entered_a ? client_b : client_a;
+        return client.send_to_spot ("same-attempt", traced_event_t{1})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .async ()
+          .result_for (2s);
+    });
+    EXPECT_EQ (std::future_status::timeout, send_deadline.wait_for (650ms));
+    gate_a->release ();
+    gate_b->release ();
+    const auto send_result = send_deadline.get ();
+    ASSERT_TRUE (send_result.has_value ());
+    ASSERT_TRUE (*send_result) << (send_result->error () ? send_result->error ()->what () : "");
+    const auto first_result = first.get ();
+    const auto second_result = second.get ();
+    ASSERT_TRUE (first_result.has_value ());
+    ASSERT_TRUE (*first_result) << (first_result->error () ? first_result->error ()->what () : "");
+    ASSERT_TRUE (second_result.has_value ());
+    ASSERT_TRUE (*second_result) << (second_result->error () ? second_result->error ()->what ()
+                                                             : "");
+    EXPECT_EQ (9, first_result->value ().value);
+    EXPECT_EQ (9, second_result->value ().value);
+    EXPECT_EQ (1, initializations_a + initializations_b);
 }
 
 // Spot address messaging §5: a request completes terminal-once. A fence refusal

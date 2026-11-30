@@ -148,6 +148,29 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
               .get ();
         });
         auto snapshot_read = co_await _store->read_authority (spot_authority_key (spot_id));
+        if (instance_intent) {
+            if (auto *snapshot = std::get_if<authority_snapshot_t> (&snapshot_read);
+                snapshot
+                && snapshot->allocation.object_kind == placement_object_kind_t::instance_spot
+                && snapshot->allocation.state == placement_allocation_state_t::reserved
+                && snapshot->pending_creation) {
+                stateful::authority_relocation_payload_codec_t::project_application_payload (
+                  *snapshot);
+                const auto instance = decode_instance_spot_authority_payload (snapshot->payload);
+                if (instance && instance->state == instance_spot_authority_state_t::cold_activating
+                    && instance->spot_id == spot_id) {
+                    spot_address_t address{snapshot->allocation.target.mesh_name,
+                                           zlink::routing_id_t::from (std::string (
+                                             snapshot->allocation.target.node_rid.value ())),
+                                           spot_id, snapshot->object_generation};
+                    address.node_generation = snapshot->allocation.target.node_lifecycle_generation;
+                    address.store_version = snapshot->store_version;
+                    address.stable_type = snapshot->allocation.stable_type;
+                    address.authority_state = user_spot_authority_state_t::creating;
+                    co_return std::optional<spot_address_t>{std::move (address)};
+                }
+            }
+        }
         if (const auto authority =
               co_await admit_ready_authority (std::move (snapshot_read), false, instance_intent)) {
             const auto &snapshot = authority->snapshot;
