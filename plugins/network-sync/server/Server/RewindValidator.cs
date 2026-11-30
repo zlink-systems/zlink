@@ -14,6 +14,8 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
     TimeSpan maxInterpolationDelay)
 {
     internal static readonly TimeSpan MaximumRewind = TimeSpan.FromMilliseconds(200);
+    // RTT sampling and the maximum rewind bound are separate decisions with the same current duration.
+    internal static readonly TimeSpan RttSampleWindow = TimeSpan.FromMilliseconds(200);
     private readonly Queue<(long Tick, long SentAt)> _sent = new(256);
     private readonly Dictionary<long, long> _sentTicks = new(256);
     private readonly Queue<(long Rtt, long ReceivedAt)> _samples = new(64);
@@ -23,7 +25,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
 
     public int SampleCount => _samples.Count;
     public long? OldestSampleExpiresAt => _samples.TryPeek(out var sample)
-        ? unchecked(sample.ReceivedAt + ToTimestampUnits(MaximumRewind))
+        ? unchecked(sample.ReceivedAt + ToTimestampUnits(RttSampleWindow))
         : null;
 
     public void ResetEpoch(long epoch)
@@ -71,7 +73,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
     {
         EnsureEpoch(epoch);
         PruneSent(now, ToTimestampUnits(MaximumRewind + maxInterpolationDelay));
-        var sampleLifetime = ToTimestampUnits(MaximumRewind);
+        var sampleLifetime = ToTimestampUnits(RttSampleWindow);
         while (_samples.TryPeek(out var oldSample)
                && unchecked(now - oldSample.ReceivedAt) > sampleLifetime)
         {

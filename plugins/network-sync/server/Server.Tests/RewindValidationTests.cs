@@ -60,6 +60,25 @@ public sealed class RewindValidationTests
     }
 
     [Fact]
+    public void ClampUsesLowerEndWhenClaimIsTooOld()
+    {
+        var result = CreatePopulated().Validate(1, 20, 1, 2, 0.5, 200, RewindFailurePolicy.Clamp);
+        Assert.Equal(NetworkSyncActionValidationStatus.Clamped, result.Status);
+        Assert.Equal(new NetworkSyncActionValidation(NetworkSyncActionValidationStatus.Clamped, 17, 17, 0), result);
+    }
+
+    [Fact]
+    public void MaximumQ16FractionRemainsBelowOneAndIsAccepted()
+    {
+        const ushort fractionQ16 = ushort.MaxValue;
+        var fraction = fractionQ16 / 65536d;
+        Assert.True(fraction < 1);
+        var result = CreatePopulated().Validate(1, 20, 17, 18, fraction, 200, RewindFailurePolicy.Reject);
+        Assert.Equal(NetworkSyncActionValidationStatus.Accepted, result.Status);
+        Assert.Equal(fraction, result.Fraction);
+    }
+
+    [Fact]
     public void RewindIsBoundedByTwoHundredMilliseconds()
     {
         var validator = new RewindValidator("match", 1_000_000, 1_000, TimeSpan.FromMilliseconds(100));

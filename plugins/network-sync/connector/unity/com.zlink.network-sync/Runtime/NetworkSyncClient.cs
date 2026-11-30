@@ -42,10 +42,15 @@ namespace Zlink.NetworkSync
         private const ulong IdleProbeIntervalUs = 500_000;
         private const ulong WarmupProbeIntervalUs = 250_000;
         private const int SnapshotCapacity = 128;
+        internal const int DefaultPredictionMaxRecordBytes = 1024 * 1024;
 
         private readonly Func<ulong> _now;
         private readonly decimal _snapshotIntervalUs;
         private readonly MatchClock _clock = new();
+        private NetworkSyncPrediction<TInput, TState>? _prediction;
+        private INetworkSyncPredictor<TInput, TState>? _predictionCallbacks;
+        private int _predictionMaxBytes;
+        private ulong? _lastPredictionSnapshotTick;
         private readonly List<NetworkSyncSnapshotV1<TState>> _snapshots = new(SnapshotCapacity);
         private readonly PendingSamples _samples = new();
 
@@ -149,6 +154,34 @@ namespace Zlink.NetworkSync
             return true;
         }
 
+        /// <summary>Starts configuring local prediction callbacks.</summary>
+        public NetworkSyncPredictionBuilder<TInput, TAction, TState> Prediction(
+            INetworkSyncPredictor<TInput, TState> predictor)
+        {
+            if (_disposed) throw new ObjectDisposedException(GetType().Name);
+            if (predictor is null) throw new ArgumentNullException(nameof(predictor));
+            return new NetworkSyncPredictionBuilder<TInput, TAction, TState>(this, predictor);
+        }
+
+        internal void EnablePrediction(INetworkSyncPredictor<TInput, TState> predictor, int maxBytes)
+        {
+            if (_disposed) throw new ObjectDisposedException(GetType().Name);
+            if (_predictionCallbacks is not null) throw new InvalidOperationException("Prediction is already enabled.");
+            _predictionCallbacks = predictor;
+            _predictionMaxBytes = maxBytes;
+        }
+
+        /// <summary>Gets the next continuous simulation tick and its real-time interval.</summary>
+        public bool TryGetPredictionTickInterval(out ulong tick, out TimeSpan interval)
+        {
+            tick = 0;
+            interval = default;
+            if (_prediction is not { } prediction || !TryGetPredictionTick(out tick) ||
+                !TryGetClientTickInterval(tick, out interval))
+                return false;
+            return true;
+        }
+
         /// <summary>
         /// Returns true after connector send completes. Returns false while preparing or when
         /// the target tick has already been submitted. The caller may retain actions on false.
@@ -162,11 +195,13 @@ namespace Zlink.NetworkSync
 
             var now = _now();
             var lastSnapshotTick = _snapshots[_snapshots.Count - 1].Anchor.Tick;
-            var target = Math.Max(
-                (decimal)lastSnapshotTick + 1,
-                decimal.Ceiling(_clock.TickAt(now) + _clock.LeadUs / _clock.TickUs));
+            var target = GetPredictionTarget(now, lastSnapshotTick);
             if (target > ulong.MaxValue || target <= _lastTargetTick)
                 return false;
+
+            var targetTick = (ulong)target;
+            if (_prediction is { } prediction)
+                prediction.Run(targetTick, input);
 
             var count = actions?.Count ?? 0;
             var firstActionId = count != 0 && _lastActionId is { } last ? checked(last + 1) : 0;
@@ -196,7 +231,7 @@ namespace Zlink.NetworkSync
             {
                 MatchId = _matchId!,
                 Epoch = _epoch!.Value,
-                TargetTick = (ulong)target,
+                TargetTick = targetTick,
                 T1Us = sentAt,
                 LastSnapshotTick = lastSnapshotTick,
                 Input = input,
@@ -257,6 +292,8 @@ namespace Zlink.NetworkSync
             _pongHandler = null;
             _snapshotHandler = null;
             _connector = null;
+            _predictionCallbacks = null;
+            _prediction = null;
             _matchId = null;
             _readyAt = null;
             _snapshots.Clear();
@@ -286,6 +323,7 @@ namespace Zlink.NetworkSync
                 return default;
 
             EnterEpoch(snapshot.Anchor);
+            UpdatePrediction(snapshot);
             if (_snapshots.Count == 0 || snapshot.Anchor.Tick > _snapshots[_snapshots.Count - 1].Anchor.Tick)
             {
                 if (_snapshots.Count == SnapshotCapacity)
@@ -306,6 +344,59 @@ namespace Zlink.NetworkSync
             (_epoch is null || anchor.Epoch > _epoch ||
                 (anchor.Epoch == _epoch && anchor.TickUs == _clock.TickUs));
 
+        private void UpdatePrediction(NetworkSyncSnapshotV1<TState> snapshot)
+        {
+            if (_predictionCallbacks is null)
+                return;
+
+            var anchor = snapshot.Anchor;
+            if (_prediction is null)
+            {
+                var interpolationUs = (ulong)decimal.Ceiling(
+                    2 * _snapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
+                _prediction = new NetworkSyncPrediction<TInput, TState>(
+                    anchor.TickUs,
+                    (ulong)decimal.Ceiling(_clock.LeadUs),
+                    interpolationUs,
+                    _predictionMaxBytes,
+                    _predictionCallbacks);
+                _prediction.BeginPrediction(anchor.Tick, snapshot.State);
+                _lastPredictionSnapshotTick = anchor.Tick;
+                return;
+            }
+
+            var currentInterpolationUs = (ulong)decimal.Ceiling(
+                2 * _snapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
+            _prediction.UpdateRetention((ulong)decimal.Ceiling(_clock.LeadUs), currentInterpolationUs);
+            if (_lastPredictionSnapshotTick is { } last && anchor.Tick <= last)
+                return;
+            _lastPredictionSnapshotTick = anchor.Tick;
+            _prediction.Reconcile(anchor.Tick, snapshot.State);
+        }
+
+        private bool TryGetPredictionTick(out ulong tick)
+        {
+            tick = 0;
+            if (_connector is null || _readyAt is null || _snapshots.Count == 0)
+                return false;
+            var now = _now();
+            var lastSnapshotTick = _snapshots[_snapshots.Count - 1].Anchor.Tick;
+            var target = GetPredictionTarget(now, lastSnapshotTick);
+            if (target > ulong.MaxValue) return false;
+            tick = (ulong)target;
+            return true;
+        }
+
+        private decimal GetPredictionTarget(ulong now, ulong lastSnapshotTick)
+        {
+            var target = Math.Max(
+                (decimal)lastSnapshotTick + 1,
+                decimal.Ceiling(_clock.TickAt(now) + _clock.LeadUs / _clock.TickUs));
+            if (_prediction is { HasRecords: true } prediction)
+                target = (decimal)prediction.CurrentTick + 1;
+            return target;
+        }
+
         private void EnterEpoch(MatchTimelineAnchor anchor)
         {
             if (_epoch == anchor.Epoch)
@@ -314,6 +405,8 @@ namespace Zlink.NetworkSync
             {
                 _samples.Clear();
                 _snapshots.Clear();
+                _prediction = null;
+                _lastPredictionSnapshotTick = null;
                 _nextProbeAt = 0;
                 _lastActionId = null;
                 _lastTargetTick = null;

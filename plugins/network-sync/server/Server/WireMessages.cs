@@ -28,13 +28,15 @@ internal sealed class ViewV1 : IJsonOnDeserialized
     [JsonRequired, JsonPropertyName("to_tick")]
     public ulong ToTick { get; set; }
 
-    [JsonRequired, JsonPropertyName("fraction_q16"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)]
-    public ushort FractionQ16 { get; set; }
+    [JsonRequired, JsonPropertyName("fraction_q16")]
+    public ulong FractionQ16 { get; set; }
 
     public void OnDeserialized()
     {
         if (FromTick >= ToTick)
             throw new JsonException("view.from_tick must be less than view.to_tick.");
+        if (FractionQ16 > ushort.MaxValue)
+            throw new JsonException("view.fraction_q16 must be an unsigned 16-bit integer.");
     }
 }
 
