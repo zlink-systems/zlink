@@ -424,7 +424,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
 
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, result.State);
         Assert.Equal(source, result.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => payload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(payload[0]));
         Assert.Equal(0, node.PendingOperationCount);
     }
 
@@ -572,7 +572,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 var discarded = node.TryCompleteRelocationReply(relay, [duplicate]);
                 Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, discarded.State);
                 Assert.Equal(source, discarded.RequestSource);
-                Assert.Throws<ObjectDisposedException>(() => duplicate.AsReadOnlySpan());
+                Assert.True(MessageTestAssertions.IsDisposed(duplicate));
             }
         }
 

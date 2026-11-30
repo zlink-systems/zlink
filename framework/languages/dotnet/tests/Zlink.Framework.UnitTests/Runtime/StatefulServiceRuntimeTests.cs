@@ -2644,7 +2644,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var completion = restartedCaller.TryCompleteRelocationReply(oldRelay, [stalePayload]);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, completion.State);
         Assert.Equal(restartedSource, completion.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => stalePayload.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(stalePayload));
 
         using var ready = new MeshReadyBatch();
         restartedCaller.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
