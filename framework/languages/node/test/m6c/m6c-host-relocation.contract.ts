@@ -990,6 +990,21 @@ test('cutover boundary reconciliation throws on an unordered-connection defect t
 
 function targetCasFixture() {
   const actorKey = encodeAuthorityKey('actor', object.actorId);
+  const sourceIdentity = {
+    actorType: 'Player',
+    actor: {
+      actorId: object.actorId,
+      objectGeneration: object.objectGeneration,
+      meshName: 'mesh-a',
+      nodeRid: coordinator.nodeRid
+    },
+    meshName: 'mesh-a',
+    owner: { ownerId: coordinator.ownerId, leaseGeneration: coordinator.leaseGeneration },
+    ownerNodeGeneration: coordinator.nodeGeneration,
+    spotId: 'source-entry',
+    spotGeneration: coordinator.nodeGeneration,
+    spotKind: ZLinkSpotKind.Entry
+  } as const;
   const envelope = {
     aggregateId: '00000000-0000-0000-0000-000000000011',
     aggregateGeneration: 1n,
@@ -1018,7 +1033,7 @@ function targetCasFixture() {
   const expected: ZLinkAuthoritySnapshot = {
     kind: 'snapshot',
     storeVersion: { value: 'source-v1' } as never,
-    payload: Buffer.alloc(0),
+    payload: encodeActorAuthorityIdentity(sourceIdentity),
     objectGeneration: object.objectGeneration,
     authorityOwnerGeneration: object.expectedAuthorityOwnerGeneration,
     ownerId: coordinator.ownerId,
@@ -1049,11 +1064,15 @@ function targetCasFixture() {
     payloadChecksumCrc32c: 1,
     applicationVersion: 4n
   };
-  const authorityPayload = Buffer.from('target-authority');
   const committedAuthority: ZLinkAuthoritySnapshot = {
     ...expected,
     storeVersion: { value: 'target-v2' } as never,
-    payload: authorityPayload,
+    payload: encodeActorAuthorityIdentity({
+      ...sourceIdentity,
+      actor: { ...sourceIdentity.actor, nodeRid: target.nodeRid },
+      owner: { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration },
+      ownerNodeGeneration: target.nodeGeneration
+    }),
     authorityOwnerGeneration: expected.authorityOwnerGeneration + 1n,
     ownerId: target.ownerId,
     ownerLeaseGeneration: target.ownerLeaseGeneration,
@@ -1099,7 +1118,7 @@ function targetCasFixture() {
                 key: actorKey,
                 expected,
                 ownerTransition: 'newOwner',
-                authorityPayload,
+                authorityPayload: expected.payload,
                 membershipMutation: Buffer.from('membership')
               }
             ],
@@ -1226,6 +1245,22 @@ test('target-only CAS reconciles an unknown response to the exact committed owne
   assert.equal(writes, 1);
   assert.equal(committed?.ownerId, target.ownerId);
   assert.equal(committed?.authorityOwnerGeneration, 12n);
+});
+
+test('target-only CAS rejects sealed source bytes on a row with the target owner fence', async () => {
+  const fixture = targetCasFixture();
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    locationStore: () => ({
+      commitAggregate: async () => ({ kind: 'committed' }),
+      readAuthority: async () => ({
+        ...fixture.committedAuthority,
+        payload: fixture.expected.payload
+      })
+    })
+  } as never);
+
+  assert.equal(await fixture.commit(runtime), undefined);
 });
 
 test('target CAS propagates public Store invalid key during reconciliation', async () => {

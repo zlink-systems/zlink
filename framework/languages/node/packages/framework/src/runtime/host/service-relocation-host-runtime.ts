@@ -105,6 +105,7 @@ import {
 } from '../foundation/service-maintenance-runtime';
 import {
   ServiceRelocationAggregateCommitter,
+  type ServiceRelocationAggregateParticipantPlan,
   type ServiceRelocationAggregatePlan,
   type ServicePreparedRelocationAggregate
 } from '../foundation/service-relocation-aggregate-committer';
@@ -210,6 +211,7 @@ import type {
   ZLinkAuthorityScanCursor,
   ZLinkAuthorityKey,
   ZLinkAuthorityMutation,
+  ZLinkAuthorityReadResult,
   ZLinkAuthoritySnapshot,
   ZLinkCapacityVector,
   ZLinkLocationOwnerToken
@@ -415,6 +417,10 @@ interface StandaloneActorReservation {
     readonly membership: NonNullable<ReturnType<typeof actorMembershipTarget>>;
   };
 }
+
+type StandaloneActorPublication = StandaloneActorReservation['actor'] & {
+  readonly targetAuthorityPayload: Uint8Array;
+};
 
 interface TargetRelocationReservation {
   readonly plan: Pick<
@@ -5242,7 +5248,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           ? {
               ...prepared.actor,
               relocation: prepared.actor.expected.relocation,
-              authorityPayload: this.standaloneActorTargetPayload(prepared, target)
+              targetAuthorityPayload: this.standaloneActorTargetPayload(prepared, target)
             }
           : prepared.plan.participants.find((value) => value.key.value === key.value)!;
       const confirm = async (signal?: AbortSignal): Promise<boolean> => {
@@ -5269,12 +5275,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           current.ownerLeaseGeneration === fence.ownerLeaseGeneration &&
           current.allocation.objectKind === hidden.participant.objectKind &&
           current.allocation.descriptor.meshName === meshName &&
-          isExactCommittedTarget(
-            current,
-            participant.expected,
-            target,
-            participant.authorityPayload
-          ) &&
+          isExactCommittedTarget(current, participant, reservation.plan) &&
           owner?.ownerId === target.ownerId &&
           owner.leaseGeneration === target.ownerLeaseGeneration &&
           !(await this.exactSourceLeaseExpired(owner, signal)) &&
@@ -5346,7 +5347,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             plan: prepared.plan,
             actor: {
               ...prepared.actor,
-              authorityPayload: this.standaloneActorTargetPayload(prepared, target)
+              targetAuthorityPayload: this.standaloneActorTargetPayload(prepared, target)
             }
           }
         : prepared;
@@ -5408,7 +5409,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               actor: publication.actor,
               mutation: {
                 kind: 'newOwner',
-                payload: publication.actor.authorityPayload,
+                payload: publication.actor.targetAuthorityPayload,
                 relocationId: stage.staging.envelope.aggregateId,
                 targetAttemptGeneration: stage.offer.prepare.targetAttemptGeneration,
                 acceptedReplies: capturedRequests.filter(
@@ -5470,9 +5471,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     prepared:
       | ServicePreparedRelocationAggregate
       | (Pick<StandaloneActorReservation, 'plan'> & {
-          readonly actor: StandaloneActorReservation['actor'] & {
-            readonly authorityPayload: Uint8Array;
-          };
+          readonly actor: StandaloneActorPublication;
         }),
     signal?: AbortSignal
   ): Promise<
@@ -5485,44 +5484,31 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const authorities = new Map<string, ZLinkAuthoritySnapshot>();
     let source = 0;
     let committed = 0;
-    const preparedTarget = {
-      nodeRid: prepared.plan.targetDescriptor.rid,
-      nodeGeneration: prepared.plan.targetDescriptorLifecycleGeneration,
-      ownerId: prepared.plan.targetOwner.ownerId,
-      ownerLeaseGeneration: prepared.plan.targetOwner.leaseGeneration
-    };
     const actor = 'actor' in prepared ? prepared.actor : undefined;
     const participants = 'actor' in prepared ? [prepared.actor] : prepared.plan.participants;
-    try {
-      for (const participant of participants) {
-        const current = await this.requireLocationStore().readAuthority(participant.key, signal);
-        if (current.kind !== 'snapshot') return { kind: 'stale' };
-        const expectedRelocation = actor?.expected.relocation;
-        const sameAttempt =
-          expectedRelocation === undefined ||
-          (current.relocation?.relocationId === expectedRelocation.relocationId &&
-            current.relocation.target?.attemptGeneration ===
-              expectedRelocation.target?.attemptGeneration);
-        if (
-          sameAttempt &&
-          isExactCommittedTarget(
-            current,
-            participant.expected,
-            preparedTarget,
-            participant.authorityPayload
-          )
-        ) {
-          committed += 1;
-          authorities.set(participant.key.value, current);
-        } else if (isExactSourceAuthority(current, participant.expected)) {
-          source += 1;
-        } else {
-          return { kind: 'stale' };
-        }
+    for (const participant of participants) {
+      let current: ZLinkAuthorityReadResult;
+      try {
+        current = await this.requireLocationStore().readAuthority(participant.key, signal);
+      } catch (error) {
+        if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
+        return { kind: 'unknown' };
       }
-    } catch (error) {
-      if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
-      return { kind: 'unknown' };
+      if (current.kind !== 'snapshot') return { kind: 'stale' };
+      const expectedRelocation = actor?.expected.relocation;
+      const sameAttempt =
+        expectedRelocation === undefined ||
+        (current.relocation?.relocationId === expectedRelocation.relocationId &&
+          current.relocation.target?.attemptGeneration ===
+            expectedRelocation.target?.attemptGeneration);
+      if (sameAttempt && isExactCommittedTarget(current, participant, prepared.plan)) {
+        committed += 1;
+        authorities.set(participant.key.value, current);
+      } else if (isExactSourceAuthority(current, participant.expected)) {
+        source += 1;
+      } else {
+        return { kind: 'stale' };
+      }
     }
     if (committed === participants.length) {
       return { kind: 'committed', authorities };
@@ -7029,19 +7015,41 @@ function isSourceOwner(current: ZLinkAuthoritySnapshot, expected: ZLinkAuthority
 
 function isExactCommittedTarget(
   current: ZLinkAuthoritySnapshot,
-  expected: ZLinkAuthoritySnapshot,
-  target: ServiceWireRelocationTarget,
-  payload: Uint8Array
+  participant:
+    | Pick<
+        ServiceRelocationAggregateParticipantPlan,
+        'expected' | 'authorityPayload' | 'ownerTransition'
+      >
+    | StandaloneActorPublication,
+  {
+    targetOwner,
+    targetDescriptor,
+    targetDescriptorLifecycleGeneration
+  }: StandaloneActorReservation['plan']
 ): boolean {
-  return (
-    current.objectGeneration === expected.objectGeneration &&
-    current.authorityOwnerGeneration > expected.authorityOwnerGeneration &&
-    current.ownerId === target.ownerId &&
-    current.ownerLeaseGeneration === target.ownerLeaseGeneration &&
-    routingIdsEqual(current.allocation.descriptor.rid, target.nodeRid) &&
-    current.allocation.descriptorLifecycleGeneration === target.nodeGeneration &&
-    Buffer.from(current.payload).equals(Buffer.from(payload))
-  );
+  const { expected } = participant;
+  if (
+    current.objectGeneration !== expected.objectGeneration ||
+    current.authorityOwnerGeneration <= expected.authorityOwnerGeneration ||
+    current.ownerId !== targetOwner.ownerId ||
+    current.ownerLeaseGeneration !== targetOwner.leaseGeneration ||
+    !routingIdsEqual(current.allocation.descriptor.rid, targetDescriptor.rid) ||
+    current.allocation.descriptorLifecycleGeneration !== targetDescriptorLifecycleGeneration
+  ) {
+    return false;
+  }
+  // An aggregate plan holds the sealed source bytes. Compare the bytes the Store commits.
+  const payload =
+    'targetAuthorityPayload' in participant
+      ? participant.targetAuthorityPayload
+      : projectRelocationAuthorityPayload(participant.authorityPayload, {
+          owner: targetOwner,
+          descriptor: targetDescriptor,
+          nodeGeneration: targetDescriptorLifecycleGeneration,
+          objectGeneration: expected.objectGeneration,
+          ownerTransition: participant.ownerTransition
+        });
+  return Buffer.from(current.payload).equals(Buffer.from(payload));
 }
 
 async function waitForRelocationRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
