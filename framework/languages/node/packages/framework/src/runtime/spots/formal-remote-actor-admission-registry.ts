@@ -87,7 +87,7 @@ export interface ZLinkFormalRemoteActorAdmissionRecord {
 }
 
 interface ZLinkFormalRemoteActorAdmissionEntry extends ZLinkFormalRemoteActorAdmissionRecord {
-  timer?: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout>;
   readonly resolveResult: (result: ZLinkFormalRemoteActorAdmissionResult) => void;
   admission: ZLinkFormalRemoteActorAdmission;
   state: ZLinkFormalRemoteActorAdmissionState;
@@ -233,10 +233,14 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const resultTask = new Promise<ZLinkFormalRemoteActorAdmissionResult>((resolve) => {
       resolveResult = resolve;
     });
+    //  A pending admission is bounded from creation; the terminal restarts the
+    //  same lifetime, so retention of an Accepted preparation starts there.
+    const timer = this.scheduleExpiry(input.transferId);
     const entry = {
       admission: input,
       state,
       resultTask,
+      timer,
       resolveResult,
       parked: [],
       migrated: false

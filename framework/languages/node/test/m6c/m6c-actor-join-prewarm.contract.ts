@@ -288,13 +288,26 @@ test('admission retention uses the target default request timeout', (t) => {
   ) => ZLinkFormalRemoteActorAdmissionRegistry;
   const registry = new Registry(7);
   registry.begin(admission('configured-retention'));
-  t.mock.timers.tick(10);
+  t.mock.timers.tick(6);
   assert.ok(registry.get('configured-retention'));
   registry.complete('configured-retention', { accepted: true, actorRef: fallbackRef() });
   t.mock.timers.tick(6);
   assert.ok(registry.get('configured-retention'));
   t.mock.timers.tick(1);
   assert.equal(registry.get('configured-retention'), undefined);
+});
+
+test('pending admission without a terminal is released after the default request timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('pending-retention'));
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('pending-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('pending-retention'), undefined);
 });
 
 test('aborted admission retention starts at the terminal', (t) => {
