@@ -55,6 +55,7 @@ namespace Zlink.NetworkSync
         private readonly PendingSamples _samples = new();
 
         private IZlinkStreamConnector? _connector;
+        private IDisposable? _connectionStateHandler;
         private IDisposable? _pongHandler;
         private IDisposable? _snapshotHandler;
         private string? _matchId;
@@ -87,7 +88,7 @@ namespace Zlink.NetworkSync
             _snapshotIntervalUs = period.Ticks / 10m;
         }
 
-        /// <summary>Registers the two match push handlers on the application's connector.</summary>
+        /// <summary>Registers match push handlers and observes connector state changes.</summary>
         public void Attach(IZlinkStreamConnector connector, string matchId)
         {
             if (_disposed)
@@ -102,6 +103,7 @@ namespace Zlink.NetworkSync
                 connector.Options.PayloadCodec != null)
                 throw new ArgumentException("Use Manual dispatch and the default JSON codec.", nameof(connector));
 
+            _connectionStateHandler = connector.OnConnectionStateChanged(OnConnectionStateChanged);
             _pongHandler = connector.On<NetworkSyncPongV1>(NetworkSyncPackets.Pong, OnPong);
             try
             {
@@ -114,6 +116,8 @@ namespace Zlink.NetworkSync
                 {
                     _pongHandler.Dispose();
                     _pongHandler = null;
+                    _connectionStateHandler?.Dispose();
+                    _connectionStateHandler = null;
                 }
             }
 
@@ -287,8 +291,10 @@ namespace Zlink.NetworkSync
             if (_disposed)
                 return;
             _disposed = true;
+            _connectionStateHandler?.Dispose();
             _pongHandler?.Dispose();
             _snapshotHandler?.Dispose();
+            _connectionStateHandler = null;
             _pongHandler = null;
             _snapshotHandler = null;
             _connector = null;
@@ -312,6 +318,18 @@ namespace Zlink.NetworkSync
                 _clock.Observe(pong.Anchor, now, rtt, null);
                 MarkReady(now);
             }
+            return default;
+        }
+
+        private ValueTask OnConnectionStateChanged(
+            ZlinkStreamConnectionStateChanged change,
+            CancellationToken _
+        )
+        {
+            if (change.Current == ZlinkStreamConnectionState.Connected &&
+                (change.Previous is ZlinkStreamConnectionState.Reconnecting or ZlinkStreamConnectionState.Disconnected) &&
+                _epoch is not null)
+                ResetTimeline(_clock.TickUs);
             return default;
         }
 
@@ -404,18 +422,23 @@ namespace Zlink.NetworkSync
             if (_epoch == anchor.Epoch)
                 return;
             if (_epoch != null)
-            {
-                _samples.Clear();
-                _snapshots.Clear();
-                _prediction = null;
-                _lastPredictionSnapshotTick = null;
-                _nextProbeAt = 0;
-                _lastActionId = null;
-                _lastTargetTick = null;
-                _readyAt = null;
-            }
+                ResetTimeline(anchor.TickUs);
+            else
+                _clock.Reset(anchor.TickUs);
             _epoch = anchor.Epoch;
-            _clock.Reset(anchor.TickUs);
+        }
+
+        private void ResetTimeline(ulong tickUs)
+        {
+            _samples.Clear();
+            _snapshots.Clear();
+            _prediction = null;
+            _lastPredictionSnapshotTick = null;
+            _nextProbeAt = 0;
+            _lastActionId = null;
+            _lastTargetTick = null;
+            _readyAt = null;
+            _clock.Reset(tickUs);
             _requiresResynchronization = false;
         }
 
