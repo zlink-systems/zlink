@@ -103,15 +103,16 @@ bool verify_explicit_instance_spot_close_releases_authority_after_callback ();
 bool verify_close_terminal_for_operational_boundary ();
 bool verify_spot_close_returns_turn_while_store_step_is_pending ();
 
-bool verify_remote_actor_prepare_is_idempotent ();
+bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane = false);
 bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ();
 bool verify_wire_join_requires_active_local_target ();
 bool verify_relocation_abort_does_not_hold_receive_worker ();
 bool verify_target_commit_stages_source_prefix_before_live_dispatch ();
-bool verify_actor_join_prewarm_parks_arrival_before_prepare ();
-bool verify_actor_join_prewarm_newest_attempt_evicts_placeholder ();
-bool verify_actor_join_prewarm_fail_commit_clears_parked_backlog ();
-bool verify_actor_join_prewarm_newest_attempt_evicts_live_attempt_past_prepare ();
+bool verify_actor_join_parks_arrivals_before_restore ();
+bool verify_actor_join_newest_attempt_replaces_pending_admission ();
+bool verify_actor_join_fail_commit_clears_target_backlog ();
+bool verify_actor_join_newest_attempt_replaces_target_slot ();
+bool verify_actor_join_source_slot_drains_before_target_commit ();
 
 bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failure = false,
                                                            bool completion_failure = false);

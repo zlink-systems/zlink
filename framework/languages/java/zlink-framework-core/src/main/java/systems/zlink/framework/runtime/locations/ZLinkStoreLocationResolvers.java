@@ -34,14 +34,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 
@@ -301,9 +298,9 @@ public final class ZLinkStoreLocationResolvers
             boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded,
-            long deadline) {
+            CompletableFuture<?> terminal) {
         return selectPlacement(
-                meshName, kind, stableType, newActor, source, excluded, deadline, false);
+                meshName, kind, stableType, newActor, source, excluded, terminal, false);
     }
 
     public CompletionStage<ZLinkMeshNodeDescriptor> selectPlacement(
@@ -313,7 +310,7 @@ public final class ZLinkStoreLocationResolvers
             boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded,
-            long deadline,
+            CompletableFuture<?> terminal,
             boolean refreshCapacity) {
         return selectPlacement(
                 meshName,
@@ -322,7 +319,7 @@ public final class ZLinkStoreLocationResolvers
                 newActor,
                 source,
                 excluded,
-                deadline,
+                terminal,
                 refreshCapacity ? PlacementRefresh.REQUIRED : PlacementRefresh.AVAILABLE);
     }
 
@@ -339,8 +336,9 @@ public final class ZLinkStoreLocationResolvers
             boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded,
-            long deadline,
+            CompletableFuture<?> terminal,
             PlacementRefresh refresh) {
+        if (placementEnded(terminal)) return stoppedPlacement();
         PlacementObservation observation;
         synchronized (placement) {
             if (closed)
@@ -348,12 +346,6 @@ public final class ZLinkStoreLocationResolvers
                         new java.util.concurrent.CancellationException("discovery closed"));
             observation =
                     placement.computeIfAbsent(meshName, ignored -> new PlacementObservation());
-        }
-        if (System.currentTimeMillis() >= deadline) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                            "Placement deadline exceeded"));
         }
         boolean waitForDiscovery = false;
         if (refresh != PlacementRefresh.REQUIRED) {
@@ -368,7 +360,7 @@ public final class ZLinkStoreLocationResolvers
             }
             if (changed)
                 return selectPlacement(
-                        meshName, kind, stableType, newActor, source, excluded, deadline, refresh);
+                        meshName, kind, stableType, newActor, source, excluded, terminal, refresh);
             if (!decision.candidates().isEmpty()) {
                 return CompletableFuture.completedFuture(weightedPlacement(decision.candidates()));
             }
@@ -380,39 +372,52 @@ public final class ZLinkStoreLocationResolvers
             }
         }
 
+        if (placementEnded(terminal)) return stoppedPlacement();
         CompletionStage<?> discovery =
                 waitForDiscovery
-                        ? withinPlacementDeadline(observation.changed(), deadline)
-                        : refreshPlacement(meshName, observation, OptionalLong.of(deadline));
+                        ? observation.changed()
+                        : refreshPlacement(meshName, observation, terminal);
         var nextRefresh = waitForDiscovery ? refresh : PlacementRefresh.USED;
-        return discovery.thenCompose(
-                ignored ->
-                        selectPlacement(
-                                meshName,
-                                kind,
-                                stableType,
-                                newActor,
-                                source,
-                                excluded,
-                                deadline,
-                                nextRefresh));
+        return untilPlacementEnds(discovery, terminal)
+                .thenCompose(
+                        ignored ->
+                                selectPlacement(
+                                        meshName,
+                                        kind,
+                                        stableType,
+                                        newActor,
+                                        source,
+                                        excluded,
+                                        terminal,
+                                        nextRefresh));
     }
 
     private CompletionStage<List<ZLinkMeshNodeDescriptor>> refreshPlacement(
-            String meshName, PlacementObservation observation, OptionalLong deadline) {
-        if (placementDeadlineExpired(deadline)) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                            "Placement deadline exceeded"));
-        }
-        var scan = CompletableFuture.completedFuture(meshName).thenCompose(this::listLiveMeshNodes);
-        return (deadline.isPresent() ? withinPlacementDeadline(scan, deadline.getAsLong()) : scan)
-                .thenApply(nodes -> publishPlacementScan(meshName, observation, nodes));
+            String meshName, PlacementObservation observation, CompletableFuture<?> terminal) {
+        return listLiveMeshNodes(meshName, terminal)
+                .thenCompose(
+                        nodes ->
+                                placementEnded(terminal)
+                                        ? stoppedPlacement()
+                                        : CompletableFuture.completedFuture(
+                                                publishPlacementScan(
+                                                        meshName, observation, nodes)));
     }
 
-    private static boolean placementDeadlineExpired(OptionalLong deadline) {
-        return deadline.isPresent() && System.currentTimeMillis() >= deadline.getAsLong();
+    private static boolean placementEnded(CompletableFuture<?> terminal) {
+        return terminal != null && terminal.isDone();
+    }
+
+    private static <T> CompletableFuture<T> stoppedPlacement() {
+        return CompletableFuture.failedFuture(
+                new java.util.concurrent.CancellationException("Placement operation ended"));
+    }
+
+    private static CompletionStage<?> untilPlacementEnds(
+            CompletionStage<?> work, CompletableFuture<?> terminal) {
+        return terminal == null
+                ? work
+                : CompletableFuture.anyOf(work.toCompletableFuture(), terminal);
     }
 
     private List<ZLinkMeshNodeDescriptor> observedLiveNodes(PlacementObservation observation) {
@@ -441,16 +446,17 @@ public final class ZLinkStoreLocationResolvers
             String meshName,
             String requestedType,
             Set<RoutingId> connected,
-            OptionalLong deadline) {
-        return selectInstancePlacement(meshName, requestedType, connected, deadline, true);
+            CompletableFuture<?> terminal) {
+        return selectInstancePlacement(meshName, requestedType, connected, terminal, true);
     }
 
     private CompletionStage<InstancePlacement> selectInstancePlacement(
             String meshName,
             String requestedType,
             Set<RoutingId> connected,
-            OptionalLong deadline,
+            CompletableFuture<?> terminal,
             boolean refreshAvailable) {
+        if (placementEnded(terminal)) return stoppedPlacement();
         PlacementObservation observation;
         synchronized (placement) {
             if (closed)
@@ -485,12 +491,6 @@ public final class ZLinkStoreLocationResolvers
                                                         Set.of()))
                                 .toList()
                         : List.<ZLinkMeshNodeDescriptor>of();
-        if (placementDeadlineExpired(deadline)) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                            "Placement deadline exceeded"));
-        }
         if (!candidates.isEmpty()) {
             return CompletableFuture.completedFuture(
                     new InstancePlacement(
@@ -499,11 +499,11 @@ public final class ZLinkStoreLocationResolvers
                                     preferConnectedInstanceTargets(candidates, connected))));
         }
         if (refreshAvailable) {
-            return refreshPlacement(meshName, observation, deadline)
+            return untilPlacementEnds(refreshPlacement(meshName, observation, terminal), terminal)
                     .thenCompose(
                             ignored ->
                                     selectInstancePlacement(
-                                            meshName, requestedType, connected, deadline, false));
+                                            meshName, requestedType, connected, terminal, false));
         }
         return CompletableFuture.failedFuture(
                 new ZLinkFrameworkException(
@@ -534,25 +534,6 @@ public final class ZLinkStoreLocationResolvers
                 .map(ZLinkObjectCapability::stableType)
                 .distinct()
                 .toList();
-    }
-
-    private static <T> CompletionStage<T> withinPlacementDeadline(
-            CompletionStage<T> operation, long deadline) {
-        // Only the dependent future owns this request's deadline.
-        return operation
-                .thenApply(value -> value)
-                .toCompletableFuture()
-                .orTimeout(
-                        Math.max(0L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)
-                .exceptionallyCompose(
-                        failure ->
-                                CompletableFuture.failedFuture(
-                                        failure instanceof TimeoutException
-                                                ? new ZLinkFrameworkException(
-                                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                                                        "Placement deadline exceeded",
-                                                        failure)
-                                                : failure));
     }
 
     public record PlacementDecision(
@@ -633,14 +614,26 @@ public final class ZLinkStoreLocationResolvers
     }
 
     public CompletionStage<List<ZLinkMeshNodeDescriptor>> listLiveMeshNodes(String meshName) {
-        return listMeshNodes(meshName).thenCompose(liveRows::meshNodes);
+        return listLiveMeshNodes(meshName, null);
+    }
+
+    private CompletionStage<List<ZLinkMeshNodeDescriptor>> listLiveMeshNodes(
+            String meshName, CompletableFuture<?> terminal) {
+        return listMeshNodes(stores.unifiedStore(), meshName, null, new ArrayList<>(), terminal)
+                .thenCompose(
+                        nodes ->
+                                placementEnded(terminal)
+                                        ? stoppedPlacement()
+                                        : liveRows.meshNodes(nodes));
     }
 
     private static CompletionStage<List<ZLinkMeshNodeDescriptor>> listMeshNodes(
             ZLinkLocationRepository store,
             String meshName,
             String continuation,
-            List<ZLinkMeshNodeDescriptor> values) {
+            List<ZLinkMeshNodeDescriptor> values,
+            CompletableFuture<?> terminal) {
+        if (placementEnded(terminal)) return stoppedPlacement();
         return store.listMeshNodes(
                         meshName, new ZLinkPageRequest(DESCRIPTOR_SCAN_PAGE_ITEMS, continuation))
                 .thenCompose(
@@ -649,7 +642,11 @@ public final class ZLinkStoreLocationResolvers
                             return page.continuationToken() == null
                                     ? CompletableFuture.completedFuture(List.copyOf(values))
                                     : listMeshNodes(
-                                            store, meshName, page.continuationToken(), values);
+                                            store,
+                                            meshName,
+                                            page.continuationToken(),
+                                            values,
+                                            terminal);
                         });
     }
 
@@ -659,7 +656,7 @@ public final class ZLinkStoreLocationResolvers
 
     public static CompletionStage<List<ZLinkMeshNodeDescriptor>> listMeshNodes(
             ZLinkLocationRepository store, String meshName) {
-        return listMeshNodes(store, meshName, null, new ArrayList<>());
+        return listMeshNodes(store, meshName, null, new ArrayList<>(), null);
     }
 
     public void invalidateActorRoute(String actorId) {

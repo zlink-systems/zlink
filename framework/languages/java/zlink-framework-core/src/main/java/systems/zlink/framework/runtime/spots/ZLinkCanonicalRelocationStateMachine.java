@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregatePrepareRequest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
@@ -2169,6 +2170,28 @@ final class ZLinkCanonicalRelocationStateMachine
                                 return failed(
                                         new IllegalStateException(
                                                 "Source relocation owner fence is stale"));
+                            long requestedAttempt = request.fence().aggregateGeneration();
+                            var publication =
+                                    ZLinkAuthorityRelocation.publication(
+                                            snapshot, requestedAttempt);
+                            long previousAttempt =
+                                    publication != null
+                                                    && publication
+                                                            .aggregateId()
+                                                            .equals(request.fence().aggregateId())
+                                            ? publication.targetAttemptGeneration()
+                                            : 0;
+                            if (!ZLinkAuthorityRelocation.acceptsTargetAttempt(
+                                    previousAttempt, requestedAttempt)) {
+                                return failed(
+                                        ZLinkRequestFailureMapping.receivedFailure(
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                "relocation target attempt does not follow authority state",
+                                                (int)
+                                                        ServiceWireConstants
+                                                                .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                                                Map.of()));
+                            }
                             var envelope =
                                     ZLinkServiceRelocationEnvelopeCodec.decode(
                                             request.relocationPayload());
@@ -2246,13 +2269,23 @@ final class ZLinkCanonicalRelocationStateMachine
     private CompletionStage<TargetRestore> reconstruct(
             ZLinkCanonicalRelocationProtocol.Prepare prepare, byte[] payload) {
         Objects.requireNonNull(payload, "payload");
+        // The wire object names the source representative. Binding the sealed inventory
+        // verifies that identity against its canonical participants.
         String primaryKey =
                 prepare.object().kind() == ZLinkPlacementObjectKind.ACTOR.value()
                         ? ZLinkAuthorityKeyCodec.actor(prepare.object().objectId())
                         : ZLinkAuthorityKeyCodec.spot(prepare.object().objectId());
         var fence = ZLinkAggregateFence.markerlessRelocation(prepare.id());
         return coordinator
-                .readCapturedAuthority(prepare.id(), primaryKey, OPEN)
+                .readCapturedAuthority(
+                        prepare.id(),
+                        primaryKey,
+                        new ZLinkLocationOwnerToken(
+                                prepare.target().ownerId(),
+                                prepare.target().ownerLeaseGeneration()),
+                        prepare.target().nodeRid(),
+                        prepare.target().nodeGeneration(),
+                        OPEN)
                 .thenCompose(
                         primary ->
                                 coordinator.reconstructTarget(
@@ -2733,10 +2766,9 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private static ZLinkSpotRetireControl.ParticipantFence primary(
             List<ZLinkSpotRetireControl.ParticipantFence> participants) {
-        return participants.stream()
-                .filter(value -> value.objectKind() != ZLinkPlacementObjectKind.ACTOR.value())
-                .findFirst()
-                .orElse(participants.getFirst());
+        return participants.get(
+                ZLinkAggregatePrepareRequest.representativeIndex(
+                        participants, ZLinkSpotRetireControl.ParticipantFence::authorityKey));
     }
 
     private static String requireText(String value, String field) {

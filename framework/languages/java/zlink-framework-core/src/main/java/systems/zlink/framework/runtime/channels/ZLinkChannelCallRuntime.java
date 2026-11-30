@@ -58,9 +58,8 @@ final class ZLinkChannelCallRuntime {
                 long authorityOwnerGeneration,
                 long ownerLeaseGeneration,
                 List<Message> parts,
-                Duration timeout,
                 ZLinkServiceOperationRegistry operations,
-                UUID operationId,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission);
     }
 
@@ -308,18 +307,43 @@ final class ZLinkChannelCallRuntime {
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
-        return requestToSpot(
-                channelName,
-                targetNode,
-                targetSpot,
-                targetSpotGeneration,
-                targetNodeGeneration,
-                authorityOwnerGeneration,
-                ownerLeaseGeneration,
-                parts,
-                timeout,
-                ZLinkServiceOperationIds.next(),
-                requestAdmission);
+        List<Message> ownedParts = ZLinkChannelRuntime.copyMessages(parts);
+        try {
+            var operation =
+                    ZLinkServiceOperationRegistry.<List<Message>>prepareOperation(
+                            ZLinkServiceOperationIds.next());
+            operations
+                    .<List<Message>>submitTerminal(
+                            operation.id(),
+                            timeout,
+                            terminal ->
+                                    requestToSpot(
+                                                    channelName,
+                                                    targetNode,
+                                                    targetSpot,
+                                                    targetSpotGeneration,
+                                                    targetNodeGeneration,
+                                                    authorityOwnerGeneration,
+                                                    ownerLeaseGeneration,
+                                                    ownedParts,
+                                                    operation,
+                                                    requestAdmission)
+                                            .whenComplete(
+                                                    (reply, failure) -> {
+                                                        Message.closeAll(ownedParts);
+                                                        terminal.accept(reply, failure);
+                                                    }),
+                            Message::closeAll,
+                            operation)
+                    .whenComplete(
+                            (admitted, failure) -> {
+                                if (failure != null || !admitted) Message.closeAll(ownedParts);
+                            });
+            return operation;
+        } catch (RuntimeException failure) {
+            Message.closeAll(ownedParts);
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     CompletionStage<List<Message>> requestToSpot(
@@ -331,8 +355,7 @@ final class ZLinkChannelCallRuntime {
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> parts,
-            Duration timeout,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         if (operations.isClosed()) {
             return CompletableFuture.failedFuture(closedFailure());
@@ -347,9 +370,8 @@ final class ZLinkChannelCallRuntime {
                     authorityOwnerGeneration,
                     ownerLeaseGeneration,
                     parts,
-                    timeout,
                     operations,
-                    operationId,
+                    operation,
                     requestAdmission);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);

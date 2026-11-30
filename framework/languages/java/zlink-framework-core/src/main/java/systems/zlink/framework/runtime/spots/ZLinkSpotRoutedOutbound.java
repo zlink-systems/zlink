@@ -14,9 +14,9 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -138,7 +138,8 @@ final class ZLinkSpotRoutedOutbound {
             Optional<String> packetName,
             String contentType,
             ZLinkApplicationMetadata metadata,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operations,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             Class<TReply> replyType,
             CompletableFuture<Void> requestAdmission) {
         trace(
@@ -159,7 +160,8 @@ final class ZLinkSpotRoutedOutbound {
                     packetName,
                     contentType,
                     metadata,
-                    timeout,
+                    operations,
+                    operation,
                     replyType,
                     requestAdmission);
         }
@@ -182,9 +184,13 @@ final class ZLinkSpotRoutedOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
+                            0L,
+                            0L,
                             parts,
-                            timeout,
+                            operations,
+                            operation,
                             requestAdmission)
+                    .whenComplete((reply, failure) -> Message.closeAll(parts))
                     .thenApply(
                             replyParts -> {
                                 trace(
@@ -199,8 +205,9 @@ final class ZLinkSpotRoutedOutbound {
                                     replyParts.forEach(Message::close);
                                 }
                             });
-        } finally {
-            parts.forEach(Message::close);
+        } catch (RuntimeException | Error failure) {
+            Message.closeAll(parts);
+            throw failure;
         }
     }
 

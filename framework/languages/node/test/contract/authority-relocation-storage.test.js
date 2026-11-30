@@ -2,6 +2,13 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
 const {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
+const {
+  cases: aggregateGolden
+} = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v2.json');
+const {
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
@@ -70,6 +77,15 @@ test('repository reads a cross-language relocation-only authority without treati
   assert.equal(current.relocation.source.nodeGeneration, 9007199254740993n);
   assert.equal(current.relocation.coordinator.expectedStoreVersion, 'opaque:baseline/v1');
   assert.equal(Buffer.from(current.payload).toString(), 'opaque application state');
+});
+
+test('repository reports DataLost for an authority with a legacy relocation completion field', async () => {
+  const vector = aggregateGolden.find((item) => item.name === 'relocation-with-completion-field');
+  const { store, authorityKey } = await fixture(vector.aggregate.relocation);
+  await assert.rejects(() => store.readAuthority(authorityKey), {
+    name: ZLinkFrameworkException.name,
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
 });
 
 test('phase CAS uses aggregate.relocation once, preserves opaque payload and removes the empty aggregate', async () => {
@@ -174,11 +190,10 @@ test('fixed previous Node ZLAR and canonical ZLAU slot records are compatibility
   }
 });
 
-const aggregateGolden = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v1.json');
 const {
   decodeAuthorityAggregate
 } = require('../../packages/framework/dist/runtime/locations/authority-relocation-record');
-for (const vector of aggregateGolden.cases.filter(
+for (const vector of aggregateGolden.filter(
   (item) => item.expect === 'accept' && item.aggregate.aggregateId === undefined
 )) {
   test(`provider writes and rewrites common golden ${vector.name}`, async () => {
@@ -205,5 +220,48 @@ for (const vector of aggregateGolden.cases.filter(
     raw = JSON.parse(Buffer.from((await provider.read(key)).value.bytes));
     assert.deepEqual(raw.aggregate, vector.aggregate);
     assert.equal(raw.payload, envelope.payload);
+  });
+}
+
+const storageGolden = require('../../../../runtime/protocol/golden/aggregate-storage-v1.json');
+assert.ok(
+  storageGolden.authorityReadCases.length > 0,
+  'golden fixture must contain authority read cases'
+);
+for (const vector of storageGolden.authorityReadCases) {
+  test(`authority read projects common golden ${vector.name}`, async () => {
+    const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const store = new internal.ZLinkLocationStoreRepository(provider, () => new Date(100));
+    const key = storeKey(vector.participantRow.originalKey);
+    const aggregateKey = storeKey(vector.aggregateRow.key);
+    const payloadKey = storeKey(vector.participantPayloadRow.key);
+    await provider.write({
+      conditions: [key, aggregateKey, payloadKey].map((item) => ({
+        kind: 'missing',
+        key: item
+      })),
+      mutations: [
+        { kind: 'put', key, bytes: Buffer.from(JSON.stringify(vector.participantRow.record)) },
+        { kind: 'put', key: aggregateKey, bytes: Buffer.from(vector.aggregateRow.jcsHex, 'hex') },
+        {
+          kind: 'put',
+          key: payloadKey,
+          bytes: Buffer.from(vector.participantPayloadRow.hex, 'hex')
+        }
+      ]
+    });
+    const result = await store.readAuthority({ value: vector.authorityKey });
+    const expected = vector.expected;
+    assert.equal(result.ownerId, expected.ownerId);
+    assert.equal(result.ownerLeaseGeneration, BigInt(expected.ownerLeaseGeneration));
+    assert.equal(result.authorityOwnerGeneration, BigInt(expected.authorityOwnerGeneration));
+    assert.equal(result.allocation.descriptor.meshName, expected.descriptor.meshName);
+    assert.equal(result.allocation.descriptor.rid.toHex(), expected.descriptor.routingIdHex);
+    assert.equal(
+      result.allocation.descriptorLifecycleGeneration,
+      BigInt(expected.descriptorLifecycleGeneration)
+    );
+    assert.equal(result.objectGeneration, BigInt(expected.objectGeneration));
+    assert.equal(Buffer.from(result.payload).toString('hex'), expected.payload);
   });
 }

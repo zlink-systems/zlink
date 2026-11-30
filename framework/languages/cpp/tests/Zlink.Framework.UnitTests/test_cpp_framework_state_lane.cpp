@@ -111,6 +111,33 @@ static_assert (std::is_same_v<decltype (std::declval<state_lane_t &> ().run (voi
 static_assert (std::is_same_v<decltype (std::declval<state_lane_t &> ().run (reference_work_t{})),
                               std::future<int &>>);
 
+TEST (ZLinkStateLane, DiscardWithoutRecoveryPreservesApproval)
+{
+    using namespace zlink::framework;
+
+    const auto state = test::runtime_failure_fixture<detail::spot_node_builder_state_t> (
+      "discard-uninstalled-recovery");
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("join-second"),
+                                                         "member", "member", 7);
+    const std::string key = "member:member";
+    ASSERT_TRUE (state->actor_transfer_coordinator
+                   ->try_add_admission (
+                     "uninstalled",
+                     detail::pending_actor_admission_t{.actor_key = key,
+                                                       .source_actor = actor,
+                                                       .target_spot_id = "entry",
+                                                       .deadline = std::chrono::steady_clock::now ()
+                                                                   + std::chrono::seconds (5)})
+                   .has_value ());
+    const runtime::stateful::object_ref_t target{
+      runtime::stateful::object_kind_t::actor, "member", 7, 1, {}, "join-first"};
+    ASSERT_TRUE (detail::spot_node_runtime_t (state)
+                   .discard_actor_join_recovery_async ("member", target, "uninstalled")
+                   .result ());
+    EXPECT_TRUE (state->actor_transfer_coordinator->admission ("uninstalled"));
+    EXPECT_FALSE (state->actor_transfer_coordinator->phase (key));
+}
+
 #if defined(__linux__)
 // Fix the overlap through the existing admission callback, rather than posting
 // synthetic work to the coordinator lane. The production discard turn must
@@ -146,12 +173,15 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
             node_rid_t::from_string (zlink::routing_id_t::from ("source").to_string ()), "member",
             "member", 1);
           const auto deadline = std::chrono::steady_clock::now () + 5s;
-          if (!coordinator->try_add_admission (
-                "handoff", detail::pending_actor_admission_t{.actor_key = "member:member",
-                                                             .source_actor = actor,
-                                                             .source_spot_id = spot_id_t ("source"),
-                                                             .target_spot_id = spot_id_t ("target"),
-                                                             .deadline = deadline}))
+          if (!coordinator
+                 ->try_add_admission (
+                   "handoff",
+                   detail::pending_actor_admission_t{.actor_key = "member:member",
+                                                     .source_actor = actor,
+                                                     .source_spot_id = spot_id_t ("source"),
+                                                     .target_spot_id = spot_id_t ("target"),
+                                                     .deadline = deadline})
+                 .has_value ())
               std::_Exit (13);
           node->actor_join_relocation_recoveries.emplace (
             "member:member", detail::spot_node_builder_state_t::actor_join_relocation_recovery_t{
@@ -187,7 +217,8 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
               detail::spot_node_runtime_t (node)
                 .discard_actor_join_recovery_async (
                   "member",
-                  {runtime::stateful::object_kind_t::actor, "member", 1, 1, "mesh", "node"})
+                  {runtime::stateful::object_kind_t::actor, "member", 1, 1, "mesh", "node"},
+                  "handoff")
                 .result ()
                 .value ();
               finished.set_value ();

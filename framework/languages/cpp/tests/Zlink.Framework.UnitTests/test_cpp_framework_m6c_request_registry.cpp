@@ -108,7 +108,8 @@ void test_relocation_request_source_registration (test_context_t &test,
                         participant.pending_application.push_back ({1, {}, 0, request});
             return true;
         },
-      .prepare_target = [&] (const auto &, const auto &) -> framework::task_t<relocation_reason_t> {
+      .prepare_target = [&] (const auto &,
+                             const auto &) -> framework::task_t<relocation_prepare_result_t> {
           if (boundary)
               accept ();
           co_return relocation_reason_t::none;

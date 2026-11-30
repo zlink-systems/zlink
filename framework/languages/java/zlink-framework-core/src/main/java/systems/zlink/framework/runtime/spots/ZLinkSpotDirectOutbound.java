@@ -16,10 +16,10 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -135,7 +135,8 @@ final class ZLinkSpotDirectOutbound {
             Optional<String> packetName,
             String contentType,
             ZLinkApplicationMetadata metadata,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operations,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             Class<TReply> replyType,
             CompletableFuture<Void> requestAdmission) {
         CompletableFuture<TReply> result = new CompletableFuture<>();
@@ -194,7 +195,8 @@ final class ZLinkSpotDirectOutbound {
                             targetNodeGeneration,
                             metadata.encode(),
                             requestParts,
-                            timeout,
+                            operations,
+                            operation,
                             requestAdmission)
                     .whenComplete(
                             (reply, failure) -> {

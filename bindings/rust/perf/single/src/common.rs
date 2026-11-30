@@ -273,7 +273,9 @@ pub fn resolve_perf_tls_paths() -> Option<TlsPaths> {
         }
     }
 
-    None
+    // Runners may start the binary outside the checkout with CARGO_TARGET_DIR
+    // outside it too; the crate's source folder is always inside the checkout.
+    resolve_perf_tls_paths_from(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
 pub fn setup_raw_tls_server<S: RawTlsSocket>(socket: &S, tls: &TlsPaths) -> Result<(), ZlinkError> {

@@ -18,8 +18,11 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -102,7 +105,10 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                         executor.submit(
                                 () ->
                                         direct
-                                                ? directRequest(node.entrySpot(), target)
+                                                ? directRequest(
+                                                        node.entrySpot(),
+                                                        target,
+                                                        node.operationRegistry())
                                                 : actor
                                                         ? runtime.actorClient()
                                                                 .requestToActor(
@@ -123,12 +129,9 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                                 ExecutionException.class, () -> result.get(2, TimeUnit.SECONDS));
                 if (direct) {
                     assertEquals(
-                            systems.zlink.contracts.sockets.RequestResult.TIMED_OUT,
-                            assertInstanceOf(
-                                            systems.zlink.contracts.errors.ZlinkRequestException
-                                                    .class,
-                                            failure.getCause())
-                                    .getResult());
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                    .kind());
                 } else {
                     assertEquals(
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
@@ -688,25 +691,38 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
 
     private CompletableFuture<String> directRequest(
             systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot source,
-            systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot target) {
-        try (var part = systems.zlink.contracts.messaging.Message.from("probe")) {
-            return source.requestToSpot(
-                            RoutingId.from("local-deadline"),
-                            target.spotId(),
-                            target.lifecycleGeneration(),
-                            0L,
-                            null,
-                            java.util.List.of(part),
-                            Duration.ofMillis(100),
-                            null)
-                    .thenApply(
-                            reply -> {
-                                try (reply) {
-                                    return reply.parts().getFirst().toUtf8String();
-                                }
-                            })
-                    .toCompletableFuture();
-        }
+            systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot target,
+            ZLinkServiceOperationRegistry operations) {
+        var operation =
+                ZLinkServiceOperationRegistry.<ZLinkBackendReceived>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        return operations
+                .submit(
+                        operation,
+                        Duration.ofMillis(100),
+                        () -> {
+                            try (var part =
+                                    systems.zlink.contracts.messaging.Message.from("probe")) {
+                                return source.requestToSpot(
+                                        RoutingId.from("local-deadline"),
+                                        target.spotId(),
+                                        target.lifecycleGeneration(),
+                                        0L,
+                                        null,
+                                        java.util.List.of(part),
+                                        operations,
+                                        operation,
+                                        null);
+                            }
+                        },
+                        ZLinkBackendReceived::close)
+                .thenApply(
+                        reply -> {
+                            try (reply) {
+                                return reply.parts().getFirst().toUtf8String();
+                            }
+                        })
+                .toCompletableFuture();
     }
 
     private static CompletableFuture<String> heldReply;

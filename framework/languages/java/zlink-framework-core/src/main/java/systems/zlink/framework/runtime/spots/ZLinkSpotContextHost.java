@@ -78,6 +78,18 @@ abstract class ZLinkSpotContextHost {
         return closeSpot(context.spotId(), context.objectGeneration());
     }
 
+    abstract void retainClosingCoordinator(
+            String spotId,
+            long objectGeneration,
+            long ownerGeneration,
+            ZLinkSpotCloseCoordinator coordinator);
+
+    abstract void releaseClosingCoordinator(
+            String spotId,
+            long objectGeneration,
+            long ownerGeneration,
+            ZLinkSpotCloseCoordinator coordinator);
+
     abstract CompletionStage<Boolean> closeInstanceSpot(String spotId, long objectGeneration);
 
     abstract CompletionStage<Boolean> completeInstanceSpotClose(

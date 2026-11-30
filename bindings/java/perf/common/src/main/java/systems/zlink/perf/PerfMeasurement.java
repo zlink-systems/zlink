@@ -3,8 +3,7 @@
 package systems.zlink.perf;
 
 import systems.zlink.contracts.messaging.Message;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.PooledByteBufAllocator;
+import java.util.Arrays;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
@@ -12,11 +11,9 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class PerfMeasurement {
-    private static final int MAGIC = 0x5A4C4E4B;
     private static final int RUN_ID = 1;
     private static final AtomicLong SEQ = new AtomicLong();
-    private static final boolean USE_NETTY_BYTEBUF_POOL =
-        "1".equals(System.getenv("PERF_JAVA_NETTY_BYTEBUF_POOL"));
+    private static final byte PAYLOAD_PADDING = (byte) 'a';
 
     private PerfMeasurement() {
     }
@@ -25,75 +22,42 @@ final class PerfMeasurement {
         return RUN_ID;
     }
 
-    static Message payload(int size, byte phase, long sentNanoTime) {
-        Message payload = payloadTemplate(size);
-        writePayload(payload, size, phase, sentNanoTime);
-        return payload;
+    static byte[] preparePayloadBuffer(int size) {
+        byte[] buffer = new byte[Math.max(size, PerfMetricHeader.HEADER_SIZE)];
+        Arrays.fill(buffer, PAYLOAD_PADDING);
+        return buffer;
+    }
+
+    static Message payload(byte[] buffer, int size, byte phase, long sequence,
+                           long sentNanoTime) {
+        PerfMetricHeader.write(buffer, size, phase, sequence, sentNanoTime);
+        return Message.from(buffer);
     }
 
     static Message payloadTemplateForReuse(int size) {
-        return payloadTemplate(size);
-    }
-
-    private static Message payloadTemplate(int size) {
-        int capacity = Math.max(size, PerfUtil.HEADER_SIZE);
-        if (USE_NETTY_BYTEBUF_POOL) {
-            return nettyPooledPayloadTemplate(size, capacity);
+        Message template = new Message(Math.max(size, PerfMetricHeader.HEADER_SIZE));
+        for (int index = 0; index < template.size(); index++) {
+            template.writeByte(index, PAYLOAD_PADDING);
         }
-        Message payload = new Message(capacity);
-        payload.writeIntLe(0, MAGIC);
-        payload.writeIntLe(4, RUN_ID);
-        payload.writeIntLe(9, size);
-        return payload;
-    }
-
-    private static Message nettyPooledPayloadTemplate(int size, int capacity) {
-        ByteBuf payload = PooledByteBufAllocator.DEFAULT.directBuffer(
-            capacity, capacity);
-        try {
-            payload.writerIndex(capacity);
-            payload.setIntLE(0, MAGIC);
-            payload.setIntLE(4, RUN_ID);
-            payload.setIntLE(9, size);
-            return Message.from(payload);
-        } finally {
-            payload.release();
-        }
+        return template;
     }
 
     static void writePayload(Message payload, int size, byte phase, long sentNanoTime) {
-        writePayloadHeader(payload, size, phase, SEQ.getAndIncrement(),
+        PerfMetricHeader.write(payload, size, phase, SEQ.getAndIncrement(),
             sentNanoTime);
-    }
-
-    static Message resetAndWritePayload(Message payload, int size, byte phase,
-                                        long sentNanoTime) {
-        return resetAndWritePayload(payload, size, phase,
-            SEQ.getAndIncrement(), sentNanoTime);
     }
 
     static long nextSequence() {
         return SEQ.getAndIncrement();
     }
 
-    static Message resetAndWritePayload(Message payload, int size, byte phase,
-                                        long sequence, long sentNanoTime) {
-        if (payload != null) {
-            payload.close();
+    static Message resetAndWritePayload(Message previous, byte[] buffer,
+                                        int size, byte phase, long sequence,
+                                        long sentNanoTime) {
+        if (previous != null) {
+            previous.close();
         }
-        payload = payloadTemplate(size);
-        writePayloadHeader(payload, size, phase, sequence, sentNanoTime);
-        return payload;
-    }
-
-    static void writePayloadHeader(Message payload, int size, byte phase,
-                                   long seq, long sentTsNs) {
-        payload.writeIntLe(0, MAGIC);
-        payload.writeIntLe(4, RUN_ID);
-        payload.writeByte(8, phase);
-        payload.writeIntLe(9, size);
-        payload.writeLongLe(13, seq);
-        payload.writeLongLe(21, sentTsNs);
+        return payload(buffer, size, phase, sequence, sentNanoTime);
     }
 
     static String endpoint(String transport, String token) {

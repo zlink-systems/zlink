@@ -227,7 +227,8 @@ task_t<create_result_t> stateful_object_runtime_t::begin_reserved_object_async (
     return _lane.run_task ([this, reserved = std::move (reserved),
                             stable_type = std::move (stable_type),
                             creation_request = std::move (creation_request)] () -> create_result_t {
-        if ((reserved.kind != object_kind_t::actor && reserved.kind != object_kind_t::user_spot)
+        if ((reserved.kind != object_kind_t::actor && reserved.kind != object_kind_t::user_spot
+             && reserved.kind != object_kind_t::instance_spot)
             || !valid_text (reserved.key) || !valid_text (stable_type)
             || reserved.object_generation == 0 || reserved.authority_owner_generation == 0
             || !valid_text (reserved.mesh_name) || !valid_text (reserved.node_id)
@@ -639,6 +640,62 @@ stateful_object_runtime_t::retained_relocation_source_on_lane (const object_reco
     if (route.source_fence.owner_id.empty () || route.source_fence.lease_generation == 0)
         return std::nullopt;
     return retained_relocation_source_t{object.reference, route.source_fence};
+}
+
+stateful_error_t match_relocation_follow_source (const object_ref_t &source,
+                                                 const protocol::request_source_fence_t &fence,
+                                                 std::uint64_t object_generation,
+                                                 std::uint64_t authority_generation,
+                                                 const std::vector<std::uint8_t> &node_routing_id,
+                                                 std::uint64_t node_generation,
+                                                 std::uint64_t lease_generation,
+                                                 std::string_view owner_id)
+{
+    if (source.object_generation != object_generation
+        || source.authority_owner_generation != authority_generation)
+        return stateful_error_t::generation_stale;
+    if (fence.node_routing_id != node_routing_id || fence.node_generation != node_generation
+        || (lease_generation != 0 && fence.lease_generation != lease_generation)
+        || (!owner_id.empty () && fence.owner_id != owner_id))
+        return stateful_error_t::conflict;
+    return stateful_error_t::none;
+}
+
+task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_spot (
+  const protocol::instance_spot_activation_header_t &header,
+  const std::optional<std::vector<std::uint8_t>> &metadata,
+  const zlink::message_t &payload)
+{
+    std::function<void (const object_ref_t &, const turn_record_t &)> forward;
+    object_ref_t owner;
+    const auto result = co_await _lane.run_task ([&] {
+        const auto &target = header.target;
+        const auto found = _objects.find ({object_kind_t::instance_spot, target.spot_id});
+        if (found == _objects.end () || !finalized_relocation_source_on_lane (found->second))
+            return stateful_error_t::not_found;
+        owner = found->second.reference;
+        auto requested = owner;
+        requested.object_generation = target.object_generation;
+        requested.authority_owner_generation = target.authority_owner_generation;
+        if (replaceable_relocation_remnant (found->second, requested))
+            return stateful_error_t::not_found;
+        const auto &seal = _relocation_seals.at (found->second.barrier_generation);
+        const auto matching = match_relocation_follow_source (
+          owner, seal.source_fence, target.object_generation, target.authority_owner_generation,
+          target.target_node_routing_id, target.target_node_generation,
+          target.owner_lease_generation, target.owner_id);
+        if (matching != stateful_error_t::none)
+            return matching;
+        if (!seal.deliver)
+            return stateful_error_t::conflict;
+        forward = seal.deliver;
+        return stateful_error_t::none;
+    });
+    if (forward)
+        forward (owner, turn_record_t{.instance_follow =
+                                        std::make_shared<const ready_instance_spot_send_t> (
+                                          header, metadata, payload.copy ())});
+    co_return result;
 }
 
 task_t<std::optional<retained_relocation_source_t>>

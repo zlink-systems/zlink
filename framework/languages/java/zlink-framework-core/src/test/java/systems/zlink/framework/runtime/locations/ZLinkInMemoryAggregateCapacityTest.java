@@ -1,10 +1,14 @@
 package systems.zlink.framework.runtime.locations;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
+
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -34,6 +38,182 @@ final class ZLinkInMemoryAggregateCapacityTest {
     private static final ZLinkMeshNodeDescriptorKey TARGET_DESCRIPTOR =
             new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.from("target-node"));
 
+    @Test
+    void aggregateCommitProjectsSourceParticipantPayloadToTargetAuthority() throws Exception {
+        var fixture = fixture();
+        var sourcePayload =
+                new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                "player",
+                                "actor-1",
+                                "room-a",
+                                3,
+                                1,
+                                fixture.source.ownerId(),
+                                fixture.source.leaseGeneration(),
+                                "mesh",
+                                SOURCE_DESCRIPTOR.rid(),
+                                7);
+        var request =
+                new ZLinkAggregatePrepareRequest(
+                        UUID.randomUUID(),
+                        1,
+                        List.of(
+                                new ZLinkAggregateParticipant(
+                                        fixture.key,
+                                        fixture.current.objectGeneration(),
+                                        fixture.current.authorityOwnerGeneration(),
+                                        fixture.current.storeVersion(),
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                        sourcePayload,
+                                        new byte[] {'[', ']'})),
+                        new byte[32],
+                        TARGET_DESCRIPTOR,
+                        9,
+                        ZLinkPlacementCapacityBundle.actor(1),
+                        fixture.target);
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
+                                .toCompletableFuture()
+                                .get());
+
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED,
+                fixture.store
+                        .commitAggregate(
+                                prepared.fence(),
+                                List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
+                        .toCompletableFuture()
+                        .get());
+
+        var committed = current(fixture);
+        assertEquals(
+                "target",
+                new ZLinkActorAuthorityPayloadCodec()
+                        .decode(committed.payload())
+                        .orElseThrow()
+                        .ownerId());
+        assertEquals(
+                TARGET_DESCRIPTOR.rid(),
+                new ZLinkActorAuthorityPayloadCodec()
+                        .decode(committed.payload())
+                        .orElseThrow()
+                        .nodeRid());
+        assertArrayEquals(
+                sourcePayload,
+                request.participants().getFirst().authorityPayload(),
+                "the sealed participant bytes remain source-owned");
+    }
+
+    @RepeatedTest(20)
+    void malformedParticipantFailsAggregateCommitWithoutChangingAuthority() throws Exception {
+        var fixture = fixture();
+        var request =
+                aggregateRequest(
+                        UUID.randomUUID(), fixture.current, fixture.target, new byte[] {1});
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
+                                .toCompletableFuture()
+                                .join());
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.store
+                                        .commitAggregate(
+                                                prepared.fence(),
+                                                List.of(),
+                                                () -> false,
+                                                fixture.key,
+                                                1,
+                                                fixture.current.storeVersion())
+                                        .toCompletableFuture()
+                                        .join());
+
+        var unchanged = current(fixture);
+        assertAll(
+                () ->
+                        assertEquals(
+                                ZLinkFrameworkErrorKind.DATA_LOST,
+                                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                        .kind()),
+                () -> assertEquals(fixture.current.storeVersion(), unchanged.storeVersion()),
+                () -> assertArrayEquals(fixture.current.payload(), unchanged.payload()),
+                () -> assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9)),
+                () -> assertEquals(0, fixture.store.activeCapacity(TARGET_DESCRIPTOR, 9)),
+                () ->
+                        assertEquals(
+                                ZLinkAggregateAbortResult.ABORTED,
+                                fixture.store
+                                        .abortAggregate(prepared.fence(), () -> false)
+                                        .toCompletableFuture()
+                                        .join()));
+    }
+
+    @Test
+    void aggregateCommitRejectsPreservedParticipantAtDifferentTargetFence() throws Exception {
+        var fixture = fixture();
+        var request =
+                new ZLinkAggregatePrepareRequest(
+                        UUID.randomUUID(),
+                        1,
+                        List.of(
+                                new ZLinkAggregateParticipant(
+                                        fixture.key,
+                                        fixture.current.objectGeneration(),
+                                        fixture.current.authorityOwnerGeneration(),
+                                        fixture.current.storeVersion(),
+                                        ZLinkAuthorityGenerationTransition.PRESERVE,
+                                        sourceActorPayload(fixture, "actor-1"),
+                                        new byte[] {'[', ']'})),
+                        new byte[32],
+                        TARGET_DESCRIPTOR,
+                        9,
+                        new ZLinkPlacementCapacityBundle(0, 0, Optional.empty()),
+                        fixture.target);
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
+                                .toCompletableFuture()
+                                .get());
+
+        var failure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                fixture.store
+                                        .commitAggregate(
+                                                prepared.fence(),
+                                                List.of(),
+                                                () -> false,
+                                                fixture.key,
+                                                1,
+                                                fixture.current.storeVersion())
+                                        .toCompletableFuture()
+                                        .join());
+
+        assertEquals("Preserved authority owner differs from target fence", failure.getMessage());
+        assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
+        assertEquals(1, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
+    }
+
     @ParameterizedTest
     @CsvSource({"2048, 6", "1750, 800"})
     void oversizedReplyBatchLeavesAuthorityAndReplyRowsUnchanged(int count, int ownerLength)
@@ -46,7 +226,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.store
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
                                 .toCompletableFuture()
                                 .get());
         var source = new ZLinkRelocationReplyRow.Source("x".repeat(ownerLength), 1, "01", 1);
@@ -70,7 +251,13 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         CompletionException.class,
                         () ->
                                 fixture.store
-                                        .commitAggregate(prepared.fence(), replies, () -> false)
+                                        .commitAggregate(
+                                                prepared.fence(),
+                                                replies,
+                                                () -> false,
+                                                fixture.key,
+                                                1,
+                                                fixture.current.storeVersion())
                                         .toCompletableFuture()
                                         .join());
 
@@ -100,7 +287,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.store
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
                                 .toCompletableFuture()
                                 .get());
         assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
@@ -146,7 +334,13 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(
                 ZLinkAggregateCommitResult.STALE,
                 fixture.store
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
                         .toCompletableFuture()
                         .get());
         assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
@@ -204,11 +398,13 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         ZLinkAggregatePrepared.class,
                         fixture.store
                                 .prepareAggregate(
-                                        aggregateRequest(
-                                                UUID.randomUUID(),
-                                                fixture.current,
-                                                fixture.target,
-                                                new byte[] {2}),
+                                        withPreparedAttempt(
+                                                aggregateRequest(
+                                                        UUID.randomUUID(),
+                                                        fixture.current,
+                                                        fixture.target,
+                                                        sourceActorPayload(fixture, "actor-1")),
+                                                fixture.current),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
@@ -216,13 +412,25 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.store
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
                         .toCompletableFuture()
                         .get());
         assertEquals(
                 ZLinkAggregateCommitResult.ALREADY_COMMITTED,
                 fixture.store
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
                         .toCompletableFuture()
                         .get());
 
@@ -235,7 +443,12 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(ZLinkPlacementAllocationState.ACTIVE, current.allocation().state());
         assertEquals(TARGET_DESCRIPTOR, current.allocation().descriptor());
         assertEquals(9, current.allocation().descriptorLifecycleGeneration());
-        assertArrayEquals(new byte[] {2}, current.payload());
+        assertEquals(
+                fixture.target.ownerId(),
+                new ZLinkActorAuthorityPayloadCodec()
+                        .decode(current.payload())
+                        .orElseThrow()
+                        .ownerId());
         assertArrayEquals(new byte[] {3}, fixture.store.membershipMutation(fixture.key));
         assertEquals(0, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
         assertEquals(1, fixture.store.activeCapacity(TARGET_DESCRIPTOR, 9));
@@ -251,11 +464,13 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         ZLinkAggregatePrepared.class,
                         fixture.store
                                 .prepareAggregate(
-                                        aggregateRequest(
-                                                UUID.randomUUID(),
-                                                fixture.current,
-                                                fixture.target,
-                                                new byte[] {2}),
+                                        withPreparedAttempt(
+                                                aggregateRequest(
+                                                        UUID.randomUUID(),
+                                                        fixture.current,
+                                                        fixture.target,
+                                                        new byte[] {2}),
+                                                fixture.current),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
@@ -264,7 +479,13 @@ final class ZLinkInMemoryAggregateCapacityTest {
         assertEquals(
                 ZLinkAggregateCommitResult.STALE,
                 fixture.store
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
                         .toCompletableFuture()
                         .get());
         ZLinkAuthoritySnapshot current = current(fixture);
@@ -292,58 +513,90 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         ZLinkAggregatePrepared.class,
                         fixture.store
                                 .prepareAggregate(
-                                        aggregateRequest(
-                                                aggregateId,
-                                                fixture.current,
-                                                fixture.target,
-                                                new byte[] {2}),
+                                        withPreparedAttempt(
+                                                aggregateRequest(
+                                                        aggregateId,
+                                                        fixture.current,
+                                                        fixture.target,
+                                                        sourceActorPayload(fixture, "actor-1")),
+                                                fixture.current),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.store
-                        .commitAggregate(activated.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                activated.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
                         .toCompletableFuture()
                         .get());
         ZLinkAuthoritySnapshot before = current(fixture);
+        // Same target fence as the current owner, different application state.
+        byte[] preserved =
+                new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                "player",
+                                "actor-1",
+                                "room-b",
+                                4,
+                                1,
+                                fixture.target.ownerId(),
+                                fixture.target.leaseGeneration(),
+                                TARGET_DESCRIPTOR.meshName(),
+                                TARGET_DESCRIPTOR.rid(),
+                                9);
 
         var completed =
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.store
                                 .prepareAggregate(
-                                        new ZLinkAggregatePrepareRequest(
-                                                aggregateId,
-                                                2,
-                                                List.of(
-                                                        new ZLinkAggregateParticipant(
-                                                                fixture.key,
-                                                                before.objectGeneration(),
-                                                                before.authorityOwnerGeneration(),
-                                                                before.storeVersion(),
-                                                                ZLinkAuthorityGenerationTransition
-                                                                        .PRESERVE,
-                                                                new byte[] {8},
-                                                                new byte[0])),
-                                                new byte[32],
-                                                TARGET_DESCRIPTOR,
-                                                9,
-                                                new ZLinkPlacementCapacityBundle(
-                                                        0, 0, Optional.empty()),
-                                                fixture.target),
+                                        withPreparedAttempt(
+                                                new ZLinkAggregatePrepareRequest(
+                                                        aggregateId,
+                                                        2,
+                                                        List.of(
+                                                                new ZLinkAggregateParticipant(
+                                                                        fixture.key,
+                                                                        before.objectGeneration(),
+                                                                        before
+                                                                                .authorityOwnerGeneration(),
+                                                                        before.storeVersion(),
+                                                                        ZLinkAuthorityGenerationTransition
+                                                                                .PRESERVE,
+                                                                        preserved,
+                                                                        new byte[0])),
+                                                        new byte[32],
+                                                        TARGET_DESCRIPTOR,
+                                                        9,
+                                                        new ZLinkPlacementCapacityBundle(
+                                                                0, 0, Optional.empty()),
+                                                        fixture.target),
+                                                before),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.store
-                        .commitAggregate(completed.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                completed.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                before.storeVersion())
                         .toCompletableFuture()
                         .get());
 
         ZLinkAuthoritySnapshot after = current(fixture);
-        assertArrayEquals(new byte[] {8}, after.payload());
+        assertArrayEquals(preserved, after.payload());
         assertEquals(before.ownerId(), after.ownerId());
         assertEquals(before.objectGeneration(), after.objectGeneration());
         assertEquals(before.authorityOwnerGeneration(), after.authorityOwnerGeneration());
@@ -443,6 +696,22 @@ final class ZLinkInMemoryAggregateCapacityTest {
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
                 store.read(key, () -> false).toCompletableFuture().get());
+    }
+
+    private static byte[] sourceActorPayload(Fixture fixture, String actorId) {
+        return new ZLinkActorAuthorityPayloadCodec()
+                .encode(
+                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                        "player",
+                        actorId,
+                        "room-a",
+                        3,
+                        1,
+                        fixture.source.ownerId(),
+                        fixture.source.leaseGeneration(),
+                        "mesh",
+                        SOURCE_DESCRIPTOR.rid(),
+                        7);
     }
 
     private static ZLinkAggregatePrepareRequest aggregateRequest(

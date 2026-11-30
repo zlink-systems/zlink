@@ -191,6 +191,12 @@ public:
 };
 ```
 
+`stream_t::close()`의 task는 그 연결의 종료가 끝난 뒤(종료가 만드는 기록 포함,
+[Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) 완료된다.
+단 그 연결의 callback turn(`on_connected`·`on_packet` 등) 안에서, 또는 그 turn이 시작한 비동기 작업 안에서 부르면
+종료가 그 turn 뒤에 끝나므로 기다리면 자기 turn을 기다리게 된다. 그때는 종료를 시작만 하고 task를 바로 완료한다
+(오류로 실패시키지 않는다 — callback 안에서 자기 연결을 닫는 것은 정상적인 쓰임이다). 종료 기록은 그 turn 뒤 종료 작업에서 남는다.
+
 Heartbeat interval·timeout과 idle timeout의 기본값, 검증과 유휴 종료 규칙은 [STREAM session §7](../../../04-session/01-stream-session.ko.md#7-오류-경계)이 정한다.
 
 `configure_socket().max_message_size`는 StreamNode의 Core STREAM inbound 상한이다. 기본값은

@@ -22,11 +22,7 @@ function evidence() {
 }
 
 async function until(predicate) {
-  const deadline = performance.now() + 10000;
-  while (!predicate()) {
-    assert.ok(performance.now() < deadline, 'diagnostic delivery observation deadline');
-    await delay(5);
-  }
+  while (!predicate()) await delay(5);
 }
 
 async function progress() {

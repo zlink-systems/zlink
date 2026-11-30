@@ -167,7 +167,10 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
             ZLinkAggregateFence fence,
             List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation);
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion);
 
     default CompletionStage<ZLinkRelocationReplyRow> updateRelocationReply(
             ZLinkRelocationReplyRow update, ZLinkStoreCancellation cancellation) {

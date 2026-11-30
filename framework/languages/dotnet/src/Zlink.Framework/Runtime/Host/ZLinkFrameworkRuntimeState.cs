@@ -242,10 +242,20 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
             )
             .ConfigureAwait(false);
         var failures = new List<Exception>();
-        // Cancellation of observers is not target terminal completion. Drain
-        // the attempt owners before cancelling their Store and transport work.
         if (_drainRelocationTargets is not null)
-            await CaptureAsync(() => _drainRelocationTargets(forceStopToken)).ConfigureAwait(false);
+        {
+            // The deadline cancels Actor rollback work while the drain observes its terminal.
+            using var registration = forceStopToken.Register(() =>
+                Capture(ForceStopTokenSource.Cancel)
+            );
+            await CaptureAsync(() =>
+                    TaskRunner.RunQueuedTurn(
+                        static (drain, _) => drain.Callback(drain.Token),
+                        (Callback: _drainRelocationTargets, Token: forceStopToken)
+                    )
+                )
+                .ConfigureAwait(false);
+        }
         if (forceStopToken.CanBeCanceled)
             Capture(ForceStopTokenSource.Cancel);
         // Each listener loop closes its router when it returns; the deadline reaches it
@@ -326,7 +336,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
             {
                 if (!ZLinkSpotClosingInvocation.IsDeadlineExceeded(exception))
                     ErrorSink.ReportRuntimeTaskException(nameof(DisposeCoreAsync), exception);
-                failures.Add(exception);
+                lock (failures)
+                    failures.Add(exception);
             }
         }
 
@@ -339,7 +350,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
             catch (Exception exception)
             {
                 ErrorSink.ReportRuntimeTaskException(nameof(DisposeCoreAsync), exception);
-                failures.Add(exception);
+                lock (failures)
+                    failures.Add(exception);
             }
         }
     }

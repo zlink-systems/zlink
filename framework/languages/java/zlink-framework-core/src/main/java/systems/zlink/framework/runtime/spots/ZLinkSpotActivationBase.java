@@ -111,6 +111,11 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return closeCoordinator;
     }
 
+    final synchronized ZLinkSpotCloseCoordinator.CloseAttempt reserveClose(
+            Supplier<ZLinkSpotCloseCoordinator> create) {
+        return closeCoordinator(create).reserve();
+    }
+
     final boolean hasCommittedClose() {
         ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
         return coordinator != null && coordinator.committed();

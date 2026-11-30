@@ -93,14 +93,16 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     zlink::framework::service_collection_t services;
     auto provider = services.build_provider ();
     const std::string activation_flow_id = "019fc5b9-9df3-786b-bb69-d55358f6d48b";
+    const auto source = zlink::routing_id_t::from ("instance-trace-client").to_bytes ();
     const auto event_payload = zlink::framework::detail::encoded_payload_to_raw (
       serializers.get<traced_event_t> ().serialize (traced_event_t{7}));
     const auto event_result =
       runtime
         ->dispatch_instance_activation (
           zlink::framework::spot_id_t ("traced-player-1"), traced_event_t::packet_name,
-          serializers.get<traced_event_t> ().content_type (), event_payload.copy (), {}, false,
-          "operation-send", provider, serializers, [] {}, activation_flow_id,
+          serializers.get<traced_event_t> ().content_type (), event_payload.copy (), {},
+          {.source_node_generation = 1, .source_node_routing_id = source, .operation = {1, 2}},
+          provider, serializers, [] {}, activation_flow_id,
           zlink::framework::flow_origin_t::application)
         .result ();
     ASSERT_TRUE (event_result);
@@ -111,8 +113,13 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
       runtime
         ->dispatch_instance_activation (
           zlink::framework::spot_id_t ("traced-player-1"), traced_request_t::packet_name,
-          serializers.get<traced_request_t> ().content_type (), request_payload.copy (), {}, true,
-          "operation-request", provider, serializers, [] {}, activation_flow_id,
+          serializers.get<traced_request_t> ().content_type (), request_payload.copy (), {},
+          {.source_node_generation = 1,
+           .source_node_routing_id = source,
+           .request = true,
+           .operation = {1, 3},
+           .reply_route_id = 1},
+          provider, serializers, [] {}, activation_flow_id,
           zlink::framework::flow_origin_t::application)
         .result ();
     ASSERT_TRUE (request_result);
@@ -136,18 +143,16 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
         std::unique_lock lock (events_mutex);
         ASSERT_TRUE (events_changed.wait_for (lock, std::chrono::seconds (2), [&] {
             return has_event_transition (traced_request_t::packet_name,
-                                         zlink::framework::message_flow_outcome_t::replied,
-                                         "operation-request");
+                                         zlink::framework::message_flow_outcome_t::replied, "1:3");
         }));
-        EXPECT_TRUE (has_event_transition (traced_event_t::packet_name,
-                                           zlink::framework::message_flow_outcome_t::received,
-                                           "operation-send"));
+        EXPECT_TRUE (has_event_transition (
+          traced_event_t::packet_name, zlink::framework::message_flow_outcome_t::received, "1:2"));
         EXPECT_TRUE (has_event_transition (traced_event_t::packet_name,
                                            zlink::framework::message_flow_outcome_t::dispatched,
-                                           "operation-send"));
+                                           "1:2"));
         EXPECT_TRUE (has_event_transition (traced_request_t::packet_name,
                                            zlink::framework::message_flow_outcome_t::received,
-                                           "operation-request"));
+                                           "1:3"));
     }
     runtime->release_native_handles ();
 }

@@ -66,6 +66,19 @@ public record ZLinkAggregateParticipant(
                 Objects.requireNonNull(membershipMutation, "membershipMutation").clone();
     }
 
+    public ZLinkAggregateParticipant withRelocation(ZLinkAuthorityRelocation value) {
+        return new ZLinkAggregateParticipant(
+                authorityKey,
+                objectGeneration,
+                sourceAuthorityOwnerGeneration,
+                expectedStoreVersion,
+                ownerTransition,
+                authorityPayload,
+                membershipMutation,
+                value,
+                casStoreVersion);
+    }
+
     @Override
     public byte[] authorityPayload() {
         return authorityPayload.clone();

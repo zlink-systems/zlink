@@ -100,15 +100,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     // Start of the receive owner's current deadline management turn.
     private TimeSpan _deadlineVisitStartedAt;
-    private readonly Dictionary<
-        RelocationReplyTerminalKey,
-        RelocationReplyTerminal
-    > _relocationReplyTerminals = [];
-    private readonly Dictionary<
-        RelocationReplyTerminalKey,
-        PendingOperation
-    > _relocationReplyOperations = [];
-    private readonly Queue<RelocationReplyTerminalKey> _relocationReplyTerminalOrder = [];
     private readonly ConcurrentDictionary<ZLinkSpotId, ZLinkManagedSpot> _spots = new();
     private readonly ConcurrentDictionary<ZLinkActorId, ManagedActor> _actors = new();
     private readonly ConcurrentDictionary<
@@ -4122,7 +4113,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 )
                 .ToArray();
             while (_operationDeadlines.Head is { } current)
-                RemoveRelocationReplyOperationUnderLock(current, rememberTerminal: true);
+                UnlinkOperationDeadline(current);
             Volatile.Write(ref _nextDeadlineVisitTicks, long.MaxValue);
             return taken;
         });
@@ -5458,7 +5449,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
             () =>
                 ReportReadyInstanceSpotRejection(
-                    follow,
+                    follow.TargetSpotId,
                     sourceRid,
                     request: false,
                     ServiceWireConstants.FrameworkErrorCode.SpotMoving
@@ -6066,7 +6057,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         ZLinkFrameworkErrorKind.ShuttingDown,
                         "The mesh operation registry is closed."
                     );
-                RemoveExpiredRelocationReplyTerminalsUnderLock(_deadlineClock.Elapsed);
                 if (operationId.High != _lifecycleGeneration || operationId.Low == 0)
                     throw new ArgumentException(
                         "The operation id must be allocated by this MeshNode lifecycle.",
@@ -6087,22 +6077,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 bool wakeReceiveOwner;
                 try
                 {
-                    if (IsRelocatableRequest(kind))
-                    {
-                        var key = new RelocationReplyTerminalKey(
-                            operationId.Low,
-                            operation.OperationId
-                        );
-                        if (!_relocationReplyOperations.TryAdd(key, operation))
-                            throw new InvalidOperationException(
-                                "The relocation reply operation id was reused."
-                            );
-                    }
                     wakeReceiveOwner = IndexOperationDeadline(operation);
                 }
                 catch (Exception error)
                 {
-                    RemoveRelocationReplyOperationUnderLock(operation, rememberTerminal: false);
+                    UnlinkOperationDeadline(operation);
                     if (awaitCompletion)
                         FailNativeDeadline(operation, error);
                     else
@@ -6138,7 +6117,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     else
                     {
                         TryRemoveOperation(pair);
-                        RemoveRelocationReplyOperationUnderLock(operation, rememberTerminal: false);
+                        UnlinkOperationDeadline(operation);
                         throw;
                     }
                 }
@@ -6353,62 +6332,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         ArgumentNullException.ThrowIfNull(payload);
         var physicalSource = expectedSource ?? _localRequestSourceFence;
-        var key = new RelocationReplyTerminalKey(relay.ReplyRouteId, relay.OperationId);
-        PendingOperation? pending = null;
-        ZLinkServiceWireCodec.RequestSourceFence requestSource = default;
-        var alreadyTerminal = false;
-        var accepted =
-            _operations.TryGetValue(relay.ReplyRouteId, out pending)
-            && IsRelocatableRequest(pending.Kind)
-            && pending.OperationId == relay.OperationId
-            && pending.RequestSource != default
-            && pending.RequestSource == physicalSource
-            && _operations.TryRemove(
-                new KeyValuePair<ulong, PendingOperation>(relay.ReplyRouteId, pending)
-            );
-        if (accepted)
-            requestSource = pending!.RequestSource;
-        else
-        {
-            accepted = RunOperation(() =>
-            {
-                var now = _deadlineClock.Elapsed;
-                RemoveExpiredRelocationReplyTerminalsUnderLock(now);
-                if (_relocationReplyTerminals.TryGetValue(key, out var terminal))
-                {
-                    requestSource = terminal.RequestSource;
-                    alreadyTerminal = true;
-                    return true;
-                }
-                if (
-                    _relocationReplyOperations.TryGetValue(key, out var completed)
-                    && completed.RequestSource != default
-                    && completed.RequestSource == physicalSource
-                    && !_operations.ContainsKey(completed.OperationId.Low)
-                )
-                {
-                    requestSource = completed.RequestSource;
-                    alreadyTerminal = true;
-                    RemoveRelocationReplyOperationUnderLock(completed, rememberTerminal: true);
-                    return true;
-                }
-                return false;
-            });
-        }
-
-        if (!accepted)
+        var matchesLocalLifecycle = relay.OperationId.High == _lifecycleGeneration;
+        if (
+            physicalSource == default
+            || relay.ReplyRouteId != relay.OperationId.Low
+            || relay.OperationId.Low == 0
+            || (expectedSource.HasValue && !matchesLocalLifecycle)
+            || (matchesLocalLifecycle && relay.OperationId.Low > Volatile.Read(ref _nextOperation))
+        )
             return default;
 
-        if (alreadyTerminal)
+        PendingOperation? pending = null;
+        if (matchesLocalLifecycle)
+            _operations.TryGetValue(relay.OperationId.Low, out pending);
+        if (
+            pending is not null
+            && (!IsRelocatableRequest(pending.Kind) || pending.RequestSource != physicalSource)
+        )
+            return default;
+        if (
+            pending is null
+            || !TryRemoveOperation(
+                new KeyValuePair<ulong, PendingOperation>(relay.ReplyRouteId, pending)
+            )
+        )
         {
             ZLinkMessageParts.DisposeAll(payload);
             return new ZLinkRelocationReplyCompletion(
                 ZLinkRelocationReplyCompletionState.AlreadyTerminal,
-                requestSource
+                physicalSource
             );
         }
 
-        pending!.Complete();
+        var completionTask = pending.CompletionTask;
+        pending.Complete();
         if (
             !pending.DispatchCompletion(
                 new ManagedRequestCompletion(
@@ -6429,7 +6386,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         return new ZLinkRelocationReplyCompletion(
             ZLinkRelocationReplyCompletionState.TerminalReceived,
-            requestSource
+            physicalSource,
+            completionTask
         );
     }
 
@@ -6438,62 +6396,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             is MeshOperationKind.ActorRequest
                 or MeshOperationKind.SpotRequest
                 or MeshOperationKind.InstanceSpotRequest;
-
-    private void RemoveRelocationReplyOperationUnderLock(
-        PendingOperation operation,
-        bool rememberTerminal
-    )
-    {
-        UnlinkOperationDeadline(operation);
-        if (!IsRelocatableRequest(operation.Kind))
-            return;
-        var key = new RelocationReplyTerminalKey(operation.OperationId.Low, operation.OperationId);
-        if (
-            _relocationReplyOperations.TryGetValue(key, out var current)
-            && ReferenceEquals(current, operation)
-        )
-            _relocationReplyOperations.Remove(key);
-        else
-            return;
-        if (!rememberTerminal || operation.RequestSource == default)
-            return;
-        var now = _deadlineClock.Elapsed;
-        RemoveExpiredRelocationReplyTerminalsUnderLock(now);
-        RememberRelocationReplyTerminalUnderLock(
-            key,
-            new RelocationReplyTerminal(
-                now + ZLinkRelocationReplyLifetime.TerminalRetention,
-                operation.RequestSource
-            )
-        );
-    }
-
-    private void RemoveExpiredRelocationReplyTerminalsUnderLock(TimeSpan now)
-    {
-        while (_relocationReplyTerminalOrder.TryPeek(out var key))
-        {
-            if (!_relocationReplyTerminals.TryGetValue(key, out var terminal))
-            {
-                _relocationReplyTerminalOrder.Dequeue();
-                continue;
-            }
-            if (terminal.ExpiresAt > now)
-                break;
-            _relocationReplyTerminalOrder.Dequeue();
-            _relocationReplyTerminals.Remove(key);
-        }
-    }
-
-    private void RememberRelocationReplyTerminalUnderLock(
-        RelocationReplyTerminalKey key,
-        RelocationReplyTerminal terminal
-    )
-    {
-        if (_relocationReplyTerminals.TryAdd(key, terminal))
-            _relocationReplyTerminalOrder.Enqueue(key);
-        else
-            _relocationReplyTerminals[key] = terminal;
-    }
 
     private bool TryGetActor(ActorRef actorRef, out ManagedActor actor) =>
         _actors.TryGetValue(
@@ -9180,7 +9082,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             else if (instanceReadyRoute)
                 ReportReadyInstanceSpotRejection(
-                    stateful,
+                    stateful.TargetSpotId,
                     sourceRid,
                     request,
                     ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
@@ -9240,7 +9142,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             {
                 if (
                     lookup(stateful) is { } route
-                    && TryForwardInstanceSpot(stateful, sourceRid, received.Parts, route)
+                    && TryForwardInstanceSpot(
+                        sourceRid,
+                        sourceGeneration,
+                        stateful.SourceSpotId,
+                        stateful.TargetSpotId,
+                        stateful.MessageFollowHopCount,
+                        stateful.HasMetadata ? received.Parts[1].AsReadOnlySpan() : default,
+                        received.Parts[payloadOffset].AsReadOnlySpan(),
+                        route
+                    )
                 )
                     return false;
                 accepted = false;
@@ -9301,7 +9212,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
                             ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
                             : ServiceWireConstants.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(stateful, sourceRid, request, failureCode);
+                    ReportReadyInstanceSpotRejection(
+                        stateful.TargetSpotId,
+                        sourceRid,
+                        request,
+                        failureCode
+                    );
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
                     return false;
@@ -9498,10 +9414,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return EnqueueOwned(owner, record, parts, true, ownership.TakeApplicationOwner());
     }
 
-    private bool TryForwardInstanceSpot(
-        ZLinkServiceWireCodec.StatefulRecord stateful,
+    internal bool TryForwardInstanceSpot(
         RoutingId sourceRid,
-        IReadOnlyList<Message> receivedParts,
+        ulong sourceGeneration,
+        string? sourceSpotId,
+        string targetSpotId,
+        byte previousHop,
+        ReadOnlySpan<byte> metadata,
+        ReadOnlySpan<byte> payload,
         ZLinkSpotMessageFollow route
     )
     {
@@ -9515,20 +9435,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             return false;
         }
-        var head = ZLinkServiceWireCodec.EncodeInstanceSpotFollow(stateful, sourceRid, route);
-        var bytes = head.LongLength;
-        for (var i = 1; i < receivedParts.Count; i++)
-            bytes = checked(bytes + (long)receivedParts[i].Size);
+        var head = ZLinkServiceWireCodec.EncodeInstanceSpotFollow(
+            sourceRid,
+            sourceGeneration,
+            sourceSpotId,
+            targetSpotId,
+            previousHop,
+            !metadata.IsEmpty,
+            route
+        );
+        var bytes = head.LongLength + metadata.Length + payload.Length;
         if (!route.TryAcquire(bytes, out var admission))
             return false;
 
         var scheduled = false;
         try
         {
-            var wire = new ReadOnlyMemory<byte>[receivedParts.Count];
-            wire[0] = head;
-            for (var i = 1; i < wire.Length; i++)
-                wire[i] = receivedParts[i].ToArray();
+            ReadOnlyMemory<byte>[] wire = metadata.IsEmpty
+                ? [head, payload.ToArray()]
+                : [head, metadata.ToArray(), payload.ToArray()];
             scheduled = RunRoutedOperation(async () =>
             {
                 using (admission!)
@@ -9538,7 +9463,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             _stop?.Token ?? CancellationToken.None,
                             _ =>
                                 ReportReadyInstanceSpotRejection(
-                                    stateful,
+                                    targetSpotId,
                                     sourceRid,
                                     request: false,
                                     ServiceWireConstants.FrameworkErrorCode.SpotMoving
@@ -9556,7 +9481,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     private void ReportReadyInstanceSpotRejection(
-        ZLinkServiceWireCodec.StatefulRecord stateful,
+        string targetSpotId,
         RoutingId sourceRid,
         bool request,
         ServiceWireConstants.FrameworkErrorCode failureCode
@@ -9570,7 +9495,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     ZLinkDispatchErrorReason.StaleTarget,
                     request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
                     PacketName: null,
-                    SpotId: stateful.TargetSpotId,
+                    SpotId: targetSpotId,
                     SourceRid: sourceRid.ToString(),
                     Exception: ZLinkRequestFailureMapper.CreateCompletionException(
                         RequestResult.Conflict,
@@ -9761,16 +9686,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
-        if (remaining <= 0)
-            return new UserSpotOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
-            );
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             _stop?.Token ?? CancellationToken.None
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal =
@@ -10240,16 +10160,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
-        if (remaining <= 0)
-            return new ActorCreateOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
-            );
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             _stop?.Token ?? CancellationToken.None
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal = await target
@@ -13290,7 +13205,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             || !ReferenceEquals(current, active)
         )
         {
-            RemoveRelocationReplyOperationUnderLock(current, rememberTerminal: true);
+            UnlinkOperationDeadline(current);
             return false;
         }
         if (current.Deadline.Ticks > now)
@@ -13301,7 +13216,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
         )
             return false;
-        RemoveRelocationReplyOperationUnderLock(current, rememberTerminal: true);
+        UnlinkOperationDeadline(current);
         current.Complete();
         if (
             !current.DispatchCompletion(
@@ -14805,6 +14720,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             Exception? failure = null
         ) => false;
 
+        internal virtual Task CompletionTask => Task.CompletedTask;
+
         internal override void Execute() { }
 
         internal override void Completed(Exception? failure)
@@ -14897,6 +14814,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         internal Task<TReply> Completion => _caller!.Task;
+        internal override Task CompletionTask => _caller!.Task;
         internal Func<ManagedRequestCompletion, TReply> Decode => _decode!;
 
         internal void DispatchReply(TReply value)
@@ -14963,16 +14881,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RequestResult Result,
         IReadOnlyList<Message> Parts,
         int FailureErrno = 0
-    );
-
-    private readonly record struct RelocationReplyTerminalKey(
-        ulong ReplyRouteId,
-        MeshOperationId OperationId
-    );
-
-    private readonly record struct RelocationReplyTerminal(
-        TimeSpan ExpiresAt,
-        ZLinkServiceWireCodec.RequestSourceFence RequestSource
     );
 
     internal readonly record struct PendingReplyRelayKey(

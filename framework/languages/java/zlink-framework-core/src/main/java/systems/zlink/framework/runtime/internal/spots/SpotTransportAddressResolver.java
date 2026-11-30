@@ -4,8 +4,8 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
-import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -18,6 +18,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 public interface SpotTransportAddressResolver {
@@ -69,40 +70,62 @@ public interface SpotTransportAddressResolver {
             LongSupplier nanoTime,
             ZLinkServiceOperationRegistry operations,
             CompletableFuture<T> result,
-            BiFunction<SpotTransportAddress, Duration, CompletionStage<T>> submit) {
+            BiFunction<
+                            SpotTransportAddress,
+                            ZLinkServiceOperationRegistry.Operation<T>,
+                            CompletionStage<T>>
+                    submit,
+            Consumer<? super T> discardValue) {
+        if (operations == null) {
+            result.completeExceptionally(
+                    new ZLinkConfigurationException("Spot request owner is not configured"));
+            return;
+        }
         long deadline = nanoTime.getAsLong() + timeout.toNanos();
         var flow = ZLinkFlowContext.current();
-        var resolution = resolveForCall(resolver, spotId, instanceIntent).toCompletableFuture();
-        // An asynchronous lookup uses the existing deadline index until transport takes ownership.
-        var lookup =
-                resolution.isDone() || operations == null
-                        ? resolution
-                        : operations.submitUntil(
-                                ZLinkServiceOperationIds.next(),
-                                deadline,
-                                () -> resolution,
-                                ignored -> {});
-        if (lookup != resolution) ZLinkCompletionBridge.forwardCancellation(result, lookup);
-        lookup.whenComplete(
-                (address, failure) -> {
-                    if (result.isDone()) return;
-                    if (failure != null) {
+        var operation =
+                instanceIntent
+                        ? ZLinkServiceOperationRegistry.<T>prepareRequestOperation(
+                                ZLinkServiceOperationIds.next())
+                        : ZLinkServiceOperationRegistry.<T>prepareOperation(
+                                ZLinkServiceOperationIds.next());
+        ZLinkCompletionBridge.forwardCancellation(result, operation);
+        operations.<T>submitTerminal(
+                operation.id(),
+                deadline,
+                terminal ->
+                        ZLinkServiceCompletionDispatcher.deliver(
+                                        resolveForCall(resolver, spotId, instanceIntent))
+                                .whenComplete(
+                                        (address, failure) -> {
+                                            if (failure != null) {
+                                                terminal.accept(null, failure);
+                                                return;
+                                            }
+                                            ZLinkFlowContext.call(
+                                                    flow,
+                                                    () ->
+                                                            operations.<T>submitRegistered(
+                                                                    operation.id(),
+                                                                    finished -> {
+                                                                        var submitted =
+                                                                                submit.apply(
+                                                                                        address,
+                                                                                        operation);
+                                                                        submitted.whenComplete(
+                                                                                finished);
+                                                                        return submitted;
+                                                                    },
+                                                                    discardValue));
+                                        }),
+                discardValue,
+                operation);
+        operation.whenComplete(
+                (value, failure) -> {
+                    if (failure == null) {
+                        ZLinkCompletionBridge.completeOrDiscard(result, value, discardValue);
+                    } else {
                         result.completeExceptionally(failure);
-                        return;
-                    }
-                    try {
-                        Duration remaining =
-                                ZLinkRequestCalls.remainingUntil(deadline, nanoTime.getAsLong());
-                        var submitted =
-                                ZLinkFlowContext.call(flow, () -> submit.apply(address, remaining));
-                        ZLinkCompletionBridge.forwardCancellation(result, submitted);
-                        submitted.whenComplete(
-                                (value, error) -> {
-                                    if (error == null) result.complete(value);
-                                    else result.completeExceptionally(error);
-                                });
-                    } catch (RuntimeException | Error error) {
-                        result.completeExceptionally(error);
                     }
                 });
     }

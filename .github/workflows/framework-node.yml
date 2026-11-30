@@ -249,7 +249,9 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-redis
 
-      # Sample contracts and ZoneWorld tests require their sample-specific builds.
+      # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
+      # `npm run test:samples` (scripts/gate/framework-gate.sh) and
+      # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
       # The C++ nightly job owns the live etcd conformance matrix.
       - name: Run Node framework release gate
         working-directory: framework/languages/node
@@ -275,6 +277,11 @@ jobs:
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node
         run: npm run verify:m5-foundation
+
+      - name: Run Node context type contract
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: npm run verify:context-contract
 
       - name: Run the tutorial StreamClient receiving check
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'

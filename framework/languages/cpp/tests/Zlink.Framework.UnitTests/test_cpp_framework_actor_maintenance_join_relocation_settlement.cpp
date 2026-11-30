@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
@@ -33,6 +34,15 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 using zlink::framework::test::begin_reserved_object;
+
+TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
+{
+    const auto explicit_not_found = fw::detail::classify_remote_actor_join_target_failure (
+      fw::runtime::protocol::framework_error_code::spotRouteNotFound);
+    EXPECT_EQ (explicit_not_found, fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (fw::detail::classify_remote_actor_join_target_failure (std::nullopt),
+               fw::framework_error_kind_t::internal_failure);
+}
 
 TEST (ActorMaintenanceJoin, ActiveInventoryExcludesCreatingRecoveringAndFinalizedSource)
 {
@@ -233,6 +243,7 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     using published = fw::runtime::stateful::authority_publish_result_t;
     using reference = fw::runtime::stateful::authority_relocation_reference_t;
     using digest = fw::runtime::stateful::inventory_digest_t;
+    using actor_spot = fw::runtime::stateful::actor_relocation_spot_t;
 
   public:
     join_settlement_authority_t (fw::location_repository_t &repository,
@@ -245,10 +256,16 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
                           const fence &value,
                           const std::string &target_node_id,
                           std::uint64_t target_node_generation,
-                          std::uint64_t application_version) override
+                          std::uint64_t application_version,
+                          const std::optional<actor_spot> &spot) override
     {
         return _inner.begin_source_capture (participants, value, target_node_id,
-                                            target_node_generation, application_version);
+                                            target_node_generation, application_version, spot);
+    }
+    fw::task_t<void> verify_actor_target_inventory (
+      const object &source, const fw::runtime::protocol::relocation_prepare_t &prepare) override
+    {
+        return _inner.verify_actor_target_inventory (source, prepare);
     }
     fw::task_t<bool> capture_source (const object &primary,
                                      const std::string &preparing_version) override
@@ -286,16 +303,17 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
                        std::string relocation_reference,
                        std::uint32_t checksum,
                        digest inventory,
-                       std::vector<std::byte> payload,
                        std::string version,
                        fw::runtime::protocol::relocation_id_t relocation,
                        fw::location_owner_token_t source_owner,
-                       const fw::runtime::protocol::relocation_prepare_t *prepare) override
+                       const fw::runtime::protocol::relocation_prepare_t *prepare,
+                       const std::optional<actor_spot> &spot,
+                       std::vector<std::byte> payload) override
     {
         return _inner.publish (source, target, std::move (owner), std::move (placement),
                                std::move (relocation_reference), checksum, inventory,
-                               std::move (payload), std::move (version), relocation,
-                               std::move (source_owner), prepare);
+                               std::move (version), relocation, std::move (source_owner), prepare,
+                               spot, std::move (payload));
     }
     bool finish_relocation (const object &target,
                             const fw::runtime::protocol::relocation_prepare_t &prepare) override
@@ -579,18 +597,56 @@ void settlement_after_target_destroy (bool drain)
         source.thread.join ();
         EXPECT_EQ (source.exit_code, 0);
         EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::stopped);
+        fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + 3s);
+        const auto has_field = [] (const fw::log_record_t &record, std::string_view key,
+                                   std::string_view value) {
+            return std::ranges::any_of (record.fields, [&] (const fw::log_field_t &field) {
+                return field.key == key && field.value == value;
+            });
+        };
+        std::size_t failed_joins = 0;
+        std::size_t deadline_diagnostics = 0;
         for (const auto &record : source.app.logging ().captured_records ()) {
+            if (record.message == "message flow" && has_field (record, "packet", "JoinSpot")
+                && has_field (record, "actor", actor_id)
+                && has_field (record, "outcome", "failed")) {
+                ++failed_joins;
+                if (has_field (record, "error_message",
+                               "Actor Join authority unsettled at stop deadline"))
+                    ++deadline_diagnostics;
+            }
             if (record.message == "zlink.runtime.spot.join_drain_unfinished") {
                 EXPECT_EQ (drain_log, nullptr);
                 drain_log = &record;
             }
         }
+        EXPECT_EQ (deadline_diagnostics, 1u) << "Source Actor Join stop deadline diagnostics";
+        EXPECT_EQ (failed_joins, deadline_diagnostics) << "Duplicate Source Actor Join failure";
     }
     std::lock_guard lock (evidence.mutex);
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
-        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
+        // leaves one diagnostic record carrying the unit and the reason.
+        ASSERT_TRUE (infrastructure_failure->task ().await_ready ());
+        const auto diagnostic = infrastructure_failure->task ().result_for (wait_budget);
+        ASSERT_TRUE (diagnostic);
+        ASSERT_TRUE (*diagnostic);
+        ASSERT_NE (diagnostic->value (), nullptr);
+        try {
+            std::rethrow_exception (diagnostic->value ());
+        }
+        catch (const fw::framework_exception_t &error) {
+            const std::string_view what = error.what ();
+            EXPECT_EQ (error.kind (), fw::framework_error_kind_t::unavailable) << what;
+            EXPECT_NE (what.find ("authority unsettled at stop deadline"), std::string_view::npos)
+              << what;
+            EXPECT_NE (what.find (actor_id), std::string_view::npos) << what;
+        }
+        catch (...) {
+            ADD_FAILURE () << "stop-deadline diagnostic is not a framework exception";
+        }
         ASSERT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 1)
           << "Source Actor did not receive exactly one deferred Join completion";
         const auto source_completion = std::ranges::find (evidence.completion_owners, first_rid);

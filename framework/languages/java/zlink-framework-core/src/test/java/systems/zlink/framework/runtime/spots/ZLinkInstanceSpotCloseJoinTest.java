@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -28,6 +29,62 @@ final class ZLinkInstanceSpotCloseJoinTest {
     private static final String MESH = "instance-close-join-mesh";
     private static final String TYPE = "instance-close-join";
     private static final Duration WAIT = Duration.ofSeconds(10);
+
+    @RepeatedTest(40)
+    void closeRequestedDuringClosingJoinsTheRunningResult() throws Exception {
+        String spotId = "close-join-running-" + UUID.randomUUID();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addRelocationStore(new InMemoryRelocationStore());
+        options.addRouteMesh(MESH)
+                .listen("tcp://127.0.0.1:0")
+                .setRoutingId(RoutingId.from(spotId))
+                .objects()
+                .server()
+                .addEntrySpot(ZLinkInstanceSpotCloseConformanceTest.Entry.class)
+                .addInstanceSpotFactory(
+                        TYPE, Instance.class, factory -> factory.disableRelocation());
+
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
+            await(
+                    runtime.route()
+                            .requestToSpot(spotId, new Probe("ready"))
+                            .instanceSpot(TYPE)
+                            .inMesh(MESH)
+                            .timeout(WAIT)
+                            .submit(Probe.class));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var activation = spots.instanceSpotActivations.get(spotId);
+            assertNotNull(activation);
+            var instance = (Instance) activation.spot();
+            instance.releaseClosing = new CompletableFuture<>();
+            var submissions = new AtomicInteger();
+            activation.context.setOnCloseSubmittedForTest(submissions::incrementAndGet);
+
+            var first = instance.context().close().toCompletableFuture();
+            try {
+                await(instance.closingEntered);
+                var second = instance.context().close().toCompletableFuture();
+                assertFalse(first.isDone());
+                assertFalse(second.isDone());
+
+                instance.releaseClosing.complete(null);
+                assertTrue(await(first));
+                assertTrue(await(second));
+                assertEquals(1, instance.closingCalls.get());
+                assertTrue(spots.closingCoordinators.isEmpty());
+                assertEquals(
+                        1,
+                        submissions.get(),
+                        "joined Close must not submit a lifecycle transition");
+            } finally {
+                instance.releaseClosing.complete(null);
+            }
+        }
+    }
 
     @Test
     void contextCloseJoinPreservesCancellationAfterTheIncarnationStops() throws Exception {
@@ -110,6 +167,8 @@ final class ZLinkInstanceSpotCloseJoinTest {
     public static final class Instance implements ZLinkInstanceSpot {
         private final ZLinkInstanceSpotContext context;
         final AtomicInteger closingCalls = new AtomicInteger();
+        final CompletableFuture<Void> closingEntered = new CompletableFuture<>();
+        CompletableFuture<Void> releaseClosing = CompletableFuture.completedFuture(null);
 
         public Instance(ZLinkInstanceSpotContext context) {
             this.context = context;
@@ -128,7 +187,8 @@ final class ZLinkInstanceSpotCloseJoinTest {
         @Override
         public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
             closingCalls.incrementAndGet();
-            return CompletableFuture.completedFuture(null);
+            closingEntered.complete(null);
+            return releaseClosing;
         }
     }
 
