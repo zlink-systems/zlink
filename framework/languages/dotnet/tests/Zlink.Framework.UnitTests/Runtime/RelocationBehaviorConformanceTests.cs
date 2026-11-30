@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.AspNetCore;
@@ -20,6 +21,7 @@ using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -150,20 +152,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                     await capturedRequest;
                 await WaitUntilAsync(() => trace.JoinCompletions.Count == 2);
                 var replayed = trace.JoinCompletions.Last();
-                if (capturedRequest is null)
-                {
-                    Assert.IsType<ZLinkActorJoinCompletion.Accepted>(replayed.Completion);
-                    Assert.Equal("final", replayed.Node);
-                }
-                else
-                {
-                    Assert.Equal(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        Assert.IsType<ZLinkActorJoinCompletion.Failed>(replayed.Completion).Kind
-                    );
-                    Assert.Equal("target", replayed.Node);
-                    Assert.Single(trace.Events.Where(value => value == "targetAdmissionReplied"));
-                }
+                Assert.IsType<ZLinkActorJoinCompletion.Accepted>(replayed.Completion);
+                Assert.Equal("final", replayed.Node);
+                Assert.Equal(2, trace.Events.Count(value => value == "targetAdmissionReplied"));
                 return;
             }
 
@@ -209,12 +200,12 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>();
             if (!shortDeadline)
             {
-                await WaitUntilAsync(() =>
-                    trace.Events.Count(value => value == "targetAdmissionReplied") == 2
-                );
                 Assert.Single(trace.JoinCompletions);
                 Assert.True(store.TargetCleaningStarted.Task.IsCompletedSuccessfully);
                 store.ReleaseTargetCleaning.TrySetResult();
+                await WaitUntilAsync(() =>
+                    trace.Events.Count(value => value == "targetAdmissionReplied") == 2
+                );
             }
             await WaitUntilAsync(() => trace.JoinCompletions.Count == 2);
             var completion = trace.JoinCompletions.Last();
@@ -2230,6 +2221,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.False(trace.ReleaseSourceLeave.Task.IsCompleted);
             await trace.WaitAsync("sourceMembershipLeaveStarted");
 
+            // Publication releases after the Join callback and before the target stage ends.
+            await WaitUntilAsync(() => GetTargetAttemptState(target.Runtime).Count == 0);
+            await cutover.TargetCutoverCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
             var authorityMutations = trace.TargetAuthorityMutationCount;
             var lifecycleAttempts = trace.TargetLifecycleAttemptCount;
@@ -2238,6 +2232,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
 
             await cutover.ReplayCutoverAsync(CancellationToken.None);
+            await cutover.DuplicateTargetCutoverReturned.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(authorityMutations, trace.TargetAuthorityMutationCount);
             Assert.Equal(lifecycleAttempts, trace.TargetLifecycleAttemptCount);
             Assert.Equal(
@@ -2932,6 +2927,398 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Fact]
+    public async Task PendingRelocationReplyIsNotScannedDuringNormalTargetActivation()
+    {
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+        var transport = new CanonicalRelocationTransportProbe(trace);
+        transport.ReleasePrepareCall.TrySetResult();
+        transport.ReleaseCutoverSend.TrySetResult();
+        var locationStore = new RecordingLocationStore(
+            new ZLinkInMemoryProviderLocationStore(),
+            trace
+        );
+        var relocationStore = new SynchronizedRelocationStore();
+        var actorId = $"behavior-actor-{Guid.NewGuid():N}";
+        var targetSpotId = $"behavior-spot-{Guid.NewGuid():N}";
+        trace.ActorId = actorId;
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: false,
+            canonicalTransportProbe: transport
+        );
+        var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await actorManager
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async()
+        );
+        trace.SourceObjectGeneration = created.Actor.ObjectGeneration;
+        trace.SourceNodeRid = created.Actor.NodeRid;
+        await locationStore.ObserveActorAuthorityAsync(actorId);
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: true,
+            canonicalTransportProbe: transport
+        );
+        await WaitUntilAsync(() =>
+            source
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node.Status()
+                .ActivePeerCount == 1
+            && target
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node.Status()
+                .ActivePeerCount == 1
+        );
+
+        var spot = await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(targetSpotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Timeout(TimeSpan.FromSeconds(10))
+            .Async();
+        Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        trace.TargetNodeRid = target.LocalNodeRid;
+
+        var sourceMesh = source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName);
+        var requester = ((ProbedBackendSpotNode)(object)sourceMesh.Node).NativeNode;
+        var fence = sourceMesh.LocalSessionOwner!.Value;
+        var operation = new TaskCompletionSource<MeshOperationId>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var caller = requester.RunDeadlineRequestAsync<string>(
+            TimeSpan.FromSeconds(15),
+            CancellationToken.None,
+            result =>
+            {
+                try
+                {
+                    return System.Text.Encoding.UTF8.GetString(
+                        Assert.Single(result.Parts).AsReadOnlySpan()
+                    );
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(result.Parts);
+                }
+            },
+            (pending, _) =>
+            {
+                operation.SetResult(pending.OperationId);
+                return Task.CompletedTask;
+            },
+            kind: MeshOperationKind.ActorRequest
+        );
+        var operationId = await operation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var acceptedOperation = requester.AllocateOperationId();
+        var acceptedKey = new TaskCompletionSource<ZLinkStoreKey>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        locationStore.AfterActorAuthorityWriteAsync = async (snapshot, store, token) =>
+        {
+            if (
+                acceptedKey.Task.IsCompleted
+                || snapshot.Relocation
+                    is not { Phase: ServiceWireCodec.RelocationPhase.Committed } committed
+            )
+                return;
+
+            var targetFence = target
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .LocalSessionOwner!.Value;
+            var relay = new ZLinkServiceWireCodec.ReplyRelayRecord(
+                operationId,
+                operationId.Low,
+                transport.CapturedPrepare.RelocationId,
+                transport.CapturedPrepare.TargetAttemptGeneration,
+                new(
+                    targetFence.OwnerId,
+                    targetFence.LeaseGeneration,
+                    targetFence.NodeRid,
+                    targetFence.NodeGeneration,
+                    snapshot.StoreVersion
+                ),
+                1,
+                1,
+                (uint)RequestResult.Ok,
+                ServiceWireConstants.FrameworkErrorCode.None
+            );
+            var reply = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
+                ZLinkServiceWireCodec.EncodeReplyRelay(relay),
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([
+                    (ReadOnlyMemory<byte>)"stored reply"u8.ToArray(),
+                ]),
+            ]);
+            var pending = new ZLinkRelocationReplyRow(
+                committed.RelocationId,
+                new(snapshot.OwnerId, snapshot.OwnerLeaseGeneration),
+                new(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId).Value,
+                    $"{operationId.High:x16}{operationId.Low:x16}",
+                    operationId.Low,
+                    Convert.ToBase64String(reply),
+                    new(
+                        fence.OwnerId,
+                        fence.LeaseGeneration,
+                        fence.NodeRid.ToHex(),
+                        fence.NodeGeneration
+                    )
+                )
+            );
+            var accepted = pending with
+            {
+                Entry = pending.Entry with
+                {
+                    OperationId = $"{acceptedOperation.High:x16}{acceptedOperation.Low:x16}",
+                    ReplyRouteId = acceptedOperation.Low,
+                    Delivery = ZLinkRelocationCompletionDelivery.Accepted,
+                    Reply = "",
+                },
+            };
+            Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await store.WriteAsync(
+                    new(
+                        [
+                            new ZLinkStoreCondition.Missing(pending.Key),
+                            new ZLinkStoreCondition.Missing(accepted.Key),
+                        ],
+                        [
+                            new ZLinkStoreMutation.Put(
+                                pending.Key,
+                                pending.Encode(),
+                                TimeSpan.FromHours(24)
+                            ),
+                            new ZLinkStoreMutation.Put(
+                                accepted.Key,
+                                accepted.Encode(),
+                                TimeSpan.FromHours(24)
+                            ),
+                        ]
+                    ),
+                    token
+                )
+            );
+            acceptedKey.SetResult(accepted.Key);
+        };
+        var replyAtActivation = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        trace.OnTargetJoined = _ =>
+        {
+            replyAtActivation.SetResult(caller.IsCompletedSuccessfully);
+            return ValueTask.CompletedTask;
+        };
+
+        trace.ReleaseJoinHandler.SetResult();
+        await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+            .Timeout(TimeSpan.FromSeconds(15))
+            .Async<BehaviorAck>();
+
+        Assert.False(await replyAtActivation.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(caller.IsCompletedSuccessfully);
+        Assert.Equal(0, Volatile.Read(ref locationStore.RelocationReplyScanCount));
+        var stored = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await locationStore.ReadAsync(await acceptedKey.Task)
+        );
+        Assert.Equal(
+            ZLinkRelocationCompletionDelivery.Accepted,
+            ZLinkRelocationReplyRow
+                .Decode(await acceptedKey.Task, stored.Value.Bytes)
+                .Entry.Delivery
+        );
+        Assert.Empty(trace.DeliveredMarkers);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RoutedActorJoinRelocationNormalization(bool failFirstNormalization)
+    {
+        using var flowListener = Environment.GetEnvironmentVariable(
+            RelocationBehaviorHost.FlowPathEnvironmentVariable
+        )
+            is { } flowPath
+            ? new TestHostMessageFlowListener(flowPath)
+            : null;
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+        var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
+        transport.ReleaseTargetReadySend.SetResult();
+        transport.ReleasePrepareCall.TrySetResult();
+        transport.ReleaseCutoverSend.TrySetResult();
+        var locationStore = new RecordingLocationStore(
+            new ZLinkInMemoryProviderLocationStore(),
+            trace
+        );
+        var normalizationFailed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var actualFailure = new ArgumentException("Controlled steady normalization failure.");
+        var normalizationAttempts = 0;
+        var secondNormalization = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        locationStore.BeforeTargetCompletedWriteAsync = () =>
+        {
+            if (Interlocked.Increment(ref normalizationAttempts) == 1)
+                throw actualFailure;
+            secondNormalization.TrySetResult();
+            return ValueTask.CompletedTask;
+        };
+        var relocationStore = new SynchronizedRelocationStore();
+        var actorId = $"behavior-actor-{Guid.NewGuid():N}";
+        var targetSpotId = $"behavior-spot-{Guid.NewGuid():N}";
+        trace.ActorId = actorId;
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: false,
+            canonicalTransportProbe: transport
+        );
+        var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
+        await WaitUntilAsync(() => source.Runtime.IsOwnerAdmissionOpen);
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await actorManager
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async()
+        );
+        trace.SourceObjectGeneration = created.Actor.ObjectGeneration;
+        trace.SourceNodeRid = created.Actor.NodeRid;
+        await locationStore.ObserveActorAuthorityAsync(actorId);
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: true,
+            canonicalTransportProbe: transport
+        );
+        var relocation = target.Runtime.StandaloneActorRelocationRuntime;
+        target.Runtime.ErrorSink.UnhandledCallbackException += failure =>
+        {
+            if (ReferenceEquals(failure, actualFailure))
+                normalizationFailed.TrySetResult();
+        };
+        await WaitUntilAsync(() =>
+            source
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node.Status()
+                .ActivePeerCount == 1
+            && target
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node.Status()
+                .ActivePeerCount == 1
+        );
+
+        var spot = await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(targetSpotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Timeout(TimeSpan.FromSeconds(10))
+            .Async();
+        Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        trace.TargetNodeRid = target.LocalNodeRid;
+
+        var observedJoinPublication = new TaskCompletionSource<ZLinkAuthorityReadResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var authorityStore = new ZLinkProviderLocationRepository(locationStore);
+        var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        trace.OnPublicJoinCompleted = async _ =>
+            observedJoinPublication.SetResult(await authorityStore.ReadAuthorityAsync(actorKey));
+
+        var client = source.Services.GetRequiredService<IZLinkActorClient>();
+        var join = client
+            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+            .Timeout(TimeSpan.FromSeconds(15))
+            .Async<BehaviorAck>()
+            .AsTask();
+        await trace.WaitAsync("relocationRequested");
+
+        var saved = failFirstNormalization
+            ? client
+                .RequestToActor(actorId, new BehaviorWork("saved"))
+                .Timeout(TimeSpan.FromSeconds(15))
+                .Async<BehaviorAck>()
+                .AsTask()
+            : null;
+        trace.ReleaseJoinHandler.SetResult();
+        await join.WaitAsync(TimeSpan.FromSeconds(15));
+
+        var failurePath = await Task.WhenAny(
+                normalizationFailed.Task,
+                transport.TargetCutoverFailure.Task
+            )
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        if (failurePath == transport.TargetCutoverFailure.Task)
+        {
+            var failure = await transport.TargetCutoverFailure.Task;
+            if (failure is null)
+                await normalizationFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            else
+                Assert.Same(actualFailure, failure);
+        }
+        if (saved is null)
+        {
+            var stage = Assert.Single(relocation._targetAttempts.Values).Stage!;
+            Assert.Empty(stage.AcceptedFrames);
+            await relocation.ReconcilePublishedTargetAsync(stage.Prepare, CancellationToken.None);
+            var callback = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await observedJoinPublication.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            await secondNormalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
+            Assert.Equal(
+                ServiceWireCodec.RelocationPhase.Activated,
+                callback.Snapshot.Relocation?.Phase
+            );
+            await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
+            Assert.Single(trace.JoinCompletions);
+            return;
+        }
+
+        var observed = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await observedJoinPublication.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        );
+        Assert.NotNull(observed.Snapshot.Relocation);
+        await relocation.ReconcilePublishedTargetAsync(
+            transport.CapturedPrepare,
+            CancellationToken.None
+        );
+        await secondNormalization.Task;
+        Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
+        await saved.WaitAsync(TimeSpan.FromSeconds(15));
+        await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
+        Assert.Single(trace.JoinCompletions);
+        Assert.Equal(["saved"], trace.DeliveredMarkers);
+    }
+
+    [Fact]
     public async Task ActorJoin_runtime_preserves_observable_order_and_exact_callback_counts()
     {
         using var flowListener = Environment.GetEnvironmentVariable(
@@ -3066,15 +3453,17 @@ public sealed partial class RelocationBehaviorConformanceTests
                     await observedJoinPublication.Task.WaitAsync(TimeSpan.FromSeconds(5))
                 );
                 Assert.NotNull(committed.Snapshot.Relocation);
-                var relocation = ZLinkAuthorityAggregateCodec
-                    .Replace(null, committed.Snapshot.Relocation)!
-                    .Value.GetProperty("relocation");
-                var completion = relocation.GetProperty("completion");
-                Assert.Equal("1", completion.GetProperty("acceptedRequests").GetString());
-                Assert.Equal("0", completion.GetProperty("completedResults").GetString());
-                Assert.Equal("0", completion.GetProperty("pendingDeliveries").GetString());
-                Assert.False(trace.ReleaseSourceLeave.Task.IsCompleted);
+                var relocationId = committed.Snapshot.Relocation!.RelocationId;
                 _ = await saved.WaitAsync(TimeSpan.FromSeconds(15));
+                var acceptedRow = Assert.Single(
+                    await authorityStore.ReadRelocationRepliesAsync(relocationId, default)
+                );
+                Assert.True(
+                    acceptedRow.Entry.Delivery
+                        is ZLinkRelocationCompletionDelivery.Pending
+                            or ZLinkRelocationCompletionDelivery.TerminalReceived
+                );
+                Assert.False(trace.ReleaseSourceLeave.Task.IsCompleted);
                 _ = await temporary.WaitAsync(TimeSpan.FromSeconds(15));
                 await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
                 await trace.WaitForTargetAuthorityAsync();
@@ -3119,11 +3508,15 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await authorityStore.ReadAuthorityAsync(actorKey)
             );
             Assert.Null(settled.Snapshot.Relocation);
-            var completed = await trace.CompletedRelocation.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(1UL, completed.CompletedResults);
-            Assert.Equal(0UL, completed.PendingDeliveries);
-            Assert.IsType<ZLinkRelocationReadResult.Missing>(
-                await relocationStore.GetRelocationAsync(completed.Reference!)
+            var completedRelocation =
+                (await observedJoinPublication.Task) as ZLinkAuthorityReadResult.Found;
+            var completedId = completedRelocation!.Snapshot.Relocation!.RelocationId;
+            await WaitUntilAsync(async () =>
+                Assert
+                    .Single(await authorityStore.ReadRelocationRepliesAsync(completedId, default))
+                    .Entry.Delivery
+                    is ZLinkRelocationCompletionDelivery.TerminalReceived
+                        or ZLinkRelocationCompletionDelivery.AlreadyTerminal
             );
             AssertObservedBehavior(fixture.RootElement, trace.Events);
             var retiredSource = source.Runtime.GetOrCreateActorState(actorId);
@@ -3139,6 +3532,142 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
         }
+    }
+
+    [Fact]
+    public async Task CapturedActorRequestCanDeferAnotherCrossNodeJoin()
+    {
+        var timeout = TimeSpan.FromSeconds(15);
+        var releaseCapture = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var trace = new RelocationBehaviorTrace
+        {
+            SourceActorCaptureGate = releaseCapture.Task,
+            CaptureNodes = ["source", "target"],
+            RestoreNodes = ["target", "destination"],
+        };
+        using var backlog = new SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider();
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var locations = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var relocations = new SynchronizedRelocationStore();
+        var actorId = $"round-trip-actor-{Guid.NewGuid():N}";
+        var targetSpotId = $"round-trip-target-{Guid.NewGuid():N}";
+        var returnSpotId = $"round-trip-return-{Guid.NewGuid():N}";
+        const string returnSpotType = "round-trip-return";
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            locations,
+            relocations,
+            registerTargetSpot: false,
+            configureServices: services =>
+                services.AddLogging(logging => logging.AddProvider(backlog))
+        );
+        var actors = source.Services.GetRequiredService<IZLinkActorManager>();
+        Assert.IsType<ZLinkActorCreateResult.Created>(
+            await actors
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Timeout(timeout)
+                .Async()
+        );
+        var spots = source.Services.GetRequiredService<IZLinkSpotManager>();
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            locations,
+            relocations,
+            registerTargetSpot: true
+        );
+        var targetSpot = await spots
+            .GetOrCreate(targetSpotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Timeout(timeout)
+            .Async();
+        Assert.Equal(target.LocalNodeRid, targetSpot.Spot.NodeRid);
+
+        await using var destination = await RelocationBehaviorHost.StartAsync(
+            "destination",
+            trace,
+            locations,
+            relocations,
+            registerTargetSpot: true,
+            spotType: returnSpotType
+        );
+        var returnSpot = await spots
+            .GetOrCreate(returnSpotId, returnSpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Timeout(timeout)
+            .Async();
+        Assert.Equal(destination.LocalNodeRid, returnSpot.Spot.NodeRid);
+
+        var authority = new ZLinkProviderLocationRepository(locations);
+        var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        var firstPublication = new TaskCompletionSource<Guid>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        trace.OnPublicJoinCompleted = async _ =>
+        {
+            if (firstPublication.Task.IsCompleted)
+                return;
+            var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await authority.ReadAuthorityAsync(actorKey)
+            );
+            firstPublication.SetResult(found.Snapshot.Relocation!.RelocationId);
+        };
+
+        trace.OnTargetWork = (actor, request) =>
+        {
+            Assert.Equal("saved", request.Marker);
+            actor
+                .Context.JoinSpot(returnSpotId, new BeginBehaviorJoin(returnSpotId))
+                .Timeout(timeout)
+                .Defer();
+        };
+        var client = source.Services.GetRequiredService<IZLinkActorClient>();
+        var move = client
+            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+            .Timeout(timeout)
+            .Async<BehaviorAck>()
+            .AsTask();
+        Task<BehaviorAck> captured;
+        try
+        {
+            await trace.WaitAsync("sourceStateCapturing");
+            captured = client
+                .RequestToActor(actorId, new BehaviorWork("saved"))
+                .Timeout(timeout)
+                .Async<BehaviorAck>()
+                .AsTask();
+            await backlog.WaitForBacklogAsync(actorId).WaitAsync(timeout);
+            Assert.False(captured.IsCompleted);
+        }
+        finally
+        {
+            releaseCapture.TrySetResult();
+        }
+
+        _ = await move.WaitAsync(timeout);
+        Assert.Equal("saved", (await captured.WaitAsync(timeout)).Marker);
+        await WaitUntilAsync(() => trace.JoinCompletions.Count >= 2);
+        var secondJoin = trace.JoinCompletions.ToArray()[1];
+        Assert.True(
+            secondJoin.Completion is ZLinkActorJoinCompletion.Accepted,
+            secondJoin.Completion.ToString()
+        );
+        Assert.Equal("destination", secondJoin.Item1);
+        var actor = await actors.FindAsync(actorId);
+        Assert.Equal(destination.LocalNodeRid, actor?.NodeRid);
+        var relocationId = await firstPublication.Task.WaitAsync(timeout);
+        Assert.Single(await authority.ReadRelocationRepliesAsync(relocationId, default));
+        Assert.Single(trace.DeliveredMarkers, marker => marker == "saved");
     }
 
     [Fact]
@@ -3478,6 +4007,7 @@ internal sealed class RelocationBehaviorTrace
         ValueTask
     >? OnSpotClosing { get; set; }
     internal Func<BehaviorActor, ValueTask>? OnPublicJoinCompleted { get; set; }
+    internal Action<BehaviorActor, BehaviorWork>? OnTargetWork { get; set; }
 
     // The source Actor state capture and the target Actor restore wait for
     // these tasks. The source unit is sealed and holds member ingress while
@@ -3491,11 +4021,6 @@ internal sealed class RelocationBehaviorTrace
     internal TaskCompletionSource ReleaseTargetLifecycle { get; } = Signal();
     internal TaskCompletionSource ReleaseSourceLeave { get; } = Signal();
     internal TaskCompletionSource ReleaseSealStageWork { get; } = Signal();
-    internal TaskCompletionSource<(
-        ulong CompletedResults,
-        ulong PendingDeliveries,
-        string Reference
-    )> CompletedRelocation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource TargetAuthorityObserved { get; } = Signal();
     private TaskCompletionSource TargetAuthorityMutationObserved { get; } = Signal();
 
@@ -3593,23 +4118,6 @@ internal sealed class RelocationBehaviorTrace
             return;
         lock (_gate)
         {
-            if (
-                snapshot.Relocation
-                    is { Phase: ServiceWireCodec.RelocationPhase.Completed } relocation
-                && ZLinkAuthorityAggregateCodec.Replace(null, relocation) is { } aggregate
-                && aggregate
-                    .GetProperty("relocation")
-                    .TryGetProperty("completion", out var completion)
-                && completion.TryGetProperty("reference", out var reference)
-                && reference.GetString() is { } value
-            )
-                CompletedRelocation.TrySetResult(
-                    (
-                        ulong.Parse(completion.GetProperty("completedResults").GetString()!),
-                        ulong.Parse(completion.GetProperty("pendingDeliveries").GetString()!),
-                        value
-                    )
-                );
             if (!_targetAuthorityVersions.Add(snapshot.StoreVersion))
                 return;
             Interlocked.Increment(ref TargetAuthorityMutationCount);
@@ -3675,6 +4183,14 @@ internal sealed class RecordingLocationStore(
     internal Exception? SourceAbortWriteFailure { get; set; }
     internal int SourceAbortWriteCount;
     internal bool HoldFirstTargetCleaning { get; set; }
+    internal int RelocationReplyScanCount;
+    internal Func<ValueTask>? BeforeTargetCompletedWriteAsync { get; set; }
+    internal Func<
+        ZLinkAuthoritySnapshot,
+        IZLinkLocationStore,
+        CancellationToken,
+        ValueTask
+    >? AfterActorAuthorityWriteAsync { get; set; }
     internal TaskCompletionSource TargetCleaningStarted { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleaseTargetCleaning { get; } =
@@ -3691,7 +4207,10 @@ internal sealed class RecordingLocationStore(
     )
     {
         ZLinkAuthoritySnapshot? captured = null;
-        if (HoldFirstTargetCleaning && trace.ActorId is { } cleaningActorId)
+        if (
+            (HoldFirstTargetCleaning || BeforeTargetCompletedWriteAsync is not null)
+            && trace.ActorId is { } cleaningActorId
+        )
         {
             var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(cleaningActorId);
             var put = request
@@ -3711,8 +4230,13 @@ internal sealed class RecordingLocationStore(
                     ) == trace.TargetNodeRid
                 )
                 {
-                    TargetCleaningStarted.TrySetResult();
-                    await ReleaseTargetCleaning.Task.WaitAsync(cancellationToken);
+                    if (BeforeTargetCompletedWriteAsync is { } beforeWrite)
+                        await beforeWrite();
+                    if (HoldFirstTargetCleaning)
+                    {
+                        TargetCleaningStarted.TrySetResult();
+                        await ReleaseTargetCleaning.Task.WaitAsync(cancellationToken);
+                    }
                 }
             }
         }
@@ -3783,6 +4307,18 @@ internal sealed class RecordingLocationStore(
                     ConfirmedSourceAbort = found.Snapshot;
                     trace.Record("sourcePreserveConfirmed");
                 }
+                if (
+                    AfterActorAuthorityWriteAsync is { } afterWrite
+                    && request
+                        .Mutations.OfType<ZLinkStoreMutation.Put>()
+                        .Any(mutation =>
+                            mutation.Key
+                            == ZLinkProviderLocationRepository.AuthorityMetaKey(
+                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+                            )
+                        )
+                )
+                    await afterWrite(found.Snapshot, inner, cancellationToken);
                 trace.ObserveActorAuthority(found.Snapshot);
             }
         }
@@ -3805,7 +4341,12 @@ internal sealed class RecordingLocationStore(
     public ValueTask<ZLinkStoreScanResult> ScanAsync(
         ZLinkStoreScanRequest request,
         CancellationToken cancellationToken = default
-    ) => inner.ScanAsync(request, cancellationToken);
+    )
+    {
+        if (request.Prefix.StartsWith("$zlink/relocation-reply/", StringComparison.Ordinal))
+            Interlocked.Increment(ref RelocationReplyScanCount);
+        return inner.ScanAsync(request, cancellationToken);
+    }
 }
 
 internal sealed class SynchronizedRelocationStore
@@ -4450,6 +4991,7 @@ internal sealed class TargetBehaviorWorkHandler(RelocationBehaviorTrace trace, B
         CancellationToken cancellationToken
     )
     {
+        trace.OnTargetWork?.Invoke(actor, request);
         trace.RecordDelivery(request.Marker, node.Name);
         if (trace.BeforeTargetWorkReply is { } beforeReply)
             await beforeReply(cancellationToken);
@@ -4476,6 +5018,9 @@ internal sealed class CanonicalRelocationTransportProbe
     private RoutingId _targetNodeRid;
     private ZLinkServiceWireCodec.RelocationCutoverRecord? _cutover;
 
+    internal ZLinkServiceWireCodec.RelocationPrepareRecord CapturedPrepare =>
+        _prepare ?? throw new InvalidOperationException("No canonical prepare was captured.");
+
     internal TaskCompletionSource PrepareCallStarted { get; } = Signal();
     internal TaskCompletionSource ReleasePrepareCall { get; } = Signal();
     internal TaskCompletionSource ReadyReplyReceived { get; } = Signal();
@@ -4485,6 +5030,8 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource CutoverSendStarted { get; } = Signal();
     internal TaskCompletionSource ReleaseCutoverSend { get; } = Signal();
     internal TaskCompletionSource CutoverSendSubmitted { get; } = Signal();
+    internal TaskCompletionSource TargetCutoverCompleted { get; } = Signal();
+    internal TaskCompletionSource DuplicateTargetCutoverReturned { get; } = Signal();
     internal TaskCompletionSource<Exception?> TargetCutoverFailure { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource SourceLeaveSubmitted { get; } = Signal();
@@ -4990,6 +5537,8 @@ internal sealed class CanonicalRelocationTransportProbe
             {
                 await inner.CutoverAsync(cutover, authenticatedSourceNodeRid, cancellationToken);
                 probe.TargetCutoverFailure.TrySetResult(null);
+                if (!probe.TargetCutoverCompleted.TrySetResult())
+                    probe.DuplicateTargetCutoverReturned.TrySetResult();
             }
             catch (Exception failure)
             {
