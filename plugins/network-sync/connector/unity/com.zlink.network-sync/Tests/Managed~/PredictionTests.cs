@@ -60,6 +60,20 @@ public sealed class PredictionTests
         Assert.Equal(0, prediction.BufferedTickCount);
     }
 
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(11, false)]
+    public void ReplayBudgetBoundaryIsInclusive(int replayTicks, bool expectedReplayed)
+    {
+        var sim = new FakeSimulation();
+        var prediction = sim.Create(tickUs: 100_000, leadUs: 2_000_000, interpolationUs: 0);
+        prediction.BeginPrediction(0, 0);
+        for (var tick = 1UL; tick <= (ulong)replayTicks + 1; tick++) prediction.Run(tick, 1);
+
+        Assert.Equal(expectedReplayed ? PredictionReconcileResult.Replayed : PredictionReconcileResult.Reset,
+            prediction.Reconcile(1, 50));
+    }
+
     [Fact]
     public void RetentionWindowDropsRecordsOutsideItsTickRange()
     {

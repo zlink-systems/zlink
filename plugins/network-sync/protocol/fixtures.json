@@ -12,6 +12,12 @@
     "valid": true
   },
   {
+    "name": "numeric-fraction-q16",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":32768}}]}",
+    "valid": false
+  },
+  {
     "name": "ping",
     "packet": "NetworkSyncPingV1",
     "payload": "{\"match_id\":\"match-1\",\"probe_id\":\"0\",\"t1_us\":\"0\",\"future_field\":1}",

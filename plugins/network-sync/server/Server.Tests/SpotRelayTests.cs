@@ -39,14 +39,17 @@ public sealed class SpotRelayTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RelayedInputAndSnapshotAdmission(bool delayAdmission)
+    [InlineData(false, RewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Accepted)]
+    [InlineData(false, RewindFailurePolicy.Reject, NetworkSyncActionValidationStatus.Rejected)]
+    [InlineData(true, RewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Current)]
+    public async Task RelayedInputAndSnapshotAdmission(bool delayAdmission, RewindFailurePolicy policy,
+        NetworkSyncActionValidationStatus expectedValidation)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = deadline.Token;
         using var traces = CaptureFlow();
-        var fixture = new MatchFixture(delayAdmission);
+        var fixture = new MatchFixture(delayAdmission, policy,
+            everyTickSnapshots: !delayAdmission && expectedValidation == NetworkSyncActionValidationStatus.Accepted);
         var prefix = $"network-sync:{Guid.NewGuid():N}:";
         await using var match = await StartAsync(prefix, fixture, options =>
             options.AddRouteMesh(Mesh).SetRoutingIdPrefix("match").Listen("tcp://127.0.0.1:0")
@@ -94,7 +97,7 @@ public sealed class SpotRelayTests
             if (delayAdmission)
                 await CheckDelayedAdmissionAsync(client, snapshots.Reader, fixture, ct);
             else
-                await CheckLateInputAsync(client, snapshots.Reader, pongs.Reader, fixture, ct);
+                await CheckLateInputAsync(client, snapshots.Reader, pongs.Reader, fixture, expectedValidation, ct);
         }
         finally
         {
@@ -105,7 +108,8 @@ public sealed class SpotRelayTests
 
     private static async Task CheckLateInputAsync(
         IZlinkStreamConnector client, ChannelReader<NetworkSyncSnapshotV1> snapshots,
-        ChannelReader<NetworkSyncPongV1> pongs, MatchFixture fixture, CancellationToken ct)
+        ChannelReader<NetworkSyncPongV1> pongs, MatchFixture fixture,
+        NetworkSyncActionValidationStatus expectedValidation, CancellationToken ct)
     {
         await client.Send(new NetworkSyncPingV1(Match, 42, 12)).Async(ct);
         var pong = await pongs.ReadAsync(ct);
@@ -129,9 +133,11 @@ public sealed class SpotRelayTests
         // Wait for the snapshot that carries this input's feedback. Wakeup timing decides
         // which ticks get a snapshot (a late wakeup runs up to four ticks), so no tick is fixed.
         NetworkSyncSnapshotV1 snapshot;
+        var receivedSnapshotTicks = new List<ulong>();
         do
         {
             snapshot = await snapshots.ReadAsync(ct);
+            receivedSnapshotTicks.Add(snapshot.Anchor.Tick);
         } while (snapshot.InputFeedback?.T1Us != 123 && snapshot.Anchor.Tick < 6);
 
         var feedback = Assert.IsType<Feedback>(snapshot.InputFeedback);
@@ -143,8 +149,25 @@ public sealed class SpotRelayTests
         Assert.Null(snapshot.LastAppliedInputTick);
         Assert.True(snapshot.UsedFallbackInput);
 
-        await client.Send(new NetworkSyncInputV1(Match, 1, 8, 456, snapshot.Anchor.Tick, 7,
-            [new TestAction(ulong.MaxValue, 5, new TestView(1, 2, 0))])).Async(ct);
+        var validView = expectedValidation == NetworkSyncActionValidationStatus.Accepted;
+        if (validView)
+        {
+            var previousTick = snapshot.Anchor.Tick;
+            fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            do
+            {
+                snapshot = await snapshots.ReadAsync(ct);
+                receivedSnapshotTicks.Add(snapshot.Anchor.Tick);
+            } while (snapshot.Anchor.Tick < previousTick + 3);
+        }
+        var priorSnapshotTicks = receivedSnapshotTicks.Where(tick => tick < snapshot.Anchor.Tick)
+            .Distinct().TakeLast(2).ToArray();
+        var fromTick = validView ? priorSnapshotTicks[0] : 1;
+        var toTick = validView ? priorSnapshotTicks[1] : 2;
+        var actionTargetTick = validView ? snapshot.Anchor.Tick + 1 : 8;
+        var fractionQ16 = validView ? ushort.MaxValue : (ushort)32768;
+        await client.Send(new NetworkSyncInputV1(Match, 1, actionTargetTick, 456, snapshot.Anchor.Tick, 7,
+            [new TestAction(ulong.MaxValue, 5, new TestView(fromTick, toTick, fractionQ16))])).Async(ct);
         await client.Send(new InputBarrier()).Async(ct);
         await fixture.Barriers.Reader.ReadAsync(ct);
         fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
@@ -156,16 +179,17 @@ public sealed class SpotRelayTests
             snapshot = await snapshots.ReadAsync(ct);
             if (snapshot.InputFeedback?.T1Us == 456)
                 accepted = snapshot.InputFeedback;
-        } while (accepted is null || snapshot.Anchor.Tick < 8);
+        } while (accepted is null || snapshot.Anchor.Tick < actionTargetTick);
         Assert.NotNull(accepted);
         Assert.Equal("Accepted", accepted.Disposition);
         Assert.Equal(456UL, accepted.T1Us);
-        Assert.Equal(66_667, accepted.ArrivalMarginUs);
-        Assert.Equal(8UL, snapshot.LastAppliedInputTick);
-        Assert.Contains(fixture.ActionValidations, result => result?.Status == NetworkSyncActionValidationStatus.Current);
-        // Tick 8 applies input 7 and action 5; each later tick reuses the held input 7.
-        Assert.InRange(snapshot.Anchor.Tick, 8UL, 13UL);
-        Assert.Equal(12 + 7 * (int)(snapshot.Anchor.Tick - 8), snapshot.State);
+        Assert.Equal(validView ? 33_334 : 66_667, accepted.ArrivalMarginUs);
+        Assert.Equal(actionTargetTick, snapshot.LastAppliedInputTick);
+        Assert.True(fixture.ActionValidations.Any(result => result?.Status == expectedValidation),
+            $"Expected {expectedValidation} for view {fromTick}->{toTick} at snapshot {snapshot.Anchor.Tick}; observed {string.Join(", ", fixture.ActionValidations.Select(result => result?.Status))}.");
+        // The selected tick applies input 7 and action 5; later ticks reuse the held input 7.
+        Assert.InRange(snapshot.Anchor.Tick, actionTargetTick, actionTargetTick + 5);
+        Assert.Equal(12 + 7 * (int)(snapshot.Anchor.Tick - actionTargetTick), snapshot.State);
     }
 
     private static async Task CheckDelayedAdmissionAsync(
@@ -276,9 +300,12 @@ public sealed class SpotRelayTests
         return listener;
     }
 
-    public sealed class MatchFixture(bool delayAdmission)
+    public sealed class MatchFixture(bool delayAdmission, RewindFailurePolicy rewindFailurePolicy = RewindFailurePolicy.Current,
+        bool everyTickSnapshots = false)
     {
         public bool DelayAdmission { get; } = delayAdmission;
+        public RewindFailurePolicy RewindFailurePolicy { get; } = rewindFailurePolicy;
+        public bool EveryTickSnapshots { get; } = everyTickSnapshots;
         public ManualClock Clock { get; } = new();
         public TaskCompletionSource Joined { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseAdmission { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -409,8 +436,13 @@ public sealed class SpotRelayTests
         private int _state;
         private MatchFixture Fixture { get; } = fixture;
 
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match) =>
+        protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+        {
             Context.Handlers.AddActorPacket<BarrierHandler, Player>(nameof(InputBarrier));
+            match.RewindFailurePolicy(Fixture.RewindFailurePolicy);
+            if (Fixture.EveryTickSnapshots)
+                match.SnapshotRate(30).MaxInterpolationDelay(TimeSpan.FromMilliseconds(200));
+        }
 
         protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
             string actorId, ZLinkMessage request, CancellationToken ct) =>
