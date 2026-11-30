@@ -1157,15 +1157,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     },
                     recovery.ExpectedStoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    state.ObjectKind == ZLinkPlacementObjectKind.Actor
-                        ? BuildTargetReadyPayload(
-                            state.ObjectKind,
-                            recovery.AuthorityPayload,
-                            stage,
-                            targetOwner,
-                            ZLinkActorRelocationAuthorityPhase.Activated
-                        )
-                        : recovery.AuthorityPayload,
+                    BuildTargetReadyPayload(
+                        state.ObjectKind,
+                        recovery.AuthorityPayload,
+                        stage,
+                        targetOwner,
+                        ZLinkActorRelocationAuthorityPhase.Activated
+                    ),
                     recovery.MembershipMutation,
                     stage.Completion[state.AuthorityKey].Budget
                 );

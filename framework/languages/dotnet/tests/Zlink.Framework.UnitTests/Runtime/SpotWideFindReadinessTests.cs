@@ -228,7 +228,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                         out var raw
                     )
                 );
-                Assert.Equal(original.NodeRid, raw.NodeRid);
+                Assert.Equal(target.LocalNodeRid, raw.NodeRid);
                 if (!retainSourceActivation)
                 {
                     sourceObservation.ReleaseLocalFence.TrySetResult();

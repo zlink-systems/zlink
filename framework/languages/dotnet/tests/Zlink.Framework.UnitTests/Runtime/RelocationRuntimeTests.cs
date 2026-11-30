@@ -24,6 +24,52 @@ namespace Zlink.Framework.UnitTests;
 public sealed partial class RelocationRuntimeTests
 {
     [Fact]
+    public void Aggregate_spot_authority_is_projected_to_target_after_source_payload_is_sealed()
+    {
+        var sourceNode = RoutingId.FromHex("0a0b");
+        var targetNode = RoutingId.FromHex("0c0d");
+        var sourceBytes = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+            new ZLinkUserSpotAuthorityPayload(
+                ZLinkUserSpotAuthorityState.Ready,
+                "Game.Room",
+                "spot",
+                "source-owner",
+                3,
+                "mesh",
+                sourceNode,
+                4
+            )
+        );
+        var sealedBytes = sourceBytes.ToArray();
+
+        var committedBytes = ZLinkSpotRetireTargetRuntime.BuildTargetReadyPayload(
+            ZLinkPlacementObjectKind.UserSpot,
+            sealedBytes,
+            targetNode,
+            8,
+            new ZLinkLocationOwnerToken("target-owner", 5),
+            Guid.NewGuid()
+        );
+
+        Assert.Equal(sourceBytes, sealedBytes);
+        Assert.True(
+            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(sealedBytes, out var sealedAuthority)
+        );
+        Assert.Equal("source-owner", sealedAuthority.OwnerId);
+        Assert.Equal(sourceNode, sealedAuthority.NodeRid);
+        Assert.True(
+            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                committedBytes.Span,
+                out var committedAuthority
+            )
+        );
+        Assert.Equal("target-owner", committedAuthority.OwnerId);
+        Assert.Equal(5UL, committedAuthority.OwnerLeaseGeneration);
+        Assert.Equal(targetNode, committedAuthority.NodeRid);
+        Assert.Equal(8UL, committedAuthority.NodeGeneration);
+    }
+
+    [Fact]
     public void Target_generation_is_the_first_store_publication_result()
     {
         var stage = CreateTargetStageForHeldJournal();
