@@ -16,7 +16,7 @@ internal sealed class ZLinkSpotRuntimeManager(
     ZLinkDispatchErrorReporter dispatchErrors
 )
 {
-    private static readonly TimeSpan LocationConvergencePollInterval = TimeSpan.FromMilliseconds(
+    internal static readonly TimeSpan LocationConvergencePollInterval = TimeSpan.FromMilliseconds(
         10
     );
     private readonly ZLinkFrameworkRegistration _frameworkRegistration = registration;
