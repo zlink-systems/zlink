@@ -13,6 +13,7 @@ import { emitActorOwnerLeaseObservation, isRelocationDebugEnabled } from '../dia
 import { ZLinkStateLane } from '../execution/state-lane';
 import {
   decodeServiceClosingSpotAuthority,
+  decodeServiceInstanceAuthorityPayload,
   decodeServiceReadySpotAuthority
 } from '../foundation/service-authority-payload-codec';
 import { serviceRelocationAuthorityApplicationPayload } from '../foundation/service-relocation-runtime';
@@ -35,6 +36,7 @@ import type {
   ZLinkInstanceReactivationRoute
 } from '../spots/spot-routing-internal';
 import { encodeAuthorityKey } from './authority-key-codec';
+import { waitForAuthorityChange } from './authority-observation';
 import { isKnownZLinkLocationAutoConnectType, isKnownZLinkLocationRole } from './canonical-codec';
 import {
   type ZLinkAuthoritySnapshot,
@@ -1007,7 +1009,21 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     try {
       if (prepared.cached !== undefined) return prepared.cached;
 
-      const current = await this.store.readAuthority(encodeAuthorityKey('user_spot', key), signal);
+      const authorityKey = encodeAuthorityKey('user_spot', key);
+      let current = await this.store.readAuthority(authorityKey, signal);
+      while (
+        instanceIntent === true &&
+        current.kind === 'snapshot' &&
+        decodeServiceInstanceAuthorityPayload(
+          serviceRelocationAuthorityApplicationPayload(current.payload)
+        )?.state === 'coldActivating'
+      ) {
+        const creatingVersion = current.storeVersion.value;
+        do {
+          await waitForAuthorityChange(signal);
+          current = await this.store.readAuthority(authorityKey, signal);
+        } while (current.kind === 'snapshot' && current.storeVersion.value === creatingVersion);
+      }
       if (current.kind === 'snapshot' && current.allocation.state === 'active') {
         const authorityPayload = serviceRelocationAuthorityApplicationPayload(current.payload);
         const ready = decodeServiceReadySpotAuthority(authorityPayload);
