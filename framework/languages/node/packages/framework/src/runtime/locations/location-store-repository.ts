@@ -1141,22 +1141,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         });
       }
 
-      const targetDescriptorKey = meshKey(
-        aggregate.targetDescriptor.meshName,
-        aggregate.targetDescriptor.rid
-      );
       const targetLeaseKey = ownerKey(aggregate.targetOwner.ownerId);
       const targetCapacityKey = capacityKey(
         aggregate.targetDescriptor.meshName,
         String(aggregate.targetDescriptor.rid)
       );
-      const [descriptorRead, leaseRead] = await Promise.all([
-        this.provider.read(targetDescriptorKey, signal),
-        this.provider.read(targetLeaseKey, signal)
-      ]);
+      const leaseRead = await this.provider.read(targetLeaseKey, signal);
       if (
-        liveTargetDescriptor(descriptorRead, leaseRead, aggregateTargetFromRecord(aggregate)) ===
-        undefined
+        leaseRead.kind !== 'found' ||
+        !matchesLiveOwnerLease(
+          leaseRead,
+          aggregate.targetOwner.ownerId,
+          aggregate.targetOwner.leaseGeneration
+        )
       ) {
         return { kind: 'stale' };
       }
@@ -1280,7 +1277,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           {
             conditions: [
               { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
-              versionCondition(targetDescriptorKey, descriptorRead),
               leaseValueCondition(targetLeaseKey, aggregate.targetOwner),
               ...membershipConditions,
               ...replies.map(({ key }) => ({ kind: 'missing' as const, key })),
@@ -4071,15 +4067,6 @@ function aggregateTarget(
     nodeRid: request.targetDescriptor.rid,
     nodeLifecycleGeneration: request.targetDescriptorLifecycleGeneration,
     owner: { ...request.targetOwner }
-  };
-}
-
-function aggregateTargetFromRecord(record: AggregateRecord): ZLinkObjectCommitRequest['target'] {
-  return {
-    meshName: record.targetDescriptor.meshName,
-    nodeRid: record.targetDescriptor.rid,
-    nodeLifecycleGeneration: record.targetDescriptorLifecycleGeneration,
-    owner: { ...record.targetOwner }
   };
 }
 

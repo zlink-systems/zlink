@@ -2457,11 +2457,22 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
     static ZLinkMeshNodeDescriptor descriptor(
             RoutingId rid, long generation, ZLinkLocationOwnerToken owner, String entrySpotId) {
+        return descriptor(
+                rid, generation, owner, entrySpotId, ZLinkFrameworkRuntimeState.SERVING, 1);
+    }
+
+    static ZLinkMeshNodeDescriptor descriptor(
+            RoutingId rid,
+            long generation,
+            ZLinkLocationOwnerToken owner,
+            String entrySpotId,
+            ZLinkFrameworkRuntimeState state,
+            long descriptorRevision) {
         return new ZLinkMeshNodeDescriptor(
                 "mesh",
                 rid,
                 generation,
-                1,
+                descriptorRevision,
                 "tcp://127.0.0.1:" + (7000 + generation),
                 Map.of(),
                 1,
@@ -2481,7 +2492,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         List.of()),
                 new ZLinkActivationConcurrency(0, 32),
                 Optional.empty(),
-                ZLinkFrameworkRuntimeState.SERVING,
+                state,
                 "security",
                 owner.ownerId(),
                 owner.leaseGeneration(),

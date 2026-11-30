@@ -399,25 +399,25 @@ internal sealed partial class ZLinkProviderLocationRepository
                         || targetAllocation.Capacity != current.Snapshot.Allocation.Capacity
                     )
                         return Conflict(current);
-                    var target = await ReadEligibleTargetAsync(
-                            targetAllocation.Descriptor,
-                            targetAllocation.DescriptorLifecycleGeneration,
-                            targetOwner,
-                            targetAllocation.ObjectKind,
-                            targetAllocation.StableType,
-                            cancellationToken,
-                            requireNewPlacementEligibility: false
-                        )
+                    var targetDescriptorKey = MeshKey(
+                        targetAllocation.Descriptor.MeshName,
+                        targetAllocation.Descriptor.Rid
+                    );
+                    var targetDescriptorRead = await _provider
+                        .ReadAsync(targetDescriptorKey, cancellationToken)
                         .ConfigureAwait(false);
-                    if (target is null)
+                    if (
+                        targetDescriptorRead is not ZLinkStoreReadResult.Found foundTargetDescriptor
+                    )
                         return Conflict(current);
-                    AddCondition(conditions, target.DescriptorCondition);
-                    AddCondition(conditions, target.OwnerCondition);
+                    var targetDescriptor = DecodeDescriptor<ZLinkMeshNodeDescriptor>(
+                        foundTargetDescriptor.Value.Bytes
+                    ).Descriptor;
                     if (targetAllocation.Descriptor != current.Snapshot.Allocation.Descriptor)
                     {
-                        ownerTargetDescriptor = target.Descriptor;
+                        ownerTargetDescriptor = targetDescriptor;
                         ownerCapacityConditions = CapacityReservationConditions(
-                            target.Descriptor,
+                            targetDescriptor,
                             targetAllocation.Capacity
                         );
                         if (ownerCapacityConditions is null)
@@ -1717,8 +1717,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken = default
     )
     {
-        return await CommitAggregateCoreAsync(fence, cancellationToken, allowPreparingTarget: false)
-            .ConfigureAwait(false);
+        return await CommitAggregateCoreAsync(fence, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<ZLinkAggregateCommitResult> CommitAggregateForRecoveryAsync(
@@ -1726,14 +1725,12 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken = default
     )
     {
-        return await CommitAggregateCoreAsync(fence, cancellationToken, allowPreparingTarget: true)
-            .ConfigureAwait(false);
+        return await CommitAggregateCoreAsync(fence, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<ZLinkAggregateCommitResult> CommitAggregateCoreAsync(
         ZLinkAggregateFence fence,
-        CancellationToken cancellationToken,
-        bool allowPreparingTarget
+        CancellationToken cancellationToken
     )
     {
         for (; ; )
@@ -1759,20 +1756,9 @@ internal sealed partial class ZLinkProviderLocationRepository
                 )
                 .ConfigureAwait(false);
             var request = RehydrateAggregateRequest(aggregate.Record, participants);
-            var target = await ReadEligibleTargetAsync(
-                    request.TargetDescriptor,
-                    request.TargetDescriptorLifecycleGeneration,
-                    request.TargetOwner,
-                    null,
-                    null,
-                    cancellationToken,
-                    requireNewPlacementEligibility: request.Participants.Any(static participant =>
-                        participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner
-                    ),
-                    allowPreparingTarget: allowPreparingTarget
-                )
+            var targetOwner = await ReadLiveOwnerAsync(request.TargetOwner, cancellationToken)
                 .ConfigureAwait(false);
-            if (target is null)
+            if (targetOwner is null)
                 return ZLinkAggregateCommitResult.Stale;
             var authorities = new StoredAuthority?[request.Participants.Count];
             await Parallel
@@ -1808,8 +1794,10 @@ internal sealed partial class ZLinkProviderLocationRepository
             var conditions = new List<ZLinkStoreCondition>
             {
                 new ZLinkStoreCondition.Version(key, aggregate.Version),
-                target.DescriptorCondition,
-                target.OwnerCondition,
+                new ZLinkStoreCondition.Value(
+                    OwnerKey(request.TargetOwner.OwnerId),
+                    targetOwner.Value
+                ),
             };
             for (var index = 0; index < request.Participants.Count; index++)
                 if (
