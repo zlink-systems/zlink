@@ -17,7 +17,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Zlink.Framework" Version="$(Version)" />
+    <!-- Framework dependency follows the Framework VERSION file, not an inherited Version property. -->
+    <PackageReference Include="Zlink.Framework" Version="$(ZLinkFrameworkVersion)" />
     <None Include="../../../../framework/LICENSE" Pack="true" PackagePath="/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <Compile Include="../Simulation/*.cs" Link="Simulation/%(Filename)%(Extension)" />
