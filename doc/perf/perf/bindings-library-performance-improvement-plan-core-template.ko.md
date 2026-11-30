@@ -223,6 +223,8 @@ block copy 후보도 최종 5회에서 악화돼 제거했으므로 `ROUTER_ROUT
 
 ### 2.2 Latency 목표
 
+크기별 목표 비율 숫자는 유지한다. Single 크기 변경으로 기존 131072B 전용 예외 셀은 새 크기 기준 재설정 대기이며, 새 크기의 C 기준값 측정 뒤 재설정한다.
+
 throughput과 같은 방식으로 size별 평균 latency ratio의 산술평균을 aggregate 값으로 계산한다.
 이 aggregate latency가 아래 상한을 넘으면 `미달`로 판정한다. 개별 size의 latency ratio가
 상한을 넘어도 aggregate latency가 상한 이내이면 그 개별 값만으로 전체를 미달로 바꾸지
@@ -247,8 +249,8 @@ managed subscriber가 형성하는 queue 깊이와 고정 수신 비용이 비�
 | .NET | Single `PUBSUB` | `tls` | 65536B 이상 | 6.0배 |
 | .NET | Single `PUBSUB` | `inproc` | 64B | 15.0배 |
 | .NET | Single `DEALER_DEALER` | `ws` | 256B | 6.0배 |
-| .NET | Single `DEALER_ROUTER` | `ws` | 131072B | 5.0배 |
-| .NET | Single `DEALER_ROUTER` | `tls` | 131072B | 3.5배 |
+| .NET | Single `DEALER_ROUTER` | `ws` | 새 크기 기준 재설정 대기 (기존 131072B, 5.0배) |
+| .NET | Single `DEALER_ROUTER` | `tls` | 새 크기 기준 재설정 대기 (기존 131072B, 3.5배) |
 
 판정은 1회 측정이 기본이고, 목표 경계 셀만 3회 반복으로 확정한다(§7.2). 최적화 전후를 비교할 때
 대상이 아닌 대표 셀의 throughput 중앙값이 5% 넘게 낮아지거나 평균 latency가 10% 넘게
@@ -258,16 +260,16 @@ managed subscriber가 형성하는 queue 깊이와 고정 수신 비용이 비�
 
 ### 3.1 Single suite
 
-Single 기본 크기는 기존 구성을 유지한다.
+Single 기본 크기는 64, 256, 1024, 4096, 16384, 65536 bytes다.
 
 | 표시 | bytes |
 |------|-------|
 | 64 B | 64 |
 | 256 B | 256 |
 | 1 KiB | 1024 |
+| 4 KiB | 4096 |
+| 16 KiB | 16384 |
 | 64 KiB | 65536 |
-| 128 KiB | 131072 |
-| 256 KiB | 262144 |
 
 ### 3.2 Multi suite
 
@@ -696,7 +698,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.1.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
@@ -783,7 +785,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.2.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
@@ -870,7 +872,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.3.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
@@ -957,7 +959,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.4.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
@@ -1036,7 +1038,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.5.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
@@ -1123,7 +1125,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.6.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
@@ -1210,7 +1212,7 @@ timeout, no result, runtime mismatch, message size 불일치, client 수 불일�
 
 #### 9.7.1 Single suite
 
-| Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
+| Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
 | `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
 | `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |

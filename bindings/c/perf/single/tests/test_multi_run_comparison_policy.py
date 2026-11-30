@@ -714,7 +714,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
     def test_multi_default_msg_sizes_include_64b(self):
         self.assertEqual(
             RC.MSG_SIZES,
-            [64, 256, 1024, 65536, 131072, 262144],
+            [64, 256, 1024, 4096, 16384, 65536],
         )
         self.assertEqual(
             RC.STREAM_MSG_SIZES,

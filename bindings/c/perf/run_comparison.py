@@ -689,7 +689,7 @@ def select_transports(pattern_name):
 
 
 _env_sizes = parse_env_list("PERF_MSG_SIZES", int)
-DEFAULT_MSG_SIZES = [64, 256, 1024, 65536, 131072, 262144]
+DEFAULT_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MULTI_MSG_SIZES = [64, 256, 1024, 4096, 65536, 131072]
 DEFAULT_MULTI_STREAM_MSG_SIZES = [64, 256, 1024, 65536]
 if _env_sizes:
