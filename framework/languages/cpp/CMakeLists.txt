@@ -1029,6 +1029,9 @@ function(zlink_framework_cpp_add_test)
   endif()
   add_test(NAME "${ZLINK_TEST_NAME}" COMMAND ${ZLINK_TEST_COMMAND})
   set(test_environment ${ZLINK_TEST_ENVIRONMENT})
+  # Tests locate source fixtures through ZLINK_CPP_SOURCE_ROOT, never through __FILE__
+  # (ccache CCACHE_BASEDIR rewrites __FILE__ to a relative path).
+  list(APPEND test_environment "ZLINK_CPP_SOURCE_ROOT=${ZLINK_FRAMEWORK_CPP_DIR}")
   if(WIN32)
     set(test_path
       "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin;${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX}/bin")
@@ -1914,6 +1917,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME zlink_cpp_framework_mesh_management_async_test
     COMMAND zlink_cpp_framework_mesh_node_vertical_test --management-async
     LABELS "framework-unit;framework-zlink;framework-zlink-spot"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_join_shutdown
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --unclaimed-actor-join-shutdown
+    LABELS "framework-unit;framework-regression;actor-join;relocation"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
     NAME zlink_cpp_framework_connect_intent_test
@@ -3188,7 +3196,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_host_relocation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_operation_id.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_operation_id.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_context_close_join.cpp)
   target_compile_features(test_cpp_framework_spot_close_conformance PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_spot_close_conformance)
   target_use_zlink_gtest_main(test_cpp_framework_spot_close_conformance)
@@ -3619,7 +3628,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${CMAKE_CURRENT_LIST_DIR}/connector/core/src
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   target_link_libraries(test_cpp_stream_control_contract PRIVATE zlink::stream_connector)
-  foreach(_control_case server server-core connector debug)
+  set(_control_cases server server-core connector debug slow-callback)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND _control_cases slow-file)
+  endif()
+  foreach(_control_case IN LISTS _control_cases)
     zlink_framework_cpp_add_test(
       NAME test_cpp_stream_control_${_control_case}
       COMMAND test_cpp_stream_control_contract ${_control_case}
@@ -3672,7 +3685,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_link_libraries(test_cpp_framework_stream_liveness_reader_expiry PRIVATE
       zlink::framework opentelemetry-cpp::metrics)
     foreach(_reader_transport IN ITEMS tcp websocket core)
-      foreach(_reader_frame IN ITEMS complete partial)
+      set(_reader_frames complete partial)
+      if(_reader_transport STREQUAL "tcp")
+        list(APPEND _reader_frames complete-slow-read partial-slow-read)
+      endif()
+      foreach(_reader_frame IN LISTS _reader_frames)
         zlink_framework_cpp_add_test(
           NAME test_cpp_framework_stream_liveness_reader_expiry_${_reader_transport}_${_reader_frame}
           COMMAND test_cpp_framework_stream_liveness_reader_expiry ${_reader_transport} ${_reader_frame}

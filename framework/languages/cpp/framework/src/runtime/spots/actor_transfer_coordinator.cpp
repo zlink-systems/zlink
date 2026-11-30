@@ -245,14 +245,50 @@ result_t<void> actor_transfer_coordinator_t::try_begin_local (const std::string 
       .get ();
 }
 
-task_t<void> actor_transfer_coordinator_t::mark_local_completion_failed (std::string actor_key)
+task_t<actor_transfer_coordinator_t::backlog_result_t>
+actor_transfer_coordinator_t::seal_failed_join_completion (std::string actor_key,
+                                                           std::string committed_handoff_id)
 {
-    return _lane.run_task ([this, actor_key = std::move (actor_key)] {
-        const auto found = _moves.find (actor_key);
-        if (found != _moves.end () && found->second.phase == actor_move_phase_t::local) {
-            found->second.local_completion_sealed_at = std::chrono::steady_clock::now ();
-            found->second.phase = actor_move_phase_t::local_completion_failed;
+    return _lane.run_task ([this, actor_key = std::move (actor_key),
+                            handoff_id = std::move (committed_handoff_id)] () -> backlog_result_t {
+        const auto moving = _moves.find (actor_key);
+        if (moving == _moves.end ())
+            return {};
+        auto &move = moving->second;
+        if (handoff_id.empty ()) {
+            if (move.phase == actor_move_phase_t::local) {
+                move.join_completion_sealed_at = std::chrono::steady_clock::now ();
+                move.phase = actor_move_phase_t::local_completion_failed;
+                return std::make_shared<std::vector<handoff_packet_t>> ();
+            }
+            return {};
         }
+        const auto admission = _admissions.find (handoff_id);
+        if (move.phase != actor_move_phase_t::target_committing || move.transfer_id != handoff_id
+            || admission == _admissions.end ()
+            || admission->second.admission.actor_key != actor_key)
+            return {};
+        auto terminal_backlog = std::make_shared<std::vector<handoff_packet_t>> ();
+        _completed_admissions.emplace (handoff_id, admission->second.admission);
+        _admissions.erase (admission);
+        if (auto queued = _backlogs.extract (actor_key))
+            *terminal_backlog = std::move (queued.mapped ());
+        move.transfer_id.clear ();
+        move.phase = actor_move_phase_t::remote_join_completion_sealed;
+        wake_management_on_lane ();
+        return terminal_backlog;
+    });
+}
+
+void actor_transfer_coordinator_t::retire_remote_join_seal (const std::string &actor_key)
+{
+    // Called under the Spot state lane (erase_actor_route_unlocked). Coordinator lane work never
+    // waits on the state lane, so this synchronous wait cannot deadlock.
+    _lane.run_sync ([&] {
+        const auto moving = _moves.find (actor_key);
+        if (moving != _moves.end ()
+            && moving->second.phase == actor_move_phase_t::remote_join_completion_sealed)
+            erase_move_on_lane (actor_key);
     });
 }
 
@@ -429,12 +465,14 @@ actor_transfer_coordinator_t::try_append_backlog_unlocked (const std::string &ac
             return handoff_append_result_t::not_moving;
         backlog = &approval->second.backlog;
     }
+    if (move && move->phase == actor_move_phase_t::remote_join_completion_sealed)
+        return handoff_append_result_t::join_completion_failed;
     if (move && move->phase == actor_move_phase_t::local_completion_failed) {
         // A native record can reach the Actor after its FIFO already admitted it.
         const auto *record =
           packet.application_record ? packet.application_record->identity () : nullptr;
         if (!record || record->actor_admitted_at == std::chrono::steady_clock::time_point::min ()
-            || record->actor_admitted_at > move->local_completion_sealed_at)
+            || record->actor_admitted_at > move->join_completion_sealed_at)
             return handoff_append_result_t::join_completion_failed;
     }
     if (!backlog)
@@ -986,14 +1024,21 @@ actor_transfer_coordinator_t::blocking_move_on_lane (const std::string &actor_ke
 
 bool actor_transfer_coordinator_t::blocks_dispatch (const std::string &actor_key) const
 {
-    return _lane.run_checked ([&, this] { return blocking_move_on_lane (actor_key) != nullptr; })
+    return _lane.run_checked ([&, this] { return has_blocking_transfer_on_lane (actor_key); })
       .get ();
+}
+
+bool actor_transfer_coordinator_t::has_blocking_transfer_on_lane (
+  const std::string &actor_key) const
+{
+    const auto *move = blocking_move_on_lane (actor_key);
+    return move && move->phase != actor_move_phase_t::remote_join_completion_sealed;
 }
 
 task_t<bool> actor_transfer_coordinator_t::blocks_dispatch_async (std::string actor_key) const
 {
     return _lane.run_task ([this, actor_key = std::move (actor_key)] {
-        return blocking_move_on_lane (actor_key) != nullptr;
+        return has_blocking_transfer_on_lane (actor_key);
     });
 }
 
@@ -1062,31 +1107,49 @@ bool actor_transfer_coordinator_t::matches_source_remote_transfer_on_lane (
            && found->second.transfer_id == transfer_id;
 }
 
-bool actor_transfer_coordinator_t::try_add_admission (
-  std::string transfer_id,
-  pending_actor_admission_t admission,
-  std::string *displaced_transfer,
-  std::vector<handoff_packet_t> *discarded_backlog)
+result_t<void>
+actor_transfer_coordinator_t::try_add_admission (std::string transfer_id,
+                                                 pending_actor_admission_t admission,
+                                                 std::string *displaced_transfer,
+                                                 std::vector<handoff_packet_t> *discarded_backlog,
+                                                 const std::atomic_bool *admission_seal)
 {
     return _lane
-      .run ([&] {
-          return try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
-                                            displaced_transfer, discarded_backlog);
+      .run ([&, this] () -> result_t<void> {
+          if (admission_seal && admission_seal->load (std::memory_order_acquire))
+              return result_t<void>::failure (
+                framework_error_kind_t::shutting_down,
+                "spot node is draining and rejects new actor admission");
+          if (!try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
+                                          displaced_transfer, discarded_backlog))
+              return result_t<void>::failure (
+                framework_error_kind_t::unavailable,
+                "remote actor admission conflicts with the current membership");
+          return result_t<void>::success ();
       })
       .get ();
 }
 
-task_t<bool> actor_transfer_coordinator_t::try_add_admission_async (
+task_t<result_t<void>> actor_transfer_coordinator_t::try_add_admission_async (
   std::string transfer_id,
   pending_actor_admission_t admission,
   std::string &displaced_transfer,
-  std::vector<handoff_packet_t> &discarded_backlog)
+  std::vector<handoff_packet_t> &discarded_backlog,
+  const std::atomic_bool *admission_seal)
 {
     return _lane.run_task ([this, transfer_id = std::move (transfer_id),
                             admission = std::move (admission), &displaced_transfer,
-                            &discarded_backlog] () mutable {
-        return try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
-                                          &displaced_transfer, &discarded_backlog);
+                            &discarded_backlog, admission_seal] () mutable -> result_t<void> {
+        if (admission_seal && admission_seal->load (std::memory_order_acquire))
+            return result_t<void>::failure (
+              framework_error_kind_t::shutting_down,
+              "spot node is draining and rejects new actor admission");
+        if (!try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
+                                        &displaced_transfer, &discarded_backlog))
+            return result_t<void>::failure (
+              framework_error_kind_t::unavailable,
+              "remote actor admission conflicts with the current membership");
+        return result_t<void>::success ();
     });
 }
 
@@ -1464,23 +1527,43 @@ actor_transfer_coordinator_t::cleanup_expired_async (std::chrono::steady_clock::
     });
 }
 
+task_t<std::vector<discarded_actor_admission_t>>
+actor_transfer_coordinator_t::discard_unclaimed_admissions_async ()
+{
+    return _lane.run_task ([this] {
+        auto discarded = take_unclaimed_admissions_on_lane (std::nullopt);
+        (void) next_due_on_lane ();
+        return discarded;
+    });
+}
+
+std::vector<discarded_actor_admission_t>
+actor_transfer_coordinator_t::take_unclaimed_admissions_on_lane (
+  std::optional<std::chrono::steady_clock::time_point> now)
+{
+    std::vector<discarded_actor_admission_t> discarded;
+    for (auto found = _admissions.begin (); found != _admissions.end ();) {
+        const auto actor_key = found->second.admission.actor_key;
+        const auto moving = _moves.find (actor_key);
+        const bool claimed =
+          moving != _moves.end () && owns_target_slot (moving->second, found->first);
+        if (claimed || (now && found->second.admission.deadline > *now)) {
+            ++found;
+            continue;
+        }
+        auto admission = _admissions.extract (found++);
+        discarded.push_back ({std::move (admission.key ()),
+                              std::move (admission.mapped ().admission),
+                              std::move (admission.mapped ().backlog)});
+    }
+    return discarded;
+}
+
 actor_transfer_cleanup_snapshot_t actor_transfer_coordinator_t::cleanup_expired_on_lane (
   std::chrono::steady_clock::time_point now, const std::vector<std::string> &blocked_candidates)
 {
     actor_transfer_cleanup_snapshot_t snapshot;
-    for (auto found = _admissions.begin (); found != _admissions.end ();) {
-        const auto moving = _moves.find (found->second.admission.actor_key);
-        const bool owns_slot =
-          moving != _moves.end () && owns_target_slot (moving->second, found->first);
-        if (!owns_slot && found->second.admission.deadline <= now) {
-            snapshot.expired_admissions.push_back (
-              expired_actor_admission_t{found->first, std::move (found->second.admission),
-                                        std::move (found->second.backlog)});
-            found = _admissions.erase (found);
-        } else {
-            ++found;
-        }
-    }
+    snapshot.expired_admissions = take_unclaimed_admissions_on_lane (now);
     for (auto found = _completed_admissions.begin (); found != _completed_admissions.end ();) {
         if (found->second.deadline <= now)
             found = _completed_admissions.erase (found);

@@ -714,7 +714,7 @@ bool verify_target_commit_stages_source_prefix_before_live_dispatch ()
                                                     + std::chrono::seconds (30),
                                         .completion_operation_id_high = 31,
                                         .completion_operation_id_low = 37};
-    if (!coordinator.try_add_admission ("transfer-cutover-order", admission)
+    if (!coordinator.try_add_admission ("transfer-cutover-order", admission).has_value ()
         || !coordinator.begin_commit ("transfer-cutover-order", source, "target-spot", discarded)) {
         return false;
     }
@@ -754,7 +754,7 @@ bool verify_actor_join_parks_arrivals_before_restore ()
                                                     + std::chrono::seconds (30),
                                         .completion_operation_id_high = 41,
                                         .completion_operation_id_low = 43};
-    if (!coordinator.try_add_admission ("transfer-prewarm", admission)) {
+    if (!coordinator.try_add_admission ("transfer-prewarm", admission).has_value ()) {
         return false;
     }
     if (coordinator.phase ("player:actor-prewarm"))
@@ -799,7 +799,7 @@ bool verify_actor_join_parks_arrivals_before_restore ()
         return false;
     }
 
-    if (!coordinator.try_add_admission ("expiring-approval", admission)
+    if (!coordinator.try_add_admission ("expiring-approval", admission).has_value ()
         || coordinator.try_append_backlog ("player:actor-prewarm", packet ("EXPIRED"))
              != handoff_append_result_t::appended)
         return false;
@@ -841,7 +841,7 @@ bool verify_actor_join_newest_attempt_replaces_pending_admission ()
     pending_actor_admission_t second = first;
     second.completion_operation_id_low = 59;
 
-    if (!coordinator.try_add_admission ("transfer-evict-1", first)) {
+    if (!coordinator.try_add_admission ("transfer-evict-1", first).has_value ()) {
         return false;
     }
     const auto packet = [] (std::string sequence) {
@@ -857,7 +857,8 @@ bool verify_actor_join_newest_attempt_replaces_pending_admission ()
     const auto &key = first.actor_key;
     if (!coordinator.try_begin_source_remote (key, "previous-source"))
         return false;
-    if (!coordinator.try_add_admission ("transfer-evict-2", second, nullptr, &discarded)) {
+    if (!coordinator.try_add_admission ("transfer-evict-2", second, nullptr, &discarded)
+           .has_value ()) {
         return false;
     }
     if (discarded.size () != 1 || discarded.front ().metadata.at ("sequence") != "STALE")
@@ -907,7 +908,7 @@ bool verify_actor_join_fail_commit_clears_target_backlog ()
     handoff_packet_t early;
     early.packet_name = "handoff";
     early.metadata.emplace ("sequence", "BEFORE_RESTORE");
-    if (!coordinator.try_add_admission ("approval-only", admission)
+    if (!coordinator.try_add_admission ("approval-only", admission).has_value ()
         || coordinator.try_append_backlog (key, early) != handoff_append_result_t::appended
         || coordinator.phase (key))
         return false;
@@ -917,7 +918,7 @@ bool verify_actor_join_fail_commit_clears_target_backlog ()
         || !coordinator.fail_commit ("approval-only", false).empty ())
         return false;
 
-    if (!coordinator.try_add_admission ("transfer-fail", admission)
+    if (!coordinator.try_add_admission ("transfer-fail", admission).has_value ()
         || coordinator.try_append_backlog (key, std::move (early))
              != handoff_append_result_t::appended
         || !coordinator.begin_commit ("transfer-fail", source, "target-spot", discarded))
@@ -936,7 +937,7 @@ bool verify_actor_join_fail_commit_clears_target_backlog ()
         return false;
     // A later, unrelated admission for the same object must start clean.
     pending_actor_admission_t retry = admission;
-    if (!coordinator.try_add_admission ("transfer-fail-retry", retry)) {
+    if (!coordinator.try_add_admission ("transfer-fail-retry", retry).has_value ()) {
         return false;
     }
     if (!coordinator.begin_commit ("transfer-fail-retry", source, "target-spot", discarded)) {
@@ -985,7 +986,7 @@ bool verify_actor_join_newest_attempt_replaces_target_slot ()
         return value;
     };
 
-    if (!coordinator.try_add_admission ("transfer-evict-live-A", first)) {
+    if (!coordinator.try_add_admission ("transfer-evict-live-A", first).has_value ()) {
         return false;
     }
     if (coordinator.try_append_backlog (key, packet ("A_PARKED_EARLY"))
@@ -1004,7 +1005,8 @@ bool verify_actor_join_newest_attempt_replaces_target_slot ()
 
     // A newer exact identity for the same object arrives — it must win even
     // though A is already past PREPARE.
-    if (!coordinator.try_add_admission ("transfer-evict-live-B", second, nullptr, &discarded)) {
+    if (!coordinator.try_add_admission ("transfer-evict-live-B", second, nullptr, &discarded)
+           .has_value ()) {
         return false;
     }
     if (discarded.size () != 2 || discarded[0].metadata.at ("sequence") != "A_PARKED_EARLY"
@@ -1042,7 +1044,7 @@ bool verify_actor_join_source_slot_drains_before_target_commit ()
     const auto &key = admission.actor_key;
     std::vector<handoff_packet_t> discarded;
     if (!coordinator.try_begin_source_remote (key, "previous-source")
-        || !coordinator.try_add_admission ("cancelled-target", admission)
+        || !coordinator.try_add_admission ("cancelled-target", admission).has_value ()
         || !coordinator.fail_commit ("cancelled-target", false).empty ()
         || coordinator.is_current (key, "cancelled-target")
         || coordinator.phase (key) != actor_move_phase_t::source_remote)
@@ -1052,7 +1054,7 @@ bool verify_actor_join_source_slot_drains_before_target_commit ()
     packet.packet_name = "source-packet";
     if (coordinator.try_append_backlog (key, std::move (packet))
           != handoff_append_result_t::appended
-        || !coordinator.try_add_admission ("new-target", admission)
+        || !coordinator.try_add_admission ("new-target", admission).has_value ()
         || coordinator.begin_commit ("new-target", source, "entry-spot", discarded)
         || !discarded.empty ())
         return false;

@@ -688,6 +688,14 @@ func PreparePayload(size int) []byte {
 	return make([]byte, size)
 }
 
+func PrepareMeasurementPayload(size int) []byte {
+	payload := make([]byte, max(size, MetricHeaderSize))
+	for index := range payload {
+		payload[index] = 'a'
+	}
+	return payload
+}
+
 func NewMessage(payload []byte) *zlink.Message {
 	msg, err := zlink.NewMessage(payload)
 	Must(err)
@@ -700,16 +708,14 @@ func NewMessageWithSize(size int) *zlink.Message {
 	return msg
 }
 
-func NewWindowMessage(size int, activeAt time.Time) *zlink.Message {
-	msg := NewMessageWithSize(size)
-	StampWindowPayload(msg.Data(), activeAt)
-	return msg
+func NewWindowMessageFromBuffer(payload []byte, activeAt time.Time) *zlink.Message {
+	StampWindowPayload(payload, activeAt)
+	return NewMessage(payload)
 }
 
-func NewActiveMessageWithSequence(size int, sequence uint64) *zlink.Message {
-	msg := NewMessageWithSize(size)
-	StampPayloadPhaseAtSequence(msg.Data(), PhaseActive, MonotonicNowNs(), sequence)
-	return msg
+func NewActiveMessageFromBuffer(payload []byte, sequence uint64) *zlink.Message {
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), sequence)
+	return NewMessage(payload)
 }
 
 func SubmitMessage(
@@ -748,27 +754,11 @@ func SubmitRoutedPayload(
 	return SubmitRoutedMessage(NewMessage(payload), submit)
 }
 
-func SubmitRoutedWindowPayload(
-	size int,
-	activeAt time.Time,
-	submit func(*zlink.Message) error,
-) (bool, error) {
-	return SubmitRoutedMessage(NewWindowMessage(size, activeAt), submit)
-}
-
 func SubmitPayload(
 	payload []byte,
 	submit func(*zlink.Message) (bool, error),
 ) (bool, error) {
 	return SubmitMessage(NewMessage(payload), submit)
-}
-
-func SubmitWindowPayload(
-	size int,
-	activeAt time.Time,
-	submit func(*zlink.Message) (bool, error),
-) (bool, error) {
-	return SubmitMessage(NewWindowMessage(size, activeAt), submit)
 }
 
 func NewSingleContext() (*zlink.Context, error) {

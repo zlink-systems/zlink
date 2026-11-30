@@ -120,12 +120,15 @@ TEST (ZLinkStateLane, DiscardWithoutRecoveryPreservesApproval)
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("join-second"),
                                                          "member", "member", 7);
     const std::string key = "member:member";
-    ASSERT_TRUE (state->actor_transfer_coordinator->try_add_admission (
-      "uninstalled", detail::pending_actor_admission_t{.actor_key = key,
+    ASSERT_TRUE (state->actor_transfer_coordinator
+                   ->try_add_admission (
+                     "uninstalled",
+                     detail::pending_actor_admission_t{.actor_key = key,
                                                        .source_actor = actor,
                                                        .target_spot_id = "entry",
                                                        .deadline = std::chrono::steady_clock::now ()
-                                                                   + std::chrono::seconds (5)}));
+                                                                   + std::chrono::seconds (5)})
+                   .has_value ());
     const runtime::stateful::object_ref_t target{
       runtime::stateful::object_kind_t::actor, "member", 7, 1, {}, "join-first"};
     ASSERT_TRUE (detail::spot_node_runtime_t (state)
@@ -170,12 +173,15 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
             node_rid_t::from_string (zlink::routing_id_t::from ("source").to_string ()), "member",
             "member", 1);
           const auto deadline = std::chrono::steady_clock::now () + 5s;
-          if (!coordinator->try_add_admission (
-                "handoff", detail::pending_actor_admission_t{.actor_key = "member:member",
-                                                             .source_actor = actor,
-                                                             .source_spot_id = spot_id_t ("source"),
-                                                             .target_spot_id = spot_id_t ("target"),
-                                                             .deadline = deadline}))
+          if (!coordinator
+                 ->try_add_admission (
+                   "handoff",
+                   detail::pending_actor_admission_t{.actor_key = "member:member",
+                                                     .source_actor = actor,
+                                                     .source_spot_id = spot_id_t ("source"),
+                                                     .target_spot_id = spot_id_t ("target"),
+                                                     .deadline = deadline})
+                 .has_value ())
               std::_Exit (13);
           node->actor_join_relocation_recoveries.emplace (
             "member:member", detail::spot_node_builder_state_t::actor_join_relocation_recovery_t{

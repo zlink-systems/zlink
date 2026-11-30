@@ -108,14 +108,15 @@ final class PerfDealerDealer {
 
             Thread traffic = new Thread(() -> {
                 try {
-                    Message active = PerfUtil.payloadTemplate(config.size());
+                    byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
+                    Message active = null;
                     long sequence = PerfUtil.nextSequence();
                     try {
                         // C parity: raw one-way uses blocking FLAGS_NONE. A
                         // transient failure waits 1ms, then the next loop
                         // writes a fresh timestamp before retrying the sample.
                         while (System.nanoTime() < activeEnd) {
-                            active = PerfUtil.resetAndWritePayload(active, config.size(),
+                            active = PerfUtil.resetAndWritePayload(active, payloadBuffer, config.size(),
                                 (byte) PerfUtil.PHASE_ACTIVE, sequence, System.nanoTime());
                             if (!trySendBlocking(sender, active)) {
                                 PerfUtil.pauseOneWaySendRetry("dealer/dealer");
@@ -124,7 +125,9 @@ final class PerfDealerDealer {
                             }
                         }
                     } finally {
-                        active.close();
+                        if (active != null) {
+                            active.close();
+                        }
                     }
                     // PERF_SINGLE_TEST_POLICY § 1.4: signal phase end with a
                     // wire-level stop token. C parity:

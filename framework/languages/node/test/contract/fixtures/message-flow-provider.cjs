@@ -9,7 +9,7 @@ if (!isMainThread && process.env.ZLINK_TEST_MESSAGE_FLOW_CHANNEL) {
   let failProvider = false;
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [{
     onEmit(record) {
-      if (failProvider) throw new Error('logger provider failed');
+      if (failProvider) throw new Error('logger provider failed\r\nsecond\nthird');
       if (process.env.ZLINK_TEST_MESSAGE_FLOW_STDERR === '1'
           && record.eventName === 'zlink.dispatch_error') {
         process.stderr.write(`zlink.dispatch_error ${JSON.stringify(record.attributes)}\n`);

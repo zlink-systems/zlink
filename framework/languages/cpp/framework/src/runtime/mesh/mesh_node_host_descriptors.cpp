@@ -35,7 +35,7 @@ bool mesh_node_host_service_t::publish_descriptor_state (framework_runtime_state
     try {
         if (state == framework_runtime_state_t::draining) {
             for (const auto &node : _nodes) {
-                node->request_stop ();
+                detail::mesh_node_runtime_t::request_stop (node);
                 node->native_node ().transport ().publish_draining ().result ().value ();
             }
         }

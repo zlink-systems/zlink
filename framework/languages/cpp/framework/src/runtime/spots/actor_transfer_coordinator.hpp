@@ -43,11 +43,11 @@ enum class actor_move_phase_t
 {
     source_reserved,
     local,
-    local_completion_failed, // Keep the Join seal and reject new application ingress.
+    local_completion_failed,
     source_remote,
-    target_pending,
     target_committing,
-    reconcile
+    reconcile,
+    remote_join_completion_sealed // Commit has ended. The Actor route owns the seal's lifetime.
 };
 
 struct pending_actor_admission_t
@@ -86,7 +86,7 @@ struct pending_actor_admission_t
 
 struct handoff_packet_t;
 
-struct expired_actor_admission_t
+struct discarded_actor_admission_t
 {
     std::string transfer_id;
     pending_actor_admission_t admission;
@@ -95,7 +95,7 @@ struct expired_actor_admission_t
 
 struct actor_transfer_cleanup_snapshot_t
 {
-    std::vector<expired_actor_admission_t> expired_admissions;
+    std::vector<discarded_actor_admission_t> expired_admissions;
     std::vector<std::string> blocked_dispatch_keys;
 };
 
@@ -257,7 +257,11 @@ class actor_transfer_coordinator_t
                                        std::string transfer_id = {},
                                        bool pending_relocation_request = false);
     result_t<void> try_begin_local (const std::string &actor_key);
-    task_t<void> mark_local_completion_failed (std::string actor_key);
+    // A committed target returns the backlog it retired, including an empty
+    // backlog when no packet was retained. A local Join keeps its sealed prefix.
+    task_t<backlog_result_t> seal_failed_join_completion (std::string actor_key,
+                                                          std::string committed_handoff_id = {});
+    void retire_remote_join_seal (const std::string &actor_key);
     result_t<void> try_begin_source_remote (const std::string &actor_key,
                                             std::string transfer_id = {});
     std::vector<handoff_packet_t> cancel_move (const std::string &actor_key,
@@ -286,6 +290,8 @@ class actor_transfer_coordinator_t
                         std::function<void (std::vector<handoff_packet_t>)> accept_prefix = {},
                         std::string expected_source_transfer = {},
                         const lane_completion_waiter_t *source_cleanup = nullptr);
+    // Lifecycle operations are blocked by a move in progress. A committed
+    // target seal rejects application packets until its Actor route retires.
     bool blocks_dispatch (const std::string &actor_key) const;
     task_t<bool> blocks_dispatch_async (std::string actor_key) const;
     std::optional<actor_move_phase_t> phase (const std::string &actor_key) const;
@@ -379,14 +385,17 @@ class actor_transfer_coordinator_t
                            const runtime::protocol::actor_route_fence_t &source_fence,
                            const runtime::protocol::actor_route_fence_t &target_fence);
 
-    bool try_add_admission (std::string transfer_id,
-                            pending_actor_admission_t admission,
-                            std::string *displaced_transfer = nullptr,
-                            std::vector<handoff_packet_t> *discarded_backlog = nullptr);
-    task_t<bool> try_add_admission_async (std::string transfer_id,
-                                          pending_actor_admission_t admission,
-                                          std::string &displaced_transfer,
-                                          std::vector<handoff_packet_t> &discarded_backlog);
+    result_t<void> try_add_admission (std::string transfer_id,
+                                      pending_actor_admission_t admission,
+                                      std::string *displaced_transfer = nullptr,
+                                      std::vector<handoff_packet_t> *discarded_backlog = nullptr,
+                                      const std::atomic_bool *admission_seal = nullptr);
+    task_t<result_t<void>>
+    try_add_admission_async (std::string transfer_id,
+                             pending_actor_admission_t admission,
+                             std::string &displaced_transfer,
+                             std::vector<handoff_packet_t> &discarded_backlog,
+                             const std::atomic_bool *admission_seal = nullptr);
     std::optional<pending_actor_admission_t> admission (const std::string &transfer_id) const;
     // True iff transfer_id is still the move actor_key is tracking. A
     // caller that unlocks around external side effects (e.g. the joined
@@ -428,6 +437,7 @@ class actor_transfer_coordinator_t
     task_t<actor_transfer_cleanup_snapshot_t>
     cleanup_expired_async (std::chrono::steady_clock::time_point now,
                            std::vector<std::string> blocked_candidates);
+    task_t<std::vector<discarded_actor_admission_t>> discard_unclaimed_admissions_async ();
     std::size_t pending_count () const;
     // True when an admission expiry, a reconcile, or a Message Follow route
     // removal may be due at now. The coordinator keeps an early bound of its
@@ -491,7 +501,7 @@ class actor_transfer_coordinator_t
         // Location Store resolver lookup for the target's spot address.
         std::optional<reconcile_target_context_t> reconcile_context;
         bool pending_relocation_request_at_reservation = false;
-        std::chrono::steady_clock::time_point local_completion_sealed_at;
+        std::chrono::steady_clock::time_point join_completion_sealed_at;
     };
 
     static bool is_source_remote (const move_state_t &move) noexcept
@@ -525,6 +535,8 @@ class actor_transfer_coordinator_t
     actor_transfer_cleanup_snapshot_t
     cleanup_expired_on_lane (std::chrono::steady_clock::time_point now,
                              const std::vector<std::string> &blocked_candidates);
+    std::vector<discarded_actor_admission_t>
+    take_unclaimed_admissions_on_lane (std::optional<std::chrono::steady_clock::time_point> now);
     actor_transfer_dispatch_state_snapshot_t
     project_dispatch_state_unlocked (const std::string &actor_key,
                                      const runtime::protocol::actor_route_fence_t *source_fence,
@@ -538,6 +550,7 @@ class actor_transfer_coordinator_t
                              const lane_completion_waiter_t *source_cleanup = nullptr);
 
     const move_state_t *blocking_move_on_lane (const std::string &actor_key) const;
+    bool has_blocking_transfer_on_lane (const std::string &actor_key) const;
     bool has_message_follow_route_on_lane (const std::string &actor_key) const;
     bool matches_source_reservation_on_lane (const std::string &actor_key,
                                              const std::string &transfer_id) const;

@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -169,7 +170,9 @@ class Job:
         self.outcomes = {}
         self.context = {
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
-            "inputs.single_worker": "false", "matrix.target.name": "linux-x64",
+            "inputs.single_worker": "false",
+            "github.event_name == 'schedule' || inputs.single_worker": "false",
+            "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",
             "matrix.target.local_package_root": ".artifacts/wsl", **context,
         }
@@ -263,13 +266,20 @@ def cpp(temp):
     redis_required()
     env = os.environ
     parallel = env.get("BUILD_PARALLEL") or "2"
+    # The one place that picks the local compiler cache: an explicit sccache launcher
+    # wins (CI semantics); otherwise ccache when installed. CCACHE_BASEDIR makes the
+    # cache key independent of the worktree path, so worktrees share one cache.
+    sccache = env.get("ZLINK_SCCACHE_LAUNCHER", "")
+    ccache = "" if sccache or not shutil.which("ccache") else "ccache"
     job = Job(ROOT, temp, "framework-cpp", "framework-cpp", env={
         "BUILD_PARALLEL": parallel,
         # The workflow reads the self-hosted parallelism from a repository variable,
         # which a local run has no access to; the local gate uses BUILD_PARALLEL.
         "BUILD_PARALLEL_SELF_HOSTED": parallel,
         "VCPKG_MAX_CONCURRENCY": env.get("VCPKG_MAX_CONCURRENCY") or parallel,
-        "ZLINK_SCCACHE_LAUNCHER": env.get("ZLINK_SCCACHE_LAUNCHER", ""),
+        "ZLINK_SCCACHE_LAUNCHER": sccache,
+        "ZLINK_COMPILER_LAUNCHER": ccache,
+        **({"CCACHE_BASEDIR": env.get("CCACHE_BASEDIR") or str(ROOT)} if ccache else {}),
         "RUNNER_ARCH": "X64",
         "RUNNER_NAME": f"pre-pr-{ROOT.name}",
         "VCPKG_INSTALLATION_ROOT": env.get("VCPKG_INSTALLATION_ROOT") or env.get("VCPKG_ROOT", ""),
@@ -334,9 +344,13 @@ def dotnet(temp, selected, results):
         return
     nuget = temp / "zlink-local-packages" / "nuget"
     shutil.copytree(temp / "zlink-dotnet-binding", nuget, dirs_exist_ok=True)
+    binding_packages = list((temp / "zlink-dotnet-binding").glob("Zlink.*.nupkg"))
+    if len(binding_packages) != 1:
+        raise ValueError(f"Expected one packed .NET binding package, found {len(binding_packages)}")
+    package_hash = hashlib.sha256(binding_packages[0].read_bytes()).hexdigest()
     job = Job(ROOT, temp, workflow_name, "framework-dotnet", **{
         "needs.prepare-dotnet-binding.outputs.artifact_name": pack.outputs["versions"]["artifact_name"]
-    })
+    }, env={"NUGET_PACKAGES": str(temp / "nuget-packages" / package_hash[:16])})
     if not job.run("Reject private reflection in .NET tests", "Prepare local dependency packages",
                    "Prepare the Core release runtime for this platform"):
         results["dotnet" if "dotnet" in selected else "dotnet-contract"] = "fail"

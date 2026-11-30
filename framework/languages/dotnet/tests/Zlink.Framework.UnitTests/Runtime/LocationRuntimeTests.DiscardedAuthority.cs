@@ -472,7 +472,7 @@ public sealed partial class LocationRuntimeTests
     {
         Assert.NotEmpty(route.Parts);
         foreach (var part in route.Parts)
-            Assert.Throws<ObjectDisposedException>(() => part.Size);
+            Assert.True(MessageTestAssertions.IsDisposed(part));
     }
 
     [Fact]

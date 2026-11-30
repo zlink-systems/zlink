@@ -26,6 +26,7 @@ const {
   isEchoPattern,
   createAutoHwmCollector
 } = require('../common/perf_c_emitter');
+const { retainLatestReports } = require('../common/perf_report');
 const { spawnMultiPair } = require('./perf_multi_orchestrator');
 const { resolveMultiMonitorHwm } = require('./perf_multi_common');
 const {
@@ -563,6 +564,7 @@ async function main() {
   emit(`Saved result file: ${resultFile} (status=${status})`);
 
   fs.writeFileSync(resultFile, `${out.join('\n')}\n`, 'utf8');
+  retainLatestReports(reportDir, 'node', 'multi');
   if (options.output) {
     fs.writeFileSync(options.output, `${out.join('\n')}\n`, 'utf8');
   }

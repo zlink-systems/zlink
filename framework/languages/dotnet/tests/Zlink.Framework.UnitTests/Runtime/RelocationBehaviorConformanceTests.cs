@@ -2465,6 +2465,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             //  it in flight.
             await transport.AbortRetriedTargetPrepareAsync();
             await transport.TargetRollbackDestroyStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var admission = target
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .ActivationAdmission;
+            Assert.Equal(1, admission.Active);
 
             // Host relocation §14 requires discovery callbacks to terminate before
             // transport teardown completes, including after the drain deadline.
@@ -2480,6 +2484,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.False(target.Runtime.IsStarted);
             Assert.True(targetDiscovery.ReadExited.Task.IsCompleted);
             Assert.False(transport.TargetRollbackDestroyCompleted.Task.IsCompleted);
+            Assert.Equal(0, admission.Active);
         }
         finally
         {
@@ -3343,7 +3348,8 @@ public sealed partial class RelocationBehaviorConformanceTests
 
     private static async Task WaitUntilAsync(
         Func<ValueTask<bool>> predicate,
-        TimeSpan? timeout = null
+        TimeSpan? timeout = null,
+        Func<string>? timeoutDiagnostics = null
     )
     {
         var deadlineTimeout = timeout ?? TimeSpan.FromSeconds(15);
@@ -3354,7 +3360,15 @@ public sealed partial class RelocationBehaviorConformanceTests
                 return;
             await Task.Delay(10);
         }
-        Assert.True(await predicate(), "The runtime did not reach the expected behavior state.");
+        var reached = await predicate();
+        if (reached)
+            return;
+        Assert.True(
+            reached,
+            timeoutDiagnostics is null
+                ? "The runtime did not reach the expected behavior state."
+                : $"The runtime did not reach the expected behavior state. {timeoutDiagnostics()}"
+        );
     }
 }
 
@@ -3462,13 +3476,13 @@ internal sealed class RelocationBehaviorTrace
         );
     }
 
+    internal Task ObserveAsync(string name) => _signals.GetOrAdd(name, static _ => Signal()).Task;
+
     internal async Task WaitAsync(string name)
     {
         try
         {
-            await _signals
-                .GetOrAdd(name, static _ => Signal())
-                .Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await ObserveAsync(name).WaitAsync(TimeSpan.FromSeconds(15));
         }
         catch (TimeoutException failure)
         {
@@ -4242,8 +4256,11 @@ internal sealed class BehaviorTargetSpot(IZLinkSpotContext context, RelocationBe
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask OnLeaveActorAsync(BehaviorActor actor, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask OnLeaveActorAsync(BehaviorActor actor, CancellationToken cancellationToken)
+    {
+        trace.Record("targetMembershipLeaveCallback");
+        return ValueTask.CompletedTask;
+    }
 }
 
 internal sealed class BeginBehaviorJoinHandler(RelocationBehaviorTrace trace)
@@ -4262,11 +4279,11 @@ internal sealed class BeginBehaviorJoinHandler(RelocationBehaviorTrace trace)
         CancellationToken cancellationToken
     )
     {
-        trace.Record("relocationRequested");
         actor
             .Context.JoinSpot(request.TargetSpotId, request)
             .Timeout(request.JoinTimeout ?? TimeSpan.FromSeconds(15))
             .Defer();
+        trace.Record("relocationRequested");
         await trace.ReleaseJoinHandler.Task.WaitAsync(cancellationToken);
         return new BehaviorAck("join");
     }
@@ -4399,6 +4416,7 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource RetriedTargetRollbackDestroyCompleted { get; } = Signal();
     internal TaskCompletionSource SessionRouteStarted { get; } = Signal();
     internal TaskCompletionSource SessionRouteCompleted { get; } = Signal();
+    internal Action<RoutingId, Guid>? OnSessionRelocationCompleted { get; set; }
     internal long ReadyReplyTimestamp;
     internal ZLinkRemoteSessionPushRelay? RemoteSessionPush;
     internal ZLinkServiceWireCodec.SessionRelocationRouteRecord? SessionRoute;
@@ -5059,6 +5077,14 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (ZLinkBackendActorRef)args[0]!,
                 (TimeSpan)args[1]!,
                 (CancellationToken)args[2]!
+            );
+        if (
+            targetMethod.Name
+            == nameof(IZLinkBackendSessionRelocationBarrier.CompleteSessionRelocation)
+        )
+            _probe.OnSessionRelocationCompleted?.Invoke(
+                ((IZLinkBackendSpotNode)_target).RoutingId,
+                (Guid)args[0]!
             );
 
         try

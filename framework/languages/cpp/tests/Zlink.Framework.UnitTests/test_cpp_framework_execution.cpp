@@ -288,6 +288,9 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "--source-mesh-cancel")
         return verify_remote_actor_cutover_completion_is_target_owned (true) ? EXIT_SUCCESS
                                                                              : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-cutover-operation-id")
+        return verify_remote_actor_cutover_completion_is_target_owned () ? EXIT_SUCCESS
+                                                                         : EXIT_FAILURE;
 
     if (argc == 2 && std::string_view (argv[1]) == "--aggregate-capture-boundary")
         return verify_aggregate_capture_waits_for_participant_terminal () ? EXIT_SUCCESS

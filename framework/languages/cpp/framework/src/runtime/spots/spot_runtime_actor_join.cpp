@@ -1784,6 +1784,15 @@ std::size_t spot_node_runtime_t::cleanup_expired_actor_admissions_at (
       .value ();
 }
 
+task_t<void> spot_node_runtime_t::discard_unclaimed_actor_admissions_async ()
+{
+    const auto state = _state;
+    auto discarded =
+      co_await state->actor_transfer_coordinator->discard_unclaimed_admissions_async ();
+    for (auto &entry : discarded)
+        co_await fail_handoff_backlog (state, std::move (entry.discarded_backlog));
+}
+
 task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_async (
   std::chrono::steady_clock::time_point now, std::function<void ()> after_coordinator_snapshot)
 {
@@ -1825,10 +1834,10 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
         if (actor_transfer_marker_enabled ())
             emit_actor_transfer_marker ("pending_admission_expired", entry.admission.source_actor,
                                         entry.transfer_id, entry.admission.target_spot_id);
-        fail_handoff_backlog (state, std::move (entry.discarded_backlog));
+        auto terminal = fail_handoff_backlog (state, std::move (entry.discarded_backlog));
+        detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
     }
     std::size_t removed = snapshot.expired_admissions.size () + abandoned_leaves;
-
     auto sweep = co_await state->lane.run_task ([state, now, &identities, &snapshot] {
         sweep_result_t result;
         for (auto pending = state->pending_handoff_requests.begin ();
@@ -2169,9 +2178,16 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
         std::uint64_t target_spot_generation,
         std::uint64_t target_spot_authority_owner_generation) -> task_t<spot_actor_join_result_t> {
         auto state = self._state;
-        auto [draining, services] = co_await state->lane.run_task (
-          [&] { return std::pair{state->host_draining (), state->root_services}; });
-        if (draining)
+        auto [host_state, seal_state] = co_await state->lane.run_task ([&] {
+            return std::pair{std::pair{state->host_draining (), state->root_services},
+                             std::pair{state->native_node, state->drain_flag}};
+        });
+        auto [draining, services] = std::move (host_state);
+        auto [native_node, bound_seal] = std::move (seal_state);
+        const auto native = native_node.lock ();
+        const auto admission_seal =
+          native ? native->_options.mesh.shutdown_admission_seal : bound_seal;
+        if (draining || (admission_seal && admission_seal->load (std::memory_order_acquire)))
             co_return result_t<spot_actor_join_result_t>::failure (
               framework_error_kind_t::shutting_down,
               "spot node is draining and rejects new actor admission");
@@ -2287,6 +2303,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                      std::uint64_t target_spot_authority_owner_generation,
                                      std::chrono::milliseconds admission_timeout,
                                      coordinator_t coordinator,
+                                     std::shared_ptr<std::atomic_bool> admission_seal,
                                      result_t<spot_actor_join_result_t> &outcome)
             {
                 return target->run_serial_task ("spot-actor-admission", [=, &outcome] () mutable {
@@ -2303,7 +2320,8 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                     completion_operation_id_low, actor_authority_owner_generation,
                                     actor_node_generation, expected_owner_lease_generation,
                                     target_spot_generation, target_spot_authority_owner_generation,
-                                    admission_timeout, std::move (coordinator), outcome);
+                                    admission_timeout, std::move (coordinator),
+                                    std::move (admission_seal), outcome);
                 });
             }
 
@@ -2326,6 +2344,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                          std::uint64_t target_spot_authority_owner_generation,
                                          std::chrono::milliseconds admission_timeout,
                                          coordinator_t coordinator,
+                                         std::shared_ptr<std::atomic_bool> admission_seal,
                                          result_t<spot_actor_join_result_t> &outcome)
             {
                 if (!response.accepted) {
@@ -2357,11 +2376,10 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                   .source_owner_lease_generation = expected_owner_lease_generation,
                   .admission_reply = response.reply};
                 const auto accepted = co_await coordinator->try_add_admission_async (
-                  transfer_id, std::move (approval), displaced, discarded);
+                  transfer_id, std::move (approval), displaced, discarded, admission_seal.get ());
                 if (!accepted) {
-                    outcome = result_t<spot_actor_join_result_t>::failure (
-                      framework_error_kind_t::unavailable,
-                      "remote actor admission conflicts with the current membership");
+                    outcome = detail::propagate_failure<spot_actor_join_result_t> (
+                      accepted, "remote actor reservation failed");
                     co_return;
                 }
                 if (!displaced.empty ()) {
@@ -2398,7 +2416,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
           completion_operation_id_high, completion_operation_id_low,
           actor_authority_owner_generation, actor_node_generation, expected_owner_lease_generation,
           target_spot_generation, target_spot_authority_owner_generation, admission_timeout,
-          coordinator, outcome));
+          coordinator, admission_seal, outcome));
         if (!ran)
             co_return detail::propagate_failure<spot_actor_join_result_t> (
               ran, "remote actor admission failed");
@@ -2924,8 +2942,15 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
             native = co_await settlement;
             if (!result && accepted) {
                 work->waiting.store ("failed_completion_cleanup", std::memory_order_relaxed);
-                co_await node->actor_transfer_coordinator->mark_local_completion_failed (
-                  actor_key (actor));
+                const auto sealed =
+                  co_await node->actor_transfer_coordinator->seal_failed_join_completion (
+                    actor_key (actor));
+                if (sealed)
+                    report_spot_dispatch_error (
+                      node, dispatch_error_surface_t::actor_relocation,
+                      dispatch_message_kind_t::control, dispatch_error_reason_t::handler_exception,
+                      dispatch_error_action_t::drop, "OnJoinCompleted", {}, {},
+                      std::string (actor.actor_id ().value ()), result.exception (), {});
             }
             if (native && result) {
                 work->waiting.store ("local_actor_owner", std::memory_order_relaxed);
@@ -4859,6 +4884,47 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                 try {
                                     runtime::actor_execution_scope_t actor_scope (
                                       key, std::string (target_spot_id));
+                                    const auto confirm_execution_ready = [&] {
+                                        if (node->location_lifecycle) {
+                                            const auto actors =
+                                              executor->actor_executor_snapshot ();
+                                            if (actors) {
+                                                const auto actor = actors->find (key);
+                                                if (actor != actors->end ())
+                                                    actor->second->queue ()
+                                                      ->confirm_execution_ready (
+                                                        node->location_lifecycle
+                                                          ->execution_runtime ()
+                                                          .execution_clock () ());
+                                            }
+                                        }
+                                    };
+                                    if (!delivered && !completion_failure) {
+                                        // Like fail_commit below: coordinator lane work never waits on
+                                        // this lane, so the synchronous result cannot deadlock.
+                                        auto sealed =
+                                          node->actor_transfer_coordinator
+                                            ->seal_failed_join_completion (key, transfer_id)
+                                            .result ()
+                                            .value ();
+                                        if (sealed) {
+                                            fail_handoff_backlog (node, std::move (*sealed),
+                                                                  &committed);
+                                            confirm_execution_ready ();
+                                            report_spot_dispatch_error (
+                                              node, dispatch_error_surface_t::actor_relocation,
+                                              dispatch_message_kind_t::control,
+                                              dispatch_error_reason_t::handler_exception,
+                                              dispatch_error_action_t::drop, "OnJoinCompleted", {},
+                                              {}, std::string (committed.actor_id ().value ()),
+                                              delivered.exception (), {});
+                                            commit_state->mark_committed ();
+                                            settle_turn (
+                                              remote_actor_commit_turn_state_t::outcome_t{.success =
+                                                                                            true});
+                                            return;
+                                        }
+                                    }
                                     if (!delivered) {
                                         fail_handoff_backlog (
                                           node, node->actor_transfer_coordinator->fail_commit (
@@ -5005,16 +5071,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                           "publication"});
                                         return;
                                     }
-                                    if (node->location_lifecycle) {
-                                        const auto actors = executor->actor_executor_snapshot ();
-                                        if (actors) {
-                                            const auto actor = actors->find (key);
-                                            if (actor != actors->end ())
-                                                actor->second->queue ()->confirm_execution_ready (
-                                                  node->location_lifecycle->execution_runtime ()
-                                                    .execution_clock () ());
-                                        }
-                                    }
+                                    confirm_execution_ready ();
                                     commit_state->mark_committed ();
                                     auto replay_owner =
                                       std::make_shared<spot_node_runtime_t> (node);

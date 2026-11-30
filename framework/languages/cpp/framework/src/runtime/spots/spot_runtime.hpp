@@ -2047,8 +2047,7 @@ class spot_node_runtime_t
       std::string content_type,
       zlink::message_t payload,
       std::map<std::string, std::string> metadata,
-      bool request,
-      std::string correlation_id,
+      const runtime::protocol::instance_spot_activation_header_t &activation,
       service_provider_t &services,
       serializer_registry_t &serializers,
       std::function<void ()> accept_activation,
@@ -2375,6 +2374,7 @@ class spot_node_runtime_t
     task_t<std::size_t> cleanup_expired_actor_admissions_at_async (
       std::chrono::steady_clock::time_point now,
       std::function<void ()> after_coordinator_snapshot = {});
+    task_t<void> discard_unclaimed_actor_admissions_async ();
     bool stage_session_relocation_route (const std::string &transfer_id,
                                          std::vector<std::uint8_t> route,
                                          std::string actor_type,
