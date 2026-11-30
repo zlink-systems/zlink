@@ -151,13 +151,37 @@ export function generateAggregateStorageFixtures(schema) {
       },
     },
     provenance: {
-      input: "Ready Actor at an Entry Spot, with no prior User Spot membership; target approved one User Spot. The single inventory entry uses newOwner and UTF-8 [] because membership is in the projected authority payload.",
-      codec: "Java ZLinkActorAuthorityPayloadCodec, ZLinkAggregateRelocationCoordinator.projectAuthorityPayload and ZLinkAggregateInventoryStore.digest",
+      input: "The single inventory entry hashes the stored Ready Actor payload at the source Entry Spot and UTF-8 []. The target owner, node, and approved User Spot belong to the target attempt.",
+      codec: "Java ZLinkActorAuthorityPayloadCodec and ZLinkAggregateInventoryStore.digest",
       command: "cd framework/languages/java && ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT=\"$JOB/standalone-actor-commit.json\" ./gradlew --no-daemon --max-workers=4 :zlink-framework-core:test --tests '*.ZLinkAggregateInventoryStoreTest.exportStandaloneActorCommitGolden' --rerun",
     },
     expected: {
-      targetAuthorityPayloadHex: "5a4c41550100000000005d0001002e0a47616d652e4163746f720c676f6c64656e2d6163746f72010b676f6c64656e2d73706f74000000000000000102096f776e65722d7467740000000000000002046d657368017400000000000000040000000000000000000081bd66d4",
-      digestSha256: "36a852b37fe03a6899e0ab525d1792063982c293b7c22c85af5fcef1a2ae130a",
+      sourceAuthorityPayloadHex: "5a4c415501000000000057000100280a47616d652e4163746f720c676f6c64656e2d6163746f720105656e747279000000000000000301096f776e65722d7372630000000000000001046d657368017300000000000000030000000000000000000009addc4c",
+      digestSha256: "e3165555f274f234d220bfdfe38c1cd3f84d8996f86787b2e7c98f7d96a0e786",
+    },
+  };
+  const opaqueVersionInput = {
+    actorId: standaloneActorCommit.input.actorId,
+    expectedStoreVersion: "v\"\u2028\u{1f680}\n\u0001",
+    payloadHex: Buffer.from("abc", "utf8").toString("hex"),
+  };
+  const opaqueVersionPage = record("page", {
+    level: 0, index: 0, startIndex: 0, entryCount: 1, children: [],
+    entries: [{
+      index: 0,
+      authorityKey: `zla1:a:${Buffer.byteLength(opaqueVersionInput.actorId)}:${opaqueVersionInput.actorId}`,
+      expectedStoreVersion: opaqueVersionInput.expectedStoreVersion,
+      ownerTransition: "newOwner",
+      authorityPayloadSha256: sha256(Buffer.from(opaqueVersionInput.payloadHex, "hex")),
+      membershipMutationSha256: sha256(Buffer.from(NO_MEMBERSHIP_CHANGE_HEX, "hex")),
+    }],
+  });
+  const standaloneActorOpaqueStoreVersion = {
+    input: opaqueVersionInput,
+    expected: {
+      digestSha256: rootRecord({
+        totalCount: 1, topLevel: 0, topPages: [reference(opaqueVersionPage)],
+      }).decoded.digestSha256,
     },
   };
   const aggregateOwnerLocationCommit = {
@@ -344,6 +368,7 @@ export function generateAggregateStorageFixtures(schema) {
     byteEncoding: "jcsHex is exact UTF-8 storage bytes; no BOM or trailing newline",
     storageKeys,
     standaloneActorCommit,
+    standaloneActorOpaqueStoreVersion,
     aggregateOwnerLocationCommit,
     cases: [small, multiPage, inventory("empty-0", 0), inventory("byte-limited-256", 256, true),
       inventory("no-membership-change-1", 1, false, undefined, NO_MEMBERSHIP_CHANGE_HEX)],

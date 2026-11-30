@@ -195,7 +195,12 @@ single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-repl
 +--------------------------------------+
 ```
 - sender flow: synchronous blocking send를 연속 수행한다. HWM 도달 시 Core가
-  sender thread를 대기시킨다.
+  sender thread를 대기시킨다. Go sender는 public blocking terminal이 없으므로
+  ([비동기 완료 표면 정책](../../bindings/doc/spec/async-coroutine-policy.ko.md) §1) `Submit(ctx)` 뒤
+  admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion` poller `Wait()`를
+  구동하고 `Admitted(ctx)`로 결과를 확인한다
+  ([비동기 실행 모델](../../bindings/doc/spec/async-execution-model.ko.md)). 그 poller 구동을 다른
+  goroutine에 넘기지 않는다.
 - recv/progress flow: recv 루프 안에서 throughput/latency 집계를 수행한다.
   recv loop 구조와 active 집계 anchor는 모든 raw one-way 패턴과 바인딩에서
   동일 의미로 유지해야 한다.
@@ -586,7 +591,9 @@ perf는 추가 precondition(`FILTER_APPLIED`, quorum 완화)을 두지 않는다
 
 ### 6.2 표준 메시지 크기
 
-`[64, 256, 1024, 65536, 131072, 262144]`
+`[64, 256, 1024, 4096, 16384, 65536]`
+
+64 KiB 이상은 서버 간 통신에서 드물고 큰 payload에서는 복사·할당 비용이 binding의 메시지당 비용을 가리므로, 크기 평균이 binding 성능을 더 잘 반영하도록 측정 크기를 조정한다. 모든 언어는 새 크기로 다시 측정한다. Multi suite 크기는 별도 정책으로 유지한다.
 
 ### 6.3 transport
 

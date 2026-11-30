@@ -19,7 +19,7 @@ func runSingleReqRep(
 	requesterMonitor *zlink.SocketMonitor,
 	replier *zlink.RouterSocket,
 	request func() zlink.RequestOp,
-	sendStop func(*zlink.Message) (bool, error),
+	sendStop func(*zlink.Poller, []zlink.PollEvent, *zlink.Message) (bool, error),
 ) perfcommon.Result {
 	localStop := make(chan struct{})
 	replierDone := make(chan error, 1)
@@ -69,13 +69,14 @@ func runSingleReqRep(
 	perfcommon.Must(completionPoller.AddSocket(requester, zlink.PollCompletion, 0))
 	completionEvents := make([]zlink.PollEvent, 1)
 	pending := make([]zlink.RequestSubmission, 0, admissionWindow)
+	payloadBuffer := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	// Reply first checks whether its completion is already published. A canceled
 	// context therefore makes the same-goroutine pending scan nonblocking.
 	readyContext, cancelReady := context.WithCancel(context.Background())
 	cancelReady()
 
 	submitOne := func() {
-		payload := perfcommon.NewWindowMessage(cfg.msgSize, activeAt)
+		payload := perfcommon.NewWindowMessageFromBuffer(payloadBuffer, activeAt)
 		submit := request().Message(payload)
 		var tail *zlink.Message
 		if perfcommon.MeasurementPartCount() == 2 {
@@ -160,7 +161,9 @@ func runSingleReqRep(
 		progressCompletions(50 * time.Millisecond)
 	}
 
-	if !sendReqRepStop(sendStop) {
+	if !sendReqRepStop(func(message *zlink.Message) (bool, error) {
+		return sendStop(completionPoller, completionEvents, message)
+	}) {
 		close(localStop)
 	}
 	perfcommon.Must(<-replierDone)

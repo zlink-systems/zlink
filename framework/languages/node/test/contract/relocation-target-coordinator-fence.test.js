@@ -104,10 +104,19 @@ for (const phase of ['steady', 'captured', 'legacy captured']) {
           capacity: { actors: 1, spots: 0 }
         }
       };
-      const events = [];
       let reservationPlan;
       const runtime = new ZLinkHostServiceRelocationRuntime({
         locationStore: () => ({
+          async prepareAggregate(plan) {
+            reservationPlan = plan;
+            return {
+              kind: 'prepared',
+              fence: { aggregateId: { value: aggregateId }, aggregateGeneration: 1n }
+            };
+          },
+          async abortAggregate() {
+            return { kind: 'aborted' };
+          },
           async readAuthority() {
             return authority;
           }
@@ -162,23 +171,13 @@ for (const phase of ['steady', 'captured', 'legacy captured']) {
       ];
       const digest = '0'.repeat(64);
       const reserve = () =>
-        runtime.reserveTargetForPrepare(
-          'mesh',
-          prepare,
-          envelope,
-          entries,
-          digest,
-          async (plan) => {
-            events.push('reserve');
-            reservationPlan = plan;
-          }
-        );
+        runtime.reserveTargetForPrepare('mesh', prepare, envelope, entries, digest);
       if (changed === 'none') {
         await reserve();
-        assert.deepEqual(events, ['reserve']);
+        assert.ok(reservationPlan);
         const participant = reservationPlan.participants[0];
-        assert.equal(participant.key.value, key);
-        assert.equal(participant.expected.storeVersion.value, authority.storeVersion.value);
+        assert.equal(participant.authorityKey.value, key);
+        assert.equal(participant.expectedStoreVersion.value, authority.storeVersion.value);
         assert.equal(participant.relocation.phase, 'prepared');
         assert.deepEqual(participant.relocation.coordinator, {
           ...source,
@@ -186,7 +185,7 @@ for (const phase of ['steady', 'captured', 'legacy captured']) {
         });
       } else {
         await assert.rejects(reserve(), /coordinator.*fence|authority changed/);
-        assert.deepEqual(events, [], 'rejected PREPARE must not change authority');
+        assert.equal(reservationPlan, undefined, 'rejected PREPARE must not persist a reservation');
       }
     });
   }

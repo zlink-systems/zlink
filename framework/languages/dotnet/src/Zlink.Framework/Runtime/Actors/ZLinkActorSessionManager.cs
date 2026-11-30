@@ -393,11 +393,12 @@ internal sealed partial class ZLinkActorSessionManager(
         string actorId,
         ZlinkStreamHeader header,
         Message payload,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken,
+        Action? releaseIngress
     )
     {
         await DispatchRouter
-            .SubmitByIdAsync(actorId, header, payload, cancellationToken)
+            .SubmitByIdAsync(actorId, header, payload, cancellationToken, releaseIngress)
             .ConfigureAwait(false);
     }
 

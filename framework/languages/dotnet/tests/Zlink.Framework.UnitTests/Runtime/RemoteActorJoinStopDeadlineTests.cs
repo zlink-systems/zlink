@@ -219,9 +219,14 @@ public sealed class RemoteActorJoinStopDeadlineTests
         {
             await source
                 .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, TimeSpan.FromSeconds(2)))
+                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, timeout))
                 .Async<BehaviorAck>();
-            await transport.CutoverSendStarted.Task.WaitAsync(timeout);
+            await WaitForJoinPhaseAsync(
+                transport.CutoverSendStarted.Task,
+                nameof(transport.CutoverSendStarted),
+                trace,
+                timeout
+            );
             Assert.True(target.Runtime.TryGetActorState(actorId, out var staged));
             Assert.Equal(spotId, staged.LiveActivation?.SpotId);
             Assert.Equal(1, admission.Active);
@@ -263,6 +268,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             ? new TestHostMessageFlowListener(flowPath)
             : null;
         var timeout = TimeSpan.FromSeconds(5);
+        var sourceTimers = new SourceJoinTimerProvider();
         var actorId = $"stop-deadline-actor-{Guid.NewGuid():N}";
         var spotId = $"stop-deadline-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace
@@ -286,6 +292,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             sourceStore,
             roots,
             registerTargetSpot: false,
+            timeProvider: sourceTimers,
             canonicalTransportProbe: transport
         );
         var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -333,16 +340,27 @@ public sealed class RemoteActorJoinStopDeadlineTests
             trace.ReleaseJoinHandler.SetResult();
             await source
                 .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, TimeSpan.FromSeconds(2)))
+                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, timeout))
                 .Async<BehaviorAck>();
-            await transport.PrepareCallStarted.Task.WaitAsync(timeout);
+            await WaitForJoinPhaseAsync(
+                transport.PrepareCallStarted.Task,
+                nameof(transport.PrepareCallStarted),
+                trace,
+                timeout
+            );
             store.HeldSourceAbort = transport.RelocationId;
             transport.ReleaseTargetReadySend.SetResult();
             transport.ReleasePrepareCall.SetResult();
 
             // Holding cutover keeps Target from committing while the Restore deadline
             // brings Source to Preserve. The in-flight write fails at the stop deadline.
-            await transport.CutoverSendStarted.Task.WaitAsync(timeout);
+            await WaitForJoinPhaseAsync(
+                transport.CutoverSendStarted.Task,
+                nameof(transport.CutoverSendStarted),
+                trace,
+                timeout
+            );
+            sourceTimers.AdvanceTimers(timeout);
             await store.SourceAbortWriteStarted.Task.WaitAsync(timeout);
             Assert.Empty(trace.JoinCompletions);
 
@@ -396,6 +414,13 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 ZLinkFrameworkErrorKind.Unavailable,
                 Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion).Kind
             );
+            if (flowListener is not null)
+                Assert.Contains(
+                    flowListener.ReadLines(),
+                    line =>
+                        line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+                        && line.Contains("reason=handler_exception", StringComparison.Ordinal)
+                );
             Assert.Equal(callsBeforeStop, sourceStore.Calls);
             var unsettled = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(key)
@@ -487,9 +512,14 @@ public sealed class RemoteActorJoinStopDeadlineTests
         {
             await source
                 .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, TimeSpan.FromSeconds(2)))
+                .RequestToActor(actorId, new BeginBehaviorJoin(spotId, timeout))
                 .Async<BehaviorAck>();
-            await transport.CutoverSendStarted.Task.WaitAsync(timeout);
+            await WaitForJoinPhaseAsync(
+                transport.CutoverSendStarted.Task,
+                nameof(transport.CutoverSendStarted),
+                trace,
+                timeout
+            );
             sourceStore.HoldReads(
                 sourceState.ForceStopTokenSource.Token,
                 sourceState.TaskRunner.ShutdownToken
@@ -524,6 +554,36 @@ public sealed class RemoteActorJoinStopDeadlineTests
             transport.ReleaseCutoverSend.TrySetResult();
             sourceStore.ReleaseReads.TrySetResult();
         }
+    }
+
+    private sealed class SourceJoinTimerProvider : TimeProvider
+    {
+        private readonly ControllableTimeProvider _timers = new();
+
+        internal void AdvanceTimers(TimeSpan elapsed) => _timers.AdvanceMonotonic(elapsed);
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        ) => _timers.CreateTimer(callback, state, dueTime, period);
+    }
+
+    private static async Task WaitForJoinPhaseAsync(
+        Task phase,
+        string phaseName,
+        RelocationBehaviorTrace trace,
+        TimeSpan timeout
+    )
+    {
+        var completion = trace.ObserveAsync("publicJoinCompleted");
+        var first = await Task.WhenAny(phase, completion).WaitAsync(timeout);
+        if (first == completion)
+            Assert.Fail(
+                $"Join completed before {phaseName}. {string.Join(", ", trace.JoinCompletions)}"
+            );
+        await phase;
     }
 
     [Theory]

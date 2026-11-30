@@ -166,7 +166,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     {
                         StoreVersion = Next(ref _authorityRevision).ToString(),
                         Payload = restore.Payload.ToArray(),
-                        Relocation = restore.ClearRelocation ? null : current.Relocation,
+                        Relocation = restore.ApplyRelocation(current),
                         StoreNow = now,
                     };
                     _authorities[key.Value] = restored;
@@ -270,9 +270,19 @@ internal sealed partial class ZLinkInMemoryLocationStore
                             targetAllocation.ObjectKind,
                             targetAllocation.StableType,
                             now,
-                            out _,
+                            out var targetDescriptor,
                             requireNewPlacementEligibility: false
                         )
+                    )
+                    {
+                        return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                            new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                        );
+                    }
+
+                    if (
+                        targetAllocation.Descriptor != current.Allocation.Descriptor
+                        && !HasPlacementCapacity(targetDescriptor, targetAllocation.Capacity)
                     )
                     {
                         return new ZLinkAuthorityCompareExchangeResult.Conflict(
@@ -1296,13 +1306,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
         var actorActive = PlacementCapacityUsage(
             _activePlacementCapacity,
             descriptorKey,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var actorReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             descriptorKey,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var spotKinds = new[]
@@ -1310,16 +1318,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
             ZLinkPlacementObjectKind.UserSpot,
             ZLinkPlacementObjectKind.InstanceSpot,
         };
-        var spotActive = PlacementCapacityUsage(
-            _activePlacementCapacity,
-            descriptorKey,
-            descriptor.LifecycleGeneration,
-            spotKinds
-        );
+        var spotActive = PlacementCapacityUsage(_activePlacementCapacity, descriptorKey, spotKinds);
         var spotReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             descriptorKey,
-            descriptor.LifecycleGeneration,
             spotKinds
         );
         if (
@@ -1348,7 +1350,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             return false;
         var typeKey = new PlacementCapacityKey(
             descriptorKey,
-            descriptor.LifecycleGeneration,
             spotType.ObjectKind,
             spotType.StableType
         );
@@ -1364,14 +1365,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
     private static long PlacementCapacityUsage(
         IReadOnlyDictionary<PlacementCapacityKey, long> counters,
         ZLinkMeshNodeDescriptorKey descriptor,
-        ulong lifecycleGeneration,
         params ZLinkPlacementObjectKind[] objectKinds
     ) =>
         counters
             .Where(pair =>
-                pair.Key.Descriptor == descriptor
-                && pair.Key.DescriptorLifecycleGeneration == lifecycleGeneration
-                && objectKinds.Contains(pair.Key.ObjectKind)
+                pair.Key.Descriptor == descriptor && objectKinds.Contains(pair.Key.ObjectKind)
             )
             .Sum(static pair => pair.Value);
 
@@ -1477,18 +1475,12 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     internal ValueTask<(long Pending, long Active)> GetPlacementCapacityUsageAsync(
         ZLinkMeshNodeDescriptorKey descriptor,
-        ulong descriptorLifecycleGeneration,
         ZLinkPlacementObjectKind objectKind,
         string stableType
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stableType);
-        var key = new PlacementCapacityKey(
-            descriptor,
-            descriptorLifecycleGeneration,
-            objectKind,
-            stableType
-        );
+        var key = new PlacementCapacityKey(descriptor, objectKind, stableType);
         return _lane.RunAsync<(long Pending, long Active)>(() =>
         {
             return (
@@ -1524,7 +1516,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 counters,
                 new PlacementCapacityKey(
                     allocation.Descriptor,
-                    allocation.DescriptorLifecycleGeneration,
                     spotType.ObjectKind,
                     spotType.StableType
                 ),
@@ -1549,10 +1540,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
             counters[key] = next;
 
         var encoded = ZLinkLocationKeyCodec.EncodeMeshNodeKey(key.Descriptor);
-        if (
-            _meshNodes.Rows.TryGetValue(encoded, out var descriptor)
-            && descriptor.LifecycleGeneration == key.DescriptorLifecycleGeneration
-        )
+        if (_meshNodes.Rows.TryGetValue(encoded, out var descriptor))
             _meshNodes.Rows[encoded] = WithCurrentPlacementCapacity(descriptor);
     }
 
@@ -1795,18 +1783,12 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     private readonly record struct PlacementCapacityKey(
         ZLinkMeshNodeDescriptorKey Descriptor,
-        ulong DescriptorLifecycleGeneration,
         ZLinkPlacementObjectKind ObjectKind,
         string StableType
     )
     {
         internal static PlacementCapacityKey From(ZLinkPlacementAllocation allocation) =>
-            new(
-                allocation.Descriptor,
-                allocation.DescriptorLifecycleGeneration,
-                allocation.ObjectKind,
-                allocation.StableType
-            );
+            new(allocation.Descriptor, allocation.ObjectKind, allocation.StableType);
     }
 
     private enum ReservationStatus

@@ -425,7 +425,6 @@ final class ZLinkFanoutLocationRuntimeTest {
                                         authorityOwnerGeneration,
                                         ownerLeaseGeneration,
                                         parts,
-                                        timeout,
                                         operations,
                                         operationId,
                                         requestAdmission) ->

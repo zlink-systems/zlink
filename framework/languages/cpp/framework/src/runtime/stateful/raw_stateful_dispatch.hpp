@@ -29,6 +29,10 @@
 namespace zlink::framework::runtime::stateful
 {
 
+void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
+                                       const protocol::instance_spot_activation_header_t &header,
+                                       const zlink::message_t &payload);
+
 struct accepted_record_authority_query_t
 {
     object_ref_t target;

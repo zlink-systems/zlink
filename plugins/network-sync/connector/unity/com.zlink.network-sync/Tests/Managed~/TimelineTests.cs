@@ -155,6 +155,8 @@ public sealed class TimelineTests : IDisposable
         var first = Assert.IsType<JsonObject>(DecodeLastInput());
         Assert.Equal("49", (string?)first["target_tick"]);
         Assert.Equal("47", (string?)first["last_snapshot_tick"]);
+        Assert.True(first["actions"]![0]!.AsObject().ContainsKey("view"));
+        Assert.Null(first["actions"]![0]!["view"]);
         Assert.Equal("0", (string?)first["actions"]![0]!["action_id"]);
         Assert.Equal("1", (string?)first["actions"]![1]!["action_id"]);
         Assert.False(await _client.SendInputAsync(5, new[] { 22 }));
@@ -173,6 +175,64 @@ public sealed class TimelineTests : IDisposable
         await SnapshotAsync(5, epoch: 2);
         Assert.True(await _client.SendInputAsync(7, new[] { 23 }));
         Assert.Equal("0", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+    }
+
+    [Fact]
+    public async Task ReconnectedClientContinuesActionIdsFromTheFirstSnapshot()
+    {
+        await _client.Update();
+        _now = 1000;
+        await PongAsync();
+        await SnapshotAsync(42, lastActionId: 5);
+        await SnapshotAsync(47, lastActionId: 5);
+        _now = 58_700;
+
+        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+        Assert.Equal("6", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+    }
+
+    [Fact]
+    public async Task ReconnectedClientDoesNotMoveActionIdsBackForALowerSnapshotValue()
+    {
+        await _client.Update();
+        _now = 1000;
+        await PongAsync();
+        await SnapshotAsync(42, lastActionId: 5);
+        await SnapshotAsync(47, lastActionId: 5);
+        _now = 58_700;
+        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+
+        _now += 10_000;
+        await SnapshotAsync(48, lastActionId: 2);
+        Assert.True(await _client.SendInputAsync(6, new[] { 21 }));
+        Assert.Equal("7", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+    }
+
+    [Fact]
+    public async Task SendAttachesTheCurrentInterpolatedViewAsQ16()
+    {
+        await PrepareAsync();
+        _now = 124_000;
+        Assert.True(_client.TryGetInterpolation(out var pair));
+        Assert.Equal((42UL, 47UL), (pair.FromTick, pair.ToTick));
+        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+
+        var action = DecodeLastInput()["actions"]![0]!;
+        Assert.Equal("42", (string?)action["view"]!["from_tick"]);
+        Assert.Equal("47", (string?)action["view"]!["to_tick"]);
+        Assert.Equal("32768", (string?)action["view"]!["fraction_q16"]);
+    }
+
+    [Fact]
+    public async Task SendOmitsViewWhenInterpolationHasExpired()
+    {
+        await PrepareAsync();
+        _now = 250_000;
+        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+        var lastAction = DecodeLastInput()["actions"]![0]!.AsObject();
+        Assert.True(lastAction.ContainsKey("view"));
+        Assert.Null(lastAction["view"]);
     }
 
     [Theory]
@@ -240,10 +300,11 @@ public sealed class TimelineTests : IDisposable
         return _transport.Receive("NetworkSyncPongV1", pong.ToJsonString());
     }
 
-    private ValueTask SnapshotAsync(ulong tick, ulong epoch = 1, string match = "match-1")
+    private ValueTask SnapshotAsync(ulong tick, ulong epoch = 1, string match = "match-1", ulong? lastActionId = null)
     {
         var snapshot = Fixture("snapshot-null");
         SetAnchor(snapshot, epoch, tick, match);
+        snapshot["last_action_id"] = lastActionId?.ToString();
         return _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
     }
 

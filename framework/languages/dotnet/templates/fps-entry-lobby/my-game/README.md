@@ -231,6 +231,11 @@ Join the same duel with two distinct player IDs. The match Room runs at 30 Hz
 with 20 Hz full snapshots and disables Room relocation. The sync client sends
 a held movement direction and one-shot aim directions. The server applies
 movement and shooting during its simulation step.
+Hit checks rewind other players' body boxes to the view time shown on screen
+(lag compensation); the shooter origin and walls stay at their current positions.
+Position capture and rewind are implemented in
+`server/MyGame.Match/Infrastructure/ZLink/NetworkSyncRoom.cs`, while target box
+selection is in `server/MyGame.Match/Domain/RoomState.cs`.
 
 Run the standalone scenario with
 `./run-e2e.sh --local --scenario network-sync` or

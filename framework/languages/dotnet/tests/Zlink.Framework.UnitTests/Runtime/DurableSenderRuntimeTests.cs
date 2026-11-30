@@ -228,9 +228,10 @@ public sealed partial class StatefulServiceRuntimeTests
     private static async Task RunDurableSenderCaseAsync(MeshOperationKind kind, string scenario)
     {
         var expiresBeforeRoute = scenario == "expired-before-route";
+        var absentBeforeRoute = scenario == "absent";
         var connectsAfterSubmit = scenario == "ready-after-submit";
-        var clock =
-            expiresBeforeRoute || connectsAfterSubmit ? new ControllableTimeProvider() : null;
+        var usesControllableClock = expiresBeforeRoute || absentBeforeRoute || connectsAfterSubmit;
+        var clock = usesControllableClock ? new ControllableTimeProvider() : null;
         await using var native = Systems.Zlink.Zlink.CreateContext();
         var countedContext = expiresBeforeRoute
             ? new MeshNodeShutdownSealTests.CanonicalRequestContext(native)
@@ -239,7 +240,7 @@ public sealed partial class StatefulServiceRuntimeTests
             (IContext?)countedContext ?? native,
             "mesh",
             deadlineTimeProvider: clock,
-            receivePollerFactory: expiresBeforeRoute
+            receivePollerFactory: expiresBeforeRoute || absentBeforeRoute
                 ? () =>
                     new MeshNodeShutdownSealTests.CanonicalRequestPoller(
                         Systems.Zlink.Zlink.CreatePoller()
@@ -280,12 +281,17 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         source.Start();
         target.Start();
-        var timeout = TimeSpan.FromSeconds(2);
+        var defaultRequestDeadline =
+            new Zlink.Framework.Runtime.Configuration.ZLinkFrameworkRegistration().DefaultRequestTimeout;
+        var timeout = connectsAfterSubmit ? defaultRequestDeadline : TimeSpan.FromSeconds(2);
         var observationBound = TimeSpan.FromSeconds(5);
+        // The terminal is published through the source operation lane; the spec bounds the
+        // operation by its deadline but not how soon the terminal reaches this observer.
+        var terminalObservationBound = defaultRequestDeadline;
         if (scenario == "withheld")
         {
             source.ConnectPeer(targetEndpoint, target.RoutingId);
-            using var admissionBound = new CancellationTokenSource(observationBound);
+            using var admissionBound = new CancellationTokenSource(defaultRequestDeadline);
             var route = source.ObservePeerRoute(target.RoutingId);
             while (route.ReadyGeneration == 0)
             {
@@ -403,7 +409,7 @@ public sealed partial class StatefulServiceRuntimeTests
             // The pending operation owns its deadline before the target route is ready.
             Assert.Equal(0UL, source.ObservePeerRoute(target.RoutingId).ReadyGeneration);
             Assert.Equal(1, source.PendingOperationCount);
-            if (expiresBeforeRoute)
+            if (expiresBeforeRoute || absentBeforeRoute)
             {
                 clock.AdvanceMonotonic(timeout + TimeSpan.FromMilliseconds(1));
                 source.SignalReceiveOwner();
@@ -436,7 +442,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 record.ReplyJoin(ActorJoinResult.Accepted, Array.Empty<Message>())
             );
         }
-        var completion = await completed.Task.WaitAsync(observationBound);
+        var completion = await completed.Task.WaitAsync(terminalObservationBound);
         Assert.Equal(operation, completion.OperationId);
         Assert.Equal(kind, completion.OperationKind);
         var expected = scenario switch

@@ -748,12 +748,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         const stateful::object_ref_t &)>;
     using actor_join_committed_authority_adopter_t =
       std::function<bool (const stateful::object_ref_t &, std::uint64_t, std::uint64_t)>;
-    void
-    configure_actor_join_relocation (actor_join_relocation_prepare_validator_t prepare_validator,
-                                     actor_join_recovery_consumer_t recovery_consumer,
-                                     actor_relocation_authority_resolver_t authority_spot_resolver,
-                                     actor_join_recovery_rollback_t recovery_rollback,
-                                     actor_join_committed_authority_adopter_t authority_adopter);
+    void configure_actor_join_relocation (
+      actor_join_relocation_prepare_validator_t prepare_validator,
+      actor_join_recovery_consumer_t recovery_consumer,
+      actor_relocation_authority_resolver_t authority_spot_resolver,
+      actor_join_recovery_rollback_t recovery_rollback,
+      actor_join_committed_authority_adopter_t authority_adopter,
+      std::function<task_t<void> ()> discard_unclaimed_admissions = {});
     void configure_instance_spot_operations (
       std::shared_ptr<zlink::framework::location_repository_t> store,
       std::shared_ptr<stateful::relocation_store_port_t> relocations,
@@ -847,6 +848,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     spot_handle_t entry_spot ();
     spot_handle_t get_or_create_spot (std::string spot_id);
     task_t<spot_handle_t> get_or_create_spot_async (std::string spot_id);
+    task_t<spot_handle_t> get_or_create_spot_async (std::string spot_id,
+                                                    std::optional<stateful::object_ref_t> reserved,
+                                                    std::string stable_type);
     actor_handle_t create_actor (std::string actor_type, std::string actor_id);
     task_t<actor_handle_t> create_reserved_actor_async (std::string actor_type,
                                                         stateful::object_ref_t reserved);
@@ -1175,6 +1179,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     actor_join_relocation_prepare_validator_t _actor_join_relocation_prepare_validator;
     actor_join_recovery_consumer_t _actor_join_recovery_consumer;
     actor_join_recovery_rollback_t _actor_join_recovery_rollback;
+    std::function<task_t<void> ()> _discard_unclaimed_actor_join_admissions;
     actor_relocation_authority_resolver_t _actor_relocation_authority_resolver;
     actor_join_committed_authority_adopter_t _actor_join_committed_authority_adopter;
     std::shared_ptr<const instance_spot_activation_materializer_t> _instance_spot_materializer;
@@ -1289,6 +1294,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<stateful::object_ref_t> targets;
         std::vector<std::optional<authority_snapshot_t>> ready;
         std::vector<protocol::relocation_object_t> wire_objects;
+        std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
         std::optional<stateful::aggregate_relocation_fence_t> authority_fence;
         std::vector<session_route_state_t> session_routes;
         relocation_target_phase_t phase = relocation_target_phase_t::waiting_cutover;
@@ -1338,6 +1344,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<protocol::relocation_object_t> wire_objects;
         std::vector<protocol::session_relocation_route_t> session_routes;
         stateful::relocation_restore_identity_t restore_identity;
+        std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
     };
     std::map<relocation_attempt_key_t, pending_relocation_assembly_t> _relocation_assemblies;
     static constexpr auto relocation_assembly_retention = std::chrono::seconds (10);

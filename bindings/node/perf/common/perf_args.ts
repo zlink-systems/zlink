@@ -3,9 +3,9 @@
 'use strict';
 
 const MIN_MSG_SIZE = 29;
-const STANDARD_MSG_SIZES = [64, 256, 1024, 65536, 131072, 262144];
+const STANDARD_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const STREAM_MSG_SIZES = [64, 256, 1024, 65536];
-const MULTI_MSG_SIZES = [64, 256, 1024, 4096, 65536, 131072];
+const MULTI_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const DEFAULT_SINGLE_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss', 'inproc', 'ipc'];
 const DEFAULT_MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss'];
 const MULTI_PATTERN_NAMES = [

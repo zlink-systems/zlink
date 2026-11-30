@@ -92,9 +92,26 @@ function targetFixture(runtime = new ZLinkHostServiceRelocationRuntime({}), mesh
       authenticatedSourceNodeRid: 'source',
       prepareFingerprint: 'exact-prepare',
       reservation: {
-        plan: { targetDescriptor: { meshName } },
-        commit: (acceptedRequests) => store.commitAggregate({ acceptedRequests }),
-        abort: () => store.abortAggregate()
+        plan: {
+          targetDescriptor: { meshName, rid: 'target' },
+          targetDescriptorLifecycleGeneration: 6n,
+          targetOwner: { ownerId: 'target-owner', leaseGeneration: 14n },
+          participants: []
+        },
+        prepared: {
+          plan: {
+            envelope: { aggregateId: '00000000-0000-0000-0000-000000000017', aggregateGeneration: 1n },
+            participants: [],
+            targetDescriptor: { meshName, rid: 'target' },
+            targetDescriptorLifecycleGeneration: 6n,
+            capacity: { actors: 0, spots: 0 },
+            targetOwner: { ownerId: 'target-owner', leaseGeneration: 14n }
+          },
+          fence: {
+            aggregateId: { value: '00000000-0000-0000-0000-000000000017' },
+            aggregateGeneration: 1n
+          }
+        }
       }
     },
     staging: {

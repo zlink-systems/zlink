@@ -168,7 +168,7 @@ DEFAULT_PATTERNS = (
     "PUBSUB",
     "STREAM",
 )
-DEFAULT_MSG_SIZES = ("64", "256", "1024", "4096", "65536", "131072")
+DEFAULT_MSG_SIZES = ("64", "256", "1024", "4096", "16384", "65536")
 DEFAULT_STREAM_MSG_SIZES = ("64", "256", "1024", "65536")
 # C parity: no multi pattern currently uses the control-plane transport set.
 CONTROL_PLANE_PATTERNS = ()
@@ -992,7 +992,7 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
             # runner: --pattern STREAM so RESULT lines match the
             # Python runner parser. Server teardown remains owned by the
             # runner's control channel after the client exits.
-            stream_client_bin = _ensure_stream_client(reuse_build=args.reuse_build)
+            stream_client_bin = Path(env["PERF_STREAM_CLIENT_BIN"])
             stream_clients = clients
             non_tcp_max = os.environ.get("PERF_STREAM_NON_TCP_CLIENTS_MAX") or os.environ.get(
                 "PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX", "10000"
@@ -1395,8 +1395,11 @@ def main(argv=None):
     if args.pin_cpu and not pin_current_process_cpu0():
         print("warning: cpu pinning requested but could not pin to cpu 0", file=sys.stderr)
     patterns = _parse_patterns(args.pattern)
-    if args.reuse_build and "STREAM" in patterns:
-        _ensure_stream_client(reuse_build=True)
+    stream_client_bin = (
+        _ensure_stream_client(reuse_build=args.reuse_build)
+        if "STREAM" in patterns
+        else None
+    )
     transports = _parse_transports(args.transports)
     requested_msg_sizes = _requested_msg_sizes(args)
     clients = _options_clients_display(patterns, args.clients)
@@ -1406,6 +1409,8 @@ def main(argv=None):
     configs = _selected_configs(patterns, transports, requested_msg_sizes)
 
     env = dict(os.environ)
+    if stream_client_bin is not None:
+        env["PERF_STREAM_CLIENT_BIN"] = str(stream_client_bin)
     env["PYTHONPATH"] = str(DEFAULT_PYTHONPATH.resolve())
     env["PERF_MULTI_DURATION_SECONDS"] = str(args.duration)
     env["PERF_MULTI_LATENCY_DURATION_SECONDS"] = args.latency_duration

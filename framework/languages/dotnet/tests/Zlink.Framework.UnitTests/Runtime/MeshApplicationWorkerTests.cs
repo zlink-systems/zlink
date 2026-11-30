@@ -752,7 +752,7 @@ public sealed class MeshApplicationWorkerTests
             release.TrySetResult();
             await stopped.WaitAsync(TimeSpan.FromSeconds(5));
             await returned.Task;
-            Assert.Throws<ObjectDisposedException>(() => first.Parts[0].Size);
+            Assert.True(MessageTestAssertions.IsDisposed(first.Parts[0]));
             await runner.StopAsync();
             Assert.Empty(failures.Errors);
         }
@@ -840,7 +840,7 @@ public sealed class MeshApplicationWorkerTests
             Assert.False(stopped.IsCompleted);
             release.TrySetResult();
             await stopped.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Throws<ObjectDisposedException>(() => first.Parts[0].Size);
+            Assert.True(MessageTestAssertions.IsDisposed(first.Parts[0]));
             await runner.StopAsync();
             Assert.Empty(failures.Errors);
         }

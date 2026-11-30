@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
@@ -579,18 +580,56 @@ void settlement_after_target_destroy (bool drain)
         source.thread.join ();
         EXPECT_EQ (source.exit_code, 0);
         EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::stopped);
+        fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + 3s);
+        const auto has_field = [] (const fw::log_record_t &record, std::string_view key,
+                                   std::string_view value) {
+            return std::ranges::any_of (record.fields, [&] (const fw::log_field_t &field) {
+                return field.key == key && field.value == value;
+            });
+        };
+        std::size_t failed_joins = 0;
+        std::size_t deadline_diagnostics = 0;
         for (const auto &record : source.app.logging ().captured_records ()) {
+            if (record.message == "message flow" && has_field (record, "packet", "JoinSpot")
+                && has_field (record, "actor", actor_id)
+                && has_field (record, "outcome", "failed")) {
+                ++failed_joins;
+                if (has_field (record, "error_message",
+                               "Actor Join authority unsettled at stop deadline"))
+                    ++deadline_diagnostics;
+            }
             if (record.message == "zlink.runtime.spot.join_drain_unfinished") {
                 EXPECT_EQ (drain_log, nullptr);
                 drain_log = &record;
             }
         }
+        EXPECT_EQ (deadline_diagnostics, 1u) << "Source Actor Join stop deadline diagnostics";
+        EXPECT_EQ (failed_joins, deadline_diagnostics) << "Duplicate Source Actor Join failure";
     }
     std::lock_guard lock (evidence.mutex);
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
-        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
+        // leaves one diagnostic record carrying the unit and the reason.
+        ASSERT_TRUE (infrastructure_failure->task ().await_ready ());
+        const auto diagnostic = infrastructure_failure->task ().result_for (wait_budget);
+        ASSERT_TRUE (diagnostic);
+        ASSERT_TRUE (*diagnostic);
+        ASSERT_NE (diagnostic->value (), nullptr);
+        try {
+            std::rethrow_exception (diagnostic->value ());
+        }
+        catch (const fw::framework_exception_t &error) {
+            const std::string_view what = error.what ();
+            EXPECT_EQ (error.kind (), fw::framework_error_kind_t::unavailable) << what;
+            EXPECT_NE (what.find ("authority unsettled at stop deadline"), std::string_view::npos)
+              << what;
+            EXPECT_NE (what.find (actor_id), std::string_view::npos) << what;
+        }
+        catch (...) {
+            ADD_FAILURE () << "stop-deadline diagnostic is not a framework exception";
+        }
         ASSERT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 1)
           << "Source Actor did not receive exactly one deferred Join completion";
         const auto source_completion = std::ranges::find (evidence.completion_owners, first_rid);

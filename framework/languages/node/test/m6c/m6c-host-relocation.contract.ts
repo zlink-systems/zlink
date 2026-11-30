@@ -1,14 +1,21 @@
 import {
+  ZLinkInMemoryProviderLocationStore,
+  storeKey
+} from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
+import { RelocationReplyStore } from '../../packages/framework/src/runtime/locations/relocation-reply-store';
+import {
   ZLinkMessageFlowDelivery,
   type ZLinkDiagnosticRecord
 } from '../../packages/framework/src/runtime/diagnostics/message-flow-delivery';
 import diagnosticLog = require('../../packages/framework/src/runtime/diagnostics/diagnostic-log');
 import {
   commitAuthorityRelocation,
-  encodeAuthorityAggregate
+  encodeAuthorityAggregate,
+  standaloneActorOwnerChange
 } from '../../packages/framework/src/runtime/locations/authority-relocation-record';
 import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
 import { MessageChannel } from 'node:worker_threads';
+import path from 'node:path';
 import { ZLinkSpotActivation } from '../../packages/framework/src/runtime/spots/spot-activation-state';
 import { ZLinkSpotTimerRegistry } from '../../packages/framework/src/runtime/spots/spot-timer';
 import { ServiceRelocationObjectCaptureOwner } from '../../packages/framework/src/runtime/foundation/service-relocation-object-owner';
@@ -42,15 +49,16 @@ import { frameworkErrorMappingFixture } from './framework-error-mapping-fixture'
 import { Message, RequestResult, SubmitResult } from '@zlink-systems/zlink';
 import { ZLinkSpotKind } from '../../packages/framework/src/contracts';
 import type {
+  ZLinkAggregateFence,
   ZLinkAuthorityKey,
-  ZLinkAuthoritySnapshot
+  ZLinkAuthoritySnapshot,
+  ZLinkLocationOwnerToken
 } from '../../packages/framework/src/runtime/locations/internal-location-contracts';
 import { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
 import {
-  standaloneActorInventory,
+  standaloneActorInventoryDigest,
   ZLinkAggregateInventoryStore
 } from '../../packages/framework/src/runtime/locations/aggregate-inventory-store';
-import { ZLinkInMemoryProviderLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
 import {
   createServiceRelocationId,
   decodeQueuedHandoffPacket,
@@ -613,7 +621,6 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('source-owner', 3n);
   let preparations = 0;
-  // Location runtime §3.4 and §8.3 keep standalone Actor Prepare on the authority row.
   const compareExchange = harness.location.compareExchangeAuthority.bind(harness.location);
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
     if (mutation.relocation?.phase === 'prepared') preparations++;
@@ -1056,8 +1063,7 @@ function targetCasFixture() {
     }
   };
   const commit = (
-    runtime: ZLinkHostServiceRelocationRuntime,
-    submit: () => Promise<{ kind: 'committed' | 'stale' }>
+    runtime: ZLinkHostServiceRelocationRuntime
   ): Promise<ZLinkAuthoritySnapshot | undefined> => {
     return (
       runtime as unknown as {
@@ -1080,24 +1086,29 @@ function targetCasFixture() {
         staging: { primaryAuthorityKey: actorKey, envelope, hidden: new Map() }
       },
       {
-        commit: submit,
-        plan: {
-          envelope,
-          participants: [
-            {
-              key: actorKey,
-              expected,
-              ownerTransition: 'newOwner',
-              authorityPayload,
-              membershipMutation: Buffer.from('membership')
+        prepared: {
+          fence: {
+            aggregateId: { value: envelope.aggregateId },
+            aggregateGeneration: envelope.aggregateGeneration
+          },
+          plan: {
+            envelope,
+            participants: [
+              {
+                key: actorKey,
+                expected,
+                ownerTransition: 'newOwner',
+                authorityPayload,
+                membershipMutation: Buffer.from('membership')
+              }
+            ],
+            targetDescriptor: { meshName: 'mesh-a', rid: target.nodeRid },
+            targetDescriptorLifecycleGeneration: target.nodeGeneration,
+            capacity: expected.allocation.capacity,
+            targetOwner: {
+              ownerId: target.ownerId,
+              leaseGeneration: target.ownerLeaseGeneration
             }
-          ],
-          targetDescriptor: { meshName: 'mesh-a', rid: target.nodeRid },
-          targetDescriptorLifecycleGeneration: target.nodeGeneration,
-          capacity: expected.allocation.capacity,
-          targetOwner: {
-            ownerId: target.ownerId,
-            leaseGeneration: target.ownerLeaseGeneration
           }
         }
       }
@@ -1109,13 +1120,10 @@ function targetCasFixture() {
     committedAuthority,
     // The settlement retry timer is unref'd like every runtime timer; the
     // test keeps its own event loop alive while the settlement runs.
-    commit: async (
-      runtime: ZLinkHostServiceRelocationRuntime,
-      submit: () => Promise<{ kind: 'committed' | 'stale' }>
-    ) => {
+    commit: async (runtime: ZLinkHostServiceRelocationRuntime) => {
       const keepAlive = setInterval(() => undefined, 1_000);
       try {
-        return await commit(runtime, submit);
+        return await commit(runtime);
       } finally {
         clearInterval(keepAlive);
       }
@@ -1201,18 +1209,18 @@ test('target-only CAS reconciles an unknown response to the exact committed owne
   const fixture = targetCasFixture();
   let current = fixture.expected;
   let writes = 0;
-  const submit = async (): Promise<{ kind: 'committed' | 'stale' }> => {
-    writes += 1;
-    current = fixture.committedAuthority;
-    throw new Error('commit response lost');
-  };
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     locationStore: () => ({
+      commitAggregate: async () => {
+        writes += 1;
+        current = fixture.committedAuthority;
+        throw new Error('commit response lost');
+      },
       readAuthority: async () => current
     })
   } as never);
-  const committed = await fixture.commit(runtime, submit);
+  const committed = await fixture.commit(runtime);
 
   assert.equal(writes, 1);
   assert.equal(committed?.ownerId, target.ownerId);
@@ -1229,8 +1237,15 @@ test('target CAS propagates public Store invalid key during reconciliation', asy
     readAggregateForCommitRetry(prepared: unknown): Promise<unknown>;
   };
   await assert.rejects(
-    read.readAggregateForCommitRetry({ plan: { participants: [{ key: { value: '' } }] } }),
-    TypeError
+    read.readAggregateForCommitRetry({
+      plan: {
+        targetDescriptor: { rid: 'target' },
+        targetDescriptorLifecycleGeneration: 1n,
+        targetOwner: { ownerId: 'target-owner', leaseGeneration: 1n },
+        participants: [{ key: { value: '' } }]
+      }
+    }),
+    { name: 'TypeError', message: /authority key/ }
   );
 });
 
@@ -1242,14 +1257,14 @@ for (const validationError of [
     test(`target CAS propagates ${validationError.name} from Store ${operation}`, async () => {
       const fixture = targetCasFixture();
       let calls = 0;
-      const submit = async (): Promise<{ kind: 'committed' | 'stale' }> => {
-        if (operation === 'commit' && ++calls === 1) throw validationError;
-        if (operation === 'lease') throw new Error('commit response lost');
-        return { kind: 'stale' };
-      };
       const runtime = new ZLinkHostServiceRelocationRuntime({
         requests: fixtureRequestRuntime(),
         locationStore: () => ({
+          commitAggregate: async () => {
+            if (operation === 'commit' && ++calls === 1) throw validationError;
+            if (operation === 'lease') throw new Error('commit response lost');
+            return { kind: 'stale' };
+          },
           readAuthority: async () => {
             if (operation === 'read' && ++calls === 1) throw validationError;
             return fixture.expected;
@@ -1260,7 +1275,7 @@ for (const validationError of [
           }
         })
       } as never);
-      await assert.rejects(fixture.commit(runtime, submit), (error) => error === validationError);
+      await assert.rejects(fixture.commit(runtime), (error) => error === validationError);
       assert.equal(calls, 1, 'caller validation cannot be retried as an unknown Store result');
     });
   }
@@ -1270,15 +1285,15 @@ test('target CAS resubmits indeterminate results with no deadline while the targ
   const fixture = targetCasFixture();
   let current = fixture.expected;
   let writes = 0;
-  const submit = async (): Promise<{ kind: 'committed' | 'stale' }> => {
-    writes += 1;
-    if (writes < 3) throw new Error('commit response lost before the write');
-    current = fixture.committedAuthority;
-    return { kind: 'committed' };
-  };
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     locationStore: () => ({
+      commitAggregate: async () => {
+        writes += 1;
+        if (writes < 3) throw new Error('commit response lost before the write');
+        current = fixture.committedAuthority;
+        return { kind: 'committed' };
+      },
       readAuthority: async () => current,
       readOwnerLease: async (ownerId: string) => ({
         kind: 'found',
@@ -1288,7 +1303,7 @@ test('target CAS resubmits indeterminate results with no deadline while the targ
       })
     })
   } as never);
-  const committed = await fixture.commit(runtime, submit);
+  const committed = await fixture.commit(runtime);
   assert.equal(writes, 3, 'the same NewOwner CAS is resubmitted, never abandoned');
   assert.equal(committed?.ownerId, target.ownerId);
 });
@@ -1299,18 +1314,18 @@ test(
   async () => {
     const fixture = targetCasFixture();
     let writes = 0;
-    const submit = async (): Promise<{ kind: 'committed' | 'stale' }> => {
-      writes += 1;
-      throw new Error('commit result unknown');
-    };
     const runtime = new ZLinkHostServiceRelocationRuntime({
       requests: fixtureRequestRuntime(),
       locationStore: () => ({
+        commitAggregate: async () => {
+          writes += 1;
+          throw new Error('commit result unknown');
+        },
         readAuthority: async () => fixture.expected,
         readOwnerLease: async () => ({ kind: 'missing', storeNow: new Date() })
       })
     } as never);
-    assert.equal(await fixture.commit(runtime, submit), undefined);
+    assert.equal(await fixture.commit(runtime), undefined);
     assert.equal(writes, 1);
   }
 );
@@ -1321,13 +1336,13 @@ test(
   async () => {
     const fixture = targetCasFixture();
     let writes = 0;
-    const submit = async (): Promise<{ kind: 'committed' | 'stale' }> => {
-      writes += 1;
-      return { kind: 'stale' };
-    };
     const runtime = new ZLinkHostServiceRelocationRuntime({
       requests: fixtureRequestRuntime(),
       locationStore: () => ({
+        commitAggregate: async () => {
+          writes += 1;
+          return { kind: 'stale' };
+        },
         readAuthority: async () => fixture.expected,
         readOwnerLease: async (ownerId: string) => ({
           kind: 'found',
@@ -1337,7 +1352,7 @@ test(
         })
       })
     } as never);
-    assert.equal(await fixture.commit(runtime, submit), undefined);
+    assert.equal(await fixture.commit(runtime), undefined);
     assert.equal(writes, 1);
   }
 );
@@ -1677,9 +1692,10 @@ test('target-ready application authority contains no relocation publication', ()
   assert.equal(Buffer.from(projected).subarray(0, 4).toString(), 'ZLAU');
 });
 
-test('ActorJoin target keeps the route cache intact and preserves post-open relay order', async () => {
+test('ActorJoin without captured requests normalizes before completion and preserves Session route order', async () => {
   const events: string[] = [];
   const actor = { context: { actorId: 'actor-join', meshName: 'mesh-a' } };
+  const key = encodeAuthorityKey('actor', actor.context.actorId);
   const nativeRef = { actorId: 'actor-join', generation: 5n, nodeRid: 'target' };
   const authority = {
     kind: 'snapshot',
@@ -1710,10 +1726,13 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
         _relocationId: string,
         _actor: unknown,
         _actorRef: unknown,
-        submitSourceLeave: (sourceNodeRid: string) => Promise<void>
+        submitSourceLeave: (sourceNodeRid: string) => Promise<void>,
+        _signal?: AbortSignal,
+        beforeJoinCompletion?: () => Promise<void>
       ) {
         events.push('onJoined');
         await submitSourceLeave('source');
+        await beforeJoinCompletion?.();
         events.push('accepted');
         return true;
       }
@@ -1753,8 +1772,8 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
     memberships: []
   };
   const hidden = {
-    authorityKey: encodeAuthorityKey('actor', actor.context.actorId).value,
-    actor
+    actor,
+    replayPackets: []
   };
   const stage = {
     offer: { prepareFingerprint: 'actor-join' },
@@ -1770,8 +1789,9 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
       }
     },
     staging: {
+      primaryAuthorityKey: key,
       envelope,
-      hidden: new Map([[hidden.authorityKey, hidden]])
+      hidden: new Map([[key.value, hidden]])
     },
     phase: 'ready',
     lane: Promise.resolve(),
@@ -1795,10 +1815,10 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
     'onJoined',
     'sourceLeave:submit',
     'sourceLeave:warning',
+    'publication:clear',
     'accepted',
     'command44',
-    'dispatch:open',
-    'publication:clear'
+    'dispatch:open'
   ]);
 });
 
@@ -2318,12 +2338,20 @@ test('ActorJoin threads the admission-advertised chunk cap into the state chunk 
 
 test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () => {
   // .NET AuthorityAggregateRelocationTests.Single_actor_inventory_hashes_the_canonical_utf8_of_opaque_store_versions.
-  const { digest } = standaloneActorInventory(
-    { value: 'zla1:a:golden-actor' } as ZLinkAuthorityKey,
-    'v"\u2028\u{1f680}\n\u0001',
-    Buffer.from('abc')
+  const golden = require(
+    path.resolve(
+      process.cwd(),
+      '../../../framework/runtime/protocol/golden/aggregate-storage-v1.json'
+    )
+  ).standaloneActorOpaqueStoreVersion;
+  const digest = standaloneActorInventoryDigest(
+    {
+      value: `zla1:a:${Buffer.byteLength(golden.input.actorId)}:${golden.input.actorId}`
+    } as ZLinkAuthorityKey,
+    { value: golden.input.expectedStoreVersion } as ZLinkAuthoritySnapshot['storeVersion'],
+    Buffer.from(golden.input.payloadHex, 'hex')
   );
-  assert.equal(digest, '41caf8f396eaff59b4500fbdda6f4bc7651522c4b375d40602ee851e77504446');
+  assert.equal(digest, golden.expected.digestSha256);
 });
 
 test('standalone Actor Join seals and restores without inventory records', async () => {
@@ -2487,7 +2515,13 @@ for (const observed of [
           targetDescriptorLifecycleGeneration: second.generation
         });
       if (observed !== 'normalized-target')
-        assert.deepEqual(await harness.location.commitAggregate({}), { kind: 'committed' });
+        assert.deepEqual(
+          await harness.location.commitAggregate({
+            aggregateId: { value: '00000000-0000-0000-0000-000000000092' } as never,
+            aggregateGeneration: 1n
+          }),
+          { kind: 'committed' }
+        );
       if (observed === 'steady') {
         const current = await harness.location.readAuthority();
         assert.equal(current.kind, 'snapshot');
@@ -3874,41 +3908,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     ownerLeaseGeneration: 14n,
     storeVersion: 'target-entry-v1'
   });
-  const completionBlobs = new Map<string, Buffer>();
-  const relocationStore = {
-    async put(reference: { value: string }, bytes: Uint8Array, retentionMs: number) {
-      completionBlobs.set(reference.value, Buffer.from(bytes));
-      return {
-        kind: 'stored' as const,
-        storeNow: new Date(),
-        expiresAt: new Date(Date.now() + retentionMs)
-      };
-    },
-    async read(reference: { value: string }) {
-      const bytes = completionBlobs.get(reference.value);
-      return bytes === undefined
-        ? { kind: 'missing' as const, storeNow: new Date() }
-        : {
-            kind: 'found' as const,
-            bytes,
-            storeNow: new Date(),
-            expiresAt: new Date(Date.now() + 86400000)
-          };
-    },
-    async delete(reference: { value: string }) {
-      completionBlobs.delete(reference.value);
-    },
-    async renew(_reference: { value: string }, retentionMs: number) {
-      return {
-        kind: 'renewed' as const,
-        storeNow: new Date(),
-        expiresAt: new Date(Date.now() + retentionMs)
-      };
-    }
-  };
   const common = {
     registration,
-    relocationStore,
     locationStore: () => location,
     liveDescriptors: async () => [targetDescriptor],
     completions: () => undefined,
@@ -3924,9 +3925,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         ? {
             ...location,
             async compareExchangeAuthority(key: unknown, expected: any, mutation: any) {
-              if (mutation.relocation !== undefined)
-                return location.compareExchangeAuthority(key, expected, mutation);
-              assert.fail('Missing must not attempt source Preserve');
+              if (location.settlingSource) assert.fail('Missing must not attempt source Preserve');
+              return location.compareExchangeAuthority(key, expected, mutation);
             },
             async readAuthority() {
               const current = await location.readAuthority();
@@ -3964,6 +3964,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceQuiescenceChanged: () =>
       options.sourceQuiescenceChanged?.(sourceRuntime.isSafeToShutdown())
   } as never);
+  const settleSourceAuthority = sourceRuntime.settleSourceAuthority.bind(sourceRuntime);
+  sourceRuntime.settleSourceAuthority = (...args) =>
+    location.observeSourceSettlement(() => settleSourceAuthority(...args));
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
@@ -4392,6 +4395,7 @@ function actorJoinLocationStore(
   let commits = 0;
   let aborts = 0;
   let preserves = 0;
+  let settlingSource = false;
   let phaseWrites = 0;
   const progress: (Record<string, unknown> | undefined)[] = [];
   function publishOwnerChange(
@@ -4413,13 +4417,23 @@ function actorJoinLocationStore(
       ownerLeaseGeneration: owner.leaseGeneration,
       allocation: { ...current.allocation, descriptor, descriptorLifecycleGeneration }
     };
-    if (relocation !== undefined) {
-      progress.push(
-        encodeAuthorityAggregate(undefined, relocation)?.relocation as Record<string, unknown>
-      );
-    }
+    if (relocation !== undefined) recordProgress(relocation);
   }
+  function recordProgress(relocation?: ZLinkAuthoritySnapshot['relocation']) {
+    progress.push(
+      encodeAuthorityAggregate(undefined, relocation)?.relocation as
+        Record<string, unknown> | undefined
+    );
+  }
+  const replyProvider = new ZLinkInMemoryProviderLocationStore();
+  const writerCondition = (writer: ZLinkLocationOwnerToken) => ({
+    kind: 'value' as const,
+    key: storeKey(`fixture-writer:${writer.ownerId}`),
+    expected: Buffer.from(writer.leaseGeneration.toString())
+  });
+  const relocationReplies = new RelocationReplyStore(replyProvider, writerCondition);
   return {
+    relocationReplies,
     get progress() {
       return [...progress];
     },
@@ -4428,6 +4442,17 @@ function actorJoinLocationStore(
     },
     get aborts() {
       return aborts;
+    },
+    get settlingSource() {
+      return settlingSource;
+    },
+    async observeSourceSettlement<T>(operation: () => Promise<T>): Promise<T> {
+      settlingSource = true;
+      try {
+        return await operation();
+      } finally {
+        settlingSource = false;
+      }
     },
     get preserves() {
       return preserves;
@@ -4461,12 +4486,7 @@ function actorJoinLocationStore(
       prepared = request;
       if (request.participants[0]?.relocation !== undefined) {
         current = { ...current, relocation: request.participants[0].relocation };
-        progress.push(
-          encodeAuthorityAggregate(undefined, current.relocation)?.relocation as Record<
-            string,
-            unknown
-          >
-        );
+        recordProgress(current.relocation);
       }
       return {
         kind: 'prepared',
@@ -4476,24 +4496,44 @@ function actorJoinLocationStore(
         }
       };
     },
-    async commitAggregate(fence: any) {
+    async commitAggregate(fence: ZLinkAggregateFence) {
+      commits += 1;
+      events.push('cas');
       const participant = prepared.participants[0];
       if (participant.expectedStoreVersion.value !== current.storeVersion.value) {
         return { kind: 'stale' };
       }
-      publishOwnerChange(
-        participant.authorityPayload,
-        participant.relocation === undefined
-          ? undefined
-          : commitAuthorityRelocation(
-              participant.relocation,
-              fence.aggregateId.value,
-              fence.acceptedRequests?.get(participant.authorityKey.value)
-            ),
-        prepared.targetOwner,
-        prepared.targetDescriptor,
-        prepared.targetDescriptorLifecycleGeneration
+      const replies = (fence.capturedRequests ?? []).map((request) =>
+        RelocationReplyStore.accepted(request, prepared.targetOwner)
       );
+      if (replies.length > 0) {
+        const writer = writerCondition(prepared.targetOwner);
+        const saved = await replyProvider.write({
+          conditions: replies.map(({ key }) => ({ kind: 'missing', key })),
+          mutations: [{ kind: 'put', key: writer.key, bytes: writer.expected }, ...replies]
+        });
+        assert.equal(saved.kind, 'applied');
+      }
+      current = {
+        ...current,
+        storeVersion: { value: `target-v${commits + 1}` } as never,
+        payload: Buffer.from(participant.authorityPayload),
+        relocation:
+          participant.relocation === undefined
+            ? undefined
+            : commitAuthorityRelocation(participant.relocation, fence.aggregateId.value),
+        authorityOwnerGeneration: current.authorityOwnerGeneration + 1n,
+        ownerId: prepared.targetOwner.ownerId,
+        ownerLeaseGeneration: prepared.targetOwner.leaseGeneration,
+        allocation: {
+          ...current.allocation,
+          descriptor: prepared.targetDescriptor,
+          descriptorLifecycleGeneration: prepared.targetDescriptorLifecycleGeneration
+        }
+      };
+      if (current.relocation !== undefined) {
+        recordProgress(current.relocation);
+      }
       return { kind: 'committed' };
     },
     async abortAggregate() {
@@ -4524,14 +4564,32 @@ function actorJoinLocationStore(
           relocation: { ...mutation.relocation, sourceInventorySha256: '00'.repeat(32) }
         };
       }
-      if (mutation.relocation !== undefined) {
-        progress.push(
-          encodeAuthorityAggregate(undefined, mutation.relocation ?? undefined)?.relocation as
-            Record<string, unknown> | undefined
+      if (mutation.kind === 'newOwner') {
+        commits += 1;
+        events.push('cas');
+        const change = standaloneActorOwnerChange(
+          _key as Parameters<typeof standaloneActorOwnerChange>[0],
+          current,
+          mutation
         );
+        if (change === undefined) return { kind: 'conflict', current };
+        current = {
+          ...current,
+          storeVersion: { value: 'target-v' + (commits + 1) } as never,
+          payload: Buffer.from(mutation.payload),
+          relocation: change.relocation,
+          allocation: change.allocation,
+          ownerId: change.owner.ownerId,
+          ownerLeaseGeneration: change.owner.leaseGeneration,
+          authorityOwnerGeneration: current.authorityOwnerGeneration + 1n
+        };
+        recordProgress(current.relocation);
+        return { ...current, kind: 'stored' };
       }
+      if (mutation.relocation !== undefined) recordProgress(mutation.relocation ?? undefined);
       const settlesOwner =
         mutation.relocation === undefined ||
+        (settlingSource && mutation.relocation?.phase === 'aborted') ||
         (mutation.relocation === null &&
           (current.ownerId !== initial.ownerId ||
             current.ownerLeaseGeneration !== initial.ownerLeaseGeneration));
@@ -4901,7 +4959,7 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   });
   const compare = harness.location.compareExchangeAuthority.bind(harness.location);
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
-    if (mutation.relocation !== undefined) return compare(key, expected, mutation);
+    if (!harness.location.settlingSource) return compare(key, expected, mutation);
     assert.equal(mutation.generationTransition, 'preserve');
     entered();
     await held;
@@ -4959,7 +5017,7 @@ test('uncertain Preserve response retains real source FIFO until Store readback 
     return read();
   };
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
-    if (mutation.relocation !== undefined) return compare(key, expected, mutation);
+    if (!harness.location.settlingSource) return compare(key, expected, mutation);
     const result = await compare(key, expected, mutation);
     if (uncertain) {
       uncertain = false;

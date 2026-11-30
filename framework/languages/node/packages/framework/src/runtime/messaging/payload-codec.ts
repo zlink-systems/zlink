@@ -77,10 +77,12 @@ export function encodeFrameworkPayloadMessage(
   let declaredType: Type | undefined;
   if (isZLinkMessage(payload)) {
     if (payload.isEncoded()) {
-      return rememberContentType(
-        toRuntimeMessage(payload.toEncodedPayload()),
-        ZlinkStreamContentType.Raw
-      );
+      const encodedPayload = payload.toEncodedPayload();
+      const refCount = (encodedPayload as unknown as { refCount?: () => number }).refCount;
+      if (typeof refCount === 'function' && refCount.call(encodedPayload) === 0) {
+        throw new TypeError('Cannot encode a closed Message.');
+      }
+      return rememberContentType(toRuntimeMessage(encodedPayload), ZlinkStreamContentType.Raw);
     }
     declaredType = readZLinkMessageDeclaredType(payload);
     payload = payload.decode();

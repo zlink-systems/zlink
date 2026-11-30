@@ -7,7 +7,8 @@ internal sealed record SimulationSettings
     public int MaxTicksPerWakeup { get; init; } = 4;
     public TimeSpan? WakeupBudget { get; init; }
     public TimeSpan MaxBacklog { get; init; } = TimeSpan.FromMilliseconds(500);
-    public OverloadPolicy OverloadPolicy { get; init; } = OverloadPolicy.Resync;
+    public NetworkSyncOverloadPolicy OverloadPolicy { get; init; } = NetworkSyncOverloadPolicy.Resync;
+    public NetworkSyncLateActionPolicy LateActionPolicy { get; init; } = NetworkSyncLateActionPolicy.Drop;
     public int MaxInputBytes { get; init; } = 4096;
     public int MaxInputsPerSecond { get; init; } = 120;
     public int? MaxFutureTicks { get; init; }
@@ -30,7 +31,15 @@ internal sealed record SimulationSettings
     }
 }
 
-internal enum OverloadPolicy
+/// <summary>Controls how a match handles a server tick backlog beyond its limit.</summary>
+public enum NetworkSyncOverloadPolicy
 {
     Resync
+}
+
+/// <summary>Controls how the match handles one-time actions received after their target tick.</summary>
+public enum NetworkSyncLateActionPolicy
+{
+    Drop,
+    NextTick
 }

@@ -9,8 +9,8 @@ import {
 } from '../../contracts/Locations/Stores';
 
 export class StoreBatchBoundError extends RangeError {
-  constructor() {
-    super('Store batch exceeds its bound.');
+  constructor(message: string) {
+    super(message);
   }
 }
 
@@ -123,7 +123,15 @@ export function validateStoreWriteRequest(
     }
   }
   const keys = new Set([...conditionKeys, ...mutationKeys]);
-  if (keys.size > ZLINK_PROVIDER_MAX_WRITE_KEYS || size > ZLINK_PROVIDER_MAX_WRITE_BYTES)
-    throw new StoreBatchBoundError();
+  if (keys.size > ZLINK_PROVIDER_MAX_WRITE_KEYS) {
+    throw new StoreBatchBoundError(
+      `Store batch has ${keys.size.toLocaleString('en-US')} keys; maximum is ${ZLINK_PROVIDER_MAX_WRITE_KEYS.toLocaleString('en-US')}.`
+    );
+  }
+  if (size > ZLINK_PROVIDER_MAX_WRITE_BYTES) {
+    throw new StoreBatchBoundError(
+      `Store batch is ${size.toLocaleString('en-US')} bytes; maximum is 4 MiB.`
+    );
+  }
   return keys;
 }

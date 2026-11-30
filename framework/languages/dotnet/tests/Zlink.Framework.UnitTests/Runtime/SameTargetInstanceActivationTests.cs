@@ -224,13 +224,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 "Tests.InstanceSpot",
                 "spot-ready"
             );
+            var deadline =
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                + runtime.Registration.DefaultRequestTimeout;
             var beforeReady = counter!.AuthorityReads;
             Assert.NotNull(
                 (
                     await runtime.ResolveInstanceSpotAsync(
                         address,
                         CancellationToken.None,
-                        instanceIntent: true
+                        deadline
                     )
                 ).Handle
             );
@@ -241,7 +244,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     await runtime.ResolveInstanceSpotAsync(
                         address,
                         CancellationToken.None,
-                        instanceIntent: true
+                        deadline
                     )
                 ).Handle
             );
@@ -422,14 +425,15 @@ public sealed partial class EntrySpotActorDispatchTests
             await store.ReleaseOwnerLeaseAsync(oldOwner);
             var address = new InstanceSpotIntentAddress("wrong-mesh", "wrong-type", spotId);
             await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await runtime.ResolveInstanceSpotAsync(address, CancellationToken.None)
+                await runtime.ResolveSpotHandleAsync(spotId, CancellationToken.None)
             );
             var authorityReads = counter!.AuthorityReads;
             var ownerReads = counter.EndedOwnerReads;
             var resolution = await runtime.ResolveInstanceSpotAsync(
                 address,
                 CancellationToken.None,
-                instanceIntent: true
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                    + runtime.Registration.DefaultRequestTimeout
             );
             Assert.Equal(authorityReads + 1, counter.AuthorityReads);
             Assert.Equal(ownerReads + 1, counter.EndedOwnerReads);

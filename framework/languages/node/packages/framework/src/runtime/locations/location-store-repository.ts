@@ -1,9 +1,11 @@
+import { RelocationReplyStore } from './relocation-reply-store';
 import {
   type AuthorityAggregateMarker as AggregateParticipantFenceRecord,
   encodeAuthorityAggregate,
   decodeAuthorityAggregate,
   commitAuthorityRelocation,
-  isPreparedAuthorityRelocation
+  isPreparedAuthorityRelocation,
+  standaloneActorOwnerChange
 } from './authority-relocation-record';
 import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
@@ -67,7 +69,7 @@ import {
   capacityMutations,
   capacityReservationConditions,
   capacityScope,
-  projectCapacity,
+  projectCapacity as projectCapacityCounters,
   readCapacity
 } from './capacity-counters';
 import {
@@ -244,6 +246,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private generationFloor?: Promise<bigint>;
   private storeFormatConverted = false;
   protected override readonly aggregateInventory: ZLinkAggregateInventoryStore;
+  readonly relocationReplies: RelocationReplyStore;
 
   constructor(
     provider: ZLinkLocationStore,
@@ -288,6 +291,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
     };
     this.aggregateInventory = new ZLinkAggregateInventoryStore(this.provider);
+    this.relocationReplies = new RelocationReplyStore(this.provider, (owner) =>
+      leaseValueCondition(ownerKey(owner.ownerId), owner)
+    );
   }
 
   private writeBounded(request: ZLinkStoreWriteRequest, failure: string, signal?: AbortSignal) {
@@ -319,7 +325,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     limits: ZLinkMeshNodeDescriptor['populationCapacity']
   ): ZLinkMeshNodeDescriptor['populationCapacity'] | undefined {
     const record = this.confirmedCapacities.get(capacityScope(key));
-    return record === undefined ? undefined : projectCapacity(limits, record);
+    return record === undefined ? undefined : projectCapacityCounters(limits, record);
   }
 
   async ensureStoreFormat(signal?: AbortSignal): Promise<void> {
@@ -506,6 +512,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         snapshot.storeVersion.value !== expectedStoreVersion.value
       ) {
         return { kind: 'conflict', current: snapshot };
+      }
+      if (mutation.kind === 'newOwner') {
+        const result = await this.publishStandaloneActorOwner(
+          key,
+          current.value.version,
+          record,
+          snapshot,
+          mutation,
+          signal
+        );
+        if (result !== undefined) return result;
+        await macrotaskBoundary();
+        continue;
       }
       const aggregateAbort =
         record.aggregate === undefined
@@ -769,6 +788,124 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const { kind: _kind, ...withoutKind } = stored;
       return { kind: 'stored', ...withoutKind };
     }
+  }
+
+  private async publishStandaloneActorOwner(
+    key: ZLinkAuthorityKey,
+    version: ZLinkStoreVersion,
+    record: AuthorityRecord,
+    current: ZLinkAuthoritySnapshot,
+    mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>,
+    signal?: AbortSignal
+  ): Promise<ZLinkAuthorityCompareExchangeResult | undefined> {
+    if (record.aggregate !== undefined) return { kind: 'conflict', current };
+    const change = standaloneActorOwnerChange(key, current, mutation);
+    if (change === undefined) return { kind: 'conflict', current };
+    const { actor, owner, allocation, relocation } = change;
+    const rowKey = authorityKey(key.value);
+    const { meshName, rid: nodeRid } = allocation.descriptor;
+    const descriptorKey = meshKey(meshName, nodeRid);
+    const leaseKey = ownerKey(owner.ownerId);
+    const [leaseRead, descriptorRead, generations] = await Promise.all([
+      this.provider.read(leaseKey, signal),
+      this.provider.read(descriptorKey, signal),
+      this.issueAuthorityGenerations(key, [AUTHORITY_OWNER_COUNTER], signal)
+    ]);
+    if (
+      leaseRead.kind === 'missing' ||
+      !matchesLiveOwnerLease(leaseRead, owner.ownerId, owner.leaseGeneration) ||
+      generations === undefined
+    ) {
+      return generations === undefined
+        ? { kind: 'generationExhausted' }
+        : { kind: 'conflict', current };
+    }
+    if (descriptorRead.kind === 'missing') return { kind: 'conflict', current };
+    const descriptor = reviveMeshDescriptor(
+      decodeCanonicalDescriptorRecord<ZLinkMeshNodeDescriptor>(descriptorRead.value.bytes)
+        .descriptor
+    );
+    if (generations.values[0]! <= current.authorityOwnerGeneration) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.DataLost,
+        'The Location Store authority owner counter precedes its authority.'
+      );
+    }
+    const capacityConditions =
+      capacityScope(descriptor) === capacityScope(current.allocation.descriptor)
+        ? []
+        : capacityReservationConditions(descriptor, allocation.capacity);
+    if (capacityConditions === undefined) return { kind: 'conflict', current };
+    const membershipConditions =
+      actor.currentSpotKind === ZLinkSpotKind.User
+        ? await this.userSpotMembershipConditions(
+            actor.currentSpotId,
+            actor.currentSpotGeneration,
+            signal,
+            owner
+          )
+        : [];
+    if (!Array.isArray(membershipConditions)) {
+      return { kind: 'conflict', current, membershipFailure: membershipConditions.failureKind };
+    }
+
+    const next: StoredAuthoritySnapshot = {
+      ...record.snapshot,
+      payload: Buffer.from(mutation.payload),
+      authorityOwnerGeneration: generations.values[0]!,
+      ownerId: owner.ownerId,
+      ownerLeaseGeneration: owner.leaseGeneration,
+      allocation,
+      relocation
+    };
+    const conditions: ZLinkStoreCondition[] = [
+      { kind: 'version', key: rowKey, expected: version },
+      leaseValueCondition(leaseKey, owner),
+      versionCondition(descriptorKey, descriptorRead),
+      ...generations.conditions,
+      ...capacityConditions,
+      ...membershipConditions
+    ];
+    const mutations: ZLinkStoreMutation[] = [
+      {
+        kind: 'put',
+        key: rowKey,
+        bytes: encodeAuthorityRecord({
+          ...record,
+          visibleStoreVersion: undefined,
+          snapshot: next
+        })
+      },
+      ...generations.mutations
+    ];
+    const replyBatch = RelocationReplyStore.acceptedBatch(mutation.acceptedReplies, owner);
+    conditions.push(...replyBatch.conditions);
+    mutations.push(...replyBatch.mutations);
+    mutations.push(
+      ...capacityMutations(
+        ...(capacityScope(descriptor) === capacityScope(current.allocation.descriptor)
+          ? []
+          : [
+              {
+                descriptor: current.allocation.descriptor,
+                capacity: current.allocation.capacity,
+                active: -1 as const
+              },
+              { descriptor, capacity: allocation.capacity, active: 1 as const }
+            ])
+      )
+    );
+    const result = await this.provider.write({ conditions, mutations }, signal);
+    if (result.kind === 'conflict') {
+      if (!(await this.capacityStillAvailable(capacityConditions, signal)))
+        return { kind: 'conflict', current };
+      return undefined;
+    }
+    const storedVersion = result.putVersions.find(({ key }) => key.value === rowKey.value)?.version;
+    if (storedVersion === undefined)
+      throw new Error('Standalone Actor relocation did not return an authority version.');
+    const { kind: _kind, ...stored } = authoritySnapshot(next, storedVersion, result.storeNow);
+    return { kind: 'stored', ...stored };
   }
 
   override async prepareAggregate(
@@ -1241,8 +1378,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       for (const row of authorityRows) {
         const relocation = commitAuthorityRelocation(
           row.record.snapshot.relocation,
-          fence.aggregateId.value,
-          fence.acceptedRequests?.get(row.entry.authorityKey)
+          fence.aggregateId.value
         );
         if (relocation === undefined) continue;
         relocationMutations.push({
@@ -1254,32 +1390,45 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           })
         });
       }
-      const published = await this.writeBounded(
-        {
-          conditions: [
-            { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
-            versionCondition(targetDescriptorKey, descriptorRead),
-            leaseValueCondition(targetLeaseKey, aggregate.targetOwner),
-            ...membershipConditions,
-            ...authorityRows.map((row) => ({
-              kind: 'version' as const,
-              key: row.key,
-              expected: row.current.value.version
-            }))
-          ],
-          mutations: [
-            {
-              kind: 'put',
-              key: rowKey,
-              bytes: encodeAggregateRecord({ ...aggregate, state: 'committed' })
-            },
-            ...relocationMutations,
-            ...capacityChanges
-          ]
-        },
-        'Aggregate publication exceeds one Location Store batch.',
-        signal
+      const replyBatch = RelocationReplyStore.acceptedBatch(
+        fence.capturedRequests ?? [],
+        aggregate.targetOwner
       );
+      const publication: ZLinkStoreWriteRequest = {
+        conditions: [
+          { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
+          versionCondition(targetDescriptorKey, descriptorRead),
+          leaseValueCondition(targetLeaseKey, aggregate.targetOwner),
+          ...membershipConditions,
+          ...replyBatch.conditions,
+          ...authorityRows.map((row) => ({
+            kind: 'version' as const,
+            key: row.key,
+            expected: row.current.value.version
+          }))
+        ],
+        mutations: [
+          {
+            kind: 'put',
+            key: rowKey,
+            bytes: encodeAggregateRecord({ ...aggregate, state: 'committed' })
+          },
+          ...relocationMutations,
+          ...capacityChanges,
+          ...replyBatch.mutations
+        ]
+      };
+      try {
+        validateStoreWriteRequest(publication);
+      } catch (error) {
+        if (!(error instanceof StoreBatchBoundError)) throw error;
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.InternalFailure,
+          'Relocation target commit exceeds Location Store batch limits.',
+          error
+        );
+      }
+      const published = await this.provider.write(publication, signal);
       if (published.kind === 'conflict') {
         aggregateRead = await this.provider.read(rowKey, signal);
         if (aggregateRead.kind === 'missing') return { kind: 'stale' };
@@ -2473,7 +2622,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         if (this.confirmedCapacities.has(scope)) this.confirmedCapacities.set(scope, capacity);
         return {
           ...descriptor,
-          populationCapacity: projectCapacity(descriptor.populationCapacity, capacity)
+          populationCapacity: projectCapacityCounters(descriptor.populationCapacity, capacity)
         };
       })
     );
@@ -4943,7 +5092,7 @@ function versionCondition(key: ZLinkStoreKey, read: ZLinkStoreReadResult): ZLink
 function leaseValueCondition(
   key: ZLinkStoreKey,
   owner: ZLinkLocationOwnerToken
-): SingleKeyCondition {
+): Extract<ZLinkStoreCondition, { kind: 'value' }> {
   return { kind: 'value', key, expected: encodeOwnerRecord(owner.ownerId, owner.leaseGeneration) };
 }
 

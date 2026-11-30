@@ -77,7 +77,7 @@ CORE_LIB="${ZLINK_LOCAL_CORE_RUNTIME}"
 RESULTS_ROOT="${DOTNET_DIR}/perf/results"
 PATTERN="ALL"
 TRANSPORTS="${PERF_TRANSPORTS:-tcp,tls,ws,wss}"
-DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,65536,131072"
+DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,16384,65536"
 DEFAULT_MULTI_STREAM_MSG_SIZES="64,256,1024,65536"
 MSG_SIZES="${PERF_MSG_SIZES:-}"
 STREAM_MSG_SIZES="${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-${DEFAULT_MULTI_STREAM_MSG_SIZES}}}"
@@ -489,7 +489,7 @@ for pattern in patterns:
     if pattern == "STREAM":
         sizes.update(stream_sizes)
     else:
-        sizes.update([64, 256, 1024, 4096, 65536, 131072])
+        sizes.update([64, 256, 1024, 4096, 16384, 65536])
 print(",".join(str(v) for v in sorted(sizes)))
 PY
 }
@@ -522,7 +522,7 @@ default_msg_sizes_for_pattern() {
   if [[ "${pattern}" == "STREAM" ]]; then
     printf '%s' "${STREAM_MSG_SIZES:-${DEFAULT_MULTI_STREAM_MSG_SIZES}}"
   else
-    printf '%s' "64,256,1024,4096,65536,131072"
+    printf '%s' "64,256,1024,4096,16384,65536"
   fi
 }
 
@@ -1656,7 +1656,6 @@ run_multi_process() {
 run_external_stream_client() {
   local endpoint="$1"
   local control_fifo="$2"
-  ensure_stream_client
   local stream_clients="${pattern_clients}"
   local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}"
   local cmd=(
@@ -1683,6 +1682,9 @@ run_external_stream_client() {
 
 ensure_build_output
 prepare_core_runtime
+if [[ ",${PATTERN}," == *,STREAM,* ]]; then
+  ensure_stream_client
+fi
 
 if ! PERF_BINARY="$(resolve_perf_binary "${PROJECT_DIR}" "Zlink.BindingBench.Multi")"; then
   echo "multi benchmark binary not found under ${PROJECT_DIR}/bin/${CONFIGURATION}/net8.0." >&2

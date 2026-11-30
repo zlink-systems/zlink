@@ -70,6 +70,7 @@ with copy:
 | `__len__` | `len(part)`을 통한 part 크기(byte) |
 | `data` | property, `memoryview` snapshot |
 | `to_bytes()` | part의 `bytes` 복사 |
+| `read_into(buffer, offset=0)` | part offset부터 쓰기 가능한 buffer에 복사하고 복사한 byte 수를 반환 |
 | `close()` | part를 해제 |
 
 **Completion result.** 동기다. sync·async context-manager 프로토콜

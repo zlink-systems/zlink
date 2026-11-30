@@ -3175,14 +3175,15 @@ internal sealed class SpotCloseHost : IAsyncDisposable
 
     internal async Task<SpotCloseInstanceReply> RequestInstanceAsync(
         string spotId,
-        string marker = "initial"
+        string marker = "initial",
+        TimeSpan? timeout = null
     ) =>
         await _provider
             .GetRequiredService<IZLinkSpotClient>()
             .RequestToSpot(spotId, new SpotCloseProbeRequest(marker))
             .InstanceSpot(InstanceType)
             .InMesh(MeshName)
-            .Timeout(TimeSpan.FromSeconds(10))
+            .Timeout(timeout ?? TimeSpan.FromSeconds(10))
             .Async<SpotCloseInstanceReply>();
 
     internal ValueTask SendInstanceAsync(string spotId, string marker) =>
@@ -3744,6 +3745,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal int MissingPlacementCalls => Volatile.Read(ref _missingPlacementCalls);
 
     internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
+    internal Func<ZLinkStoreScanPage, ZLinkStoreScanPage>? FilterScanPage { get; set; }
 
     public async ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
@@ -3957,10 +3959,16 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
                 );
     }
 
-    public ValueTask<ZLinkStoreScanResult> ScanAsync(
+    public async ValueTask<ZLinkStoreScanResult> ScanAsync(
         ZLinkStoreScanRequest request,
         CancellationToken cancellationToken = default
-    ) => inner.ScanAsync(request, cancellationToken);
+    )
+    {
+        var result = await inner.ScanAsync(request, cancellationToken);
+        return result is ZLinkStoreScanResult.Page page && FilterScanPage is { } filter
+            ? new ZLinkStoreScanResult.Page(filter(page.Value))
+            : result;
+    }
 }
 
 // A scoped resource of the Spot activation scope.

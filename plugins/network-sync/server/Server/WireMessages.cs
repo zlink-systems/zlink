@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.NetworkSync.Simulation;
@@ -16,7 +17,28 @@ internal sealed record NetworkSyncInputV1<TInput, TAction>(
 
 internal readonly record struct ActionV1<TAction>(
     [property: JsonPropertyName("action_id")] ulong Id,
-    TAction Payload);
+    TAction Payload,
+    [property: JsonRequired, JsonPropertyName("view")] ViewV1? View);
+
+internal sealed class ViewV1 : IJsonOnDeserialized
+{
+    [JsonRequired, JsonPropertyName("from_tick")]
+    public ulong FromTick { get; set; }
+
+    [JsonRequired, JsonPropertyName("to_tick")]
+    public ulong ToTick { get; set; }
+
+    [JsonRequired, JsonPropertyName("fraction_q16")]
+    public ulong FractionQ16 { get; set; }
+
+    public void OnDeserialized()
+    {
+        if (FromTick >= ToTick)
+            throw new JsonException("view.from_tick must be less than view.to_tick.");
+        if (FractionQ16 > ushort.MaxValue)
+            throw new JsonException("view.fraction_q16 must be an unsigned 16-bit integer.");
+    }
+}
 
 internal sealed record NetworkSyncPingV1(
     [property: JsonPropertyName("match_id")] string MatchId,
@@ -27,6 +49,7 @@ internal sealed record NetworkSyncPingV1(
 internal sealed record NetworkSyncSnapshotV1<TState>(
     AnchorV1 Anchor,
     TState State,
+    [property: JsonPropertyName("last_action_id")] ulong? LastActionId,
     [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,
     [property: JsonPropertyName("used_fallback_input")] bool UsedFallbackInput,
     [property: JsonPropertyName("input_feedback")] FeedbackV1? InputFeedback);

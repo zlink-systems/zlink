@@ -1036,6 +1036,8 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.enqueue(PEER_A, frame("packet", "{}"));
         logger.addHandler(handler);
         try (var runtime = start(stream, 0)) {
+            // AutoCloseable.close() initiates async shutdown; teardown must await completion.
+            runtimes.add(runtime);
             long receivedAt = nextRead.get(5, TimeUnit.SECONDS);
             long elapsed = receivedAt - firstRead.get();
             System.err.println("Missing routing ID reader gap: " + elapsed / 1_000_000.0 + " ms");
@@ -1995,15 +1997,16 @@ final class ZLinkStreamRuntimeIngressTest {
 
     @Test
     void ignoredControlsAtDefaultLogLevelDoNotEmitFlowOrLogs() throws Exception {
+        RoutingId testPeer = RoutingId.from("ignored-controls-peer");
         FakeStream stream = new FakeStream();
         for (int index = 0; index < 1000; index++) {
-            stream.enqueue(PEER_A, controlFrame("$zlink.future.control", new byte[] {7, 8, 9}));
+            stream.enqueue(testPeer, controlFrame("$zlink.future.control", new byte[] {7, 8, 9}));
         }
-        stream.enqueue(PEER_A, controlFrame(HEARTBEAT_PING, new byte[] {2, 3}));
+        stream.enqueue(testPeer, controlFrame(HEARTBEAT_PING, new byte[] {2, 3}));
 
         Logger logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
         List<String> runtimeLines = new CopyOnWriteArrayList<>();
-        Handler runtimeHandler = capturingHandler(runtimeLines);
+        Handler runtimeHandler = capturingHandler(runtimeLines, testPeer);
         Level oldRuntimeLevel = logger.getLevel();
         boolean oldRuntimeParents = logger.getUseParentHandlers();
         Logger flowLogger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
@@ -2190,6 +2193,11 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private static final int DISCONNECT_SHUTDOWN_STRESS_ITERATIONS = 100;
+    // Session creation and first dispatch are set-up, not the asserted race; they only need to
+    // finish.
+    private static final long SETUP_WAIT_SECONDS = 30;
+    // A shorter idle timeout lets this connection's close reach the next test's closed-metric sink.
+    private static final long LIVENESS_IDLE_SECONDS = 30;
 
     @org.junit.jupiter.api.RepeatedTest(DISCONNECT_SHUTDOWN_STRESS_ITERATIONS)
     void clientDisposeImmediatelyFollowedByDrainDoesNotSubmitActorUnbound() throws Exception {
@@ -2197,7 +2205,7 @@ final class ZLinkStreamRuntimeIngressTest {
         ReplacementFixture fixture = startReplacement(stream);
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
-        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
         ZLinkActor actor =
                 fixture.actors()
                         .getOrCreateLocalActor(REPLACEMENT_ACTOR, ZLinkActor.class)
@@ -3700,13 +3708,15 @@ final class ZLinkStreamRuntimeIngressTest {
                             registration -> {
                                 if (expectedReason.equals("idle_timeout"))
                                     StreamBuilders.streamNode(registration.streamNodes().getFirst())
-                                            .idleTimeout(Duration.ofSeconds(30));
+                                            .idleTimeout(Duration.ofSeconds(LIVENESS_IDLE_SECONDS));
                             });
             runtimes.add(runtime);
 
             TestSession session = awaitSession();
-            assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
-            assertTrue(stream.sessionClosingSendsLatch.await(35, TimeUnit.SECONDS));
+            assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(
+                    stream.sessionClosingSendsLatch.await(
+                            LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
             runtime.closeAsync().toCompletableFuture().join();
 
             assertEquals(List.of(expectedReason), closeReasons);
@@ -3732,7 +3742,7 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private static TestSession awaitSession() throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SETUP_WAIT_SECONDS);
         while (System.nanoTime() < deadline) {
             TestSession session = TestSession.lastSession.get();
             if (session != null) {
@@ -3748,6 +3758,34 @@ final class ZLinkStreamRuntimeIngressTest {
             @Override
             public void publish(LogRecord record) {
                 messages.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+    }
+
+    private static Handler capturingHandler(List<String> messages, RoutingId peer) {
+        String expectedPeer = peer.toString();
+        return new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                // Drop only other peers' records; keep this peer's and unattributed ones.
+                String message = record.getMessage();
+                if (message == null) {
+                    messages.add(String.valueOf(message));
+                    return;
+                }
+                for (String field : message.split(" ")) {
+                    if (field.startsWith("peer=")
+                            && !field.substring("peer=".length()).equals(expectedPeer)) {
+                        return;
+                    }
+                }
+                messages.add(message);
             }
 
             @Override

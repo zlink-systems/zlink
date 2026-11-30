@@ -27,6 +27,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import type {
   ZLinkAuthoritySnapshot,
@@ -75,6 +76,10 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   ) => void;
   /** Removes the committed Ready fence after the authority is deleted. */
   readonly forgetReadyRoute?: (meshName: string, route: ServiceDirectSpotRouteFence) => void;
+  readonly joinPendingClose?: (
+    record: ServiceUserSpotCloseRecord,
+    signal?: AbortSignal
+  ) => Promise<boolean> | undefined;
 }
 
 export interface ZLinkUserSpotCreationRequest {
@@ -295,7 +300,7 @@ export class ZLinkUserSpotCreationCoordinator {
     spot: SpotRef,
     closeOwner: (
       current: SpotRef,
-      beginAuthority: (onCommitted: () => void) => Promise<{ release(): Promise<void> }>
+      beginAuthority: (onCommitted: () => void) => Promise<ZLinkUserSpotClosingAuthority>
     ) => Promise<boolean>,
     signal?: AbortSignal
   ): Promise<boolean> {
@@ -312,7 +317,7 @@ export class ZLinkUserSpotCreationCoordinator {
   async beginOwnerClose(
     spot: SpotRef,
     onCommitted: () => void
-  ): Promise<{ release(): Promise<void> } | undefined> {
+  ): Promise<ZLinkUserSpotClosingAuthority | undefined> {
     const resolved = await this.resolveCloseTarget(spot);
     if (resolved === undefined) return undefined;
     const spotId = String(spot.spotId);
@@ -607,12 +612,14 @@ export class ZLinkUserSpotCreationCoordinator {
     record: ServiceUserSpotCloseRecord,
     closeOwner: (
       spot: SpotRef,
-      beginAuthority: (onCommitted: () => void) => Promise<{ release(): Promise<void> }>,
+      beginAuthority: (onCommitted: () => void) => Promise<ZLinkUserSpotClosingAuthority>,
       signal?: AbortSignal
     ) => Promise<boolean>,
     signal?: AbortSignal,
     canResume?: (spot: SpotRef) => boolean
   ): Promise<boolean> {
+    const joined = this.options.joinPendingClose?.(record, signal);
+    if (joined !== undefined) return await joined;
     const key = encodeAuthorityKey('user_spot', record.target.spotId);
     const current = await this.options.store.readAuthority(key, signal);
     if (current.kind === 'missing') return false;
@@ -647,9 +654,12 @@ export class ZLinkUserSpotCreationCoordinator {
     current: ZLinkAuthoritySnapshot,
     spotId: string,
     onCommitted: () => void
-  ): Promise<{ release(): Promise<void> }> {
+  ): Promise<ZLinkUserSpotClosingAuthority> {
     const closing = await this.beginClosing(key, current, spotId);
     const authority = {
+      authorityOwnerGeneration: current.authorityOwnerGeneration,
+      readyStoreVersion: current.storeVersion.value,
+      closingStoreVersion: closing.storeVersion.value,
       release: async () => {
         this.forgetReadyRoute(spotId as RoutingId, current);
         const deleted = await this.options.store.compareExchangeAuthority(

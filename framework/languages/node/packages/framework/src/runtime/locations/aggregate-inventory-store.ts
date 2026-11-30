@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
 import type { ZLinkLocationStore, ZLinkStoreKey } from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -61,25 +62,64 @@ type InventoryRequest = ZLinkAggregateFence & {
 
 export class ZLinkAggregateInventoryError extends Error {}
 
-/** Location runtime §8.3 seals a standalone Actor without writing inventory records. */
-export function standaloneActorInventory(
-  authorityKey: ZLinkAuthorityKey,
-  expectedStoreVersion: string,
+export function standaloneActorInventoryDigest(
+  authorityKey: ZLinkAggregateParticipant['authorityKey'],
+  expectedStoreVersion: ZLinkAggregateParticipant['expectedStoreVersion'],
   authorityPayload: Uint8Array
-): { readonly entry: StoredAggregateInventoryEntry; readonly digest: string } {
-  const mutation = Buffer.from(EMPTY_MEMBERSHIP_MUTATION);
-  const entry = inventoryEntry(
-    0,
-    authorityKey.value,
-    expectedStoreVersion,
-    'newOwner',
-    authorityPayload,
-    mutation
+): string {
+  return planAggregateInventory([
+    {
+      authorityKey,
+      expectedStoreVersion,
+      ownerTransition: 'newOwner',
+      authorityPayload,
+      membershipMutation: encodeMembershipMutation(undefined)
+    }
+  ]).tree.root.digestSha256;
+}
+
+export function encodeMembershipMutation(
+  membership: ServiceRelocationMembership | undefined
+): Buffer {
+  if (membership === undefined) return EMPTY_MEMBERSHIP_MUTATION;
+  return Buffer.from(
+    JSON.stringify([
+      {
+        ...membership,
+        spotObjectGeneration: membership.spotObjectGeneration.toString(),
+        membershipEpoch: membership.membershipEpoch.toString()
+      }
+    ])
   );
-  return {
-    entry: { ...entry, authorityPayload, membershipMutation: mutation },
-    digest: buildTree([entry]).root.digestSha256
-  };
+}
+
+function planAggregateInventory(inputs: readonly ZLinkAggregateParticipant[]) {
+  const participants = inputs.map((participant, index) => {
+    const authorityPayload = Buffer.from(participant.authorityPayload);
+    const membershipMutation = Buffer.from(participant.membershipMutation);
+    if (!validMembershipMutationLength(membershipMutation)) {
+      throw new RangeError(
+        'Aggregate inventory participant membership mutation length is invalid.'
+      );
+    }
+    return {
+      authorityPayload,
+      membershipMutation,
+      entry: {
+        index,
+        authorityKey: participant.authorityKey.value,
+        expectedStoreVersion: participant.expectedStoreVersion.value,
+        ownerTransition: participant.ownerTransition,
+        authorityPayloadSha256: sha256(authorityPayload),
+        membershipMutationSha256: sha256(membershipMutation)
+      }
+    };
+  });
+  const entries = participants.map(({ entry }) => entry);
+  const entryError = invalidEntry(entries);
+  if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
+  const tree = buildTree(entries);
+  return { participants, entries, tree };
 }
 
 /** Owns §8.3 inventory records above the opaque Location Store provider. */
@@ -94,31 +134,7 @@ export class ZLinkAggregateInventoryStore {
 
   plan(request: InventoryRequest) {
     validateFence(request);
-    const participants = request.participants.map((participant, index) => {
-      const authorityPayload = Buffer.from(participant.authorityPayload);
-      const membershipMutation = Buffer.from(participant.membershipMutation);
-      if (!validMembershipMutationLength(membershipMutation)) {
-        throw new RangeError(
-          'Aggregate inventory participant membership mutation length is invalid.'
-        );
-      }
-      return {
-        authorityPayload,
-        membershipMutation,
-        entry: inventoryEntry(
-          index,
-          participant.authorityKey.value,
-          participant.expectedStoreVersion.value,
-          participant.ownerTransition,
-          authorityPayload,
-          membershipMutation
-        )
-      };
-    });
-    const entries = participants.map(({ entry }) => entry);
-    const entryError = invalidEntry(entries);
-    if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
-    const tree = buildTree(entries);
+    const { participants, entries, tree } = planAggregateInventory(request.participants);
     return {
       digest: tree.root.digestSha256,
       entries,
@@ -302,24 +318,6 @@ export class ZLinkAggregateInventoryStore {
     if (result.kind !== 'found') throw dataLost(fence, `value is missing at '${key.value}'`);
     return result.value.bytes;
   }
-}
-
-function inventoryEntry(
-  index: number,
-  authorityKey: string,
-  expectedStoreVersion: string,
-  ownerTransition: InventoryEntry['ownerTransition'],
-  authorityPayload: Uint8Array,
-  membershipMutation: Uint8Array
-): InventoryEntry {
-  return {
-    index,
-    authorityKey,
-    expectedStoreVersion,
-    ownerTransition,
-    authorityPayloadSha256: sha256(authorityPayload),
-    membershipMutationSha256: sha256(membershipMutation)
-  };
 }
 
 // §8.3 applies the maintenanceAggregateBytes bound to the stored body.

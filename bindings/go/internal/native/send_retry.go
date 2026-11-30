@@ -58,11 +58,7 @@ func newSendRetryPayload(parts []sendBuilderPart) (*sendRetryPayload, error) {
 	// MoveMessage transfers ownership when Submit starts. Delay the transfer
 	// until every part has been validated and retained so a later invalid part
 	// cannot consume an earlier one.
-	for _, part := range parts {
-		if part.move {
-			_ = part.message.Close()
-		}
-	}
+	closeSendSources(parts, true)
 	return payload, nil
 }
 
@@ -81,6 +77,14 @@ func (p *sendRetryPayload) takeSourceOwnership() {
 		}
 	}
 	p.sources = nil
+}
+
+func closeSendSources(parts []sendBuilderPart, movedOnly bool) {
+	for _, part := range parts {
+		if part.message != nil && (!movedOnly || part.move) {
+			_ = part.message.Close()
+		}
+	}
 }
 
 func (p *sendRetryPayload) close() {

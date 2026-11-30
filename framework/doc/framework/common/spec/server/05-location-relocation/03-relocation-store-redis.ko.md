@@ -34,9 +34,10 @@ Application은 이 SPI를 직접 호출하지 않는다. Provider package가 SPI
 등록된 provider instance를 사용한다.
 
 Provider는 저장할 bytes의 업무 의미를 해석하지 않는다. 최초 application message와 생성
-정보를 묶은 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope), relocation 뒤
-완료된 request의 reply payload와 완료 결과, 그리고 그 payload들의 reference 목록도 해석하지
-않은 bytes로 저장한다. 최초 message를 계기로 필요한 시점에 만들 수 있는
+정보를 묶은 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)를 해석하지 않은
+bytes로 저장한다. Relocation 뒤 완료된 request의 결과는 이 provider가 아니라 Location Store row다
+([Location runtime §9.3](01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)).
+최초 message를 계기로 필요한 시점에 만들 수 있는
 [Instance Spot](../00-foundation/02-glossary.ko.md#entry-user-instance-spot)이 아직 실행
 중이 아닐 때 새 instance를 만들고 그 message를 처리할 수 있게 준비하는
 [cold activation](../00-foundation/02-glossary.ko.md#cold-activation)과 Actor Join의 실행 절차도 이
@@ -238,7 +239,7 @@ connection을 언제 해제할지 결정하고 중복 해제를 막는 책임은
 
 공식 Redis extension package는 언어별 naming convention에 맞는 `RedisRelocationStore`
 구현을 제공한다. 공개 options는 instance 생성에 필요한 connection, key namespace와
-operation timeout으로 제한한다.
+operation timeout으로 제한한다. Operation timeout의 기본값은 모든 언어에서 5초다.
 
 **이 절이 서술하는 Redis key·data type은 §2가 예고한 MUST-level 공개 계약이다** — 서로 다른
 언어의 공식 Redis provider가 같은 reference로 저장한 payload를 상호 읽으려면 같은 key
