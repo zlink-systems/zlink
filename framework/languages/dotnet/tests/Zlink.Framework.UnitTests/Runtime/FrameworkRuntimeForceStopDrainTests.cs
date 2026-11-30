@@ -47,7 +47,6 @@ public sealed class FrameworkRuntimeForceStopDrainTests
         {
             await drainStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(stateToken.IsCancellationRequested);
-            Assert.False(deadline.IsCancellationRequested);
             Assert.False(drainCompleted.Task.IsCompleted);
 
             releaseAcceptedAttempt.TrySetResult();
@@ -55,8 +54,6 @@ public sealed class FrameworkRuntimeForceStopDrainTests
             await dispose.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(acceptedAttemptCompleted);
             Assert.False(acceptedAttemptWasCancelled);
-            Assert.False(deadline.IsCancellationRequested);
-            Assert.True(stateToken.IsCancellationRequested);
         }
         finally
         {

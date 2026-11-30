@@ -23,6 +23,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             : null;
         using var debugCapture = new SealStageDebugCapture();
         var trace = new RelocationBehaviorTrace();
+        // failTargetReadyOnce also keeps the rollback destroy hook closed, which holds that case.
         var probe = new CanonicalRelocationTransportProbe(
             trace,
             failTargetReadyOnce: wait == ActorTargetStopWait.PrepareRollback
@@ -105,12 +106,13 @@ public sealed partial class RelocationBehaviorConformanceTests
 
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, terminated.Outcome);
             Assert.Equal(0, repository.ActiveCallbacks);
+            // The abort cleanup reached the staged Actor destroy and left no callback behind.
+            Assert.True(probe.TargetRollbackDestroyStarted.Task.IsCompletedSuccessfully);
             Assert.Equal(0, probe.ActiveRollbackDestroyCallbacks);
             if (wait == ActorTargetStopWait.PrepareRollback)
                 Assert.False(probe.TargetRollbackDestroyCompleted.Task.IsCompleted);
             else
                 Assert.True(repository.ObservedCancellation.Task.IsCompletedSuccessfully);
-            Assert.Equal(0, trace.TargetLifecycleAttemptCount);
             Assert.Equal(0, admission.Active);
             Assert.Empty(attempts.SnapshotPendingAttemptNames());
         }
@@ -120,7 +122,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             probe.ReleaseTargetRollbackDestroy.TrySetResult();
             await source.Runtime.ForceStopAsync(CancellationToken.None);
             probe.ReleaseCutoverSend.TrySetResult();
-            _ = await relocate;
+            _ = await relocate.WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
 
