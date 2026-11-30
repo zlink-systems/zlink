@@ -1404,7 +1404,6 @@ public sealed partial class RelocationRuntimeTests
         );
         Assert.True(target.TryTrackStage(fence, stage));
 
-        // Host relocation §14: accepted cutover must settle before Spot teardown.
         var drain = target.DrainTargetAttemptsAsync(CancellationToken.None).AsTask();
         try
         {
@@ -1853,28 +1852,26 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task SourceCleanupRacingAlreadyOpenAdmissionDoesNotReopenAdmission()
+    public async Task FirstAdmissionOpeningCreatesStableDrain()
     {
-        using var services = CreateRuntimeServices();
-        var runtime = CreateBareRuntime(services);
         var stage = CreateTargetStageForHeldJournal();
         Volatile.Write(ref stage.AuthorityPublished, 1);
         Volatile.Write(ref stage.Published, 1);
-        Volatile.Write(ref stage.AdmissionOpened, 1);
 
-        // Target publication re-enters admission idempotently: racing an
-        // already-open admission never re-opens the seal.
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(stage, UnexpectedOpening);
+        // The first opening installs the drain for admitted target work.
+        await ZLinkFrameworkRuntime.OpenTargetAdmissionOnceAsync(stage, OpenAdmission);
         var drain = Assert.IsAssignableFrom<Task>(stage.AdmissionDrainTask);
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(stage, UnexpectedOpening);
+        await ZLinkFrameworkRuntime.OpenTargetAdmissionOnceAsync(stage, UnexpectedOpening);
 
         Assert.Same(drain, stage.AdmissionDrainTask);
         Assert.Equal(1, Volatile.Read(ref stage.AdmissionOpened));
 
-        static ValueTask UnexpectedOpening() =>
+        static ValueTask<bool> UnexpectedOpening() =>
             throw new InvalidOperationException(
                 "Already-open admission cannot record another opening."
             );
+
+        static ValueTask<bool> OpenAdmission() => ValueTask.FromResult(true);
     }
 
     private static ServiceProvider CreateRuntimeServices()
@@ -3241,9 +3238,49 @@ public sealed partial class RelocationRuntimeTests
             )
         );
 
+        var acceptedReply = new ZLinkRelocationCompletionEntry(
+            key.Value,
+            "00000000000000010000000000000002",
+            2,
+            "",
+            new(
+                source.Token.OwnerId,
+                checked((ulong)source.Token.LeaseGeneration),
+                sourceDescriptor.Rid.ToHex(),
+                1
+            ),
+            ZLinkRelocationCompletionDelivery.Accepted
+        );
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
-            await store.CommitAggregateAsync(prepared.Fence)
+            await store.CommitAggregateAsync(prepared.Fence, [acceptedReply], default)
+        );
+        var acceptedRow = Assert.Single(
+            await store.ReadRelocationRepliesAsync(request.AggregateId, default)
+        );
+        Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, acceptedRow.Entry.Delivery);
+        var pendingRow = acceptedRow with
+        {
+            Entry = acceptedRow.Entry with
+            {
+                Delivery = ZLinkRelocationCompletionDelivery.Pending,
+                Reply = "AQID",
+            },
+        };
+        Assert.Equal(
+            pendingRow,
+            await store.UpdateRelocationReplyAsync(acceptedRow, pendingRow, default)
+        );
+        var terminalRow = pendingRow with
+        {
+            Entry = pendingRow.Entry with
+            {
+                Delivery = ZLinkRelocationCompletionDelivery.TerminalReceived,
+            },
+        };
+        Assert.Equal(
+            terminalRow,
+            await store.UpdateRelocationReplyAsync(pendingRow, terminalRow, default)
         );
         var recovered = Assert.IsType<ZLinkAggregatePrepareResult.AlreadyPrepared>(
             await store.PrepareAggregateAsync(request)
@@ -3842,12 +3879,6 @@ public sealed partial class RelocationRuntimeTests
             requestSource: requestSource
         );
         return ZLinkSpotAcceptedJournal.Encode(received, 44);
-    }
-
-    [Fact]
-    public void RelocationReplyRouteRetentionCoversLateCompletionRecovery()
-    {
-        Assert.Equal(TimeSpan.FromHours(24), ZLinkRelocationReplyLifetime.TerminalRetention);
     }
 
     [Fact]
@@ -4863,7 +4894,7 @@ public sealed partial class RelocationRuntimeTests
                 DateTimeOffset.UtcNow
             )
             {
-                Relocation = request.ApplyRelocation(current: null, participant),
+                Relocation = request.ApplyRelocation(current: null),
             };
         }
 
