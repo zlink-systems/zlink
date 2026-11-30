@@ -263,12 +263,10 @@ export class ZLinkInMemoryAuthorityStore {
       if (membershipFailure !== undefined)
         return { kind: 'conflict', current: this.read(keyValue), membershipFailure };
     }
-    const reincarnating =
-      mutation.kind === 'put' && mutation.generationTransition === 'reincarnate';
-    const advancesOwner = reincarnating;
+    const reincarnating = mutation.generationTransition === 'reincarnate';
     if (
-      (reincarnating && this.objectGeneration >= MAX_GENERATION) ||
-      (advancesOwner && this.ownerGeneration >= MAX_GENERATION)
+      reincarnating &&
+      (this.objectGeneration >= MAX_GENERATION || this.ownerGeneration >= MAX_GENERATION)
     ) {
       return { kind: 'generationExhausted' };
     }
@@ -276,8 +274,12 @@ export class ZLinkInMemoryAuthorityStore {
     if (nextVersion === undefined) return { kind: 'generationExhausted' };
     row.snapshot = {
       ...row.snapshot,
-      ...(reincarnating ? { objectGeneration: ++this.objectGeneration } : {}),
-      ...(advancesOwner ? { authorityOwnerGeneration: ++this.ownerGeneration } : {}),
+      ...(reincarnating
+        ? {
+            objectGeneration: ++this.objectGeneration,
+            authorityOwnerGeneration: ++this.ownerGeneration
+          }
+        : {}),
       storeVersion: version(nextVersion),
       payload: Buffer.from(mutation.payload),
       ...(mutation.relocation === undefined
