@@ -255,6 +255,16 @@ jobs:
         working-directory: framework/languages/node
         run: npm run verify:ci
 
+      - name: Run Node sample contract tests
+        working-directory: framework/languages/node
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        run: npm --prefix samples/ZoneWorld run build && npm run test:samples
+
+      - name: Run Node ZoneWorld tests
+        working-directory: framework/languages/node
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        run: npm --prefix samples/ZoneWorld test
+
       - name: Run Node M6B runtime gate
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node

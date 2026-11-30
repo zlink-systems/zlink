@@ -55,6 +55,8 @@ NODE_COMMON = (
     "Run Node framework release gate",
 )
 NODE_EXTRA = (
+    "Run Node sample contract tests",
+    "Run Node ZoneWorld tests",
     "Run Node M6B runtime gate",
     "Run Node M6C runtime gate",
     "Run Node M6A runtime gate",
