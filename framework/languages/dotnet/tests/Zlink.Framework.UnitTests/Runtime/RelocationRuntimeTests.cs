@@ -2805,7 +2805,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("source")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2815,7 +2814,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("target")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2868,7 +2866,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("source")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2877,7 +2874,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("target")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2906,7 +2902,6 @@ public sealed partial class RelocationRuntimeTests
             (1L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2918,7 +2913,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2936,7 +2930,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2952,9 +2945,94 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
+            )
+        );
+    }
+
+    [Fact]
+    public async Task Placement_capacity_usage_continues_across_descriptor_lifecycle()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+        var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+            await store.ClaimOwnerLeaseAsync("lifecycle-capacity-owner", TimeSpan.FromMinutes(1))
+        );
+        var descriptor = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("lifecycle-node"));
+        await store.UpdateMeshNodeAsync(
+            AuthorityDescriptor("lifecycle-node", owner.Token, activeLimit: 1),
+            ZLinkLocationWriteIntent.NewClaim
+        );
+
+        var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await store.ReserveAsync(
+                ObjectReservation("actor:mesh:lifecycle-capacity", descriptor, owner.Token)
+            )
+        );
+        var committed = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await store.CommitAsync(reservation.Reservation, new byte[] { 0x55 })
+        );
+
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await store.RemoveMeshNodeAsync(descriptor, owner.Token)
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await store.UpdateMeshNodeAsync(
+                    AuthorityDescriptor("lifecycle-node", owner.Token, activeLimit: 1) with
+                    {
+                        LifecycleGeneration = 2,
+                        DescriptorRevision = 2,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+
+        Assert.Equal(
+            (0L, 1L),
+            await store.GetPlacementCapacityUsageAsync(
+                descriptor,
+                ZLinkPlacementObjectKind.Actor,
+                "Game.Actor"
+            )
+        );
+        Assert.IsType<ZLinkObjectReserveResult.PlacementCapacityExhausted>(
+            await store.ReserveAsync(
+                ObjectReservation(
+                    "actor:mesh:lifecycle-capacity-next",
+                    descriptor,
+                    owner.Token,
+                    lifecycleGeneration: 2
+                )
+            )
+        );
+
+        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+            await store.CompareExchangeAuthorityAsync(
+                reservation.Reservation.Key,
+                committed.Snapshot.StoreVersion,
+                new ZLinkAuthorityMutation.Delete()
+            )
+        );
+        Assert.Equal(
+            (0L, 0L),
+            await store.GetPlacementCapacityUsageAsync(
+                descriptor,
+                ZLinkPlacementObjectKind.Actor,
+                "Game.Actor"
+            )
+        );
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await store.ReserveAsync(
+                ObjectReservation(
+                    "actor:mesh:lifecycle-capacity-next",
+                    descriptor,
+                    owner.Token,
+                    lifecycleGeneration: 2
+                )
             )
         );
     }
@@ -3182,7 +3260,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 sourceDescriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -3191,7 +3268,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 targetDescriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -3272,7 +3348,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -4177,7 +4252,8 @@ public sealed partial class RelocationRuntimeTests
         ZLinkMeshNodeDescriptorKey descriptor,
         ZLinkLocationOwnerToken owner,
         int capacityDelta = 1,
-        string stableType = "Game.Actor"
+        string stableType = "Game.Actor",
+        ulong lifecycleGeneration = 1
     ) =>
         new(
             ZLinkPlacementObjectKind.Actor,
@@ -4187,7 +4263,7 @@ public sealed partial class RelocationRuntimeTests
             SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(authorityKey)),
             System.Text.Encoding.UTF8.GetByteCount(authorityKey),
             descriptor,
-            1,
+            lifecycleGeneration,
             owner,
             new byte[] { 0x10 },
             new ZLinkCapacityVector(capacityDelta, 0, null)
