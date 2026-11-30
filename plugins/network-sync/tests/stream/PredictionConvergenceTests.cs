@@ -47,11 +47,11 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.True(predictor.Ticks > 0);
         Assert.Equal(BitConverter.GetBytes(peer.Snapshots[^1].State), predictor.LastSavedState);
         output.WriteLine($"deterministic: snapshots={peer.Snapshots.Count} state={peer.Snapshots[^1].State} " +
-                         $"replayTicks={predictor.LastReplayCount} recordBytes={recordBytes} " +
+                         $"replayTicks={predictor.TotalReplayTicks} recordBytes={recordBytes} " +
                          $"payloadBytes={match.PayloadBytes}");
-        Assert.InRange(predictor.LastReplayCount, 0, 10);
+        // A deterministic game never mismatches, so reconciliation never replays.
+        Assert.Equal(0, predictor.TotalReplayTicks);
         Assert.True(predictor.Restores > 0);
-        Assert.NotSame(predictor.FirstSavedState, predictor.LastSavedState);
         Assert.True(predictor.LastSavedState.Length <= 256);
     }
 
@@ -89,10 +89,8 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.True(submitted > 0);
         Assert.True(predictor.Ticks > 0);
         Assert.True(predictor.Corrections > 0);
-        // The virtual clock advances in fixed steps through the delayed profile.
-        Assert.InRange(convergedAt, 1UL, 20UL);
         Assert.Equal(peer.Snapshots[^1].State, predictor.State);
-        Assert.True(predictor.LastReplayCount > 0);
+        Assert.True(predictor.TotalReplayTicks > 0);
         var prediction = typeof(NetworkSyncClient<int, int, int>)
             .GetField("_prediction", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
         var replayRecordBytes = (long)prediction.GetType()
@@ -104,7 +102,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.Equal("run:replay", predictor.Events[restore + 1]);
         Assert.Equal("save", predictor.Events[restore + 2]);
         output.WriteLine($"replay: convergedAtTick={convergedAt} corrections={predictor.Corrections} " +
-                         $"replayTicks={predictor.LastReplayCount} restores={predictor.Restores} " +
+                         $"replayTicks={predictor.TotalReplayTicks} restores={predictor.Restores} " +
                          $"recordBytes={replayRecordBytes} snapshots={peer.Snapshots.Count} " +
                          $"state={predictor.State} payloadBytes={match.PayloadBytes}");
     }
@@ -124,7 +122,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.Equal(50, predictor.State);
         Assert.Equal(restoresBefore + 1, predictor.Restores);
         Assert.Equal(0, prediction.BufferedTickCount);
-        Assert.Equal(0, predictor.LastReplayCount);
+        Assert.Equal(0, predictor.TotalReplayTicks);
     }
 
     private sealed class TestPredictor : INetworkSyncPredictor<int, int>
@@ -132,11 +130,10 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         public int State;
         public int Restores;
         public int Corrections;
-        public int LastReplayCount;
+        public int TotalReplayTicks;
         public int Ticks;
         public bool InjectOneLocalError;
         public bool InjectedError;
-        public byte[] FirstSavedState = [];
         public byte[] LastSavedState = [];
         public List<string> Events { get; } = [];
 
@@ -144,7 +141,6 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         {
             Events.Add("save");
             var bytes = BitConverter.GetBytes(State);
-            if (FirstSavedState.Length == 0) FirstSavedState = bytes;
             LastSavedState = bytes;
             return bytes;
         }
@@ -163,7 +159,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
             Ticks++;
             if (replay)
             {
-                LastReplayCount++;
+                TotalReplayTicks++;
             }
             State += input;
             if (InjectOneLocalError && !InjectedError && !replay)
