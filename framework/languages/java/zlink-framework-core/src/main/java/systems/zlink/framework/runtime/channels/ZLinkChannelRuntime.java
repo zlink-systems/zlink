@@ -28,6 +28,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerScanner;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
@@ -1423,9 +1424,7 @@ public final class ZLinkChannelRuntime
                                 routerChannelId,
                                 targetNodeRid,
                                 spotRouteBridgeOwner,
-                                null,
-                                null,
-                                (bridge, ignoredTimeout) -> {
+                                bridge -> {
                                     CompletableFuture<Void> result = new CompletableFuture<>();
                                     ZLinkSpotRouteBridgeDispatcher.submitSend(
                                             bridge,
@@ -1436,7 +1435,7 @@ public final class ZLinkChannelRuntime
                                             result);
                                     return result;
                                 },
-                                (node, ignoredTimeout) ->
+                                node ->
                                         ZLinkSpotRouterNodeDispatcher.send(
                                                 routerChannelId,
                                                 node,
@@ -1489,7 +1488,7 @@ public final class ZLinkChannelRuntime
                 requestAdmission);
     }
 
-    private CompletionStage<List<Message>> requestToSpotViaRouterChannel(
+    public CompletionStage<List<Message>> requestToSpotViaRouterChannel(
             String routerChannelId,
             RoutingId targetNodeRid,
             String targetSpotId,
@@ -1498,53 +1497,42 @@ public final class ZLinkChannelRuntime
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> spotParts,
-            Duration timeout,
             ZLinkServiceOperationRegistry operations,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
-        Objects.requireNonNull(timeout, "timeout");
         return sockets.submitToSpot(
                 routerChannelId,
                 targetNodeRid,
                 spotRouteBridgeOwner,
-                timeout,
-                defaultRequestTimeout,
-                (bridge, effectiveTimeout) -> {
-                    return operations.submit(
-                            operationId,
-                            effectiveTimeout,
-                            () -> {
-                                CompletableFuture<List<Message>> result = new CompletableFuture<>();
-                                ZLinkSpotRouteBridgeDispatcher.submitRequest(
-                                        bridge,
-                                        routerChannelId,
-                                        targetNodeRid,
-                                        targetSpotId,
-                                        targetNodeGeneration,
-                                        copyMessages(spotParts),
-                                        effectiveTimeout,
-                                        result,
-                                        requestAdmission);
-                                return result;
-                            },
-                            Message::closeAll);
-                },
-                (node, effectiveTimeout) -> {
-                    return ZLinkSpotRouterNodeDispatcher.request(
+                bridge -> {
+                    CompletableFuture<List<Message>> result = new CompletableFuture<>();
+                    ZLinkCompletionBridge.forwardCancellation(operation.completion(), result);
+                    ZLinkSpotRouteBridgeDispatcher.submitRequest(
+                            bridge,
                             routerChannelId,
-                            node,
                             targetNodeRid,
                             targetSpotId,
-                            targetSpotGeneration,
                             targetNodeGeneration,
-                            authorityOwnerGeneration,
-                            ownerLeaseGeneration,
-                            spotParts,
-                            effectiveTimeout,
-                            ZLinkChannelCallRuntime.operationOwner(node, operations),
-                            operationId,
+                            copyMessages(spotParts),
+                            operations.remainingTimeout(operation.id()),
+                            result,
                             requestAdmission);
-                });
+                    return result;
+                },
+                node ->
+                        ZLinkSpotRouterNodeDispatcher.request(
+                                routerChannelId,
+                                node,
+                                targetNodeRid,
+                                targetSpotId,
+                                targetSpotGeneration,
+                                targetNodeGeneration,
+                                authorityOwnerGeneration,
+                                ownerLeaseGeneration,
+                                spotParts,
+                                operations,
+                                operation,
+                                requestAdmission));
     }
 
     @Override

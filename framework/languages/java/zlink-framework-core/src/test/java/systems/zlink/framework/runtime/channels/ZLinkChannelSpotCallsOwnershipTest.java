@@ -101,7 +101,6 @@ final class ZLinkChannelSpotCallsOwnershipTest {
                                     authority,
                                     lease,
                                     parts,
-                                    timeout,
                                     registry,
                                     operationId,
                                     admission) -> {
