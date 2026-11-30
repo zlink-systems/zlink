@@ -12,6 +12,10 @@ const {
   aggregateRequest,
   createReadyUserSpot
 } = require('./helpers/location-aggregate-fixture');
+const {
+  decodeServiceReadySpotAuthority,
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 async function prepareRelocation(store, sourceOwner, targetOwner, requestCount = 2) {
   const source = {
@@ -66,6 +70,8 @@ async function prepareRelocation(store, sourceOwner, targetOwner, requestCount =
   return {
     participants: request.participants,
     targetOwner,
+    targetDescriptor: request.targetDescriptor,
+    targetDescriptorLifecycleGeneration: request.targetDescriptorLifecycleGeneration,
     fence: {
       ...prepared.fence,
       capturedRequests: Array.from({ length: requestCount }, (_, index) => ({
@@ -84,24 +90,29 @@ async function prepareRelocation(store, sourceOwner, targetOwner, requestCount =
   };
 }
 
-function assertCommitted(authority, participant, targetOwner) {
-  assert.equal(authority.ownerId, targetOwner.ownerId);
-  assert.equal(authority.ownerLeaseGeneration, targetOwner.leaseGeneration);
+function assertCommitted(authority, participant, prepared) {
+  const sourcePayload = decodeServiceReadySpotAuthority(participant.authorityPayload);
+  const expectedPayload = encodeServiceUserSpotAuthorityPayload({
+    ...sourcePayload,
+    ownerId: prepared.targetOwner.ownerId,
+    ownerLeaseGeneration: prepared.targetOwner.leaseGeneration,
+    ownerMeshName: prepared.targetDescriptor.meshName,
+    ownerNodeRid: prepared.targetDescriptor.rid,
+    ownerNodeGeneration: prepared.targetDescriptorLifecycleGeneration
+  });
+  assert.equal(authority.ownerId, prepared.targetOwner.ownerId);
+  assert.equal(authority.ownerLeaseGeneration, prepared.targetOwner.leaseGeneration);
   assert.equal(authority.relocation.phase, 'committed');
   assert.deepEqual(authority.relocation, {
     ...participant.relocation,
     phase: 'committed'
   });
-  assert.deepEqual(Buffer.from(authority.payload), participant.authorityPayload);
+  assert.deepEqual(Buffer.from(authority.payload), expectedPayload);
 }
 
 async function assertCommittedParticipants(store, prepared) {
   for (const participant of prepared.participants) {
-    assertCommitted(
-      await store.readAuthority(participant.authorityKey),
-      participant,
-      prepared.targetOwner
-    );
+    assertCommitted(await store.readAuthority(participant.authorityKey), participant, prepared);
   }
 }
 
@@ -167,7 +178,7 @@ test('provider relocation publishes the committed record before materialization'
   assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
   assert.equal(atPublish.length, prepared.participants.length);
   for (const [index, participant] of prepared.participants.entries()) {
-    assertCommitted(atPublish[index], participant, prepared.targetOwner);
+    assertCommitted(atPublish[index], participant, prepared);
   }
   const overlappingSnapshot = await overlapping;
   // A committed aggregate projects its prepared participant as committed.

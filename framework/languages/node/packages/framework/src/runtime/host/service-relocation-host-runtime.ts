@@ -54,10 +54,7 @@ import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProvider
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { DefaultZLinkActorManager } from '../actors';
-import {
-  decodeRelocatingActorAuthorityIdentity,
-  rewriteActorAuthorityRoute
-} from '../actors/actor-authority-publication';
+import { decodeRelocatingActorAuthorityIdentity } from '../actors/actor-authority-publication';
 import {
   type ZLinkActorHandoffPacket,
   type ZLinkActorHandoffResult
@@ -101,7 +98,7 @@ import {
   type CanonicalActorJoinRecovery
 } from '../foundation/actor-join-recovery-codec';
 import { OPERATION_IDENTITY_BYTES } from '../foundation/operation-identity';
-import { rewriteServiceAuthorityRoute } from '../foundation/service-authority-payload-codec';
+import { projectRelocationAuthorityPayload } from '../locations/authority-payload-projection';
 import {
   ServiceMaintenanceRuntime,
   type ServiceRelocationUnit
@@ -131,7 +128,6 @@ import {
   decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope,
   serviceRelocationIdFromWire,
-  serviceRelocationAuthorityApplicationPayload,
   serviceRelocationAuthoritySlotIdentity,
   type ServiceRelocationEnvelope,
   type ServiceRelocationMembership,
@@ -2741,14 +2737,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                   authorityKey: { value: key } as ZLinkAuthorityKey,
                   expectedStoreVersion: current.storeVersion,
                   ownerTransition: 'newOwner' as const,
-                  authorityPayload: this.authorityPayloadForTarget(current.payload, {
-                    owner: { ownerId: target.ownerId, leaseGeneration: target.leaseGeneration },
-                    meshName,
-                    nodeRid: target.rid,
-                    nodeGeneration: target.lifecycleGeneration,
-                    objectGeneration: current.objectGeneration,
-                    ...actorMembershipTarget(membership, target)
-                  }),
+                  authorityPayload: Buffer.from(current.payload),
                   membershipMutation: encodeMembershipMutation(membership)
                 };
               });
@@ -5146,30 +5135,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       readonly actorSpotKind?: ZLinkSpotKind.Entry | ZLinkSpotKind.User;
     }
   ): Uint8Array {
-    const applicationPayload = serviceRelocationAuthorityApplicationPayload(payload);
-    const actor = decodeRelocatingActorAuthorityIdentity(
-      applicationPayload,
-      target.objectGeneration
-    );
-    if (actor !== undefined) {
-      return rewriteActorAuthorityRoute(
-        applicationPayload,
-        {
-          actorId: actor.actor.actorId,
-          objectGeneration: actor.actor.objectGeneration,
-          meshName: target.meshName,
-          nodeRid: target.nodeRid as RoutingId
-        },
-        target.actorSpotId ?? actor.spotId,
-        target.actorSpotGeneration ?? actor.spotGeneration,
-        target.actorSpotKind ?? actor.spotKind,
-        target.nodeGeneration,
-        target.owner
-      );
-    }
-    return (
-      rewriteServiceAuthorityRoute(applicationPayload, target.owner, target) ?? applicationPayload
-    );
+    return projectRelocationAuthorityPayload(payload, {
+      owner: target.owner,
+      descriptor: { meshName: target.meshName, rid: target.nodeRid },
+      nodeGeneration: target.nodeGeneration,
+      objectGeneration: target.objectGeneration,
+      actorSpotId: target.actorSpotId,
+      actorSpotGeneration: target.actorSpotGeneration,
+      actorSpotKind: target.actorSpotKind
+    });
   }
 
   private async abortTargetReservation(

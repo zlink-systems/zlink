@@ -6,6 +6,9 @@ const {
 const {
   SHA256_DIGEST_BYTES
 } = require('../../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 function aggregateDescriptor(target, limit) {
   return {
@@ -56,9 +59,7 @@ async function createReadyUserSpot(
   target,
   readyPayload = Buffer.from(`ready-${spotId}`)
 ) {
-  const reserved = await repository.reserve(
-    userSpotReserveRequest(spotId, target)
-  );
+  const reserved = await repository.reserve(userSpotReserveRequest(spotId, target));
   assert.equal(reserved.kind, 'reserved');
   if (reserved.kind !== 'reserved') throw new Error('reservation failed');
   const committed = await repository.commit({
@@ -104,7 +105,16 @@ function aggregateRequest(
         authorityKey: encodeAuthorityKey('user_spot', spotId),
         expectedStoreVersion: snapshot.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from(`relocated-${spotId}`),
+        authorityPayload: encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: snapshot.allocation.stableType,
+          spotId,
+          ownerId: snapshot.ownerId,
+          ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+          ownerMeshName: snapshot.allocation.descriptor.meshName,
+          ownerNodeRid: snapshot.allocation.descriptor.rid,
+          ownerNodeGeneration: snapshot.allocation.descriptorLifecycleGeneration
+        }),
         membershipMutation: Buffer.from(`membership-${spotId}`)
       };
     })
