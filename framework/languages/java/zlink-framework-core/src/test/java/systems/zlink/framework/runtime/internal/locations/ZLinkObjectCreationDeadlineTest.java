@@ -152,6 +152,74 @@ final class ZLinkObjectCreationDeadlineTest {
         }
     }
 
+    @RepeatedTest(20)
+    void expiredCallerDeadlineBeforeReservationReplyDoesNotHandoff() throws Exception {
+        var timeout = Duration.ofMillis(200);
+        var store = new DelayedCommitStore(true);
+        var repository = new ZLinkProviderLocationRepository(store);
+        await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
+        await(
+                repository.updateMeshNode(
+                        ZLinkActorCreationCoordinatorTargetSelectionTest.descriptor(NODE, 100),
+                        ZLinkLocationWriteIntent.NEW_CLAIM));
+
+        var mesh = new LocalActorCreateTransport();
+        var serializer = new ZLinkJsonMessageSerializer();
+        var actors =
+                new ZLinkActorRuntime(
+                        spotNode(), Map.of("player", PlayerFactory.class), timeout, serializer);
+        actors.setMeshName("mesh");
+        try (var registry =
+                        new ZLinkServiceOperationRegistry(
+                                new IllegalStateException("closed"),
+                                () ->
+                                        ZLinkJavaDurableRequest.requestFailure(
+                                                new TimeoutException(
+                                                        "service operation timed out")));
+                var discovery =
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(repository),
+                                new ZLinkLocationOptions())) {
+            var coordinator =
+                    new ZLinkActorCreationCoordinator(
+                            "mesh",
+                            mesh.node,
+                            registry,
+                            repository,
+                            discovery,
+                            actors,
+                            serializer,
+                            new ZLinkActivationAdmission(1),
+                            stableType -> true);
+            mesh.target = coordinator;
+            await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
+
+            var actorId = "deadline-race-" + System.nanoTime();
+            var caller =
+                    coordinator.submit(
+                            actorId, "player", ZLinkMessage.of("create"), false, timeout);
+            await(store.reservationWriteStarted);
+            var callerFailure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> caller.toCompletableFuture().get(3, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, callerFailure.getCause())
+                            .kind());
+
+            store.releaseReservationWrite.complete(null);
+            assertThrows(
+                    TimeoutException.class, () -> mesh.submitted.get(100, TimeUnit.MILLISECONDS));
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
+                    await(repository.read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)));
+        } finally {
+            store.releaseReservationWrite.complete(null);
+            await(actors.closeAsync());
+        }
+    }
+
     private static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
@@ -222,6 +290,17 @@ final class ZLinkObjectCreationDeadlineTest {
         private final ZLinkLocationStore delegate = new ZLinkInMemoryProviderLocationStore();
         final CompletableFuture<Void> commitStarted = new CompletableFuture<>();
         final CompletableFuture<Void> releaseCommit = new CompletableFuture<>();
+        final CompletableFuture<Void> reservationWriteStarted = new CompletableFuture<>();
+        final CompletableFuture<Void> releaseReservationWrite = new CompletableFuture<>();
+        private final boolean delayReservationWrite;
+
+        DelayedCommitStore() {
+            this(false);
+        }
+
+        DelayedCommitStore(boolean delayReservationWrite) {
+            this.delayReservationWrite = delayReservationWrite;
+        }
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
@@ -241,6 +320,21 @@ final class ZLinkObjectCreationDeadlineTest {
                                                     .startsWith("creation-terminal\0"))) {
                 commitStarted.complete(null);
                 return releaseCommit.thenCompose(ignored -> delegate.write(request, cancellation));
+            }
+            if (delayReservationWrite
+                    && request.mutations().stream()
+                            .anyMatch(
+                                    mutation ->
+                                            mutation.key()
+                                                    .value()
+                                                    .startsWith(
+                                                            "authority\0actor\0deadline-race-"))) {
+                return delegate.write(request, cancellation)
+                        .thenCompose(
+                                result -> {
+                                    reservationWriteStarted.complete(null);
+                                    return releaseReservationWrite.thenApply(ignored -> result);
+                                });
             }
             return delegate.write(request, cancellation);
         }
