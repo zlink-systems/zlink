@@ -1501,6 +1501,11 @@ final class ZLinkCanonicalRelocationStateMachine
 
     /** Uses the same failure-code mapping as other Framework replies. */
     static long wireFailureCode(Throwable cause) {
+        if (cause instanceof ZLinkAggregateRelocationCoordinator.AuthorityConflictException) {
+            return ZLinkRequestFailureMapping.outgoingCode(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE);
+        }
         ZLinkFrameworkErrorKind kind =
                 cause instanceof ZLinkAggregateRelocationCoordinator.RelocationDataLostException
                         ? ZLinkFrameworkErrorKind.DATA_LOST
@@ -2169,23 +2174,6 @@ final class ZLinkCanonicalRelocationStateMachine
                                 return failed(
                                         new IllegalStateException(
                                                 "Source relocation owner fence is stale"));
-                            long requestedAttempt = request.fence().aggregateGeneration();
-                            long previousAttempt =
-                                    ZLinkAuthorityRelocation.publication(snapshot, requestedAttempt)
-                                            .targetAttemptGeneration();
-                            if ((previousAttempt == 0 && requestedAttempt != 1)
-                                    || (previousAttempt != 0
-                                            && requestedAttempt != previousAttempt
-                                            && (previousAttempt == Long.MAX_VALUE
-                                                    || requestedAttempt != previousAttempt + 1))) {
-                                throw ZLinkRequestFailureMapping.receivedFailure(
-                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                        "relocation target attempt does not follow authority state",
-                                        (int)
-                                                ServiceWireConstants
-                                                        .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
-                                        Map.of());
-                            }
                             var envelope =
                                     ZLinkServiceRelocationEnvelopeCodec.decode(
                                             request.relocationPayload());
@@ -2269,7 +2257,15 @@ final class ZLinkCanonicalRelocationStateMachine
                         : ZLinkAuthorityKeyCodec.spot(prepare.object().objectId());
         var fence = ZLinkAggregateFence.markerlessRelocation(prepare.id());
         return coordinator
-                .readCapturedAuthority(prepare.id(), primaryKey, OPEN)
+                .readCapturedAuthority(
+                        prepare.id(),
+                        primaryKey,
+                        new ZLinkLocationOwnerToken(
+                                prepare.target().ownerId(),
+                                prepare.target().ownerLeaseGeneration()),
+                        prepare.target().nodeRid(),
+                        prepare.target().nodeGeneration(),
+                        OPEN)
                 .thenCompose(
                         primary ->
                                 coordinator.reconstructTarget(

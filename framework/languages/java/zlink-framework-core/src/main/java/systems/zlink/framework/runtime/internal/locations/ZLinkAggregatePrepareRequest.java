@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
 
 public record ZLinkAggregatePrepareRequest(
         UUID aggregateId,
@@ -65,6 +68,22 @@ public record ZLinkAggregatePrepareRequest(
             }
             previous = current;
         }
+    }
+
+    public int representativeIndex() {
+        return representativeIndex(participants, ZLinkAggregateParticipant::authorityKey);
+    }
+
+    static <T> int representativeIndex(List<T> participants, Function<T, String> key) {
+        // SpotWide has one Spot authority. An Actor-only aggregate uses its first authority.
+        for (int index = 0; index < participants.size(); index++) {
+            if (ZLinkAuthorityKeyCodec.decode(key.apply(participants.get(index)))
+                    .kind()
+                    .equals("spot")) {
+                return index;
+            }
+        }
+        return 0;
     }
 
     @Override

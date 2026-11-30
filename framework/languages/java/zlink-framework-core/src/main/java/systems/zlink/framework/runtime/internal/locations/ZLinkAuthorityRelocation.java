@@ -84,6 +84,49 @@ public final class ZLinkAuthorityRelocation {
         return phase().equals("prepared");
     }
 
+    public enum CommitAttemptMatch {
+        CURRENT,
+        DIFFERENT_ATTEMPT,
+        CLEARED;
+
+        public boolean accepts(boolean committed) {
+            return this == CURRENT || (committed && this == CLEARED);
+        }
+    }
+
+    public static CommitAttemptMatch matchCommitAttempt(
+            ZLinkAuthorityRelocation relocation, UUID relocationId, long attempt) {
+        if (relocation == null || !relocation.relocationId().equals(relocationId)) {
+            return CommitAttemptMatch.CLEARED;
+        }
+        var target = relocation.value.get("target");
+        return !target.isNull() && integer(target.get("attemptGeneration")) == attempt
+                ? CommitAttemptMatch.CURRENT
+                : CommitAttemptMatch.DIFFERENT_ATTEMPT;
+    }
+
+    boolean matchesTarget(ZLinkLocationOwnerToken owner, RoutingId node, long nodeGeneration) {
+        var target = value.get("target");
+        return !target.isNull()
+                && target.equals(
+                        targetFence(
+                                owner,
+                                node,
+                                nodeGeneration,
+                                integer(target.get("attemptGeneration"))));
+    }
+
+    /** The same prepared authority may advance the attempt by one. */
+    public boolean permitsAttemptReplacement(ZLinkAuthorityRelocation next) {
+        if (!prepared() || next == null || !next.prepared()) return false;
+        long attempt = integer(value.get("target").get("attemptGeneration"));
+        if (attempt == -1L) return false;
+        ObjectNode expected = json();
+        ((ObjectNode) expected.get("target"))
+                .put("attemptGeneration", Long.toUnsignedString(attempt + 1));
+        return expected.equals(next.value);
+    }
+
     /** Compares the prepared record with the same record observed in another phase. */
     boolean matchesPrepared(ZLinkAuthorityRelocation expected) {
         return expected.prepared() && expected.equals(prepared() ? this : phase("prepared"));
@@ -261,15 +304,15 @@ public final class ZLinkAuthorityRelocation {
                         request.targetDescriptor().rid(),
                         request.targetDescriptorLifecycleGeneration(),
                         request.targetAttemptGeneration());
-        if (existing != null && !existing.target().isNull() && !existing.target().equals(target)) {
-            var previousTarget = (ObjectNode) existing.target();
-            previousTarget.remove("attemptGeneration");
-            var nextTarget = target.deepCopy();
-            nextTarget.remove("attemptGeneration");
-            if (!existing.prepared() || !previousTarget.equals(nextTarget))
-                throw new IllegalArgumentException("Relocation successor target fence differs");
+        var prepared = withPreparedTarget(value, target);
+        if (existing != null
+                && !(existing.captured() && request.targetAttemptGeneration() == 1)
+                && !existing.equals(prepared)
+                && !existing.permitsAttemptReplacement(prepared)) {
+            throw new ZLinkAggregateRelocationCoordinator.AuthorityConflictException(
+                    new ZLinkAuthorityConflict(snapshot));
         }
-        return withPreparedTarget(value, target);
+        return prepared;
     }
 
     ZLinkAuthorityRelocation forPreparedTarget(

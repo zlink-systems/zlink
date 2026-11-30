@@ -261,8 +261,17 @@ class ZLinkLocationStoreResolverTest {
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
                 ZLinkAggregateFence fence,
                 java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
-                ZLinkStoreCancellation cancellation) {
-            return authority.commitAggregate(fence, acceptedReplies, cancellation);
+                ZLinkStoreCancellation cancellation,
+                String representativeKey,
+                long targetAttemptGeneration,
+                String representativeStoreVersion) {
+            return authority.commitAggregate(
+                    fence,
+                    acceptedReplies,
+                    cancellation,
+                    representativeKey,
+                    targetAttemptGeneration,
+                    representativeStoreVersion);
         }
 
         @Override

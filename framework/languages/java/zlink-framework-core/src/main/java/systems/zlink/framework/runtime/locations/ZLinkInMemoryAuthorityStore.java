@@ -144,6 +144,14 @@ final class ZLinkInMemoryAuthorityStore {
             return new ZLinkAuthorityConflict(
                     snapshot(current, now), ZLinkFrameworkErrorKind.UNAVAILABLE);
         }
+        if (mutation instanceof ZLinkAuthorityPut put
+                && put.relocation() != null
+                && put.relocation().prepared()
+                && current.relocation != null
+                && current.relocation.prepared()
+                && !current.relocation.permitsAttemptReplacement(put.relocation())) {
+            return new ZLinkAuthorityConflict(snapshot(current, now));
+        }
         if (mutation instanceof ZLinkAuthorityPut preserve && preserve.preserved() != null) {
             var descriptor =
                     descriptorLookup.find(
@@ -943,9 +951,38 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     adjustPending(aggregateTargetAllocation(request), request.capacityBundle(), 1);
                     aggregates.put(
-                            request.aggregateId(), new AggregateState(request, State.PREPARED));
+                            request.aggregateId(),
+                            new AggregateState(
+                                    installPreparedRelocations(request), State.PREPARED));
                     return completed(new ZLinkAggregatePrepared(fence));
                 });
+    }
+
+    private ZLinkAggregatePrepareRequest installPreparedRelocations(
+            ZLinkAggregatePrepareRequest request) {
+        if (request.participants().stream()
+                .noneMatch(participant -> participant.relocation() != null)) {
+            return request;
+        }
+        var participants = new ArrayList<ZLinkAggregateParticipant>(request.participants().size());
+        for (var participant : request.participants()) {
+            var relocation = participant.relocation();
+            if (relocation != null) {
+                String key = participant.authorityKey();
+                rows.put(key, rows.get(key).withRelocation(relocation));
+                participant = participant.withRelocation(null);
+            }
+            participants.add(participant);
+        }
+        return new ZLinkAggregatePrepareRequest(
+                request.aggregateId(),
+                request.aggregateGeneration(),
+                participants,
+                request.inventoryDigest(),
+                request.targetDescriptor(),
+                request.targetDescriptorLifecycleGeneration(),
+                request.capacityBundle(),
+                request.targetOwner());
     }
 
     private boolean participantIsPrepared(String authorityKey) {
@@ -964,7 +1001,12 @@ final class ZLinkInMemoryAuthorityStore {
     CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
             ZLinkAggregateFence fence,
             List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
+        Objects.requireNonNull(representativeKey, "representativeKey");
+        Objects.requireNonNull(representativeStoreVersion, "representativeStoreVersion");
         var replies = List.copyOf(acceptedReplies);
         return inStateLane(
                 () -> {
@@ -972,7 +1014,24 @@ final class ZLinkInMemoryAuthorityStore {
                     if (!sameAggregate(state, fence)) {
                         return completed(ZLinkAggregateCommitResult.STALE);
                     }
-                    if (state.state == State.COMMITTED) {
+                    var participants = state.request.participants();
+                    if (participants.isEmpty()) {
+                        return completed(ZLinkAggregateCommitResult.STALE);
+                    }
+                    var representativeParticipant =
+                            participants.get(state.request.representativeIndex());
+                    var representative = rows.get(representativeParticipant.authorityKey());
+                    boolean committed = state.state == State.COMMITTED;
+                    if (!representativeParticipant.authorityKey().equals(representativeKey)
+                            || representative == null
+                            || !ZLinkAuthorityRelocation.matchCommitAttempt(
+                                            representative.relocation,
+                                            fence.aggregateId(),
+                                            targetAttemptGeneration)
+                                    .accepts(committed)) {
+                        return completed(ZLinkAggregateCommitResult.STALE);
+                    }
+                    if (committed) {
                         return completed(ZLinkAggregateCommitResult.ALREADY_COMMITTED);
                     }
                     if (state.state != State.PREPARED) {
@@ -981,7 +1040,8 @@ final class ZLinkInMemoryAuthorityStore {
                     if (!ownerLeaseIsLive.test(state.request.targetOwner())) {
                         return completed(ZLinkAggregateCommitResult.STALE);
                     }
-                    if (!aggregateStateIsCurrent(state.request, fence)) {
+                    if (!aggregateStateIsCurrent(
+                            state.request, representativeKey, representativeStoreVersion)) {
                         return completed(ZLinkAggregateCommitResult.STALE);
                     }
                     var membershipKeys = new HashSet<String>();
@@ -1044,6 +1104,10 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     var now = clock.instant();
                     var conditions = new ArrayList<ZLinkStoreCondition>();
+                    conditions.add(
+                            new ZLinkStoreVersionCondition(
+                                    ZLinkAuthorityKeyCodec.storeKey(representativeKey),
+                                    new ZLinkStoreVersion(representative.storeVersion)));
                     // This lane already owns the prepared marker. Its revision sizes the
                     // equivalent Store version condition without another CAS.
                     conditions.add(
@@ -1116,9 +1180,9 @@ final class ZLinkInMemoryAuthorityStore {
                                         ownerGeneration,
                                         changesOwner ? state.request.targetOwner() : current.owner,
                                         targetAllocation,
-                                        participant.relocation() == null
-                                                ? current.relocation
-                                                : participant.relocation().phase("committed")));
+                                        current.relocation != null && current.relocation.prepared()
+                                                ? current.relocation.phase("committed")
+                                                : current.relocation));
                         membershipMutations.put(
                                 participant.authorityKey(), participant.membershipMutation());
                         if (changesOwner) {
@@ -1759,7 +1823,9 @@ final class ZLinkInMemoryAuthorityStore {
     }
 
     private boolean aggregateStateIsCurrent(
-            ZLinkAggregatePrepareRequest request, ZLinkAggregateFence aggregateFence) {
+            ZLinkAggregatePrepareRequest request,
+            String representativeKey,
+            String representativeStoreVersion) {
         ZLinkMeshNodeDescriptor target =
                 descriptorLookup.find(
                         request.targetDescriptor(),
@@ -1774,7 +1840,11 @@ final class ZLinkInMemoryAuthorityStore {
         }
         for (ZLinkAggregateParticipant participant : request.participants()) {
             Row current = rows.get(participant.authorityKey());
-            if (current == null || !current.storeVersion.equals(participant.casStoreVersion())) {
+            String expected =
+                    participant.authorityKey().equals(representativeKey)
+                            ? representativeStoreVersion
+                            : participant.casStoreVersion();
+            if (current == null || !current.storeVersion.equals(expected)) {
                 return false;
             }
             if (participant.ownerTransition() != ZLinkAuthorityGenerationTransition.NEW_OWNER) {
@@ -1813,6 +1883,8 @@ final class ZLinkInMemoryAuthorityStore {
                                         state.request.creationIntentEncodedSize()));
             }
         }
+        var aggregate =
+                row.relocation == null ? null : aggregates.get(row.relocation.relocationId());
         return new ZLinkAuthoritySnapshot(
                 row.storeVersion,
                 row.payload,
@@ -1824,7 +1896,9 @@ final class ZLinkInMemoryAuthorityStore {
                 pending,
                 now,
                 row.relocation,
-                0);
+                aggregate != null && aggregate.state == State.PREPARED
+                        ? aggregate.request.aggregateGeneration()
+                        : 0);
     }
 
     private static ZLinkAuthorityStored stored(Row row, Instant now) {
@@ -1877,6 +1951,17 @@ final class ZLinkInMemoryAuthorityStore {
 
         private Row {
             payload = payload.clone();
+        }
+
+        private Row withRelocation(ZLinkAuthorityRelocation value) {
+            return new Row(
+                    storeVersion,
+                    payload,
+                    objectGeneration,
+                    authorityOwnerGeneration,
+                    owner,
+                    allocation,
+                    value);
         }
 
         private Row withPayloadAndAllocation(

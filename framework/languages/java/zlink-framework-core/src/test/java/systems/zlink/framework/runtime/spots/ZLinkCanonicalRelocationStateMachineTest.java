@@ -416,7 +416,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .join();
         var first = targetAttempt(fixture.target(), stage.fence()).prepared().join();
         var original = first.request();
-        var authority = first.standaloneAuthority();
+        var authority = first.representativeAuthority();
         var participant = original.participants().getFirst();
         var successorParticipant =
                 new ZLinkAggregateRelocationCoordinator.Participant(

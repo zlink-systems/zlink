@@ -389,7 +389,7 @@ final class ZLinkProviderAuthorityRepository {
                             }
                             AuthorityRecord current = decode(found.value().bytes());
                             if (current.aggregate() != null) {
-                                return preservePreparedSource(
+                                return updatePreparedSource(
                                         rowKey,
                                         found,
                                         current,
@@ -757,10 +757,10 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     /**
-     * Relocation Preserve and target NewOwner compete on the prepared aggregate marker. The same
-     * write changes the source authority version and releases the target reservation.
+     * Source Preserve releases the reservation. Replacing a target attempt only changes the
+     * representative row, while both updates compete with commit on the marker version.
      */
-    private CompletionStage<ZLinkAuthorityWriteResult> preservePreparedSource(
+    private CompletionStage<ZLinkAuthorityWriteResult> updatePreparedSource(
             ZLinkStoreKey rowKey,
             ZLinkStoreReadFound found,
             AuthorityRecord current,
@@ -776,13 +776,16 @@ final class ZLinkProviderAuthorityRepository {
                 || !put.replaceRelocation()
                 || current.relocation() == null
                 || !current.relocation().relocationId().equals(participant.aggregateId())
-                || !current.relocation().phase("aborted").equals(put.relocation())
                 || !Arrays.equals(current.payload(), put.payload())) {
             return projectRead(found, cancellation)
                     .thenApply(
                             visible ->
                                     new ZLinkAuthorityConflict(
                                             visible, ZLinkFrameworkErrorKind.UNAVAILABLE));
+        }
+        boolean preserve = current.relocation().phase("aborted").equals(put.relocation());
+        if (!preserve && !current.relocation().permitsAttemptReplacement(put.relocation())) {
+            return readAuthorityConflict(rowKey, cancellation);
         }
         var fence =
                 new ZLinkAggregateFence(
@@ -816,24 +819,29 @@ final class ZLinkProviderAuthorityRepository {
                                                     return readAuthorityConflict(
                                                             rowKey, cancellation);
                                                 }
+                                                var updated =
+                                                        current.withRelocation(put.relocation());
                                                 var next =
-                                                        current.withAggregate(null, null)
-                                                                .withRelocation(put.relocation());
+                                                        preserve
+                                                                ? updated.withAggregate(null, null)
+                                                                : updated;
                                                 List<ZLinkStoreMutation> mutations =
                                                         new ArrayList<>();
                                                 mutations.add(
                                                         new ZLinkStorePut(
                                                                 rowKey, encode(next), null));
-                                                mutations.add(
-                                                        new ZLinkStorePut(
-                                                                marker,
-                                                                ZLinkAggregateInventoryStore
-                                                                        .canonical(
-                                                                                root.put(
-                                                                                        "state",
-                                                                                        "aborted")),
-                                                                null));
-                                                releasePreparedCapacity(aggregate, mutations);
+                                                if (preserve) {
+                                                    mutations.add(
+                                                            new ZLinkStorePut(
+                                                                    marker,
+                                                                    ZLinkAggregateInventoryStore
+                                                                            .canonical(
+                                                                                    root.put(
+                                                                                            "state",
+                                                                                            "aborted")),
+                                                                    null));
+                                                    releasePreparedCapacity(aggregate, mutations);
+                                                }
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         conditions, mutations),
@@ -851,8 +859,11 @@ final class ZLinkProviderAuthorityRepository {
                                                                         return completed(
                                                                                 stored(
                                                                                         next,
-                                                                                        version
-                                                                                                .value(),
+                                                                                        preserve
+                                                                                                ? version
+                                                                                                        .value()
+                                                                                                : next
+                                                                                                        .visibleStoreVersion(),
                                                                                         applied
                                                                                                 .storeNow()));
                                                                     }
@@ -2475,22 +2486,44 @@ final class ZLinkProviderAuthorityRepository {
     CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
             ZLinkAggregateFence fence,
             List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(cancellation, "cancellation");
+        Objects.requireNonNull(representativeKey, "representativeKey");
+        Objects.requireNonNull(representativeStoreVersion, "representativeStoreVersion");
         var completion = new CompletableFuture<ZLinkAggregateCommitResult>();
-        completeAggregateCommit(fence, List.copyOf(acceptedReplies), cancellation, completion);
+        completeAggregateCommit(
+                fence,
+                representativeKey,
+                targetAttemptGeneration,
+                representativeStoreVersion,
+                List.copyOf(acceptedReplies),
+                cancellation,
+                completion);
         return completion;
     }
 
     private void completeAggregateCommit(
             ZLinkAggregateFence fence,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion,
             List<ZLinkRelocationReplyRow> acceptedReplies,
             ZLinkStoreCancellation cancellation,
             CompletableFuture<ZLinkAggregateCommitResult> completion) {
         CompletionStage<Optional<ZLinkAggregateCommitResult>> attempt;
         try {
-            attempt = readAggregateCommitAttempt(fence, acceptedReplies, cancellation);
+            attempt =
+                    readAggregateCommitAttempt(
+                            fence,
+                            representativeKey,
+                            targetAttemptGeneration,
+                            representativeStoreVersion,
+                            acceptedReplies,
+                            cancellation);
         } catch (RuntimeException failure) {
             completion.completeExceptionally(failure);
             return;
@@ -2507,6 +2540,9 @@ final class ZLinkProviderAuthorityRepository {
                                         () ->
                                                 completeAggregateCommit(
                                                         fence,
+                                                        representativeKey,
+                                                        targetAttemptGeneration,
+                                                        representativeStoreVersion,
                                                         acceptedReplies,
                                                         cancellation,
                                                         completion));
@@ -2516,121 +2552,158 @@ final class ZLinkProviderAuthorityRepository {
 
     private CompletionStage<Optional<ZLinkAggregateCommitResult>> readAggregateCommitAttempt(
             ZLinkAggregateFence fence,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion,
             List<ZLinkRelocationReplyRow> acceptedReplies,
             ZLinkStoreCancellation cancellation) {
-        ZLinkStoreKey marker = aggregateKey(fence);
         var opaqueCancellation = adapt(cancellation);
-        return provider.read(marker, opaqueCancellation)
+        return provider.read(aggregateKey(fence), opaqueCancellation)
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
                                 return completed(Optional.of(ZLinkAggregateCommitResult.STALE));
                             }
-                            PreparedAggregate prepared =
-                                    decodeAggregate(found.value().bytes(), fence);
-                            if (prepared.state() == AGGREGATE_COMMITTED) {
-                                return loadAggregateParticipants(
-                                                fence, prepared, opaqueCancellation)
-                                        .thenCompose(
-                                                participants ->
-                                                        normalizeAggregateParticipants(
-                                                                fence,
-                                                                participants.request(),
-                                                                opaqueCancellation))
-                                        .thenApply(
-                                                ignored ->
-                                                        Optional.of(
-                                                                ZLinkAggregateCommitResult
-                                                                        .ALREADY_COMMITTED));
-                            }
-                            if (prepared.state() != AGGREGATE_PREPARED) {
+                            var aggregate = decodeAggregate(found.value().bytes(), fence);
+                            boolean committed = aggregate.state() == AGGREGATE_COMMITTED;
+                            if (!committed && aggregate.state() != AGGREGATE_PREPARED) {
                                 return completed(Optional.of(ZLinkAggregateCommitResult.STALE));
                             }
-                            return loadAggregateParticipants(fence, prepared, opaqueCancellation)
+                            return loadAggregateParticipants(fence, aggregate, opaqueCancellation)
                                     .thenCompose(
                                             participants -> {
-                                                ZLinkAggregatePrepareRequest request =
-                                                        participants.request();
-                                                List<LoadedParticipant> rows = participants.rows();
+                                                var request = participants.request();
+                                                var rows = participants.rows();
+                                                if (rows.isEmpty()) {
+                                                    return completed(
+                                                            Optional.of(
+                                                                    ZLinkAggregateCommitResult
+                                                                            .STALE));
+                                                }
+                                                int index = request.representativeIndex();
+                                                var participant = request.participants().get(index);
+                                                var representative = rows.get(index);
+                                                var authority =
+                                                        decode(representative.value().bytes());
+                                                var attempt =
+                                                        ZLinkAuthorityRelocation.matchCommitAttempt(
+                                                                authority.relocation(),
+                                                                fence.aggregateId(),
+                                                                targetAttemptGeneration);
+                                                if (!participant
+                                                                .authorityKey()
+                                                                .equals(representativeKey)
+                                                        || !attempt.accepts(committed)
+                                                        || (!committed
+                                                                && !representativeStoreVersion
+                                                                        .equals(
+                                                                                authority
+                                                                                        .visibleStoreVersion()))) {
+                                                    return completed(
+                                                            Optional.of(
+                                                                    ZLinkAggregateCommitResult
+                                                                            .STALE));
+                                                }
+                                                if (committed) {
+                                                    var alreadyCommitted =
+                                                            Optional.of(
+                                                                    ZLinkAggregateCommitResult
+                                                                            .ALREADY_COMMITTED);
+                                                    return attempt
+                                                                    == ZLinkAuthorityRelocation
+                                                                            .CommitAttemptMatch
+                                                                            .CLEARED
+                                                            ? completed(alreadyCommitted)
+                                                            : normalizeAggregateParticipants(
+                                                                            fence,
+                                                                            request,
+                                                                            opaqueCancellation)
+                                                                    .thenApply(
+                                                                            ignored ->
+                                                                                    alreadyCommitted);
+                                                }
                                                 if (!aggregateMarkersMatch(request, fence, rows)) {
                                                     return completed(
                                                             Optional.of(
                                                                     ZLinkAggregateCommitResult
                                                                             .STALE));
                                                 }
-                                                List<byte[]> committedPayloads =
-                                                        ZLinkAggregateRelocationCoordinator
-                                                                .committedAuthorityPayloads(
-                                                                        request);
                                                 List<ZLinkStoreCondition> conditions =
                                                         new ArrayList<>();
                                                 conditions.add(
+                                                        new ZLinkStoreVersionCondition(
+                                                                representative.key(),
+                                                                representative.value().version()));
+                                                conditions.add(
                                                         ZLinkAggregateCommitBatch.markerCondition(
                                                                 fence, found.value().version()));
-                                                return requireLiveOwner(
-                                                                request.targetOwner(),
-                                                                conditions,
+                                                return publishAggregateCommit(
+                                                        fence,
+                                                        found.value().version(),
+                                                        request,
+                                                        rows,
+                                                        acceptedReplies,
+                                                        conditions,
+                                                        cancellation);
+                                            });
+                        });
+    }
+
+    private CompletionStage<Optional<ZLinkAggregateCommitResult>> publishAggregateCommit(
+            ZLinkAggregateFence fence,
+            ZLinkStoreVersion markerVersion,
+            ZLinkAggregatePrepareRequest request,
+            List<LoadedParticipant> rows,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            List<ZLinkStoreCondition> conditions,
+            ZLinkStoreCancellation cancellation) {
+        var opaqueCancellation = adapt(cancellation);
+        var committedPayloads =
+                ZLinkAggregateRelocationCoordinator.committedAuthorityPayloads(request);
+        return requireLiveOwner(request.targetOwner(), conditions, opaqueCancellation)
+                .thenCompose(
+                        live ->
+                                live
+                                        ? requireAggregateMembership(
+                                                request,
+                                                committedPayloads,
+                                                rows,
+                                                conditions,
+                                                opaqueCancellation)
+                                        : completed(false))
+                .thenCompose(
+                        live -> {
+                            if (!live)
+                                return completed(Optional.of(ZLinkAggregateCommitResult.STALE));
+                            var batch =
+                                    ZLinkAggregateCommitBatch.create(
+                                            fence,
+                                            request,
+                                            acceptedReplies,
+                                            conditions,
+                                            index ->
+                                                    decode(rows.get(index).value().bytes())
+                                                            .allocation());
+                            return write(batch, opaqueCancellation)
+                                    .thenCompose(
+                                            result -> {
+                                                if (!(result instanceof ZLinkStoreWriteApplied)) {
+                                                    return retryAggregateCommit(
+                                                            fence,
+                                                            cancellation,
+                                                            markerVersion,
+                                                            request);
+                                                }
+                                                return normalizeAggregateParticipants(
+                                                                fence,
+                                                                request,
+                                                                committedPayloads,
                                                                 opaqueCancellation)
-                                                        .thenCompose(
-                                                                live ->
-                                                                        live
-                                                                                ? requireAggregateMembership(
-                                                                                        request,
-                                                                                        committedPayloads,
-                                                                                        rows,
-                                                                                        conditions,
-                                                                                        opaqueCancellation)
-                                                                                : completed(false))
-                                                        .thenCompose(
-                                                                live -> {
-                                                                    if (!live) {
-                                                                        return completed(
-                                                                                Optional.of(
-                                                                                        ZLinkAggregateCommitResult
-                                                                                                .STALE));
-                                                                    }
-                                                                    var batch =
-                                                                            ZLinkAggregateCommitBatch
-                                                                                    .create(
-                                                                                            fence,
-                                                                                            request,
-                                                                                            acceptedReplies,
-                                                                                            conditions,
-                                                                                            index ->
-                                                                                                    decode(
-                                                                                                                    rows.get(
-                                                                                                                                    index)
-                                                                                                                            .value()
-                                                                                                                            .bytes())
-                                                                                                            .allocation());
-                                                                    return write(
-                                                                                    batch,
-                                                                                    opaqueCancellation)
-                                                                            .thenCompose(
-                                                                                    result -> {
-                                                                                        if (!(result
-                                                                                                instanceof
-                                                                                                ZLinkStoreWriteApplied)) {
-                                                                                            return retryAggregateCommit(
-                                                                                                    fence,
-                                                                                                    cancellation,
-                                                                                                    found.value()
-                                                                                                            .version(),
-                                                                                                    request);
-                                                                                        }
-                                                                                        return normalizeAggregateParticipants(
-                                                                                                        fence,
-                                                                                                        request,
-                                                                                                        committedPayloads,
-                                                                                                        opaqueCancellation)
-                                                                                                .thenApply(
-                                                                                                        ignored ->
-                                                                                                                Optional
-                                                                                                                        .of(
-                                                                                                                                ZLinkAggregateCommitResult
-                                                                                                                                        .COMMITTED));
-                                                                                    });
-                                                                });
+                                                        .thenApply(
+                                                                ignored ->
+                                                                        Optional.of(
+                                                                                ZLinkAggregateCommitResult
+                                                                                        .COMMITTED));
                                             });
                         });
     }
@@ -2803,18 +2876,8 @@ final class ZLinkProviderAuthorityRepository {
                                 return completed(Optional.of(ZLinkAggregateCommitResult.STALE));
                             }
                             if (current.state() == AGGREGATE_COMMITTED) {
-                                return loadAggregateParticipants(fence, current, opaqueCancellation)
-                                        .thenCompose(
-                                                participants ->
-                                                        normalizeAggregateParticipants(
-                                                                fence,
-                                                                participants.request(),
-                                                                opaqueCancellation))
-                                        .thenApply(
-                                                ignored ->
-                                                        Optional.of(
-                                                                ZLinkAggregateCommitResult
-                                                                        .ALREADY_COMMITTED));
+                                // Re-enter through the representative attempt check.
+                                return completed(Optional.empty());
                             }
                             if (current.state() != AGGREGATE_PREPARED
                                     || !found.value().version().equals(initialVersion)
