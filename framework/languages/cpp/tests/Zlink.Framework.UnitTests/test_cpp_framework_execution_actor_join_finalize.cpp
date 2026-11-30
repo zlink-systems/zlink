@@ -75,19 +75,20 @@ class actor_cutover_authority_t final
     using authority_publish_status_t =
       zlink::framework::runtime::stateful::authority_publish_status_t;
 
-    authority_publish_result_t
-    publish (const object_ref_t &source,
-             const object_ref_t &target,
-             zlink::framework::location_owner_token_t target_owner,
-             zlink::framework::object_creation_target_t,
-             std::string relocation_reference,
-             std::uint32_t checksum_crc32c,
-             inventory_digest_t inventory_digest,
-             std::vector<std::byte> target_application_payload = {},
-             std::string expected_store_version = {},
-             zlink::framework::runtime::protocol::relocation_id_t = {},
-             zlink::framework::location_owner_token_t = {},
-             const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr) override
+    authority_publish_result_t publish (
+      const object_ref_t &source,
+      const object_ref_t &target,
+      zlink::framework::location_owner_token_t target_owner,
+      zlink::framework::object_creation_target_t,
+      std::string relocation_reference,
+      std::uint32_t checksum_crc32c,
+      inventory_digest_t inventory_digest,
+      std::string expected_store_version = {},
+      zlink::framework::runtime::protocol::relocation_id_t = {},
+      zlink::framework::location_owner_token_t = {},
+      const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
+      const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
+      std::vector<std::byte> target_application_payload = {}) override
     {
         if (on_publish)
             on_publish ();

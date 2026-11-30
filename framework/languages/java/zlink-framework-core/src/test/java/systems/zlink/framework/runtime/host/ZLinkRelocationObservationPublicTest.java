@@ -1295,7 +1295,10 @@ final class ZLinkRelocationObservationPublicTest {
                                                                 delegate.commitAggregate(
                                                                         fence,
                                                                         replyRows,
-                                                                        cancellation))
+                                                                        cancellation,
+                                                                        (String) arguments[3],
+                                                                        (long) arguments[4],
+                                                                        (String) arguments[5]))
                                                 .thenApply(
                                                         committed -> {
                                                             afterCommit.accept(committed);

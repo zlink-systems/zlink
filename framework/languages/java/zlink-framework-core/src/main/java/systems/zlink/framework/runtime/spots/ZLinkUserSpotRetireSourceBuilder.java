@@ -17,7 +17,6 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactory
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityGenerationTransition;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -483,15 +482,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                         sourceInventory.spot().key(),
                         fence,
                         target.applicationVersion(),
-                        snapshot ->
-                                ZLinkAggregateRelocationCoordinator.projectAuthorityPayload(
-                                        snapshot.payload(),
-                                        new ZLinkMeshNodeDescriptorKey(
-                                                target.meshName(), target.rid()),
-                                        target.lifecycleGeneration(),
-                                        new ZLinkLocationOwnerToken(
-                                                target.ownerId(), target.leaseGeneration()),
-                                        ZLinkAuthorityGenerationTransition.NEW_OWNER),
+                        ZLinkAuthoritySnapshot::payload,
                         cancellation)
                 .thenCompose(
                         ignored ->

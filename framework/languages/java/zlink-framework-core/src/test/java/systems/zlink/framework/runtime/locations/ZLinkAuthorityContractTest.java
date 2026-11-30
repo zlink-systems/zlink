@@ -212,7 +212,10 @@ final class ZLinkAuthorityContractTest {
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
                 ZLinkAggregateFence fence,
                 java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
-                ZLinkStoreCancellation cancellation) {
+                ZLinkStoreCancellation cancellation,
+                String representativeKey,
+                long targetAttemptGeneration,
+                String representativeStoreVersion) {
             throw new AssertionError();
         }
 

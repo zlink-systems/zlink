@@ -100,9 +100,9 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
       .target_node_routing_id = remote.node_routing_id,
       .target_node_generation = remote.lifecycle_generation,
       .application_version = 1,
-      .prepare_target =
-        [&] (const std::vector<frozen_object_state_t> &,
-             const relocation_payload_manifest_t &) -> framework::task_t<relocation_reason_t> {
+      .prepare_target = [&] (const std::vector<frozen_object_state_t> &,
+                             const relocation_payload_manifest_t &)
+        -> framework::task_t<relocation_prepare_result_t> {
           protocol::frozen_application_record_t held;
           held.kind = protocol::frozen_record_kind_t::actor_send;
           held.source_kind = protocol::frozen_source_kind_t::node;

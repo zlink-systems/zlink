@@ -254,8 +254,97 @@ public sealed class ReconnectTests
         );
         Assert.Equal(lastAction + 1, resumed.LastActionId);
         Assert.Equal(1, fixture.DisconnectCount);
-        await newConnector.DisposeAsync();
+        var reconnectingSeen = false;
+        var reconnected = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var connectionState = newConnector.OnConnectionStateChanged(
+            (change, _) =>
+            {
+                if (change.Current == ZlinkStreamConnectionState.Reconnecting)
+                    reconnectingSeen = true;
+                else if (reconnectingSeen && change.Current == ZlinkStreamConnectionState.Connected)
+                    reconnected.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        await newConnector.Send(new ReconnectDrop()).Async(ct);
+        await PumpDispatchUntilAsync(
+            newConnector,
+            fixture,
+            () =>
+                reconnectingSeen
+                && reconnected.Task.IsCompleted
+                && fixture.ConnectedSessions.Count == 3,
+            ct
+        );
         await PumpServerAsync(fixture, () => fixture.DisconnectCount == 2, ct);
+        await PumpServerAsync(
+            fixture,
+            () => fixture.SessionContexts.ElementAt(1).Actors.Bound.Count == 0,
+            ct
+        );
+        var snapshotCountBeforeReconnect = newSnapshots.Count;
+        Assert.False(await newClient.SendInputAsync(1, [8], ct));
+        Assert.False(newClient.TryGetInterpolation(out _));
+        await newConnector.Send(new ReconnectJoin()).Async(ct);
+        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.BindCount == 3, ct);
+        await PumpSimulationUntilAsync(
+            newConnector,
+            newClient,
+            fixture,
+            newSnapshots,
+            settings.Clock,
+            () => newSnapshots.Count > snapshotCountBeforeReconnect,
+            ct
+        );
+        var firstReconnectedSnapshot = newSnapshots[snapshotCountBeforeReconnect];
+        await PumpSimulationUntilAsync(
+            newConnector,
+            newClient,
+            fixture,
+            newSnapshots,
+            settings.Clock,
+            () => newClient.TryGetInterpolation(out _),
+            ct
+        );
+        Assert.True(newClient.TryGetInterpolation(out var reconnectedPair));
+        Assert.True(reconnectedPair.IsHolding);
+        var inputCountBeforeReconnectSend = fixture.Packets.Count(
+            packet => packet == NetworkSyncPackets.Input
+        );
+        settings.Clock.Set(settings.Clock.Now + 100_000);
+        fixture.ClientNow = settings.Clock.Now + 2_000;
+        var sameClientResumedAt = fixture.ClientNow;
+        Assert.True(await newClient.SendInputAsync(0, [9], ct));
+        await newConnector.Send(new ReconnectBarrier()).Async(ct);
+        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 6, ct);
+        await PumpDispatchUntilAsync(
+            newConnector,
+            fixture,
+            () =>
+                fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input)
+                > inputCountBeforeReconnectSend,
+            ct
+        );
+        await PumpSimulationUntilAsync(
+            newConnector,
+            newClient,
+            fixture,
+            newSnapshots,
+            settings.Clock,
+            () => newSnapshots.Any(s => s.InputFeedback?.T1Us == sameClientResumedAt),
+            ct
+        );
+        var sameClientResumed = newSnapshots.Last(s =>
+            s.InputFeedback?.T1Us == sameClientResumedAt
+        );
+        Assert.Equal(
+            firstReconnectedSnapshot.LastActionId!.Value + 1,
+            sameClientResumed.LastActionId
+        );
+        await newConnector.DisposeAsync();
+        await PumpServerAsync(fixture, () => fixture.DisconnectCount == 3, ct);
         await PumpServerAsync(fixture, () => fixture.DisconnectErrors.Count == 2, ct);
         Assert.Equal(2, fixture.DisconnectErrors.Count);
         Assert.Empty(fixture.UnexpectedErrors);
@@ -477,6 +566,7 @@ public sealed class ReconnectTests
         internal ConcurrentQueue<ZLinkStreamError> UnexpectedErrors { get; } = new();
         public int Barriers;
         internal ConcurrentQueue<string> ConnectedSessions { get; } = new();
+        internal ConcurrentQueue<IZLinkSessionContext> SessionContexts { get; } = new();
         internal ConcurrentQueue<string> DisconnectedSessions { get; } = new();
         internal string? FirstSessionId;
         internal IZLinkSessionContext? FirstSessionContext;
@@ -486,6 +576,8 @@ public sealed class ReconnectTests
     public sealed record ReconnectJoin;
 
     public sealed record ReconnectBarrier;
+
+    public sealed record ReconnectDrop;
 
     public sealed class ReconnectPlayerFactory : IZLinkActorFactory<TestPlayer>
     {
@@ -568,6 +660,8 @@ public sealed class ReconnectTests
             }
             else if (dispatch.PacketName == nameof(ReconnectBarrier))
                 await Context.Actors.Bound.Single().RelayAsync(payload);
+            else if (dispatch.PacketName == nameof(ReconnectDrop))
+                await Context.CloseAsync();
             else
                 Assert.True(
                     await NetworkSyncSession.TryRelayAsync(
@@ -583,6 +677,7 @@ public sealed class ReconnectTests
         public ValueTask OnConnectedAsync(CancellationToken ct)
         {
             fixture.ConnectedSessions.Enqueue(Context.SessionId);
+            fixture.SessionContexts.Enqueue(Context);
             fixture.FirstSessionId ??= Context.SessionId;
             fixture.FirstSessionContext ??= Context;
             return ValueTask.CompletedTask;
