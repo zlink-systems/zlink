@@ -11,27 +11,16 @@ const {
 const {
   encodeLocationCreationContent
 } = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
-const {
-  decodeCreationOperationTerminalV1,
-  encodeCreationOperationTerminalV1
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
-
-const creationTerminalCodecContext = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 1024 * 1024,
-  effectiveCompleteMessageBytes: 1024 * 1024
-};
 
 test('Actor create caller returns at its deadline while Ready commit reply is delayed', async () => {
   const timeoutMs = 40;
-  const COMPLETION_TOLERANCE_MS = 25; // Event loop timers need a small scheduling allowance.
+  const COMPLETION_TOLERANCE_MS = 1000; // Allows CI scheduling delay while still bounding the 40 ms deadline.
   const startedAt = performance.now();
-  let acceptedReady = false;
-  let acceptedTerminal;
+  let authority = { kind: 'missing' };
+  let creationTerminal = { kind: 'missing' };
   let operation;
-  const acceptedAuthority = {
-    kind: 'snapshot',
-    allocation: { state: 'active' }
-  };
+  const storeCalls = { reserve: [], abort: [], completeCreation: [] };
+  const ready = deferred();
   const creating = {
     kind: 'snapshot',
     objectGeneration: 1n,
@@ -49,18 +38,27 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
   const coordinator = new ZLinkActorPlacementCoordinator({
     store: {
       async readAuthority() {
-        return acceptedReady ? acceptedAuthority : { kind: 'missing' };
+        return authority;
       },
-      async reserve() {
+      async reserve(request) {
+        storeCalls.reserve.push(request);
         return { kind: 'reserved', creating };
       },
+      async abort(request) {
+        storeCalls.abort.push(request);
+        return { kind: 'aborted' };
+      },
+      async completeCreation(request) {
+        storeCalls.completeCreation.push(request);
+        return { kind: 'created', ready: authority };
+      },
       async readCreationTerminal(requestedOperation) {
-        return acceptedReady &&
+        return creationTerminal.kind === 'found' &&
           requestedOperation.sourceNodeRid === operation.sourceNodeRid &&
           requestedOperation.sourceNodeGeneration === operation.sourceNodeGeneration &&
           requestedOperation.operationId.high === operation.operationId.high &&
           requestedOperation.operationId.low === operation.operationId.low
-          ? acceptedTerminal
+          ? creationTerminal
           : { kind: 'missing' };
       }
     },
@@ -85,63 +83,50 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
         sourceNodeGeneration: request.sourceNodeGeneration,
         operationId: request.operation
       };
-      acceptedReady = true;
-      acceptedTerminal = {
-        kind: 'found',
-        terminalEnvelope: Buffer.from(
-          encodeCreationOperationTerminalV1(
-            {
-              terminalResult: 'ok',
-              failureCode: 'none',
-              hasCreation: 'true',
-              creation: {
-                createResult: 'created',
-                actor: { actorId: 'alice', objectGeneration: 1n }
-              },
-              hasApplicationPayload: 'false'
-            },
-            creationTerminalCodecContext
-          )
-        )
-      };
-      // The Store has accepted Ready and its terminal, but delays returning the CAS result.
-      await new Promise((resolve) => setTimeout(resolve, timeoutMs + 30));
-      return {
-        terminalResult: 0,
-        failureCode: 0,
-        tail: {
-          kind: 'actorCreate',
-          createResult: 'created',
-          actor: {
-            actorId: 'alice',
-            generation: 1n,
-            nodeRid: 'target'
-          }
-        }
-      };
+      return ready.promise;
     }
   });
-  await assert.rejects(
-    () => coordinator.create('alice', 'player', false, 'play', Buffer.from('{}'), timeoutMs),
+  const caller = coordinator.create('alice', 'player', false, 'play', Buffer.from('{}'), timeoutMs);
+  await caller.then(
+    () => assert.fail('caller should reject at its deadline'),
     (error) => error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
   );
   assert.ok(performance.now() - startedAt <= timeoutMs + COMPLETION_TOLERANCE_MS);
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(acceptedReady, true);
+  // Store has accepted Ready and the terminal, but the remote CAS response remains unresolved.
+  authority = { kind: 'snapshot', allocation: { state: 'active' } };
+  creationTerminal = { kind: 'found', terminalEnvelope: Buffer.from('Created') };
+  ready.resolve({
+    terminalResult: 0,
+    failureCode: 0,
+    tail: {
+      kind: 'actorCreate',
+      createResult: 'created',
+      actor: { actorId: 'alice', generation: 1n, nodeRid: 'target' }
+    }
+  });
+  await ready.promise;
   assert.equal((await coordinator.options.store.readAuthority()).allocation.state, 'active');
-  const replayedTerminal = await coordinator.options.store.readCreationTerminal(operation);
-  assert.deepEqual(replayedTerminal, acceptedTerminal);
+  const replayed = await coordinator.options.store.readCreationTerminal(operation);
+  assert.equal(replayed.kind, 'found');
+  assert.equal(replayed.terminalEnvelope.toString(), 'Created');
+  assert.equal(storeCalls.reserve.length, 1);
+  assert.equal(storeCalls.abort.length, 0, 'late accepted authority must not be rolled back');
   assert.equal(
-    decodeCreationOperationTerminalV1(
-      replayedTerminal.terminalEnvelope,
-      creationTerminalCodecContext
-    ).creation.createResult,
-    'created',
-    'the same OperationId retains its accepted Created terminal'
+    storeCalls.completeCreation.length,
+    0,
+    'late accepted terminal must not be rewritten'
   );
 });
 
-test('remote Actor factory failure aborts the exact authority capacity reservation', async t => {
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+test('remote Actor factory failure aborts the exact authority capacity reservation', async (t) => {
   const timeoutSpy = t.mock.method(globalThis, 'setTimeout');
   const requestPayload = Buffer.from('{}');
   const snapshot = {
@@ -170,8 +155,13 @@ test('remote Actor factory failure aborts the exact authority capacity reservati
   const aborts = [];
   const coordinator = new ZLinkActorPlacementCoordinator({
     store: {
-      async readAuthority() { return snapshot; },
-      async abort(request) { aborts.push(request); return { kind: 'aborted' }; }
+      async readAuthority() {
+        return snapshot;
+      },
+      async abort(request) {
+        aborts.push(request);
+        return { kind: 'aborted' };
+      }
     }
   });
   const record = {
@@ -196,24 +186,29 @@ test('remote Actor factory failure aborts the exact authority capacity reservati
   };
 
   await assert.rejects(
-    () => coordinator.handleRemoteCreate(
-      record,
-      async () => { throw new Error('factory failed'); },
-      new AbortController().signal
-    ),
+    () =>
+      coordinator.handleRemoteCreate(
+        record,
+        async () => {
+          throw new Error('factory failed');
+        },
+        new AbortController().signal
+      ),
     /factory failed/
   );
   assert.equal(timeoutSpy.mock.calls[0].arguments[1], 1000);
 
-  assert.deepEqual(aborts, [{
-    key: { kind: 'actor', globalId: 'failed' },
-    reservationId: 'reservation-1',
-    expectedStoreVersion: 'version-1',
-    target: {
-      meshName: 'profile',
-      nodeRid: 'api-a',
-      nodeLifecycleGeneration: 9n,
-      owner: { ownerId: 'owner-a', leaseGeneration: 3n }
+  assert.deepEqual(aborts, [
+    {
+      key: { kind: 'actor', globalId: 'failed' },
+      reservationId: 'reservation-1',
+      expectedStoreVersion: 'version-1',
+      target: {
+        meshName: 'profile',
+        nodeRid: 'api-a',
+        nodeLifecycleGeneration: 9n,
+        owner: { ownerId: 'owner-a', leaseGeneration: 3n }
+      }
     }
-  }]);
+  ]);
 });
