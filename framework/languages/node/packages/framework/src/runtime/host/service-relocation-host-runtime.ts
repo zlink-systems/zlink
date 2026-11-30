@@ -3779,15 +3779,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     // Aggregate inventory generation and Restore attempt are independent (§8.3).
     const envelope = decodeServiceRelocationEnvelope(payload, 1n, request.object.kind);
     const recovery = canonicalActorJoinRecovery(envelope.participants);
-    const releaseJoinAdmission =
-      recovery === undefined
-        ? () => undefined
-        : this.options.spotManager()!.beginActorJoinRelocation(recovery.request.handoffId);
+    let releaseJoinAdmission: () => void = () => undefined;
     let materialized:
       (Pick<LocalStage, 'owner' | 'staging'> & { readonly target: LocalTargetPort }) | undefined;
     let reservation: TargetRelocationReservation | undefined;
     let releaseActivation: () => void = () => undefined;
     try {
+      if (recovery !== undefined) {
+        releaseJoinAdmission = this.requireSpotManager().beginActorJoinRelocation(
+          meshName,
+          recovery.targetSpotId,
+          recovery.request.handoffId
+        );
+      }
       const inventory = await this.resolveTargetParticipantInventory(
         meshName,
         request,

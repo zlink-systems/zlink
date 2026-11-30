@@ -256,6 +256,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 if (needsOwner)
                 {
                     var targetAllocation = put.TargetAllocation!;
+                    var targetDescriptorExists = _meshNodes.Rows.TryGetValue(
+                        ZLinkLocationKeyCodec.EncodeMeshNodeKey(targetAllocation.Descriptor),
+                        out var targetDescriptor
+                    );
                     if (
                         targetAllocation.ObjectKind != current.Allocation.ObjectKind
                         || !StringComparer.Ordinal.Equals(
@@ -263,16 +267,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                             current.Allocation.StableType
                         )
                         || targetAllocation.Capacity != current.Allocation.Capacity
-                        || !TryGetEligibleTarget(
-                            targetAllocation.Descriptor,
-                            targetAllocation.DescriptorLifecycleGeneration,
-                            requiredOwner,
-                            targetAllocation.ObjectKind,
-                            targetAllocation.StableType,
-                            now,
-                            out var targetDescriptor,
-                            requireNewPlacementEligibility: false
-                        )
+                        || !targetDescriptorExists
                     )
                     {
                         return new ZLinkAuthorityCompareExchangeResult.Conflict(
@@ -1171,14 +1166,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 replyRows.Add(row);
             }
             var now = _time.GetUtcNow();
-            if (
-                !MatchesLiveTarget(
-                    aggregate.Request.TargetDescriptor,
-                    aggregate.Request.TargetDescriptorLifecycleGeneration,
-                    aggregate.Request.TargetOwner,
-                    now
-                )
-            )
+            if (!MatchesLiveOwnerLease(aggregate.Request.TargetOwner, now))
                 return ZLinkAggregateCommitResult.Stale;
 
             var participants = aggregate.Request.Participants;
