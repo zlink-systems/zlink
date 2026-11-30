@@ -407,6 +407,7 @@ export class ZLinkInMemoryLocationStore
     const rows = [...this.meshNodes.rows.values()]
       .filter((row) => row.meshName === meshName)
       .map((row) => {
+
         return {
           ...row,
           objectCapabilities: row.objectCapabilities.map((capability) => ({ ...capability })),

@@ -229,10 +229,22 @@ async function assertCommitDeclined(fixture, attempt) {
   assert.equal((await fixture.readAuthority()).ownerId, fixture.source.owner.ownerId);
 }
 
-async function assertCommitted({ readAuthority, target, spot }, attempt) {
+async function assertCommitted(
+  { readAuthority, target, spot, repository, key, expectedOperationId },
+  attempt
+) {
   const committed = await attempt.commit();
   assert.equal(committed?.kind, 'snapshot');
-  assert.equal(committed.relocation.completion.acceptedRequests, 1n);
+  if (repository.relocationReplies !== undefined) {
+    const replies = await readReplyRows(
+      repository.relocationReplies,
+      committed.relocation.relocationId
+    );
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].objectKey, key.value);
+    assert.equal(replies[0].operationId, expectedOperationId);
+    assert.equal(replies[0].state, 'accepted');
+  }
   const final = await readAuthority();
   const payload = decodeActorAuthorityPayload(final.payload);
   assert.equal(final.ownerId, target.ownerId);
@@ -250,6 +262,12 @@ async function assertCommitted({ readAuthority, target, spot }, attempt) {
       : golden.standaloneActorCommit.input.target.approvedUserSpot.id
   );
   assert.equal(payload.currentSpotGeneration, spot?.objectGeneration ?? target.lifecycleGeneration);
+}
+
+async function readReplyRows(store, relocationId) {
+  const rows = [];
+  for await (const row of store.scan(relocationId)) rows.push(row);
+  return rows;
 }
 
 async function standaloneActorFixture({
@@ -486,6 +504,7 @@ async function standaloneActorFixture({
       }
     });
   }
+  const expectedOperationId = '00000000000000000000000000000001';
   const receiver = new ZLinkHostServiceRelocationRuntime({
     localDescriptor: () => target,
     spotManager: () => ({ formalRemoteActorAdmissions: admissions }),
@@ -513,7 +532,27 @@ async function standaloneActorFixture({
             offer: { prepare: request, reservation },
             staging: {
               envelope: resolved.envelope,
-              hidden: new Map([[key.value, { replayPackets: [{ returnResponse: true }] }]]),
+              hidden: new Map([
+                [
+                  key.value,
+                  {
+                    actor: {},
+                    replayPackets: [
+                      {
+                        returnResponse: true,
+                        source: {
+                          ownerId: original.ownerId,
+                          ownerLeaseGeneration: original.ownerLeaseGeneration.toString(),
+                          nodeRid: source.nodeRid,
+                          nodeGeneration: source.nodeLifecycleGeneration.toString(),
+                          replyRouteId: '1'
+                        },
+                        messageFollowContext: { operationId: expectedOperationId }
+                      }
+                    ]
+                  }
+                ]
+              ]),
               primaryAuthorityKey: key
             }
           },
@@ -542,6 +581,7 @@ async function standaloneActorFixture({
     inventoryAccesses,
     digest: captured.relocation.sourceInventorySha256,
     expectedDigest: sourceDigest(original.storeVersion.value),
+    expectedOperationId,
     captureAccesses
   };
 }

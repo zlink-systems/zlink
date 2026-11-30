@@ -514,6 +514,8 @@ export class ZLinkFrameworkRuntimeHost
       runtimeEventPublisher: this.runtimeEventPublisher,
       metrics: this.metrics,
       fallbackNodeRid: `node-${randomUUID()}`,
+      detachedTaskRunner: this.detachedTaskRunner(),
+      shutdownSignal: () => this.executionState?.abortController.signal,
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       observeSpotAuthorityVersion: (spotId, storeVersion) =>
@@ -914,7 +916,7 @@ export class ZLinkFrameworkRuntimeHost
       sourceQuiescenceChanged: () => this.publishCurrentRuntimeStatus(),
       providerResolver: options.providerResolver,
       locationStore: () => this.locationOwner.currentStores?.locationStore,
-      relocationStore: this.relocationStore,
+      shutdownSignal: () => this.executionState?.abortController.signal,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
       liveDescriptors: (meshName, signal) =>
         this.locationOwner.currentRuntime?.listLiveMeshNodes(meshName, signal) ??
@@ -1175,7 +1177,7 @@ export class ZLinkFrameworkRuntimeHost
       // maintenance operation must observe that publication before it writes
       // Retiring/Draining, otherwise two descriptor revisions can race and
       // make a valid drain look like a Store failure.
-      if (await this.serviceRelocation.hasPendingDeliveries()) {
+      if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
         return this.resetBlockedRelocation(
           blockedRelocation(
             mode,
@@ -2713,6 +2715,14 @@ export class ZLinkFrameworkRuntimeHost
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
       store: locationStore,
       leaseTracker,
+      joinPendingClose: (record, signal) =>
+        this.spotManager?.joinCloseOperation(
+          record.target.spotId as RoutingId,
+          record.target.objectGeneration,
+          record.target.authorityOwnerGeneration,
+          signal,
+          record.target.expectedStoreVersion
+        ),
       publishReadyRoute: (meshName, route, authority) => {
         this.locationOwner.currentLifecycle?.confirmAuthority(
           encodeAuthorityKey('user_spot', String(route.spot.spotId)),

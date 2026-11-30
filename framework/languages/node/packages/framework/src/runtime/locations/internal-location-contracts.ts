@@ -1,3 +1,4 @@
+import type { RelocationReplyIdentity } from './relocation-reply-record';
 export * from '../../contracts/Locations';
 import type { ZLinkObjectReserveRequest } from '../../contracts/Locations/Authority';
 
@@ -44,7 +45,7 @@ type ZLinkAuthorityNewOwnerMutation = {
   readonly payload: Uint8Array;
   readonly relocationId: string;
   readonly targetAttemptGeneration: bigint;
-  readonly acceptedRequests: bigint;
+  readonly acceptedReplies: readonly RelocationReplyIdentity[];
 };
 
 export type ZLinkAuthorityMutation =
@@ -76,9 +77,9 @@ export type ZLinkAggregatePrepareRequest = Omit<
   readonly sealedInventoryDigest?: string;
 };
 
-/** Target boundary counts are installed in the owner commit, never a later phase write. */
+/** The target commit installs the captured and boundary request rows. */
 export type ZLinkAggregateFence = AuthorityContract.ZLinkAggregateFence & {
-  readonly acceptedRequests?: ReadonlyMap<string, bigint>;
+  readonly capturedRequests?: readonly RelocationReplyIdentity[];
 };
 
 export type ZLinkAuthorityScanResult =
