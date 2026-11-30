@@ -67,7 +67,7 @@ import java.util.function.Function;
  * <p>Descriptor generation and owner fencing remain private Framework data. The provider only sees
  * versioned bytes and atomic conditions.
  */
-final class ZLinkProviderDescriptorRepository {
+public final class ZLinkProviderDescriptorRepository {
     private static final long STORE_QUERY_TIMEOUT_SECONDS = 5;
     private static final String WIRE_OBJECT_KIND_ACTOR = "actor";
     private static final String WIRE_OBJECT_KIND_USER_SPOT = "userSpot";
@@ -1126,11 +1126,11 @@ final class ZLinkProviderDescriptorRepository {
     // (21-location-runtime.md#2.4): "mesh-node\0{MeshName}\0{hex(RoutingId)}",
     // NUL-separated, no length prefix. A runtime in any language derives
     // the same SHA-256-hashed opaque record key from this same string.
-    static ZLinkStoreKey meshKey(String meshName, RoutingId rid) {
+    public static ZLinkStoreKey meshKey(String meshName, RoutingId rid) {
         return ZLinkOpaqueRecordKey.of("mesh-node", meshName, rid.toHex());
     }
 
-    static String meshPrefix(String meshName) {
+    public static String meshPrefix(String meshName) {
         return ZLinkOpaqueRecordKey.of("mesh-node", meshName).value() + "\0";
     }
 

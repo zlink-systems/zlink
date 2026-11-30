@@ -429,8 +429,12 @@ class store_t final : public fw::location_store_t
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<fw::store_put_t> (&mutation)) {
                 authority_put |= put->key.value == key.value;
-                lease_put |= observe_lease
-                             && put->key.value.starts_with (std::string_view ("owner-lease\0", 12));
+                const auto owner = original.load ();
+                const auto lease_prefix =
+                  owner ? owner_lease_key (owner->owner)
+                            .value.substr (0, owner_lease_key (owner->owner).value.find ('\0') + 1)
+                        : std::string{};
+                lease_put |= observe_lease && owner && put->key.value.starts_with (lease_prefix);
             } else if (const auto *remove = std::get_if<fw::store_delete_t> (&mutation)) {
                 authority_delete |= remove->key.value == key.value;
             }
@@ -599,9 +603,14 @@ class store_t final : public fw::location_store_t
         const auto &target = previous.allocation.target;
         const auto rid_hex =
           zlink::routing_id_t::from (std::string (target.node_rid.value ())).to_hex ();
-        constexpr std::string_view descriptor_domain ("mesh-node\0", 10);
         const auto descriptor_key =
-          std::string (descriptor_domain) + target.mesh_name + '\0' + rid_hex;
+          runtime::provider_location_repository_t::key_mesh (
+            target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ())))
+            .value;
+        const auto descriptor_domain =
+          runtime::provider_location_repository_t::prefix_mesh (target.mesh_name);
+        const auto descriptor_prefix =
+          descriptor_domain.substr (0, descriptor_domain.find ('\0') + 1);
 
         std::string version;
         bool lease_condition = false;
@@ -615,7 +624,7 @@ class store_t final : public fw::location_store_t
                 lease_condition |= item.value == lease_key.value;
                 descriptor_condition |= item.value == descriptor_key;
                 relocation_policy_condition |=
-                  item.value.starts_with (descriptor_domain) && item.value != descriptor_key;
+                  item.value.starts_with (descriptor_prefix) && item.value != descriptor_key;
             });
         }
         if (!lease_condition || version.empty ())
@@ -628,10 +637,9 @@ class store_t final : public fw::location_store_t
         const auto payload = runtime::decode_direct_actor_authority_payload (row->payload);
         const auto lease = co_await repository.read_owner_lease (previous.owner.owner_id);
 
-        constexpr std::string_view capacity_domain = "zlink:v12:capacity";
-        std::string capacity_key (capacity_domain);
-        capacity_key += '\0' + target.mesh_name + '\0' + rid_hex + '\0';
-        capacity_key.append ("actors\0active", 13);
+        const auto capacity_key =
+          runtime::provider_location_repository_t::capacity_prefix (target.mesh_name, rid_hex)
+          + std::string ("actors\0active", 13);
         std::int64_t delta = 0;
         for (const auto &mutation : request.mutations) {
             const auto *add = std::get_if<fw::store_add_t> (&mutation);

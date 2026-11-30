@@ -423,15 +423,18 @@ class provider_location_repository_t final : public location_repository_t
         return result;
     }
 
+  public:
     static std::string prefix_mesh (std::string_view mesh_name);
 
     static store_key_t key_mesh (std::string_view mesh_name, const zlink::routing_id_t &rid);
 
+  private:
     static std::string raw_rid (const zlink::routing_id_t &rid);
 
-
+  public:
     static std::string capacity_prefix (std::string_view mesh_name, std::string_view rid_hex);
 
+  private:
     static std::optional<std::string> capacity_scope_from_key (std::string_view key);
 
     static std::string capacity_counter_key (std::string_view scope,
