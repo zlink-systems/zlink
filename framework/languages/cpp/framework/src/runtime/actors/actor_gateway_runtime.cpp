@@ -134,6 +134,12 @@ class bound_session_delivery_fence_t
 namespace
 {
 
+void require_valid_raw_message (const zlink::message_t &message)
+{
+    if (!message.valid ())
+        throw std::invalid_argument ("raw Message must be valid");
+}
+
 std::string join_completion_delivery_key (const actor_ref_t &actor_ref)
 {
     return std::string (detail::actor_ref_access_t::actor_type (actor_ref)) + ":"
@@ -1801,6 +1807,7 @@ result_t<session_actor_t> session_actor_manager_t::create (std::string actor_typ
                                                            std::string actor_id,
                                                            const zlink::message_t &request)
 {
+    require_valid_raw_message (request);
     return create_erased (std::move (actor_type), std::move (actor_id), request);
 }
 
@@ -1938,6 +1945,7 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create (std::string ac
                                                                   std::string actor_id,
                                                                   const zlink::message_t &request)
 {
+    require_valid_raw_message (request);
     return get_or_create_erased (std::move (actor_type), std::move (actor_id), request);
 }
 

@@ -10,13 +10,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import java.lang.reflect.Proxy;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -81,6 +83,17 @@ final class ZLinkJavaRawMeshNodeLocalSubmissionTest {
                                 Runnable::run);
                 var packet = Message.from("packet");
                 var body = Message.from("payload")) {
+            if (rejectTurn) submissionFinished.set(true);
+            var operation =
+                    rejectTurn
+                            ? node.operationRegistry()
+                                    .<ZLinkBackendReceived>register(
+                                            java.time.Duration.ofSeconds(10))
+                                    .toCompletableFuture()
+                                    .join()
+                            : ZLinkServiceOperationRegistry.prepareRequestOperation(
+                                    ZLinkServiceOperationIds.next());
+            if (rejectTurn) submissionFinished.set(false);
             var submission =
                     node
                     .new LocalInstanceSubmission(
@@ -95,8 +108,10 @@ final class ZLinkJavaRawMeshNodeLocalSubmissionTest {
                             null,
                             null,
                             List.of(packet, body),
-                            true,
-                            rejectTurn ? System.nanoTime() + Duration.ofSeconds(10).toNanos() : 0,
+                            node.operationRegistry(),
+                            operation,
+                            reply -> reply,
+                            new CompletableFuture<>(),
                             null);
             var copied = submission.copiedMessagesForTest();
             try {
@@ -137,6 +152,7 @@ final class ZLinkJavaRawMeshNodeLocalSubmissionTest {
                 Message.closeAll(copied);
                 mailbox.clear();
                 submissionFinished.set(true);
+                if (rejectTurn) node.operationRegistry().complete(operation.id(), null);
             }
         } finally {
             lane.closeAsync().toCompletableFuture().join();

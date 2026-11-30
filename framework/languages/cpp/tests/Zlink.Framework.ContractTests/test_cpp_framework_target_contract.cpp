@@ -169,8 +169,17 @@ int main ()
                              + read_text_file (app_host / "app_internal.hpp");
     const auto dispatch_events =
       read_text_file (root / "framework/src/runtime/diagnostics/dispatch_events.hpp");
+    const auto mesh_runtime_source = root / "framework/src/runtime/mesh";
     const auto mesh_node_runtime =
-      read_text_file (root / "framework/src/runtime/mesh/mesh_node_runtime.cpp");
+      read_text_file (mesh_runtime_source / "mesh_node_runtime.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_join.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_sessions.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_configuration.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_peer.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_relocation.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_remote_actor_join.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_requests.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_internal.hpp");
     const auto actor_transfer_coordinator =
       read_text_file (root / "framework/src/runtime/spots/actor_transfer_coordinator.cpp");
     const auto mesh_node_host_service =

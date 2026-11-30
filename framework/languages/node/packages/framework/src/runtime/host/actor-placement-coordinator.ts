@@ -1,6 +1,7 @@
 import { awaitWithAbort } from '../abort';
 import { createObjectOperationDeadline } from './object-operation-deadline';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
+import { waitForAuthorityChange } from '../locations/authority-observation';
 import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import {
@@ -803,18 +804,4 @@ function terminalPublication(record: ServiceActorCreateRecord, terminalEnvelope:
     terminalEnvelope,
     operationDeadline: new Date(Number(record.deadlineUnixMs))
   };
-}
-
-async function waitForAuthorityChange(signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(finish, 10);
-    const abort = () => finish(signal.reason ?? new Error('Actor creation was aborted.'));
-    function finish(error?: unknown) {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
-      error === undefined ? resolve() : reject(error);
-    }
-    signal.addEventListener('abort', abort, { once: true });
-  });
 }

@@ -978,21 +978,15 @@ final class ZLinkNodeSubmitTurnTest {
                                     onSpotBinding.run();
                                     return CompletableFuture.completedFuture(null);
                                 }
-                                if (method.getName().equals("requestToSpot") && args.length == 10) {
-                                    timeout.set((Duration) args[6]);
-                                    ZLinkServiceOperationRegistry operations =
-                                            (ZLinkServiceOperationRegistry) args[7];
-                                    UUID operationId = (UUID) args[8];
-                                    return operations.submit(
-                                            operationId,
-                                            (Duration) args[6],
-                                            () -> {
-                                                assertEquals(1, operations.pendingCount());
-                                                spotRequests.incrementAndGet();
-                                                onSpotBinding.run();
-                                                return CompletableFuture.failedFuture(TERMINAL);
-                                            },
-                                            ZLinkBackendReceived::close);
+                                if (method.getName().equals("requestToSpot")) {
+                                    var operations = (ZLinkServiceOperationRegistry) args[6];
+                                    var operation =
+                                            (ZLinkServiceOperationRegistry.Operation<?>) args[7];
+                                    timeout.set(operations.remainingTimeout(operation.id()));
+                                    assertEquals(1, operations.pendingCount());
+                                    spotRequests.incrementAndGet();
+                                    onSpotBinding.run();
+                                    return CompletableFuture.failedFuture(TERMINAL);
                                 }
                                 return defaultValue(method.getReturnType());
                             });

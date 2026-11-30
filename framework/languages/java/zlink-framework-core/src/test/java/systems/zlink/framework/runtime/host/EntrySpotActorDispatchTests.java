@@ -59,6 +59,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -2408,44 +2409,8 @@ final class EntrySpotActorDispatchTests {
                 long targetNodeGeneration,
                 byte[] metadata,
                 List<Message> parts,
-                Duration timeout,
-                CompletableFuture<Void> requestAdmission) {
-            CompletableFuture<ZLinkBackendReceived> result = new CompletableFuture<>();
-            long requestSequence = routeRequestSequence.getAndIncrement();
-            routes.add(
-                    new ZLinkBackendReceived(
-                            ZLinkBackendRequestResult.OK,
-                            Optional.of(RoutingId.from("message-follow-source")),
-                            Optional.of("message-follow-source-spot"),
-                            Optional.of(requestSequence),
-                            new byte[0],
-                            copyParts(parts),
-                            replyParts ->
-                                    result.complete(
-                                            new ZLinkBackendReceived(
-                                                    ZLinkBackendRequestResult.OK,
-                                                    Optional.of(RoutingId.from("entry-node")),
-                                                    Optional.of(routingId),
-                                                    Optional.of(requestSequence),
-                                                    copyParts(replyParts))),
-                            () -> {}));
-            handler.handle(
-                    new ZLinkBackendSpotDispatchInfo(
-                            ZLinkBackendSpotDispatchEvent.ROUTED_READABLE, List.of()));
-            return ZLinkTestAdmissionFactory.acceptedRequest(result, requestAdmission);
-        }
-
-        public CompletionStage<ZLinkBackendReceived> requestToSpot(
-                RoutingId targetNodeRid,
-                String spotId,
-                long spotGeneration,
-                long targetNodeGeneration,
-                byte[] metadata,
-                List<Message> parts,
-                Duration timeout,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
-                        operations,
-                java.util.UUID operationId,
+                ZLinkServiceOperationRegistry operations,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission) {
             CompletableFuture<ZLinkBackendReceived> result = new CompletableFuture<>();
             long requestSequence = routeRequestSequence.getAndIncrement();

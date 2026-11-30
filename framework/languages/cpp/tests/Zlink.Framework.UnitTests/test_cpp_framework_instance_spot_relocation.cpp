@@ -19,12 +19,19 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace
 {
+using namespace std::chrono_literals;
+constexpr auto relocation_wait_budget = 5s;
+
 namespace fw = zlink::framework;
 namespace mesh = fw::runtime::mesh;
 namespace wire = fw::runtime::protocol;
@@ -195,14 +202,51 @@ void check_codec (test_context_t &test, bool request)
         no_operation[operation_kind_offset + 3] = 0;
         require_rejected (no_operation,
                           "kind 14 request must reject none operation with nonzero ID");
-        auto no_id = bytes;
-        std::fill_n (no_id.begin () + operation_offset, 16, std::uint8_t{0});
-        require_rejected (no_id, "kind 14 request must reject zero operation ID");
         auto no_route = bytes;
         no_route[reply_length_offset + 1] = 0;
         const auto reply_start = no_route.begin () + reply_length_offset + 2;
         no_route.erase (reply_start, reply_start + 8);
         require_rejected (no_route, "kind 14 request must reject missing reply route");
+    }
+
+    constexpr std::string_view store_version{"store-version"};
+    auto empty_store_version = bytes;
+    const auto field = std::search (empty_store_version.begin (), empty_store_version.end (),
+                                    store_version.begin (), store_version.end ());
+    test.require (field != empty_store_version.end (),
+                  "encoded kind 14 record must contain the StoreVersion field");
+    if (field != empty_store_version.end ()) {
+        const auto length = static_cast<std::size_t> (field - empty_store_version.begin ());
+        empty_store_version[length - 2] = 0;
+        empty_store_version[length - 1] = 0;
+        empty_store_version.erase (field, field + store_version.size ());
+        require_rejected (empty_store_version,
+                          "kind 14 decoder must reject empty authority StoreVersion");
+    }
+    const auto envelope = wire::encode_relocation_envelope (
+      {{1, 2},
+       {wire::relocation_object_kind_t::instance_spot, "Room", "room", 17, 0},
+       1,
+       {{1, false, {}}},
+       {{1, 1, wire::decode_frozen_record (bytes)}},
+       {},
+       {},
+       {}});
+    auto invalid_intent = envelope;
+    const auto intent_field = std::search (invalid_intent.begin (), invalid_intent.end (),
+                                           store_version.begin (), store_version.end ());
+    test.require (intent_field != invalid_intent.end (),
+                  "relocation envelope must contain saved kind 14 work");
+    if (intent_field != invalid_intent.end ()) {
+        const auto intent_offset =
+          static_cast<std::size_t> (intent_field - invalid_intent.begin ()) + store_version.size ();
+        invalid_intent[intent_offset] = 2;
+        try {
+            (void) wire::decode_relocation_envelope (invalid_intent);
+            test.require (false, "relocation decoder must reject invalid Instance intent bool8");
+        }
+        catch (const wire::service_wire_error_t &) {
+        }
     }
 }
 
@@ -211,7 +255,6 @@ void test_instance_spot_relocation (test_context_t &test)
     check_codec (test, false);
     check_codec (test, true);
 
-    using namespace std::chrono_literals;
     const std::vector<std::uint8_t> sender{'s'};
     mesh::raw_mesh_node_owner_t transport (mesh::raw_mesh_node_options_t{
       .descriptor =
@@ -536,7 +579,9 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         (void) await_task (source.pump_one (std::chrono::steady_clock::now ()));
         const auto requester_result =
           await_task (requester.pump_one (std::chrono::steady_clock::now ()));
-        (void) await_task (target->dispatch_hosted_ready (dispatch));
+        auto target_turn = target->dispatch_hosted_ready (dispatch);
+        worker->run_until (target_turn);
+        (void) await_task (std::move (target_turn));
         worker->run_all ();
         if (!requester_turn
             && (requester_result == mesh::raw_mesh_pump_result_t::infrastructure
@@ -545,7 +590,8 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
             requester_turn.emplace (original_requester.pump_one ());
         // A pending ACK send can complete on the requester's next transport poll.
         if (requester_turn && requester_turn->await_ready ()) {
-            (void) std::move (*requester_turn).result ().value ();
+            test.require (std::move (*requester_turn).result ().has_value (),
+                          "requester must accept the replay ACK");
             requester_turn.reset ();
         }
     };
@@ -557,7 +603,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
               pump ();
               return done ();
           },
-          5s);
+          relocation_wait_budget);
     };
     const fw::test::scope_exit_t close_target ([&] {
         auto shutdown = target->seal_relocation_targets ();
@@ -625,7 +671,8 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       manifest.checksum_crc32c,
       1,
       static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
-    auto ready = source.request_relocation_prepare (to.node_routing_id, prepare, 5s);
+    auto ready =
+      source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
     for (std::uint32_t index = 0; index < manifest.chunk_count; ++index)
         (void) await_task (source.send_relocation_control (
           to.node_routing_id,
@@ -656,13 +703,6 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
                  test.require (response.size () == 2
                                  && response.back ().to_string () == "one reply",
                                "host must deliver the original request's application reply");
-                 if (use_spot_ingress && !response.empty ()) {
-                     const auto header = runtime::messaging::envelope_codec_t{}.decode_header (
-                       response.front (), false);
-                     if (header && header.value ().error_message)
-                         std::cerr << "Spot terminal error: "
-                                   << std::string_view (*header.value ().error_message) << '\n';
-                 }
              }
              return true;
          }}),
@@ -700,6 +740,15 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         test.require (ingress_handlers == 1
                         && handlers == std::vector{host::record_kind_t::spot_request},
                       "kind 14 request must execute the registered Spot handler once");
+        auto ingress_barrier =
+          source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
+        const auto ingress_barrier_ready = until ([&] { return ingress_barrier.await_ready (); })
+                                           && ingress_barrier.result ()
+                                           && ingress_barrier.result ().value ().ready;
+        test.require (ingress_barrier_ready,
+                      "host must consume the ingress request before the final barrier");
+        test.require (ingress_handlers == 1 && replies == 1 && handlers.size () == 1,
+                      "ingress barrier must leave one handler and one reply");
         return;
     }
     const auto send_retry_batch = [&] {
@@ -709,9 +758,10 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         send_request ();
     };
     test.require (handlers.empty (), "host must keep saved work gated before cutover");
-    test.require (await_task (source.send_relocation_control (to.node_routing_id, duplicate_send)),
-                  "host replay must submit the partial zero-ID send in Command 31");
-    auto partial_barrier = source.request_relocation_prepare (to.node_routing_id, prepare, 5s);
+    test.require (await_task (source.send_relocation_control (to.node_routing_id, data)),
+                  "host replay must submit the partial request in Command 31");
+    auto partial_barrier =
+      source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
     const auto partial_received = until ([&] { return partial_barrier.await_ready (); })
                                   && partial_barrier.result ()
                                   && partial_barrier.result ().value ().ready;
@@ -741,7 +791,8 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         return;
 
     send_retry_batch ();
-    auto retry_barrier = source.request_relocation_prepare (to.node_routing_id, prepare, 5s);
+    auto retry_barrier =
+      source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
     const auto retry_received = until ([&] { return retry_barrier.await_ready (); })
                                 && retry_barrier.result ()
                                 && retry_barrier.result ().value ().ready;
@@ -759,12 +810,14 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
                     && handlers
                          == std::vector{host::record_kind_t::spot_send,
                                         host::record_kind_t::spot_send,
-                                        host::record_kind_t::spot_request},
-                  "host must execute the saved send and retry batch once, then reply once");
+                                        host::record_kind_t::spot_request}
+                    && replies == 1,
+                  "host must execute saved send, retry send, request, and one reply");
     if (!delivered)
         return;
     // A later transport operation confirms target processing completed after cutover.
-    auto barrier = source.request_relocation_prepare (to.node_routing_id, prepare, 5s);
+    auto barrier =
+      source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
     const auto barrier_ready = until ([&] { return barrier.await_ready (); }) && barrier.result ()
                                && barrier.result ().value ().ready;
     test.require (barrier_ready, "host must consume the duplicate batch and the following barrier");

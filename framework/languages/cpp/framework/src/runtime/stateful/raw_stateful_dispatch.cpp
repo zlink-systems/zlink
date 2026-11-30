@@ -133,7 +133,7 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
         case protocol::relocation_object_kind_t::user_spot:
             return value.expected_authority_owner_generation != 0;
         case protocol::relocation_object_kind_t::instance_spot:
-            return !value.stable_type.empty () && value.expected_authority_owner_generation == 0;
+            return !value.stable_type.empty ();
     }
     return false;
 }
@@ -165,7 +165,14 @@ bool frozen_matches_relocation_participant (const protocol::frozen_record_t &fro
     if (!frozen.target)
         return false;
     const auto &target = *frozen.target;
-    return target.kind == participant.kind && target.object_id == participant.object_id
+    // Direct Spot records carry a common Spot fence for both kinds of Spot.
+    const bool direct_spot = frozen.kind == protocol::frozen_record_kind_t::spot_send
+                             || frozen.kind == protocol::frozen_record_kind_t::spot_request;
+    const auto expected_kind =
+      participant.kind == protocol::relocation_object_kind_t::instance_spot && direct_spot
+        ? protocol::relocation_object_kind_t::user_spot
+        : participant.kind;
+    return target.kind == expected_kind && target.object_id == participant.object_id
            && target.object_generation == participant.object_generation
            && target.authority_owner_generation == participant.expected_authority_owner_generation;
 }
@@ -1555,13 +1562,9 @@ raw_relocation_replay_coordinator_t::raw_relocation_replay_coordinator_t (
 
 bool raw_relocation_replay_coordinator_t::key_t::operator< (const key_t &other) const noexcept
 {
-    return std::tie (relocation.high, relocation.low, target_attempt_generation, object.kind,
-                     object.stable_type, object.object_id, object.object_generation,
-                     object.expected_authority_owner_generation)
+    return std::tie (relocation.high, relocation.low, target_attempt_generation, object)
            < std::tie (other.relocation.high, other.relocation.low, other.target_attempt_generation,
-                       other.object.kind, other.object.stable_type, other.object.object_id,
-                       other.object.object_generation,
-                       other.object.expected_authority_owner_generation);
+                       other.object);
 }
 
 bool raw_relocation_replay_coordinator_t::terminal_key_t::operator< (
