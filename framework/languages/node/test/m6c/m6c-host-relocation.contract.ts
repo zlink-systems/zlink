@@ -2206,6 +2206,9 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
   let preparedContentType: string | undefined;
   const manager = {
     formalRemoteActorAdmissions: admissions,
+    activations: { resolve: () => ({}) },
+    isSpotClosing: () => false,
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     options: {
       actorTransferRuntime: {
         prepareDeferredJoinAccepted(
@@ -2253,6 +2256,8 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
   };
   const release = DefaultZLinkSpotManager.prototype.beginActorJoinRelocation.call(
     manager as never,
+    actorRef.meshName,
+    recovery.targetSpotId,
     handoffId
   );
   try {
@@ -3725,6 +3730,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       return { terminal: Promise.all(terminals).then(() => undefined) };
     },
     beginActorJoinRelocation: DefaultZLinkSpotManager.prototype.beginActorJoinRelocation,
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     formalRemoteActorAdmissions: admissions,
     formalRemoteTransfers: { delete() {} },
     activations: { resolve: () => undefined },

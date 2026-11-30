@@ -119,13 +119,14 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
   }
 
   /** PREPARE transfers prepared resources to the target attempt until its terminal. */
-  beginRestore(transferId: string): void {
+  beginRestore(transferId: string): ZLinkFormalRemoteActorAdmissionRecord | undefined {
     const entry = this.admissions.get(transferId);
     if (entry === undefined || (entry.state !== 'admitted' && entry.state !== 'restoring')) {
-      throw new Error(`Remote actor admission '${transferId}' is not ready to restore.`);
+      return undefined;
     }
     clearTimeout(entry.timer);
     entry.state = 'restoring';
+    return entry;
   }
 
   /** Retains successful commit replay; unsuccessful attempts release their resources now. */
