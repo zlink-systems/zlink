@@ -8,11 +8,11 @@
 
 ## 1. 목표 (template §2)
 
-**새 크기 목표 (2026-11-30 확정, template §2.1 새 크기 처리량 목표):** Python는 Node 기준값의 최소값을 쓴다. 1KiB 이하 = 64·256·1024 비율 평균, 4KiB 이상 = 4096·16384·65536 비율 최소, `inproc` 판정 제외. latency는 목표가 아니고 기준값 대비 2배 초과를 회귀로 보고한다(template §2.2).
+**새 크기 목표 (2026-11-30 확정, template §2.1 새 크기 처리량 목표):** Python는 Node와 같은 목표(C 대비 비율, Node가 낸 최소값)를 쓴다. 비교 기준은 C다. 1KiB 이하 = 64·256·1024 비율 평균, 4KiB 이상 = 4096·16384·65536 비율 최소, `inproc` 판정 제외. latency는 목표가 아니고 기준값 대비 2배 초과를 회귀로 보고한다(template §2.2).
 
-| 언어 | 기준 | 단순 one-way 1KiB 이하 / 4KiB 이상 | routed one-way 1KiB 이하 / 4KiB 이상 | socket request/reply 1KiB 이하 / 4KiB 이상 |
+| 언어 | 목표 숫자 출처 | 단순 one-way 1KiB 이하 / 4KiB 이상 | routed one-way 1KiB 이하 / 4KiB 이상 | socket request/reply 1KiB 이하 / 4KiB 이상 |
 |------|------|------|------|------|
-| Python | Node | 33% / 84% | 23% / 71% | 13% / 52% |
+| Python | Node와 같은 목표 | 33% / 84% | 23% / 71% | 13% / 52% |
 
 Multi suite는 새 크기 기준값을 잰 뒤 정한다. 그때까지 아래 옛 표를 쓴다.
 
