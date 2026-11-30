@@ -887,7 +887,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
     def test_multi_stream_default_sizes_ignore_non_stream_multi_sizes(self):
         old_env = os.environ.copy()
         try:
-            os.environ["PERF_MSG_SIZES"] = "64,256,1024,4096,65536,131072"
+            os.environ["PERF_MSG_SIZES"] = "64,256,1024,4096,16384,65536"
             spec = importlib.util.spec_from_file_location(
                 "multi_run_comparison_stream_size_policy", MODULE_PATH
             )
