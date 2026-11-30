@@ -56,8 +56,11 @@ bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane)
     target->channel_runtime =
       zlink::framework::test::runtime_failure_fixture<channel_runtime_state_t> ();
     target->channel_runtime->serializers = &serializers;
+    // A target default that differs from the framework default shows which one the preparation uses.
+    constexpr auto target_timeout = std::chrono::minutes (7);
     if (!contend_node_lane)
-        target->channel_runtime->default_request_timeout = 250ms;
+        target->channel_runtime->default_request_timeout = target_timeout;
+    const auto before_admission = std::chrono::steady_clock::now ();
     target->serial_executor = std::make_shared<runtime::offload_executor_t> (
       contend_node_lane ? 1 : 2, "actor-prepare-idempotency");
     target->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
@@ -134,11 +137,9 @@ bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane)
     bool preparation_timeout_matches_target = true;
     if (!contend_node_lane) {
         const auto preparation = node->actor_transfer_coordinator->admission ("transfer-1");
-        const auto remaining = preparation
-                                 ? std::chrono::duration_cast<std::chrono::milliseconds> (
-                                     preparation->deadline - std::chrono::steady_clock::now ())
-                                 : std::chrono::milliseconds::zero ();
-        preparation_timeout_matches_target = preparation && remaining > 0ms && remaining <= 250ms;
+        preparation_timeout_matches_target =
+          preparation && preparation->deadline >= before_admission + target_timeout
+          && preparation->deadline <= std::chrono::steady_clock::now () + target_timeout;
         if (preparation)
             owner.cleanup_expired_actor_admissions_at (preparation->deadline);
     }
