@@ -31,7 +31,7 @@ public sealed record MatchSettings(int TickRate, TestClock Clock)
     public Channel<bool> Barriers { get; } = Channel.CreateUnbounded<bool>();
 }
 
-public sealed class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogger<TestMatch> logger)
+public class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogger<TestMatch> logger)
     : NetworkSyncSpot<TestMatch, TestPlayer, int, int, int>(
         context, logger, static actor => actor.Context.BoundSession, settings.Clock)
 {
