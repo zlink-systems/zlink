@@ -77,6 +77,14 @@ instrument and let the provider collect or discard the measurement. The common f
 count subscribers or add a metric-only on/off switch. How often values are read, and how they are
 aggregated and exported, belong to the provider under §1 and §11.
 
+**Records produced by closing happen before close completes.** Instrument records that a runtime, host, or
+connection close or shutdown produces (for example `zlink.stream.connections.closed`, `zlink.host.shutdown.*`,
+and the `shutdown` outcome of requests ended by the shutdown) are handed to the instrument before that close or
+shutdown completes (the completion signal the caller waits on). A caller that has received completion does not
+wait again for that close's records, and records of an earlier runtime do not mix into observations of another
+runtime started afterwards in the same process. This is the same rule as the diagnostic-record order of host
+stop ([Host relocation and shutdown](../05-location-relocation/05-host-relocation-flow.en.md)).
+
 ### 2.2 Which Instruments Must Exist
 
 **Each language provides every instrument whose conditions in this document apply.** While collection

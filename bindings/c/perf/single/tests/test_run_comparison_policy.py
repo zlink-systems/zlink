@@ -164,7 +164,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
     def test_default_message_sizes_follow_policy_matrix(self):
         self.assertEqual(
             RC.default_msg_sizes_for_pattern("PAIR"),
-            [64, 256, 1024, 65536, 131072, 262144],
+            [64, 256, 1024, 4096, 16384, 65536],
         )
 
     def test_default_transports_follow_policy_matrix(self):

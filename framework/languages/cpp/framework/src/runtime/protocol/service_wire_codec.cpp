@@ -2598,6 +2598,16 @@ frozen_record_t summarize_frozen_application_record (frozen_application_record_t
     return build_frozen_application_record (std::move (record), false);
 }
 
+namespace
+{
+bool valid_instance_spot_operation (const instance_spot_activation_header_t &record)
+{
+    const bool ready_one_way = record.target.authority_owner_generation != 0 && !record.request;
+    return (record.operation == wire_operation_id_t{}) == ready_one_way
+           && record.request == (record.reply_route_id != 0);
+}
+}
+
 std::vector<std::uint8_t>
 encode_instance_spot_activation_header (const instance_spot_activation_header_t &record)
 {
@@ -2611,9 +2621,7 @@ encode_instance_spot_activation_header (const instance_spot_activation_header_t 
             && (record.target.object_generation == 0 || record.target.owner_id.empty ()
                 || record.target.owner_lease_generation == 0
                 || record.target.store_version.empty ()))
-        || record.source_node_generation == 0
-        || (record.operation.high == 0 && record.operation.low == 0)
-        || record.request != (record.reply_route_id != 0)) {
+        || record.source_node_generation == 0 || !valid_instance_spot_operation (record)) {
         throw service_wire_error_t (
           "Instance Spot activation contains a zero or inconsistent required field");
     }
@@ -2736,12 +2744,55 @@ decode_instance_spot_activation_header (std::span<const std::uint8_t> bytes)
             && (record.target.deadline_unix_ms == 0
                 || record.target.deadline_unix_ms
                      > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())))
-        || record.source_node_generation == 0
-        || (record.operation.high == 0 && record.operation.low == 0)
-        || record.request != (record.reply_route_id != 0)) {
+        || record.source_node_generation == 0 || !valid_instance_spot_operation (record)) {
         throw service_wire_error_t ("Instance Spot activation contains invalid or trailing fields");
     }
     return record;
+}
+
+std::vector<std::uint8_t>
+encode_instance_spot_follow_header (const instance_spot_activation_header_t &source,
+                                    const spot_route_fence_t &target,
+                                    std::uint8_t hop)
+{
+    namespace wire = generated::detail;
+    wire::instanceSpotFollow_55_t follow{
+      .flags = source.has_metadata ? static_cast<std::uint8_t> (flag::metadata) : std::uint8_t{0},
+      .sourceNodeGeneration = {source.source_node_generation},
+      .sourceNodeRid = {source.source_node_routing_id},
+      .sourceSpotId = {source.source_spot_id},
+      .messageFollowHopCount = {hop},
+      .targetSpot = {{{target.spot_id}, {target.object_generation}},
+                     {target.target_node_routing_id},
+                     {target.target_node_generation},
+                     {target.authority_owner_generation},
+                     {target.owner_lease_generation}}};
+    wire::writer_t writer;
+    if (wire::encode_head_instanceSpotFollow_55 (writer, follow) != wire::error_code::ok)
+        throw service_wire_error_t ("invalid Instance Spot Follow header");
+    return std::move (writer.data);
+}
+
+instance_spot_activation_header_t
+decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes)
+{
+    namespace wire = generated::detail;
+    wire::reader_t reader (bytes);
+    wire::instanceSpotFollow_55_t follow;
+    if (wire::decode_head_instanceSpotFollow_55 (reader, follow) != wire::error_code::ok)
+        throw service_wire_error_t ("invalid Instance Spot Follow header");
+    const auto &target = follow.targetSpot;
+    return {.target = {.target_node_routing_id = target.targetNodeRid.value,
+                       .target_node_generation = target.targetNodeGeneration.value,
+                       .spot_id = target.spot.spotId.value,
+                       .object_generation = target.spot.objectGeneration.value,
+                       .authority_owner_generation = target.expectedAuthorityOwnerGeneration.value,
+                       .owner_lease_generation = target.expectedOwnerLeaseGeneration.value},
+            .source_node_generation = follow.sourceNodeGeneration.value,
+            .source_node_routing_id = std::move (follow.sourceNodeRid.value),
+            .source_spot_id = std::move (follow.sourceSpotId.value),
+            .has_metadata = (follow.flags & static_cast<std::uint8_t> (flag::metadata)) != 0,
+            .message_follow_hop_count = follow.messageFollowHopCount.value};
 }
 
 std::vector<std::uint8_t>

@@ -326,10 +326,7 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
                     requestedType == null
                             ? ZLinkSpotRuntimeTestAccess.resolveInstanceType(host, MESH, null)
                             : ZLinkSpotRuntimeTestAccess.selectInstanceSpotTarget(
-                                    host,
-                                    MESH,
-                                    requestedType,
-                                    System.currentTimeMillis() + WAIT.toMillis());
+                                    host, MESH, requestedType);
             var failure =
                     assertThrows(
                             ExecutionException.class,

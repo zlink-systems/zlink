@@ -16,6 +16,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
@@ -410,6 +411,38 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         exercisePreparedSource(false, AbortReplyCheck.BIND_PENDING);
     }
 
+    private static byte[] readSealedParticipantPayload(
+            systems.zlink.framework.locationprovider.ZLinkLocationStore store, String authorityKey)
+            throws Exception {
+        var authorityRecord =
+                assertInstanceOf(
+                        systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                        store.read(
+                                        systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkProviderAuthorityRepositoryTestAccess
+                                                .authorityKey(authorityKey),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .get());
+        String relocationId =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(authorityRecord.value().bytes())
+                        .path("aggregate")
+                        .path("relocation")
+                        .path("relocationId")
+                        .asText();
+        var participantKey =
+                new systems.zlink.framework.locationprovider.ZLinkStoreKey(
+                        "zlink:v11:aggregate-inventory:"
+                                + relocationId
+                                + ":1:participant:0:authorityPayload");
+        return assertInstanceOf(
+                        systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                        store.read(participantKey, () -> false).toCompletableFuture().get())
+                .value()
+                .bytes();
+    }
+
     private enum AbortReplyCheck {
         REBIND,
         OLD_RELAY,
@@ -456,6 +489,16 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             .get();
             assertNotNull(created.spot());
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
+            String authorityKey =
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+            byte[] sourceAuthorityPayload =
+                    assertInstanceOf(
+                                    ZLinkAuthoritySnapshot.class,
+                                    repository
+                                            .read(authorityKey, NEVER)
+                                            .toCompletableFuture()
+                                            .get())
+                            .payload();
             repository
                     .updateMeshNode(
                             descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
@@ -499,6 +542,10 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                     new CompletableFuture<>())
                             .toCompletableFuture()
                             .get();
+            assertArrayEquals(
+                    sourceAuthorityPayload,
+                    readSealedParticipantPayload(locations, authorityKey),
+                    "the sealed participant bytes retain the source authority location");
 
             if (abortReplyCheck != null) {
                 exerciseReplyFenceAbort(runtime, prepared, abortReplyCheck);
@@ -584,6 +631,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                             .executeRemote(request, NEVER)
                                             .toCompletableFuture()
                                             .join());
+                    ZLinkTelemetryTestFence.awaitIdle();
                     assertEquals(1, reports.get());
                     assertEquals(1, cleanupAttempts.get());
                     assertEquals(1, completed.get());

@@ -66,6 +66,8 @@ bindings 성능 개선 계획 문서는 실행 규칙과 완료 기준을 정의
 선택 범위, duration, runs, client 수, option을 유지한다. Multi `STREAM`은 CCU를
 `100`으로 고정하며 `10000` CCU 기준은 사용하지 않는다.
 
+예외로 언어별 목표의 기준값(template §2.1 "새 크기 처리량 목표")은 `bindings/tools/baseline_campaign.py`로 전체 Single을 한 호스트에서 잰다. 칸마다 C 1회 → 언어 1회, 재실행·중앙값 없음이며, 기준값을 다시 잴 때도 이 드라이버를 쓴다.
+
 ## 1.1 공통 원칙
 
 아래 원칙은 `bindings/c/perf`를 기준으로 모든 bindings perf에 동일하게 적용한다.
@@ -1126,7 +1128,7 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
 - runs: 1
 - patterns: PAIR, PUBSUB
 - transports: tcp, tls, ws, wss
-- msg_sizes: 64, 256, 1024, 65536, 131072, 262144
+- msg_sizes: 64, 256, 1024, 4096, 16384, 65536
 - pin_cpu: off
 
 ===============================================================================
@@ -1199,7 +1201,7 @@ RESULT,<lib>,<pattern>,<transport>,<size>,<metric>,<value>
 - runs: 1
 - patterns: PAIR, PUBSUB
 - transports: tcp, tls, ws, wss
-- msg_sizes: 64, 256, 1024, 65536, 131072, 262144
+- msg_sizes: 64, 256, 1024, 4096, 16384, 65536
 - pin_cpu: off
 
 ===============================================================================
@@ -1604,7 +1606,7 @@ perf 벤치마크 코드와 실행 인프라를 리팩토링할 때는 아래 �
 |------|------|--------|
 | `PERF_DEBUG` | 디버그 로그 | unset |
 | `PERF_IO_THREADS` | context I/O threads. single 기본값은 모든 패턴에서 1이다. multi 기본값은 server/client 모두 4다. Python multi는 GIL 기반 callback 경합을 피하기 위해 기본값 1을 사용하되, 이 변수를 설정하면 명시값을 따른다. | suite별 기본값 |
-| `PERF_MSG_SIZES` | 테스트 size 목록이며 runner가 size별 case로 나누어 실행한다. single 기본값은 `64,256,1024,65536,131072,262144`, multi 기본값은 `64,256,1024,4096,65536,131072`, multi STREAM 기본값은 `64,256,1024,65536`이다. | suite/패턴별 기본값 |
+| `PERF_MSG_SIZES` | 테스트 size 목록이며 runner가 size별 case로 나누어 실행한다. single 기본값은 `64,256,1024,4096,16384,65536`, multi 기본값은 `64,256,1024,4096,16384,65536`, multi STREAM 기본값은 `64,256,1024,65536`이다. | suite/패턴별 기본값 |
 | `PERF_TRANSPORTS` | 테스트 transport 목록 | suite/패턴별 기본값 |
 | `PERF_TASKSET` | CPU pinning (`1`로 활성화, Linux: taskset, Windows: processor affinity) | 0 |
 | `PERF_FAIL_FAST` | 실패 시 즉시 중단 | 0 |

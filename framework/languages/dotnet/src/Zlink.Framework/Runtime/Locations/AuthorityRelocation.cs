@@ -119,6 +119,13 @@ internal abstract record ZLinkAuthorityMutation
 {
     private protected ZLinkAuthorityMutation() { }
 
+    internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
+    internal bool ClearRelocation { get; init; }
+
+    internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? ApplyRelocation(
+        ZLinkAuthoritySnapshot current
+    ) => ClearRelocation ? null : Relocation ?? current.Relocation;
+
     public sealed record Put(
         ReadOnlyMemory<byte> Payload,
         ZLinkAuthorityGenerationTransition GenerationTransition,
@@ -127,25 +134,17 @@ internal abstract record ZLinkAuthorityMutation
         ulong TargetAuthorityOwnerGeneration = 0
     ) : ZLinkAuthorityMutation
     {
-        internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
-        internal bool ClearRelocation { get; init; }
-
-        internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? ApplyRelocation(
-            ZLinkAuthoritySnapshot current
-        ) => ClearRelocation ? null : Relocation ?? current.Relocation;
+        internal IReadOnlyList<ZLinkRelocationCompletionEntry> AcceptedReplies { get; init; } = [];
     }
 
     /// <summary>
-    /// Replaces only the opaque payload after matching the exact store version
-    /// and owner token. The current owner lease need not still be live.
+    /// Updates payload and relocation progress after matching the exact store
+    /// version and owner token. The current owner lease need not still be live.
     /// </summary>
     public sealed record Restore(
         ReadOnlyMemory<byte> Payload,
         ZLinkLocationOwnerToken ExpectedOwner
-    ) : ZLinkAuthorityMutation
-    {
-        internal bool ClearRelocation { get; init; }
-    }
+    ) : ZLinkAuthorityMutation;
 
     internal static void Validate(ZLinkAuthorityMutation mutation)
     {
@@ -370,8 +369,7 @@ internal sealed record ZLinkAggregateParticipant(
     string ExpectedStoreVersion,
     ZLinkAuthorityGenerationTransition OwnerTransition,
     ReadOnlyMemory<byte> AuthorityPayload,
-    ReadOnlyMemory<byte> MembershipMutation,
-    ulong? AcceptedRequests = null
+    ReadOnlyMemory<byte> MembershipMutation
 );
 
 internal sealed record ZLinkAggregatePrepareRequest(
@@ -389,13 +387,8 @@ internal sealed record ZLinkAggregatePrepareRequest(
     internal ZLinkAuthorityRelocation? Relocation { get; init; }
     internal bool ClearRelocation { get; init; }
 
-    internal ZLinkAuthorityRelocation? ApplyRelocation(
-        ZLinkAuthorityRelocation? current,
-        ZLinkAggregateParticipant participant
-    ) =>
-        ClearRelocation
-            ? null
-            : Relocation?.WithAcceptedRequests(participant.AcceptedRequests) ?? current;
+    internal ZLinkAuthorityRelocation? ApplyRelocation(ZLinkAuthorityRelocation? current) =>
+        ClearRelocation ? null : Relocation ?? current;
 }
 
 internal readonly record struct ZLinkAggregateFence(Guid AggregateId, ulong AggregateGeneration);

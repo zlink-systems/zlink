@@ -4,6 +4,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 
@@ -129,7 +130,7 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
         case protocol::relocation_object_kind_t::user_spot:
             return value.expected_authority_owner_generation != 0;
         case protocol::relocation_object_kind_t::instance_spot:
-            return !value.stable_type.empty () && value.expected_authority_owner_generation == 0;
+            return !value.stable_type.empty ();
     }
     return false;
 }
@@ -158,8 +159,11 @@ bool frozen_matches_registration (const protocol::frozen_record_t &frozen,
     if (!frozen.target)
         return false;
     const auto &target = *frozen.target;
-    return target.kind == registration.object.kind
-           && target.object_id == registration.object.object_id
+    // Frozen direct Spot records share one target-fence shape across Spot kinds.
+    const auto kind = registration.object.kind == protocol::relocation_object_kind_t::instance_spot
+                        ? protocol::relocation_object_kind_t::user_spot
+                        : registration.object.kind;
+    return target.kind == kind && target.object_id == registration.object.object_id
            && target.object_generation == registration.object.object_generation
            && target.authority_owner_generation
                 == registration.object.expected_authority_owner_generation;
@@ -474,6 +478,29 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
     return stateful_error_t::none;
 }
 
+void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
+                                       const protocol::instance_spot_activation_header_t &header,
+                                       const zlink::message_t &wire_payload)
+{
+    detail::dispatch_error_reporter_t (transport.dispatch_options ()).report_lazy ([&] {
+        const auto payload = protocol::decode_application_payload (
+          protocol::message_bytes (wire_payload),
+          detail::message_flow_tracer_t (transport.dispatch_options ()).capture_enabled ());
+        return message_dispatch_error_event_t{
+          .surface = dispatch_error_surface_t::instance_spot,
+          .message_kind = dispatch_message_kind_t::send,
+          .reason = dispatch_error_reason_t::stale_target,
+          .action = dispatch_error_action_t::drop,
+          .packet_name = payload.packet_name (),
+          .spot_id = header.target.spot_id,
+          .source_rid = zlink::routing_id_t::from (header.source_node_routing_id).to_string (),
+          .exception = std::make_exception_ptr (framework_exception_t (
+            framework_error_kind_t::unavailable, "Instance Spot Follow route is unavailable")),
+          .flow_id = payload.flow_id,
+          .flow_origin = payload.flow_origin};
+    });
+}
+
 task_t<bool>
 raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
                                            turn_record_t turn,
@@ -484,21 +511,40 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
                                            std::optional<std::uint64_t> target_authority_generation)
 {
     auto application =
-      turn.application_record
+      turn.instance_follow ? protocol::frozen_record_t{}
+      : turn.application_record
         ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
       : turn.frozen_record ? std::move (*turn.frozen_record)
                            : protocol::decode_frozen_record (turn.payload, capture_flow ());
+    const auto previous_hop = turn.instance_follow
+                                ? turn.instance_follow->header.message_follow_hop_count
+                                : application.message_follow_hop_count;
+    const bool advances = target_authority_generation
+                          && *target_authority_generation > owner.authority_owner_generation;
+    const auto hop = previous_hop + (advances ? 1 : 0);
+    const bool can_forward = target_authority_generation
+                             && *target_authority_generation >= owner.authority_owner_generation
+                             && hop <= protocol::messageFollowHopCount;
+    if (turn.instance_follow) {
+        const auto &send = *turn.instance_follow;
+        if (can_forward && advances) {
+            const protocol::spot_route_fence_t target{
+              owner.key,         owner.object_generation,      target_routing_id,
+              target_generation, *target_authority_generation, target_lease_generation};
+            const auto submitted =
+              co_await runtime::await_result (_transport->send_instance_spot_follow (
+                send.header, target, hop, send.metadata, send.payload.copy ()));
+            if (submitted && submitted.value ())
+                co_return true;
+        }
+        report_instance_spot_follow_drop (*_transport, send.header, send.payload);
+        co_return false;
+    }
+
     if (!application.application)
         co_return false;
     const auto sequence = turn.sequence;
-    const auto hop = application.message_follow_hop_count
-                     + (target_authority_generation
-                            && *target_authority_generation > owner.authority_owner_generation
-                          ? 1
-                          : 0);
-    if (!target_authority_generation
-        || *target_authority_generation < owner.authority_owner_generation
-        || hop > protocol::messageFollowHopCount) {
+    if (!can_forward) {
         if (!application.reply_route_id) {
             co_return discard_pending (owner, sequence) == stateful_error_t::none;
         }
@@ -1100,15 +1146,12 @@ raw_stateful_dispatch_t::resolve_accepted_authority (
     if (retained) {
         // Location §7.3: the retained source owns the target Follow fence.
         // This newly received request still records its sender once (§9.3).
-        if (query.requested_object_generation != retained->owner.object_generation
-            || query.requested_authority_owner_generation
-                 != retained->owner.authority_owner_generation)
-            co_return std::pair{stateful_error_t::generation_stale, std::nullopt};
-        if (query.target_node_routing_id != retained->fence.node_routing_id
-            || query.target_node_generation != retained->fence.node_generation
-            || (target_owner_lease_generation != 0
-                && target_owner_lease_generation != retained->fence.lease_generation))
-            co_return std::pair{stateful_error_t::conflict, std::nullopt};
+        const auto matching = match_relocation_follow_source (
+          retained->owner, retained->fence, query.requested_object_generation,
+          query.requested_authority_owner_generation, query.target_node_routing_id,
+          query.target_node_generation, target_owner_lease_generation);
+        if (matching != stateful_error_t::none)
+            co_return std::pair{matching, std::nullopt};
     }
     if (!_authority_resolver)
         co_return std::pair{stateful_error_t::invalid, std::nullopt};
@@ -1501,13 +1544,9 @@ raw_relocation_replay_coordinator_t::raw_relocation_replay_coordinator_t (
 
 bool raw_relocation_replay_coordinator_t::key_t::operator< (const key_t &other) const noexcept
 {
-    return std::tie (relocation.high, relocation.low, target_attempt_generation, object.kind,
-                     object.stable_type, object.object_id, object.object_generation,
-                     object.expected_authority_owner_generation)
+    return std::tie (relocation.high, relocation.low, target_attempt_generation, object)
            < std::tie (other.relocation.high, other.relocation.low, other.target_attempt_generation,
-                       other.object.kind, other.object.stable_type, other.object.object_id,
-                       other.object.object_generation,
-                       other.object.expected_authority_owner_generation);
+                       other.object);
 }
 
 bool raw_relocation_replay_coordinator_t::terminal_key_t::operator< (
@@ -1523,7 +1562,7 @@ raw_relocation_replay_coordinator_t::key (const protocol::relocation_id_t &reloc
                                           std::uint64_t target_attempt_generation,
                                           const protocol::relocation_object_t &object)
 {
-    return {relocation, target_attempt_generation, canonical_relocation_object_identity (object)};
+    return {relocation, target_attempt_generation, object};
 }
 
 raw_relocation_replay_coordinator_t::target_activity_guard_t::target_activity_guard_t (
@@ -1595,6 +1634,7 @@ bool raw_relocation_replay_coordinator_t::register_target (
         || !valid_coordinator (registration.coordinator)
         || registration.relocation_source_node_routing_id.empty ()
         || registration.relocation_source_node_generation == 0
+        || registration.object.expected_authority_owner_generation == 0
         || !valid_relocation_object (registration.object) || !registration.stage)
         return false;
     try {

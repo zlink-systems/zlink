@@ -410,6 +410,12 @@ class raw_mesh_node_owner_t
                                       std::chrono::milliseconds timeout,
                                       foundation::operation_registry_t::callback_t callback);
     task_t<bool>
+    send_instance_spot_follow (const protocol::instance_spot_activation_header_t &source,
+                               const protocol::spot_route_fence_t &target,
+                               std::uint8_t hop,
+                               std::optional<std::vector<std::uint8_t>> metadata,
+                               zlink::message_t payload);
+    task_t<bool>
     send_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                    protocol::instance_spot_activation_header_t request,
                                    std::optional<std::vector<std::uint8_t>> metadata,
@@ -622,14 +628,14 @@ class raw_mesh_node_owner_t
     submit_owned_send_result (std::span<const std::uint8_t> target_routing_id,
                               std::span<zlink::message_t> parts,
                               detail::backend::raw_send_stage_trace_t trace);
-    task_t<zlink::submit_result_t>
-    send_with_header_result (std::span<const std::uint8_t> target_routing_id,
-                             zlink::message_t header,
-                             protocol::application_payload_t application_payload,
-                             detail::backend::raw_send_stage_trace_t trace = {},
-                             bool target_claimed = false,
-                             std::optional<std::vector<std::uint8_t>> metadata = {},
-                             std::uint64_t target_lifecycle_generation = 0);
+    task_t<zlink::submit_result_t> send_with_header_result (
+      std::span<const std::uint8_t> target_routing_id,
+      zlink::message_t header,
+      std::variant<protocol::application_payload_t, zlink::message_t> payload,
+      detail::backend::raw_send_stage_trace_t trace = {},
+      bool target_claimed = false,
+      std::optional<std::vector<std::uint8_t>> metadata = {},
+      std::uint64_t target_lifecycle_generation = 0);
     task_t<bool> send_header_only (const std::vector<std::uint8_t> &target_routing_id,
                                    std::vector<std::uint8_t> header);
     task_t<bool> send_control (std::vector<std::uint8_t> target_routing_id,

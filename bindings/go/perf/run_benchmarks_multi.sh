@@ -97,7 +97,6 @@ run_external_stream_client() {
   local endpoint="$5"
   local client_out="$6"
   local client_err="$7"
-  ensure_stream_client || return 1
   local stream_client_io_threads="${CLIENT_IO_THREADS:-${PERF_MULTI_CLIENT_IO_THREADS:-${IO_THREADS:-${PERF_IO_THREADS:-${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}}}}}"
   local stream_clients="${clients}"
   local non_tcp_max="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
@@ -746,7 +745,7 @@ pattern_msg_sizes() {
   if [[ -n "${PERF_MSG_SIZES:-}" ]]; then
     echo "${PERF_MSG_SIZES}"
   else
-    echo "64,256,1024,4096,65536,131072"
+    echo "64,256,1024,4096,16384,65536"
   fi
 }
 
@@ -1450,7 +1449,10 @@ run_multi_process_case() {
   fi
 
   if ! shutdown_server "${server_pid}" "${server_control_fd}"; then
-    case_status=1; LAST_CASE_FAIL_REASON=server_shutdown_failed
+    case_status=1
+    if [[ -z "${LAST_CASE_FAIL_REASON}" ]]; then
+      LAST_CASE_FAIL_REASON=server_shutdown_failed
+    fi
   fi
   if (( reqrep_client )); then
     # Completion targets outlive the server's last reply. CLIENT_DONE ends
@@ -1490,6 +1492,10 @@ render_tables() {
 } > "${RESULTS_FILE}"
 exec 3>&1
 exec >/dev/null
+
+if [[ " ${PATTERNS[*]} " == *" STREAM "* ]]; then
+  ensure_stream_client || exit 1
+fi
 
 result_lines=0
 unsupported=0

@@ -28,6 +28,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
@@ -344,7 +345,12 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
                         String sourceSpotId,
                         byte[] metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
-                        java.time.Duration timeout,
+                        ZLinkServiceOperationRegistry operationOwner,
+                        ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<
+                                        java.util.List<systems.zlink.contracts.messaging.Message>,
+                                        ?>
+                                replyDecoder,
                         java.util.concurrent.CompletableFuture<Void> requestAdmission) {
             return systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory.acceptedRequest(
                     java.util.concurrent.CompletableFuture.failedFuture(

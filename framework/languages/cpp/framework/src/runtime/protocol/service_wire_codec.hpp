@@ -19,7 +19,9 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -372,12 +374,28 @@ struct relocation_object_t
     friend bool operator== (const relocation_object_t &left,
                             const relocation_object_t &right) noexcept
     {
-        return left.kind == right.kind && left.object_id == right.object_id
-               && left.object_generation == right.object_generation
-               && left.expected_authority_owner_generation
-                    == right.expected_authority_owner_generation
-               && (left.kind != relocation_object_kind_t::instance_spot
-                   || left.stable_type == right.stable_type);
+        return left.wire_identity () == right.wire_identity ();
+    }
+
+    friend bool operator< (const relocation_object_t &left,
+                           const relocation_object_t &right) noexcept
+    {
+        return left.wire_identity () < right.wire_identity ();
+    }
+
+  private:
+    using wire_identity_t = std::tuple<relocation_object_kind_t,
+                                       std::string_view,
+                                       std::uint64_t,
+                                       std::string_view,
+                                       std::uint64_t>;
+
+    wire_identity_t wire_identity () const noexcept
+    {
+        const bool instance = kind == relocation_object_kind_t::instance_spot;
+        return {kind, object_id, object_generation,
+                instance ? std::string_view{stable_type} : std::string_view{},
+                instance ? 0 : expected_authority_owner_generation};
     }
 };
 
@@ -794,6 +812,7 @@ struct instance_spot_activation_header_t
     wire_operation_id_t operation;
     std::uint64_t reply_route_id = 0;
     bool has_metadata = false;
+    std::uint8_t message_follow_hop_count = 0;
 
     friend bool operator== (const instance_spot_activation_header_t &,
                             const instance_spot_activation_header_t &) = default;
@@ -1055,6 +1074,12 @@ std::vector<std::uint8_t>
 encode_instance_spot_activation_header (const instance_spot_activation_header_t &record);
 instance_spot_activation_header_t
 decode_instance_spot_activation_header (std::span<const std::uint8_t> bytes);
+std::vector<std::uint8_t>
+encode_instance_spot_follow_header (const instance_spot_activation_header_t &source,
+                                    const spot_route_fence_t &target,
+                                    std::uint8_t hop);
+instance_spot_activation_header_t
+decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record);
 /* capture_flow=false (flow-correlation §4): the recovered application

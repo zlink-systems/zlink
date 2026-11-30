@@ -73,6 +73,10 @@ final class ZLinkSpotDirectCompletionDispatchTest {
                                             default -> throw new AssertionError(method.getName());
                                         });
         var resolver = new SpotTerminalProbe(null, false);
+        var operations =
+                new ZLinkServiceOperationRegistry(
+                        new ZLinkStateLane(Runnable::run),
+                        new IllegalStateException("test request owner is closed"));
         var outbound =
                 new DefaultSpotOutbound(
                         backend,
@@ -84,6 +88,7 @@ final class ZLinkSpotDirectCompletionDispatchTest {
                         outbound(),
                         null,
                         null,
+                        operations,
                         false,
                         Duration.ofSeconds(WAIT_SECONDS),
                         () -> resolver,
@@ -139,6 +144,7 @@ final class ZLinkSpotDirectCompletionDispatchTest {
             assertEquals(0, released.getCount());
         } finally {
             queue.close();
+            operations.close();
         }
     }
 
@@ -366,7 +372,8 @@ final class ZLinkSpotDirectCompletionDispatchTest {
                         Optional.empty(),
                         null,
                         systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.empty(),
-                        Duration.ZERO,
+                        null,
+                        null,
                         String.class,
                         new CompletableFuture<>()));
     }

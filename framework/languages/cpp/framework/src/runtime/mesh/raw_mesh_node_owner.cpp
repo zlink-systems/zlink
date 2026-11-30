@@ -1875,14 +1875,14 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
                                std::move (value.public_completion)};
 }
 
-task_t<zlink::submit_result_t>
-raw_mesh_node_owner_t::send_with_header_result (std::span<const std::uint8_t> target_routing_id,
-                                                zlink::message_t header,
-                                                protocol::application_payload_t application_payload,
-                                                detail::backend::raw_send_stage_trace_t trace,
-                                                bool target_claimed,
-                                                std::optional<std::vector<std::uint8_t>> metadata,
-                                                std::uint64_t target_lifecycle_generation)
+task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_with_header_result (
+  std::span<const std::uint8_t> target_routing_id,
+  zlink::message_t header,
+  std::variant<protocol::application_payload_t, zlink::message_t> payload,
+  detail::backend::raw_send_stage_trace_t trace,
+  bool target_claimed,
+  std::optional<std::vector<std::uint8_t>> metadata,
+  std::uint64_t target_lifecycle_generation)
 {
     try {
         if (!target_claimed) {
@@ -1903,13 +1903,15 @@ raw_mesh_node_owner_t::send_with_header_result (std::span<const std::uint8_t> ta
             std::array parts{std::move (messages)...};
             return submit_owned_send_result (target_routing_id, parts, std::move (trace));
         };
+        auto body = std::holds_alternative<zlink::message_t> (payload)
+                      ? std::move (std::get<zlink::message_t> (payload))
+                      : protocol::encode_application_payload_message (
+                          std::get<protocol::application_payload_t> (payload));
         if (metadata) {
             auto metadata_part = detail::backend::materialize_binding_part (std::move (*metadata));
-            return submit (std::move (header), std::move (metadata_part),
-                           protocol::encode_application_payload_message (application_payload));
+            return submit (std::move (header), std::move (metadata_part), std::move (body));
         }
-        return submit (std::move (header),
-                       protocol::encode_application_payload_message (application_payload));
+        return submit (std::move (header), std::move (body));
     }
     catch (...) {
         return task_t<zlink::submit_result_t> (
@@ -2997,6 +2999,21 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
     }
 }
 
+task_t<bool> raw_mesh_node_owner_t::send_instance_spot_follow (
+  const protocol::instance_spot_activation_header_t &source,
+  const protocol::spot_route_fence_t &target,
+  std::uint8_t hop,
+  std::optional<std::vector<std::uint8_t>> metadata,
+  zlink::message_t payload)
+{
+    co_return co_await send_with_header_result (
+      target.target_node_routing_id,
+      detail::backend::materialize_binding_part (
+        protocol::encode_instance_spot_follow_header (source, target, hop)),
+      std::move (payload), {}, false, std::move (metadata), target.target_node_generation)
+      == zlink::submit_result_t::ok;
+}
+
 task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
   const std::vector<std::uint8_t> &target_routing_id,
   protocol::instance_spot_activation_header_t request,
@@ -4067,6 +4084,27 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      service_mailbox_domain_t::infrastructure,
                                                      close.correlation,
                                                      admitted->descriptor.lifecycle_generation),
+                                     raw_mesh_pump_result_t::infrastructure);
+        }
+        if (header.kind == protocol::command::instanceSpotFollow) {
+            const auto follow = protocol::decode_instance_spot_follow_header (
+              protocol::message_bytes (received->parts ().front ()));
+            if (received->reply_token ()
+                || received->parts ().size () != (follow.has_metadata ? 3u : 2u))
+                return reject ();
+            if (follow.has_metadata) {
+                namespace wire = protocol::generated::detail;
+                wire::metadata_frame_t metadata;
+                wire::reader_t reader (protocol::message_bytes (received->parts ()[1]));
+                if (wire::decode_value_metadata_frame (reader, metadata) != wire::error_code::ok
+                    || !reader.empty ())
+                    return reject ();
+            }
+            (void) protocol::decode_application_payload (
+              protocol::message_bytes (received->parts ().back ()), false);
+            const auto local = _topology.local_descriptor ();
+            return enqueue_received (route_received (owner_key (local.node_routing_id),
+                                                     service_mailbox_domain_t::infrastructure),
                                      raw_mesh_pump_result_t::infrastructure);
         }
         if (header.kind == protocol::command::instanceSpot) {

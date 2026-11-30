@@ -14,7 +14,7 @@ bool verify_object_store_configuration_preflight ();
 bool verify_degraded_host_blocks_and_resumes_relocation ();
 bool verify_host_relocation_needs_target_only_for_units ();
 bool verify_host_without_mesh_validates_target_version ();
-bool verify_relocation_retry_after_target_unavailable ();
+bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell = false);
 bool verify_relocation_target_eligibility_applies_full_narrowing ();
 bool verify_mesh_discovery_stop_wakes_polling_waits ();
 bool verify_relocating_status_closes_admission ();

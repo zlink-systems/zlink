@@ -181,6 +181,7 @@ enum class relocation_authority_t
     unsettled,
     target_committed,
     source_preserved,
+    closed_before_relocation,
     source_lease_expired,
     data_lost
 };
@@ -449,6 +450,7 @@ struct relocation_gate_snapshot_t
 enum class relocation_terminal_t
 {
     completed,
+    closed_before_relocation,
     blocked,
     conflict,
     store_failed,
@@ -598,6 +600,10 @@ class maintenance_runtime_t
      * Message Follow route becomes removable (28 §4.4, §10). */
     bool relocation_units_settled () const noexcept;
 
+    static std::optional<std::uint64_t> committed_message_follow_target (
+      const decltype (source_relocation_settlement_t::follow_generations) &routes,
+      const object_ref_t &source,
+      std::chrono::steady_clock::time_point deadline);
     static std::uint32_t crc32c (const std::vector<std::uint8_t> &payload) noexcept;
     /* min(local_limit_bytes, advertised>0 ? advertised : local_limit_bytes)
      * — the direct-transfer chunk-plan cap applied when a target has

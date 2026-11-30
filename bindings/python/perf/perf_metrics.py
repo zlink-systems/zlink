@@ -16,7 +16,10 @@ from pathlib import Path
 DEFAULT_READY_TIMEOUT_MS = 1000
 HEADER_MAGIC = 0x5A4C4E4B
 HEADER_FORMAT = "<IIBIQq"
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+_HEADER_STRUCT = struct.Struct(HEADER_FORMAT)
+_HEADER_PACK_INTO = _HEADER_STRUCT.pack_into
+_HEADER_UNPACK_FROM = _HEADER_STRUCT.unpack_from
+HEADER_SIZE = _HEADER_STRUCT.size
 HEADER_MAGIC_BYTES = struct.pack("<I", HEADER_MAGIC)
 _zlink = None
 _seq = 0
@@ -63,9 +66,7 @@ def _next_seq():
 def decode_header(data):
     if len(data) < HEADER_SIZE:
         return None
-    magic, run_id, phase, msg_size, seq, sent_ts_ns = struct.unpack_from(
-        HEADER_FORMAT, data, 0
-    )
+    magic, run_id, phase, msg_size, seq, sent_ts_ns = _HEADER_UNPACK_FROM(data, 0)
     return {
         "magic": magic,
         "run_id": run_id,
@@ -133,9 +134,7 @@ def active_message_latency_ns(
         expected_wire_size is not None and len(data) != expected_wire_size
     ) or len(data) < HEADER_SIZE:
         return False, None
-    magic, header_run_id, phase, msg_size, _seq, sent_ts_ns = struct.unpack_from(
-        HEADER_FORMAT, data, 0
-    )
+    magic, header_run_id, phase, msg_size, _seq, sent_ts_ns = _HEADER_UNPACK_FROM(data, 0)
     if magic != HEADER_MAGIC or phase != 1:
         return False, None
     if expected_msg_size is not None and msg_size != expected_msg_size:
@@ -160,18 +159,40 @@ def payload_phase(data):
 def stamp_payload(payload, phase=0, *, run_id=None, seq=None, msg_size=None, sent_ts_ns=None):
     header_run_id = benchmark_run_id() if run_id is None else (run_id & 0xFFFFFFFF)
     header_seq = _next_seq() if seq is None else seq
-    struct.pack_into(
-        HEADER_FORMAT,
+    return _write_header(
+        payload,
+        int(phase),
+        header_run_id,
+        int(header_seq),
+        len(payload) if msg_size is None else msg_size,
+        time.monotonic_ns() if sent_ts_ns is None else sent_ts_ns,
+    )
+
+
+def _write_header(payload, phase, run_id, seq, msg_size, sent_ts_ns):
+    _HEADER_PACK_INTO(
         payload,
         0,
         HEADER_MAGIC,
-        header_run_id,
-        int(phase),
-        len(payload) if msg_size is None else msg_size,
-        int(header_seq),
-        time.monotonic_ns() if sent_ts_ns is None else sent_ts_ns,
+        run_id,
+        phase,
+        msg_size,
+        seq,
+        sent_ts_ns,
     )
     return payload
+
+
+def stamp_single_payload(payload, run_id, seq):
+    """Stamp a single-runner active message without wrapper defaults/kwargs."""
+    return _write_header(
+        payload,
+        1,
+        run_id,
+        seq,
+        len(payload),
+        time.monotonic_ns(),
+    )
 
 
 def new_payload(size):

@@ -236,6 +236,19 @@ internal sealed class ZLinkActorHandoffAdmissions(
             );
     }
 
+    internal ValueTask<string[]> DiscardUnclaimedForShutdownAsync() =>
+        _lane.RunAsync(() =>
+        {
+            var discarded = _pending
+                .Values.Where(pending => pending.Reply.Accepted && !pending.Committing)
+                .ToArray();
+            foreach (var pending in discarded)
+            {
+                RemovePendingLocked(pending.HandoffId, pending);
+            }
+            return discarded.Select(pending => pending.HandoffId).ToArray();
+        });
+
     internal ValueTask DiscardLocationSpotAsync(string spotId) =>
         _lane.RunAsync(() =>
         {
@@ -640,17 +653,9 @@ internal sealed class ZLinkActorHandoffAdmissions(
         var expired = await _lane
             .RunAsync(() =>
             {
-                PendingAdmission? expired = null;
-                if (
-                    _pending.TryGetValue(handoffId, out var current)
-                    && ReferenceEquals(current, pending)
-                    && !current.Committing
-                )
-                {
-                    _pending.Remove(handoffId, out expired);
-                    TryCompleteDrainSafeLocked();
-                }
-                return expired;
+                if (pending.Committing || !RemovePendingLocked(handoffId, pending))
+                    return null;
+                return pending;
             })
             .ConfigureAwait(false);
         if (expired is not null)
@@ -692,13 +697,18 @@ internal sealed class ZLinkActorHandoffAdmissions(
         }
     }
 
-    private void RemovePendingLocked(string handoffId, PendingAdmission pending)
+    private bool RemovePendingLocked(string handoffId, PendingAdmission pending)
     {
-        if (_pending.TryGetValue(handoffId, out var current) && ReferenceEquals(current, pending))
+        if (
+            _pending.TryGetValue(handoffId, out var current)
+            && ReferenceEquals(current, pending)
+            && _pending.Remove(handoffId)
+        )
         {
-            _pending.Remove(handoffId);
             TryCompleteDrainSafeLocked();
+            return true;
         }
+        return false;
     }
 
     private static TaskCompletionSource CompletedSignal()

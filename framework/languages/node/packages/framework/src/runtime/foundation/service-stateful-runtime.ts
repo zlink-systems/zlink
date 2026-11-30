@@ -75,7 +75,6 @@ import {
   ServiceStaleGenerationError,
   ServiceStatefulRegistry,
   ServiceTerminalOperationRegistry,
-  RELOCATION_REPLY_RETENTION_MS,
   type ServiceActorRef,
   type ServiceActorState,
   type ServiceSessionBinding,
@@ -1820,9 +1819,7 @@ export class ServiceStatefulRuntime {
   ): 'terminalReceived' | 'alreadyTerminal' | undefined {
     const original = this.operations.context(replyRouteId);
     if (original?.high !== operation.high || original.low !== operation.low) return undefined;
-    return this.operations.reply(replyRouteId, result, RELOCATION_REPLY_RETENTION_MS)
-      ? 'terminalReceived'
-      : 'alreadyTerminal';
+    return this.operations.reply(replyRouteId, result) ? 'terminalReceived' : 'alreadyTerminal';
   }
 
   async sendToInstanceSpot(
@@ -2962,7 +2959,7 @@ export class ServiceStatefulRuntime {
             return await this.relayInstanceSpotOneWay(
               record,
               route.target,
-              1,
+              0,
               payloadFrame!,
               metadataFrame
             );
@@ -3024,13 +3021,13 @@ export class ServiceStatefulRuntime {
           return queued;
         }
         const next = this.findSpotMessageFollow(record.target, 'instanceSpot')?.target;
-        if (next === undefined || record.messageFollowHopCount === 8) {
+        if (next === undefined) {
           throw instanceSpotFollowUnavailable(record.target.spot.spotId);
         }
         return await this.relayInstanceSpotOneWay(
           record,
           next,
-          record.messageFollowHopCount + 1,
+          record.messageFollowHopCount,
           payloadFrame!,
           metadataFrame
         );
@@ -3055,10 +3052,18 @@ export class ServiceStatefulRuntime {
   private async relayInstanceSpotOneWay(
     source: ServiceInstanceSpotFollowSource,
     target: ServiceSpotRouteFence,
-    hop: number,
+    previousHop: number,
     payloadFrame: Buffer,
     metadataFrame?: Buffer
   ): Promise<RawServicePumpResult> {
+    const hop = nextSpotMessageFollowHop(previousHop);
+    if (hop === undefined) {
+      return this.reportInstanceSpotDrop(
+        source,
+        target.spot.spotId,
+        instanceSpotFollowUnavailable(target.spot.spotId)
+      );
+    }
     const parts = encodeInstanceSpotFollow(source, target, hop, payloadFrame, metadataFrame);
     if (
       !(await this.raw.sendApplication(target.targetNodeRid, parts, target.targetNodeGeneration))
@@ -6366,11 +6371,7 @@ export class ServiceStatefulRuntime {
     if (state.draining || state.target === undefined) return;
     state.draining = true;
     try {
-      while (state.queuedCount > 0 && this.spotMessageFollow.get(state.seal.key) === state) {
-        if (state.expiresAtMs === undefined || state.expiresAtMs <= performance.now()) {
-          this.failExpiredSpotMessageFollow(state);
-          return;
-        }
+      while (state.queuedCount > 0 && this.findSpotMessageFollow(state.source) === state) {
         const current = this.peekSpotMessageFollow(state)!;
         try {
           const metadata =
@@ -6380,6 +6381,26 @@ export class ServiceStatefulRuntime {
           const { wire } = current;
           const correlation = statefulCorrelation(wire);
           const metadataFrame = metadata ? current.ingress.parts[1] : undefined;
+          const payloadFrame = current.ingress.parts[metadata ? 2 : 1]!;
+          if (wire.kind === 'instanceSpot' && wire.operationKind === 'send') {
+            await this.relayInstanceSpotOneWay(wire, state.target, 0, payloadFrame, metadataFrame);
+            continue;
+          }
+          const hop = nextSpotMessageFollowHop(
+            wire.kind === 'instanceSpot' ? 0 : wire.messageFollowHopCount
+          );
+          if (hop === undefined) {
+            if (correlation !== undefined) {
+              const result = failure(
+                new ServiceStaleGenerationError('spot', state.source.spot.spotId)
+              );
+              (current.localReply ?? this.replyPort(current.ingress, correlation))(
+                result.terminalResult,
+                result.failureCode
+              );
+            }
+            continue;
+          }
           const header =
             wire.kind === 'instanceSpot'
               ? encodeInstanceSpotHeader(
@@ -6408,13 +6429,13 @@ export class ServiceStatefulRuntime {
                   state.target,
                   correlation,
                   wire.operation,
-                  wire.messageFollowHopCount + 1,
+                  hop,
                   metadataFrame
                 );
           const parts = [
             header,
             ...(metadataFrame === undefined ? [] : [metadataFrame]),
-            current.ingress.parts[metadata ? 2 : 1]!
+            payloadFrame
           ];
           if (correlation === undefined) {
             if (!(await this.raw.sendService(state.target.targetNodeRid, parts))) continue;
@@ -6422,7 +6443,7 @@ export class ServiceStatefulRuntime {
             try {
               const remainingMs = Math.max(
                 1,
-                Math.min(30_000, Math.ceil(state.expiresAtMs - performance.now()))
+                Math.min(30_000, Math.ceil(state.expiresAtMs! - performance.now()))
               );
               const pending = this.raw.beginInfrastructureRequest(remainingMs);
               const reply = await requestDurableService(
@@ -6507,7 +6528,10 @@ export class ServiceStatefulRuntime {
     while (state.queuedCount > 0) {
       const current = this.peekSpotMessageFollow(state)!;
       const correlation = statefulCorrelation(current.wire);
-      if (correlation !== undefined) {
+      if (current.wire.kind === 'instanceSpot' && current.wire.operationKind === 'send') {
+        const spotId = state.source.spot.spotId;
+        this.reportInstanceSpotDrop(current.wire, spotId, instanceSpotFollowUnavailable(spotId));
+      } else if (correlation !== undefined) {
         const result = failure(new ServiceStaleGenerationError('spot', state.source.spot.spotId));
         (current.localReply ?? this.replyPort(current.ingress, correlation))(
           result.terminalResult,
@@ -7144,6 +7168,10 @@ function matchesExpectedDirectSpotRoute(
   return expected === null
     ? current === undefined
     : current !== undefined && sameDirectSpotRoute(current, expected);
+}
+
+function nextSpotMessageFollowHop(hop: number): number | undefined {
+  return hop < 8 ? hop + 1 : undefined;
 }
 
 function instanceSpotFollowUnavailable(spotId: string): ZLinkFrameworkException {

@@ -163,6 +163,46 @@ internal static class DomainChecks
                 && behind.View()[1].Hp == 75,
             "wall behind target does not block"
         );
+        var nowMisses = Positioned(new(10, 0, 70), new(20, 0, 75));
+        Check(
+            nowMisses.Shoot("a", new(new(1, 0, 0), 1), _ => new(20, 0, 70)).Result
+                is { Outcome: ShotOutcome.Hit },
+            "validated historic target position hits"
+        );
+        var nowHits = Positioned(new(10, 0, 70), new(20, 0, 70));
+        Check(
+            nowHits.Shoot("a", new(new(1, 0, 0), 1), _ => new(20, 0, 75)).Result
+                is { Outcome: ShotOutcome.Miss },
+            "validated historic target position misses"
+        );
+        var fractionRoom = Positioned(new(10, 0, 70), new(20, 0, 70));
+        Check(
+            fractionRoom.Shoot(
+                "a",
+                new(new(1, 0, 0), 1),
+                _ =>
+                {
+                    var from = new Vec3(20, 0, 70);
+                    var to = new Vec3(20, 0, 75);
+                    const double fraction = 0.5;
+                    return from + (to - from) * fraction;
+                }
+            )
+                .Result is { Outcome: ShotOutcome.Miss },
+            "rewind fraction interpolates target position"
+        );
+        var currentFallback = Positioned(new(10, 0, 70), new(20, 0, 70));
+        Check(
+            currentFallback.Shoot("a", new(new(1, 0, 0), 1), null).Result
+                is { Outcome: ShotOutcome.Hit },
+            "null validation uses current target position"
+        );
+        var roomSpotPath = Positioned(new(10, 0, 70), new(20, 0, 70));
+        Check(
+            roomSpotPath.Shoot("a", new(new(1, 0, 0), 1)).Result
+                is { Outcome: ShotOutcome.Hit },
+            "non-network-sync RoomSpot keeps current-position result"
+        );
         var exactRange = Positioned(new(0, 0, 65), new(80.5, 0, 65));
         Check(
             exactRange.Shoot("a", new(new(1, 0, 0), 1)).Result is { Outcome: ShotOutcome.Hit },
@@ -262,7 +302,7 @@ internal static class DomainChecks
                 .All(p => p.Position.Y == 0),
             "feet remain on ground through movement and relocation"
         );
-        if (checkedCount != 46)
+        if (checkedCount != 51)
             throw new InvalidOperationException("Domain boundary count differs.");
         Console.WriteLine($"Domain boundaries: {checkedCount}/{checkedCount} passed");
     }

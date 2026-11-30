@@ -11,6 +11,8 @@ public class TestConnector : DispatchProxy
 {
     private readonly Dictionary<string, Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>>
         _handlers = new();
+    private readonly List<Func<ZlinkStreamConnectionStateChanged, CancellationToken, ValueTask>>
+        _connectionStateHandlers = new();
 
     public List<(string Name, ZlinkStreamEncodedPayload Payload)> Sent { get; } = new();
     public int Subscriptions => _handlers.Count;
@@ -30,6 +32,16 @@ public class TestConnector : DispatchProxy
             name, default!, new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json))), default);
     }
 
+    public async ValueTask ChangeConnectionState(
+        ZlinkStreamConnectionState previous,
+        ZlinkStreamConnectionState current
+    )
+    {
+        var change = new ZlinkStreamConnectionStateChanged(previous, current, null);
+        foreach (var handler in _connectionStateHandlers.ToArray())
+            await handler(change, default);
+    }
+
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         switch (method!.Name)
@@ -43,6 +55,11 @@ public class TestConnector : DispatchProxy
                 var handler = (Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>)args[1]!;
                 _handlers.Add(name, handler);
                 return new Registration(() => _handlers.Remove(name));
+            case "OnConnectionStateChanged":
+                var connectionHandler =
+                    (Func<ZlinkStreamConnectionStateChanged, CancellationToken, ValueTask>)args![0]!;
+                _connectionStateHandlers.Add(connectionHandler);
+                return new Registration(() => _connectionStateHandlers.Remove(connectionHandler));
             default:
                 throw new NotSupportedException(method.Name);
         }

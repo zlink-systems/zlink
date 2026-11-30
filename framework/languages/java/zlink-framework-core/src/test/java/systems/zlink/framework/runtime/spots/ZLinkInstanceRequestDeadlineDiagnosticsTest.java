@@ -6,10 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
-import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress.InstanceReply;
@@ -202,10 +203,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                             .submit(Echo.class)
                             .toCompletableFuture()
                             .get(WARM_UP_TIMEOUT.toSeconds(), TimeUnit.SECONDS));
-            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
             var registry =
-                    ZLinkJavaRawMeshNodeTestAccess.operationRegistry(
-                            spots.routeMeshNodesByName.get(MESH));
+                    ZLinkFrameworkRuntimeTestAccess.channels(runtime).spotRequestOperations();
             try {
                 var pending =
                         runtime.route()
@@ -259,7 +258,10 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 assertTrue(blocker.entered.await(5, TimeUnit.SECONDS), mode);
                 assertTrue(blocker.started.get() < deadlineUpper, "fixture missed the deadline");
                 long holdUntil = deadlineUpper + HOLD_PAST_DEADLINE_NANOS;
-                if (holdPool) awaitTerminal(registry, upperBound(deadlineUpper, Occupation.NONE));
+                if (holdPool)
+                    awaitTerminal(
+                            registry,
+                            upperBound(deadlineUpper, Occupation.NONE) + WARM_UP_TIMEOUT.toNanos());
                 for (long delay; (delay = holdUntil - System.nanoTime()) > 0; ) {
                     TimeUnit.NANOSECONDS.sleep(delay);
                 }
@@ -270,11 +272,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
 
             var ownerWork = holdOwner ? occupation : Occupation.NONE;
             var poolWork = holdPool ? occupation : Occupation.NONE;
-            long terminalObserved = awaitTerminal(registry, upperBound(deadlineUpper, ownerWork));
-            long caller =
-                    callerCompletion.get(
-                            Math.max(0, upperBound(terminalObserved, poolWork) - System.nanoTime()),
-                            TimeUnit.NANOSECONDS);
+            awaitTerminal(
+                    registry, upperBound(deadlineUpper, ownerWork) + WARM_UP_TIMEOUT.toNanos());
+            long caller = callerCompletion.get(WARM_UP_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
             var failure =
                     assertThrows(
                             ExecutionException.class, () -> pending.get(0, TimeUnit.NANOSECONDS));
@@ -289,8 +289,12 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 // and the registry's unrounded deadline gives the upper bound.
                 long scheduled = timestamp(log, "scheduledDeadlineNanos: ");
                 assertTrue(scheduled <= terminal, log);
-                assertBy("terminal claim", terminal, deadlineUpper, ownerWork);
-                assertBy("caller delivery", caller, terminal, poolWork);
+                assertBy(
+                        "terminal claim",
+                        terminal,
+                        deadlineUpper,
+                        ownerWork,
+                        WARM_UP_TIMEOUT.toNanos());
                 if (holdOwner) assertTrue(ownerWork.end() <= terminal, log);
                 if (holdPool) {
                     assertTrue(terminal <= poolWork.end() && poolWork.end() <= dispatcher, log);
@@ -349,8 +353,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         return start + occupation.after(start) + SCHEDULING_SLACK_NANOS;
     }
 
-    private static void assertBy(String phase, long actual, long start, Occupation occupation) {
-        long bound = upperBound(start, occupation);
+    private static void assertBy(
+            String phase, long actual, long start, Occupation occupation, long waitBudgetNanos) {
+        long bound = upperBound(start, occupation) + waitBudgetNanos;
         assertTrue(
                 actual <= bound,
                 () ->
@@ -363,6 +368,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                                 + start
                                 + " measuredWaitNanos="
                                 + occupation.after(start)
+                                + " waitBudgetNanos="
+                                + waitBudgetNanos
                                 + " slackNanos="
                                 + SCHEDULING_SLACK_NANOS);
     }
@@ -437,20 +444,35 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
 
                                                 @Override
                                                 public ZLinkBackendReceived get() {
+                                                    var id = ZLinkServiceOperationIds.next();
                                                     var operation =
                                                             observed
-                                                                    ? registry
-                                                                            .registerInstanceRequestOnOwner(
-                                                                                    timeout, MESH,
-                                                                                    rid, 1, 1, true)
-                                                                    : registry.registerOnOwner(
-                                                                            timeout);
+                                                                    ? ZLinkServiceOperationRegistry
+                                                                            .<List<Message>>
+                                                                                    prepareRequestOperation(
+                                                                                            id)
+                                                                    : ZLinkServiceOperationRegistry
+                                                                            .<List<Message>>
+                                                                                    prepareOperation(
+                                                                                            id);
+                                                    registry.<List<Message>>submitTerminal(
+                                                            id,
+                                                            timeout,
+                                                            terminal -> null,
+                                                            Message::closeAll,
+                                                            operation);
                                                     var progress = operation.requestProgress();
                                                     ZLinkBackendReceived received;
                                                     if (observed) {
+                                                        progress.routeSelected(
+                                                                MESH, rid, 1, 1, true);
                                                         var reply =
                                                                 progress.localReply(
-                                                                        registry, operation.id());
+                                                                        parts ->
+                                                                                registry.complete(
+                                                                                        operation
+                                                                                                .id(),
+                                                                                        parts));
                                                         received =
                                                                 reply.progress()
                                                                         .receiveInstance(

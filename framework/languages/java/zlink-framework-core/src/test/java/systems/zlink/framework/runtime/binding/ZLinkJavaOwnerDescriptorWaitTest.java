@@ -297,17 +297,23 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                     fixture.target.lifecycleGeneration())
                                             .toCompletableFuture();
                             case "spot" ->
-                                    fixture.source
-                                            .requestSpot(
-                                                    "source-spot",
-                                                    fixture.target.routingId(),
-                                                    "target-spot",
-                                                    5,
-                                                    fixture.target.lifecycleGeneration(),
-                                                    null,
-                                                    List.of(payload),
+                                    ZLinkJavaRawSpotNodeM6BTest.submitSpotRequest(
+                                                    fixture.source.operationRegistry(),
                                                     timeout,
-                                                    null)
+                                                    operation ->
+                                                            fixture.source.requestSpot(
+                                                                    "source-spot",
+                                                                    fixture.target.routingId(),
+                                                                    "target-spot",
+                                                                    5,
+                                                                    fixture.target
+                                                                            .lifecycleGeneration(),
+                                                                    null,
+                                                                    List.of(payload),
+                                                                    fixture.source
+                                                                            .operationRegistry(),
+                                                                    operation,
+                                                                    null))
                                             .toCompletableFuture();
                             case "actor" ->
                                     fixture.source
@@ -365,8 +371,8 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                     timeout)
                                             .toCompletableFuture();
                             case "instance-spot" ->
-                                    fixture.source
-                                            .requestInstanceSpot(
+                                    ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                                    fixture.source,
                                                     new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                                                             fixture.target.routingId(),
                                                             fixture.target.lifecycleGeneration(),
