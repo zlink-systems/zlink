@@ -10,6 +10,59 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Fact]
+    public async Task Actor_create_deadline_aborts_reservation_before_target_handoff()
+    {
+        const string actorId = "deadline-before-target-handoff";
+        const int timeoutMs = 250;
+        ReservedActorCreationStore? store = null;
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            locationStoreWrapper: inner => store = new ReservedActorCreationStore(inner, actorId),
+            defaultRequestTimeout: TimeSpan.FromMilliseconds(timeoutMs),
+            objectClient: true,
+            includeActorFactory: false,
+            preseedActorOwnership: false
+        );
+        Assert.NotNull(store);
+        try
+        {
+            AdmitAcceptingPeer(node);
+            var locationStore = RequireLocationStore(runtime);
+            await PublishAcceptingNodeAsync(runtime, locationStore);
+            _ = HandleRemoteCreatesOnAcceptingNode(node, runtime, locationStore);
+            var manager = new ZLinkActorManagerService(runtime);
+            var create = manager.GetOrCreate(actorId, "probe").InMesh("entry").Async().AsTask();
+            await store.ReservationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(timeoutMs + 100);
+
+            store.ReleaseReservation.TrySetResult();
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await create.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+            await store.ReservationFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+            var cleanupDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+            ZLinkAuthorityReadResult authority;
+            do
+            {
+                authority = await locationStore.ReadAuthorityAsync(authorityKey);
+                if (authority is ZLinkAuthorityReadResult.Missing)
+                    break;
+                await Task.Delay(10);
+            } while (Stopwatch.GetTimestamp() < cleanupDeadline);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(authority);
+        }
+        finally
+        {
+            store.ReleaseReservation.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Actor_create_caller_deadline_does_not_wait_for_late_ready_store_reply()
     {
         const string actorId = "late-ready-store-reply";
@@ -120,6 +173,51 @@ public sealed partial class EntrySpotActorDispatchTests
             store.ReleaseCommit.TrySetResult();
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    private sealed class ReservedActorCreationStore(IZLinkLocationStore inner, string actorId)
+        : IZLinkLocationStore
+    {
+        internal TaskCompletionSource ReservationEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseReservation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReservationFinished { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var isReservation = request
+                .Mutations.OfType<ZLinkStoreMutation.Put>()
+                .Any(mutation => mutation.Key.Value.Contains(actorId, StringComparison.Ordinal));
+            var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            if (isReservation)
+            {
+                ReservationEntered.TrySetResult();
+                try
+                {
+                    await ReleaseReservation.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReservationFinished.TrySetResult();
+                }
+            }
+            return result;
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
     }
 
     private sealed class LateActorCreationStore(IZLinkLocationStore inner) : IZLinkLocationStore

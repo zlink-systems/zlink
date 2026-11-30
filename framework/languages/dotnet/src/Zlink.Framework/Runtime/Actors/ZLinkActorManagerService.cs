@@ -616,11 +616,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             }
             catch (Exception error)
             {
-                if (
-                    deadlineToken.IsCancellationRequested
-                    && !cancellationToken.IsCancellationRequested
-                )
-                    throw;
                 if (creationOperation is { } operationIdentity)
                 {
                     var retained = await ReadCreationTerminalAsync(
