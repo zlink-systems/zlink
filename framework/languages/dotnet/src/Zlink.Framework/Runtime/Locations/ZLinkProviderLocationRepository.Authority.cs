@@ -512,10 +512,10 @@ internal sealed partial class ZLinkProviderLocationRepository
                 if (
                     ownerCapacityConditions is not null
                     && await IsReservationCapacityExceededAsync(
-                        ownerTargetDescriptor!,
-                        ownerCapacityConditions,
-                        cancellationToken
-                    )
+                            ownerTargetDescriptor!,
+                            ownerCapacityConditions,
+                            cancellationToken
+                        )
                         .ConfigureAwait(false)
                 )
                     return Conflict(current);
