@@ -15,6 +15,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
 )
 {
     internal const string DirectTransferReference = "pending";
+    internal const string ActiveHandoffPublicationMessage =
+        "Actor authority still has an active handoff publication.";
     private const int MaxConflictRetries = 8;
 
     internal static bool IsDirectTransferReference(string reference, uint checksumCrc32c) =>
@@ -30,7 +32,12 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(sourceAuthority);
-        ZLinkRelocationCompletionStore.RequireCompletionSettled(source);
+        if (source.Relocation is not null)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                ActiveHandoffPublicationMessage,
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
         var (high, low) = RelocationParts(relocationId);
         var state = new ZLinkCanonicalRelocationAuthorityState(
             high,
@@ -224,7 +231,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         Func<bool> isTargetLeaseValid,
         TimeSpan resubmitInterval,
         CancellationToken cancellationToken,
-        ulong? acceptedRequests = null
+        IReadOnlyList<ZLinkRelocationCompletionEntry>? acceptedReplies = null
     )
     {
         // A .NET source persists phases 1/2 while it captures its in-memory
@@ -270,16 +277,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     key,
                     state.CoordinatorExpectedAuthorityStoreVersion,
                     captured.Payload
-                ),
-            ZLinkRelocationCompletionProgress.Start(
-                acceptedRequests
-                    ?? (ulong)
-                        root
-                            .Participants.Single()
-                            .AcceptedJobs.Count(job =>
-                                job.CanonicalRequest is { ReplyRouteId: not 0 }
-                            )
-            )
+                )
         );
         var mutation = new ZLinkAuthorityMutation.Put(
             payload,
@@ -297,6 +295,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         )
         {
             Relocation = relocation,
+            AcceptedReplies = acceptedReplies ?? [],
         };
         while (true)
         {
