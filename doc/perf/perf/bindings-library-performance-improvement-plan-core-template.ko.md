@@ -523,9 +523,10 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 10. aggregate 평균이 미달한 대상은 먼저 자체 hot-path 개선 pass를 수행한다. 후보는
     public interface, ownership, error contract와 측정 의미를 유지해야 하며, 후보 after를
     한 번 측정해 자체 pass의 효과를 기록한다.
-11. 자체 pass 뒤에도 대상의 최종 판단을 닫지 않는다. Sol에 read-only review를 요청하고,
-    리뷰에서 선택한 계약 보존 후보로 두 번째 개선 pass를 수행해 after를 한 번 측정한다.
-    Sol이 안전한 후보를 제시하지 않으면 그 no-go 판단을 두 번째 pass의 결과로 기록한다.
+11. 자체 pass 뒤에도 대상의 최종 판단을 닫지 않는다. Opus 리뷰 sub-agent(감독자 가이드 1.2)에
+    read-only review를 요청하고, 리뷰에서 선택한 계약 보존 후보로 두 번째 개선 pass를 수행해
+    after를 한 번 측정한다. 리뷰가 안전한 후보를 제시하지 않으면 그 no-go 판단을 두 번째
+    pass의 결과로 기록한다.
 12. 두 개선 pass의 before/after와 aggregate 결과를 비교한다. 추가 반복은 원인 진단이나
     before/after 확인에 꼭 필요할 때만 수행하며, 변동값을 이유로 반복하지 않는다.
 13. 기능 테스트와 같은 pattern 안의 대상이 아닌 대표 셀에 대한 회귀 gate를 통과시킨다.
@@ -537,7 +538,7 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
     평균이 목표를 만족하면 transport 완료를 기록한다. 개별 size 미달은 결과에 기록한다.
     성능 개선 또는 POSDDD 리팩토링을 채택했다면 검증된 변경과 측정 근거만 커밋하고
     원격에 푸시한 뒤 다음 transport로 이동한다.
-16. aggregate 평균이 미달한 대상은 자체 pass와 Sol pass가 모두 끝난 뒤에도 공개 contract를
+16. aggregate 평균이 미달한 대상은 자체 pass와 리뷰 기반 pass가 모두 끝난 뒤에도 공개 contract를
     유지한 성능 또는 POSDDD 이득 후보가 없을 때만 `보류`로 기록하고 다음 transport로
     이동한다. POSDDD 이득만으로 채택한 후보는 성능 aggregate 미달을 통과로 바꾸지 않는다.
 17. 선택한 pattern의 모든 공식 transport report가 complete이고 각 transport의
@@ -546,8 +547,8 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 18. pattern 커밋과 푸시가 끝난 뒤에 같은 담당 작업의 다음 pattern을 선택한다.
 19. 한 언어의 Single과 Multi 모든 pattern이 완료된 뒤 pattern별 최종 report와 표를
     다시 대조한다. 미측정 또는 유효한 report가 없는 셀이 남아 있으면 그 언어를 완료로
-    기록하지 않는다. aggregate 평균 미달이지만 hot path 검토와 후보 A/B, 필요한 Sol
-    리뷰를 끝낸 대상은 `보류`로 기록하고 다음 선택 대상에 진행할 수 있다.
+    기록하지 않는다. aggregate 평균 미달이지만 hot path 검토와 후보 A/B, 필요한 Opus
+    리뷰 sub-agent 리뷰를 끝낸 대상은 `보류`로 기록하고 다음 선택 대상에 진행할 수 있다.
 20. 언어 완료는 그 언어의 모든 pattern이 `통과` 또는 `보류`일 때 기록한다. 다른 언어의
     진행은 이 완료를 기다리지 않는다.
 
@@ -571,7 +572,7 @@ pattern 완료는 수치를 한 번 얻었다는 뜻이 아니다. 다음 조건
 - 상세 표에 C report, binding report, 반복값, 비율과 판정 근거를 기록했다.
 - POSDDD 위험 신호를 변경 전후로 다시 확인했고 새 복잡성을 만들지 않았다.
 
-목표에 미달하면 자체 개선 pass와 Sol 리뷰 기반 개선 pass를 각각 한 번씩 수행한다. 각
+목표에 미달하면 자체 개선 pass와 Opus 리뷰 sub-agent(감독자 가이드 1.2) 리뷰 기반 개선 pass를 각각 한 번씩 수행한다. 각
 pass는 before/after 또는 후보 no-go 결과를 남긴다. 두 pass가 끝난 뒤에도 공개 contract를
 유지한 효과 있는 후보가 없으면 `보류`로 확정한다. 변동값과 안정성을 이유로 같은 셀을
 반복하지 않는다. public contract 변경이 필요하면 우회 구현으로 통과시키지 않고 `보류`로
@@ -580,7 +581,7 @@ pass는 before/after 또는 후보 no-go 결과를 남긴다. 두 pass가 끝난
 ### 7.6 개선 코드 커밋과 푸시
 
 public/runtime 경계, ownership, callback 수명, allocator, queue 또는 thread model을
-바꾸는 구조 변경은 구현·측정 전에 Sol 에이전트에 read-only review를 요청한다. 리뷰에는
+바꾸는 구조 변경은 구현·측정 전에 Opus 리뷰 sub-agent(감독자 가이드 1.2)에 read-only review를 요청한다. 리뷰에는
 변경 범위, 계약과 수명 영향, 예상 비용, A/B 측정 방법을 함께 전달한다. 리뷰 결과와
 before/after 측정으로 이득이 분리되지 않거나 cleanup·thread 이동·예외 경로 위험이 남으면
 후보를 채택하지 않고 제거한다. C harness parity 수정과 binding source 개선은 별도 후보로
@@ -640,7 +641,7 @@ transport 세부 정보, perf 전용 option을 노출하지 않는다. 새 helpe
   개별 size의 최소 기준·latency 상한 미달은 outlier로 함께 기록할 수 있다.
 - `미달(비율%)`: 최종 판정 전의 임시 상태다. 유효한 paired 결과가 있지만 throughput 또는
   latency의 aggregate 평균 목표에 도달하지 않았고 hot path 검토 또는 후보 비교가 남아 있다.
-- `보류`: paired 측정, 자체 개선 pass, Sol 리뷰 기반 두 번째 개선 pass를 완료했지만
+- `보류`: paired 측정, 자체 개선 pass, Opus 리뷰 sub-agent 리뷰 기반 두 번째 개선 pass를 완료했지만
   public contract를 유지한 추가 개선 요소가 없어 현재 aggregate 목표를 달성하지 못한 채
   다음 대상으로 이동한다. 변동 폭이나 안정성을 이유로 `보류`하지 않는다.
 - 상세 표의 최종 상태는 `통과(비율%)`, `보류(비율%)`, `미측정`을 사용한다. C와 binding의
@@ -655,7 +656,7 @@ transport 세부 정보, perf 전용 option을 노출하지 않는다. 새 helpe
 원시 반복값이나 하향 drift는 필요한 경우 측정 기록으로만 남긴다. 이것만으로 `미측정`
 또는 별도 판정 상태를 만들지 않는다. 측정값이 있으면 throughput ratio와 latency ratio의
 aggregate 평균으로 판정하고, aggregate 목표가 미달이면 hot path 검토와 후보 A/B, 필요한
-Sol 리뷰 후 즉시 `보류` 여부를 결정한다. public contract 변경이 필요한 후보는 채택하지
+Opus 리뷰 sub-agent 리뷰 후 즉시 `보류` 여부를 결정한다. public contract 변경이 필요한 후보는 채택하지
 않고 현재 interface를 유지한다.
 
 과거 문서나 로그의 분류는 이력으로 보존하되, C와 binding report가 모두 `status: complete`이고
