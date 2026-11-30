@@ -41,7 +41,7 @@ final class ZLinkLegacyRelocationAuthorityFixture {
                                 previous.sourceNodeRid(),
                                 previous.sourceNodeGeneration());
         byte[] projected =
-                ZLinkAggregateRelocationCoordinator.projectAuthorityPayload(
+                ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
                         application,
                         request.targetDescriptor(),
                         request.targetDescriptorLifecycleGeneration(),

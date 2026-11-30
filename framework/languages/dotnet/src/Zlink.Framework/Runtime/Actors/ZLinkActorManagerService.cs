@@ -586,7 +586,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 }
 
                 var remaining = timeout - Stopwatch.GetElapsedTime(started);
-                if (remaining <= TimeSpan.Zero)
+                if (remaining <= TimeSpan.Zero || deadlineToken.IsCancellationRequested)
                     throw CreateActorCreationDeadlineException(actorId);
                 // The mesh durable sender keeps this reservation's encoded
                 // OperationId until a terminal or the original deadline.

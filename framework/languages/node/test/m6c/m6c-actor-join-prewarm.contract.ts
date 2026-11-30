@@ -281,6 +281,49 @@ test('committed Join replay retention starts at the attempt terminal', (t) => {
   assert.equal(registry.get('commit-retention'), undefined);
 });
 
+test('admission retention uses the target default request timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('configured-retention'));
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('configured-retention'));
+  registry.complete('configured-retention', { accepted: true, actorRef: fallbackRef() });
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('configured-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('configured-retention'), undefined);
+});
+
+test('pending admission without a terminal is released after the default request timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('pending-retention'));
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('pending-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('pending-retention'), undefined);
+});
+
+test('aborted admission retention starts at the terminal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('aborted-retention'));
+  registry.abort('aborted-retention');
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('aborted-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('aborted-retention'), undefined);
+});
+
 /**
  * `dispatch()` yields at least one microtask tick before reaching the
  * missing-actor/park branch (its production code awaits an optional

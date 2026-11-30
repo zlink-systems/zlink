@@ -1060,6 +1060,7 @@ final class ZLinkInMemoryAuthorityStore {
                                 ZLinkOwnerLeaseRecordCodec.valueCondition(
                                         owner.ownerId(), owner.leaseGeneration()));
                     }
+                    List<byte[]> committedPayloads;
                     try {
                         ZLinkAggregateCommitBatch.create(
                                 fence,
@@ -1073,6 +1074,9 @@ final class ZLinkInMemoryAuthorityStore {
                                                                 .get(index)
                                                                 .authorityKey())
                                                 .allocation);
+                        committedPayloads =
+                                ZLinkAggregateRelocationCoordinator.committedAuthorityPayloads(
+                                        state.request);
                     } catch (ZLinkFrameworkException failure) {
                         return CompletableFuture.failedFuture(failure);
                     }
@@ -1107,7 +1111,7 @@ final class ZLinkInMemoryAuthorityStore {
                                 participant.authorityKey(),
                                 new Row(
                                         nextVersion(),
-                                        participant.authorityPayload(),
+                                        committedPayloads.get(index),
                                         current.objectGeneration,
                                         ownerGeneration,
                                         changesOwner ? state.request.targetOwner() : current.owner,
