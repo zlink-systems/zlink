@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 
@@ -32,14 +33,22 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var ready = Assert
             .IsType<ZLinkObjectCommitResult.Committed>(
-                await repository.CommitAsync(reservation.Reservation, new byte[] { 1 })
+                await repository.CommitAsync(
+                    reservation.Reservation,
+                    ActorPayload(
+                        "reply-row-actor",
+                        source,
+                        sourceOwner,
+                        ZLinkActorAuthorityState.Ready
+                    )
+                )
             )
             .Snapshot;
         var participant = new ZLinkAggregateParticipant(
             reservation.Reservation.Key,
             ready.StoreVersion,
             ZLinkAuthorityGenerationTransition.NewOwner,
-            new byte[] { 2 },
+            ready.Payload.ToArray(),
             ReadOnlyMemory<byte>.Empty
         );
         var aggregate = AggregateRequest([participant], target, targetOwner);
@@ -167,11 +176,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await PublishAsync(repository, source, ZLinkLocationWriteIntent.NewClaim);
         await PublishAsync(repository, target, ZLinkLocationWriteIntent.NewClaim);
 
-        var reservation = Reservation("aggregate-preserve", source, sourceOwner);
+        const string actorId = "aggregate-preserve";
+        var reservation = Reservation(actorId, source, sourceOwner);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(reservation)
         );
-        byte[] payload = [1];
+        var payload = ActorPayload(actorId, source, sourceOwner, ZLinkActorAuthorityState.Ready);
         var ready = Assert
             .IsType<ZLinkObjectCommitResult.Committed>(
                 await repository.CommitAsync(reserved.Reservation, payload)
@@ -188,7 +198,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             reservation.Key,
             ready.StoreVersion,
             ZLinkAuthorityGenerationTransition.NewOwner,
-            new byte[] { 2 },
+            payload,
             ReadOnlyMemory<byte>.Empty
         );
         var aggregate = AggregateRequest([participant], target, targetOwner);
@@ -373,12 +383,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await PublishAsync(repository, source, ZLinkLocationWriteIntent.NewClaim);
         if (newOwner)
             await PublishAsync(repository, target, ZLinkLocationWriteIntent.NewClaim);
-        var request = Reservation("aggregate-descriptor-change", source, sourceOwner);
+        const string actorId = "aggregate-descriptor-change";
+        var request = Reservation(actorId, source, sourceOwner);
+        var payload = ActorPayload(actorId, source, sourceOwner, ZLinkActorAuthorityState.Ready);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(request)
         );
         var ready = Assert.IsType<ZLinkObjectCommitResult.Committed>(
-            await repository.CommitAsync(reserved.Reservation, new byte[] { 1 })
+            await repository.CommitAsync(reserved.Reservation, payload)
         );
         var participant = new ZLinkAggregateParticipant(
             request.Key,
@@ -386,7 +398,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             newOwner
                 ? ZLinkAuthorityGenerationTransition.NewOwner
                 : ZLinkAuthorityGenerationTransition.Preserve,
-            new byte[] { 2 },
+            payload,
             ReadOnlyMemory<byte>.Empty
         );
         var aggregate = AggregateRequest([participant], target, targetOwner) with
