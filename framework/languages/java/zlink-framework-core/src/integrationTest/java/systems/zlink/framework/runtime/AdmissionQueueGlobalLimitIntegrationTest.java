@@ -123,6 +123,14 @@ final class AdmissionQueueGlobalLimitIntegrationTest {
                     retryClients.add(clientIndexes[index]);
                 }
             }
+            // Only the target that lost Reserve ends its first activation; operations that joined
+            // that activation get the same Unavailable (spot address messaging :418-431). Clients 0
+            // and 1 reach node A, client 2 reaches node B.
+            boolean losersOnNodeA = retryClients.stream().allMatch(client -> client < 2);
+            boolean losersOnNodeB = retryClients.stream().allMatch(client -> client == 2);
+            assertTrue(
+                    losersOnNodeA || losersOnNodeB,
+                    "Unavailable clients span both nodes: " + retryClients);
             for (int clientIndex : retryClients) {
                 assertEquals(
                         "ok",
