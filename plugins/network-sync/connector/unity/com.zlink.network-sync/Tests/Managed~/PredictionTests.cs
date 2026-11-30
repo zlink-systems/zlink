@@ -133,6 +133,16 @@ public sealed class PredictionTests
     }
 
     [Fact]
+    public void RetainedTicksRejectAGap()
+    {
+        var sim = new FakeSimulation();
+        var prediction = sim.Create(tickUs: 100_000, leadUs: 0, interpolationUs: 0);
+        for (var tick = 1UL; tick <= 5; tick++) prediction.Run(tick, 1);
+        Assert.Throws<InvalidOperationException>(() => prediction.Run(7, 1));
+        Assert.Equal(5UL, prediction.CurrentTick);
+    }
+
+    [Fact]
     public void PredictionContinuesFromSnapshotTick()
     {
         var sim = new FakeSimulation();
