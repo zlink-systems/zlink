@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Contracts.Calls;
@@ -22,7 +23,8 @@ internal sealed record NetworkProfile(string Name, ulong UpUs, ulong DownUs, ulo
     ];
 }
 
-internal sealed class VirtualMatch(int rate, NetworkProfile profile)
+internal sealed class VirtualMatch(int rate, NetworkProfile profile,
+    Func<IZLinkSpotContext, MatchSettings, ILogger<TestMatch>, TestMatch>? spotFactory = null)
 {
     private readonly PriorityQueue<Func<ValueTask>, (ulong Due, long Order)> _events = new();
     private readonly Dictionary<string, Func<TestPlayer, ZlinkStreamEncodedPayload, ValueTask>> _handlers = new();
@@ -57,12 +59,14 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile)
             _ => throw new NotSupportedException(method.Name),
         });
 
-        Spot = new TestMatch(context, new MatchSettings(rate, Clock), NullLogger<TestMatch>.Instance);
+        var settings = new MatchSettings(rate, Clock);
+        Spot = (spotFactory ?? ((spotContext, matchSettings, logger) =>
+            new TestMatch(spotContext, matchSettings, logger)))(context, settings, NullLogger<TestMatch>.Instance);
         ((IZLinkSpot)Spot).Configure();
         await ((IZLinkSpot)Spot).OnInitializeAsync(default);
     }
 
-    private TestMatch Spot { get; set; } = null!;
+    internal TestMatch Spot { get; private set; } = null!;
 
     private void Register<T>(string name, IZLinkSpotActorSendHandler<TestMatch, TestPlayer, T> handler) =>
         _handlers.Add(name, (actor, payload) => handler.HandleAsync(Spot, actor, null!, payload.FromJson<T>(), default));
@@ -134,6 +138,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile)
     internal sealed class Peer(VirtualMatch match, NetworkProfile profile)
     {
         private readonly Dictionary<string, Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>> _callbacks = new();
+        private readonly List<Func<ZlinkStreamConnectionStateChanged, CancellationToken, ValueTask>> _connectionStateCallbacks = new();
         private ulong _upArrival;
         private ulong _spotArrival;
         private ulong _downArrival;
@@ -162,6 +167,8 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile)
                 "get_Options" => options,
                 nameof(IZlinkStreamConnector.On) => On((string)args[0]!,
                     (Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>)args[1]!),
+                nameof(IZlinkStreamConnector.OnConnectionStateChanged) => OnConnectionStateChanged(
+                    (Func<ZlinkStreamConnectionStateChanged, CancellationToken, ValueTask>)args[0]!),
                 nameof(IZlinkStreamConnector.Send) => new ClientSend(this, (ZlinkStreamEncodedPayload)args[0]!),
                 _ => throw new NotSupportedException(method.Name),
             });
@@ -171,6 +178,13 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile)
         {
             _callbacks.Add(name, handler);
             return new Registration(() => _callbacks.Remove(name));
+        }
+
+        private IDisposable OnConnectionStateChanged(
+            Func<ZlinkStreamConnectionStateChanged, CancellationToken, ValueTask> handler)
+        {
+            _connectionStateCallbacks.Add(handler);
+            return new Registration(() => _connectionStateCallbacks.Remove(handler));
         }
 
         public void Send(string name, ZlinkStreamEncodedPayload payload)

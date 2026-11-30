@@ -52,13 +52,23 @@
       }
     },
     "provenance": {
-      "input": "Ready Actor at an Entry Spot, with no prior User Spot membership; target approved one User Spot. The single inventory entry uses newOwner and UTF-8 [] because membership is in the projected authority payload.",
-      "codec": "Java ZLinkActorAuthorityPayloadCodec, ZLinkAggregateRelocationCoordinator.projectAuthorityPayload and ZLinkAggregateInventoryStore.digest",
+      "input": "The single inventory entry hashes the stored Ready Actor payload at the source Entry Spot and UTF-8 []. The target owner, node, and approved User Spot belong to the target attempt.",
+      "codec": "Java ZLinkActorAuthorityPayloadCodec and ZLinkAggregateInventoryStore.digest",
       "command": "cd framework/languages/java && ZLINK_STANDALONE_ACTOR_GOLDEN_OUTPUT=\"$JOB/standalone-actor-commit.json\" ./gradlew --no-daemon --max-workers=4 :zlink-framework-core:test --tests '*.ZLinkAggregateInventoryStoreTest.exportStandaloneActorCommitGolden' --rerun"
     },
     "expected": {
-      "targetAuthorityPayloadHex": "5a4c41550100000000005d0001002e0a47616d652e4163746f720c676f6c64656e2d6163746f72010b676f6c64656e2d73706f74000000000000000102096f776e65722d7467740000000000000002046d657368017400000000000000040000000000000000000081bd66d4",
-      "digestSha256": "36a852b37fe03a6899e0ab525d1792063982c293b7c22c85af5fcef1a2ae130a"
+      "sourceAuthorityPayloadHex": "5a4c415501000000000057000100280a47616d652e4163746f720c676f6c64656e2d6163746f720105656e747279000000000000000301096f776e65722d7372630000000000000001046d657368017300000000000000030000000000000000000009addc4c",
+      "digestSha256": "e3165555f274f234d220bfdfe38c1cd3f84d8996f86787b2e7c98f7d96a0e786"
+    }
+  },
+  "standaloneActorOpaqueStoreVersion": {
+    "input": {
+      "actorId": "golden-actor",
+      "expectedStoreVersion": "v\" 🚀\n\u0001",
+      "payloadHex": "616263"
+    },
+    "expected": {
+      "digestSha256": "c0a435f32ba87bb4687a6a721cac6023f65e30bb9a2f6441b649b9fdd15d40ae"
     }
   },
   "aggregateOwnerLocationCommit": {
@@ -10955,5 +10965,118 @@
       "authorityPayloadHex": "00ff807061796c6f6164",
       "membershipMutationHex": "0100fe806d75746174696f6e"
     }
-  }
+  },
+  "authorityReadCases": [
+    {
+      "name": "committed-aggregate-prepared-participant",
+      "notes": "§8.1, §8.2, §8.3: aggregate commit determines owner and payload; storeVersion and phase are not asserted.",
+      "authorityKey": "zla1:a:7:user%3A42",
+      "participantRow": {
+        "originalKey": "authority\u0000actor\u0000user:42",
+        "record": {
+          "recordVersion": 1,
+          "payload": "3q2+78r+8A0=",
+          "objectGeneration": "7",
+          "authorityOwnerGeneration": "3",
+          "ownerId": "owner-a",
+          "ownerLeaseGeneration": "5",
+          "allocation": {
+            "state": "active",
+            "objectKind": "actor",
+            "stableType": "chat",
+            "descriptor": {
+              "meshName": "main",
+              "routingIdHex": "01020304"
+            },
+            "descriptorLifecycleGeneration": "1",
+            "capacity": {
+              "actors": 1,
+              "spots": 0,
+              "spotType": null
+            }
+          },
+          "pendingCreation": null,
+          "aggregate": {
+            "aggregateId": "44444444-4444-4444-8444-444444444444",
+            "aggregateGeneration": "1",
+            "index": 0,
+            "expectedStoreVersion": "9",
+            "ownerTransition": "newOwner",
+            "targetAuthorityOwnerGeneration": "4",
+            "authorityPayloadSha256": "d9d3433423eea265e093dd3466123c619ebaa94284abf979335806d72b62f1dd",
+            "membershipMutationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "relocation": {
+              "relocationId": "44444444-4444-4444-8444-444444444444",
+              "phase": "prepared",
+              "source": {
+                "nodeRid": "0a0b",
+                "nodeGeneration": "3",
+                "ownerId": "owner-a",
+                "ownerLeaseGeneration": "5"
+              },
+              "target": {
+                "nodeRid": "0c0d",
+                "nodeGeneration": "5",
+                "ownerId": "owner-tgt",
+                "ownerLeaseGeneration": "8",
+                "attemptGeneration": "2"
+              },
+              "coordinator": {
+                "nodeRid": "0a0b",
+                "nodeGeneration": "3",
+                "ownerId": "owner-a",
+                "ownerLeaseGeneration": "5",
+                "expectedStoreVersion": "opaque-v1"
+              },
+              "sourceInventorySha256": "abababababababababababababababababababababababababababababababab",
+              "applicationVersion": "42"
+            }
+          },
+          "visibleStoreVersion": "9"
+        },
+        "storeVersion": "10"
+      },
+      "aggregateRow": {
+        "key": "zlink:v11:aggregate:44444444-4444-4444-8444-444444444444:1",
+        "jcsHex": "7b2261676772656761746547656e65726174696f6e223a2231222c226167677265676174654964223a2234343434343434342d343434342d343434342d383434342d343434343434343434343434222c226361706163697479223a7b226163746f7273223a312c2273706f7454797065223a6e756c6c2c2273706f7473223a307d2c22696e76656e746f7279446967657374536861323536223a2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c227061727469636970616e74436f756e74223a312c227374617465223a22636f6d6d6974746564222c2274617267657444657363726970746f72223a7b226d6573684e616d65223a22746172676574222c22726f7574696e674964486578223a2230633064227d2c2274617267657444657363726970746f724c6966656379636c6547656e65726174696f6e223a2235222c227461726765744f776e6572223a7b226f776e65724964223a226f776e65722d746774222c226f776e65724c6561736547656e65726174696f6e223a2238227d7d",
+        "record": {
+          "aggregateId": "44444444-4444-4444-8444-444444444444",
+          "aggregateGeneration": "1",
+          "state": "committed",
+          "participantCount": 1,
+          "inventoryDigestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "targetDescriptor": {
+            "meshName": "target",
+            "routingIdHex": "0c0d"
+          },
+          "targetDescriptorLifecycleGeneration": "5",
+          "targetOwner": {
+            "ownerId": "owner-tgt",
+            "ownerLeaseGeneration": "8"
+          },
+          "capacity": {
+            "actors": 1,
+            "spots": 0,
+            "spotType": null
+          }
+        }
+      },
+      "participantPayloadRow": {
+        "key": "zlink:v11:aggregate-inventory:44444444-4444-4444-8444-444444444444:1:participant:0:authorityPayload",
+        "hex": "5a4c415501000000000055000100230a47616d652e4163746f7207757365723a34320105656e747279000000000000000301096f776e65722d746774000000000000000806746172676574020c0d000000000000000500000000000000000000264c8230"
+      },
+      "expected": {
+        "ownerId": "owner-tgt",
+        "ownerLeaseGeneration": "8",
+        "authorityOwnerGeneration": "4",
+        "descriptor": {
+          "meshName": "target",
+          "routingIdHex": "0c0d"
+        },
+        "descriptorLifecycleGeneration": "5",
+        "objectGeneration": "7",
+        "payload": "5a4c415501000000000055000100230a47616d652e4163746f7207757365723a34320105656e747279000000000000000301096f776e65722d746774000000000000000806746172676574020c0d000000000000000500000000000000000000264c8230"
+      }
+    }
+  ]
 }

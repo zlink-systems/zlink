@@ -333,7 +333,16 @@ async function targetFixture(queuedMessages, seen, sendReply) {
         relocation,
         targetAttemptGeneration: target.nodeGeneration
       },
-      reservation: { prepared: { fence: {}, plan: {} } },
+      reservation: {
+        plan: {},
+        prepared: {
+          plan: {},
+          fence: {
+            aggregateId: { value: relocationId },
+            aggregateGeneration: 1n
+          }
+        }
+      },
       authenticatedSourceNodeRid: coordinator.nodeRid,
       prepareFingerprint: relocationId
     },

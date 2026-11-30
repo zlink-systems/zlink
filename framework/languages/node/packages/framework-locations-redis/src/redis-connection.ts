@@ -3,6 +3,8 @@ import { createClient, ErrorReply, RESP_TYPES } from 'redis';
 import type { RedisClientType } from 'redis';
 import type { ZLinkRedisLocationOptions, ZLinkRedisRelocationOptions } from './redis-options';
 
+const DEFAULT_REDIS_OPERATION_TIMEOUT_MS = 5000;
+
 export type RedisCommandValue = string | Buffer;
 export type RedisCommandClient = Pick<
   RedisClientType,
@@ -22,7 +24,7 @@ export class RedisConnection {
   constructor(options: ZLinkRedisLocationOptions | ZLinkRedisRelocationOptions) {
     requireOptions(options);
     this.providedClient = options.client;
-    this.operationTimeoutMs = options.operationTimeoutMs;
+    this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_REDIS_OPERATION_TIMEOUT_MS;
     if (options.client === undefined) {
       this.client = createClient({
         disableOfflineQueue: true,

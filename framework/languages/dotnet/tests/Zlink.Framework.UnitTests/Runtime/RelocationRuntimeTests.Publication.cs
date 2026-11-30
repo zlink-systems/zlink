@@ -245,7 +245,7 @@ public sealed partial class RelocationRuntimeTests
                 participant,
                 $"v-{participant.AuthorityKey.Value}",
                 ZLinkAuthorityGenerationTransition.NewOwner,
-                new byte[] { 6 },
+                AggregateFixturePayload(participant, AggregateSourceFence()),
                 new byte[] { 7 }
             ))
             .ToArray();

@@ -41,6 +41,10 @@ protected override void Step(long epoch, long tick, NetworkSyncInputs<Input, Act
 
 The game chooses which state to capture and how to interpolate it. The plugin owns the bounded tick history and returns the validated adjacent records.
 
+## Metrics
+
+The server plugin owns the `zlink.network_sync` meter (versioned with the plugin assembly). Its `zlink.network_sync.actions.late_dropped` counter, unit `{action}`, counts one-time actions dropped under `LateActionPolicy.Drop` when their input arrives after the target tick. It has no tags. Subscribe with `MeterListener` or OpenTelemetry `AddMeter("zlink.network_sync")`.
+
 ## Verification
 
 `dotnet test Simulation.Tests` and `dotnet test Server.Tests` (Server.Tests needs Redis at `ZLINK_REDIS_TEST_ENDPOINT`, default `127.0.0.1:6379`). CI is `.github/workflows/network-sync-server.yml`.

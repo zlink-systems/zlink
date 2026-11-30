@@ -54,7 +54,7 @@ void verify_actor_commit_is_replayable_until_deadline ()
                                                 .deadline = std::chrono::steady_clock::now () + 30s,
                                                 .completion_operation_id_high = 11,
                                                 .completion_operation_id_low = 12};
-    assert (coordinator.try_add_admission ("transfer-replay", admission));
+    assert (coordinator.try_add_admission ("transfer-replay", admission).has_value ());
     assert (activity == 1);
     assert (coordinator.next_activity () == admission.deadline);
     assert (coordinator.stage_session_relocation_route ("transfer-replay", {0x41}, "player", 17));
@@ -73,7 +73,7 @@ void verify_actor_commit_is_replayable_until_deadline ()
     assert (completed->session_relocation_committed_previous_authority_owner_generation == 40);
     assert (completed->session_relocation_committed_target_authority_owner_generation == 41);
     assert (!coordinator.completed_commit ("transfer-replay", source, "different-spot"));
-    assert (!coordinator.try_add_admission ("transfer-replay", std::move (admission)));
+    assert (!coordinator.try_add_admission ("transfer-replay", std::move (admission)).has_value ());
     assert (!coordinator.phase ("player:actor-commit-replay"));
 
     // Session route update is one-way. Once the target commit closes, a
@@ -86,9 +86,9 @@ void verify_actor_commit_is_replayable_until_deadline ()
     auto return_admission = *completed;
     return_admission.source_spot_id = "spot-b";
     return_admission.target_spot_id = "spot-a";
-    assert (coordinator.try_add_admission ("transfer-return", return_admission));
-    assert (coordinator.phase ("player:actor-commit-replay")
-            == spots::actor_move_phase_t::target_pending);
+    assert (coordinator.try_add_admission ("transfer-return", return_admission).has_value ());
+    assert (!coordinator.phase ("player:actor-commit-replay"));
+    assert (coordinator.is_current ("player:actor-commit-replay", "transfer-return"));
     coordinator.fail_commit ("transfer-return", false);
     assert (!coordinator.phase ("player:actor-commit-replay"));
 
@@ -457,16 +457,12 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
           return std::nullopt;
       },
       [] (stateful::frozen_object_state_t &, const stateful::object_ref_t &,
-          const protocol::relocation_prepare_t &) -> zlink::framework::task_t<bool> {
-          co_return true;
-      },
-      [] (const stateful::object_ref_t &)
-        -> std::optional<zlink::framework::runtime::actor_authority_payload_t> {
-          return std::nullopt;
-      },
-      [] (const std::string &, const stateful::object_ref_t &) -> zlink::framework::task_t<void> {
-          co_return;
-      },
+          const protocol::relocation_prepare_t &, std::chrono::steady_clock::time_point,
+          std::stop_token) -> zlink::framework::task_t<bool> { co_return true; },
+      [] (const stateful::object_ref_t &, const protocol::relocation_prepare_t &)
+        -> std::optional<stateful::actor_relocation_spot_t> { return std::nullopt; },
+      [] (const std::string &, const stateful::object_ref_t &,
+          const std::string &) -> zlink::framework::task_t<void> { co_return; },
       [] (const stateful::object_ref_t &, std::uint64_t, std::uint64_t) { return true; });
     source->start ();
     target->start ();

@@ -40,6 +40,10 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
     private readonly RowTable<ZLinkClientServerServerDescriptor> _clientServers = new();
     private readonly RowTable<ZLinkFanoutPublisherDescriptor> _fanoutPublishers = new();
     private readonly Dictionary<string, ulong> _meshNodeStamps = new(StringComparer.Ordinal);
+    private readonly Dictionary<
+        string,
+        (ZLinkRelocationReplyRow Row, DateTimeOffset ExpiresAt)
+    > _relocationReplies = new(StringComparer.Ordinal);
 
     public ZLinkInMemoryLocationStore(
         TimeProvider? timeProvider = null,
@@ -444,26 +448,22 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
         var actorActive = PlacementCapacityUsage(
             _activePlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var actorReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var spotActive = PlacementCapacityUsage(
             _activePlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.UserSpot,
             ZLinkPlacementObjectKind.InstanceSpot
         );
         var spotReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.UserSpot,
             ZLinkPlacementObjectKind.InstanceSpot
         );
@@ -477,7 +477,6 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
             {
                 var typeKey = new PlacementCapacityKey(
                     key,
-                    descriptor.LifecycleGeneration,
                     capability.ObjectKind,
                     capability.StableType
                 );

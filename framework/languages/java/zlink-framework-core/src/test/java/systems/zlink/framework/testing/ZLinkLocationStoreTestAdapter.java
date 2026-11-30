@@ -178,7 +178,10 @@ public abstract class ZLinkLocationStoreTestAdapter implements ZLinkLocationRepo
     public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
             ZLinkAggregateFence fence,
             java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
         return unsupported();
     }
 

@@ -40,11 +40,26 @@ internal static class TestCertificates
     /// <summary>Writes the certificate (PEM) and its private key (PKCS#8 PEM) to two temp files.</summary>
     public static (string CertPath, string KeyPath) WritePem(X509Certificate2 certificate)
     {
+        using var rsa = certificate.GetRSAPrivateKey()!;
+        // CNG can allow encrypted PKCS#8 export while denying plaintext export from the
+        // certificate key. Importing the encrypted transfer into a fresh RSA lets this
+        // fixture write the plaintext PEM consumed by the HttpClient test API.
+        var transferPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var encryptedKey = rsa.ExportEncryptedPkcs8PrivateKeyPem(
+            transferPassword,
+            new PbeParameters(
+                PbeEncryptionAlgorithm.Aes256Cbc,
+                HashAlgorithmName.SHA256,
+                iterationCount: 100_000
+            )
+        );
+        using var portableRsa = RSA.Create();
+        portableRsa.ImportFromEncryptedPem(encryptedKey, transferPassword);
+        var privateKeyPem = portableRsa.ExportPkcs8PrivateKeyPem();
         var certPath = Path.GetTempFileName();
         var keyPath = Path.GetTempFileName();
         File.WriteAllText(certPath, certificate.ExportCertificatePem());
-        using var rsa = certificate.GetRSAPrivateKey()!;
-        File.WriteAllText(keyPath, rsa.ExportPkcs8PrivateKeyPem());
+        File.WriteAllText(keyPath, privateKeyPem);
         return (certPath, keyPath);
     }
 }

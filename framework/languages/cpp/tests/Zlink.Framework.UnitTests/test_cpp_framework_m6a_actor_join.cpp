@@ -704,7 +704,9 @@ void verify_actor_join_target_fence_reaches_admission ()
                                    incoming.target_spot.expected_authority_owner_generation,
                                    incoming.target_spot.expected_owner_lease_generation}};
     const auto admitted = zlink::framework::detail::admit_wire_actor_join (
-      spot_state, target_rid, received, std::nullopt, nullptr);
+                            spot_state, target_rid, received, std::nullopt, nullptr)
+                            .result ()
+                            .value ();
     assert (admitted.join_result != protocol::actor_join_result_t::accepted);
     assert (!admitted.spot);
     assert (admitted.terminal_result

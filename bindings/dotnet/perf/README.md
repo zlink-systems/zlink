@@ -39,14 +39,14 @@ from `bindings/README.md` for CLI names, defaults, result file naming, and the
   - patterns: `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER`, `ROUTER_ROUTER_REQREP`
   - public receive surface: `recv`
   - default transports: `tcp,tls,ws,wss,inproc,ipc` on Linux and `tcp,tls,ws,wss,inproc` on Windows
-  - default sizes: `64,256,1024,65536,131072,262144`
+  - default sizes: `64,256,1024,4096,16384,65536`
 - multi:
   - entrypoint: `./perf/run_benchmarks_multi.sh`
   - default patterns: `DEALER_DEALER`, `DEALER_ROUTER_SENDSEND`, `ROUTER_ROUTER_SENDSEND`, `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`, `PUBSUB`, `STREAM`
   - public receive surface: `recv`
   - default transports: `tcp,tls,ws,wss`
   - default clients: `100` for all multi patterns, including `STREAM`
-  - default sizes: `64,256,1024,65536,131072,262144`
+  - default sizes: `64,256,1024,4096,16384,65536`
   - stream default sizes: `64,256,1024,65536`
   - runner behavior: the client is pointed at the server's emitted `READY,<endpoint>` value so the measured path matches the actual bind endpoint
   - `STREAM` keeps a single canonical pattern surface in the runner and report output

@@ -444,7 +444,13 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         var representative = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
         var inventory =
                 coordinator
-                        .readCapturedAuthority(fence.aggregateId(), representative, NEVER)
+                        .readCapturedAuthority(
+                                fence.aggregateId(),
+                                representative,
+                                targetOwner,
+                                targetDescriptor.rid(),
+                                targetDescriptor.lifecycleGeneration(),
+                                NEVER)
                         .thenCompose(
                                 primary -> coordinator.readSealedInventory(fence, primary, NEVER))
                         .toCompletableFuture()

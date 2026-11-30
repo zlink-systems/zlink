@@ -288,9 +288,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 meta = current.Meta with
                 {
                     Payload = restore.Payload.ToArray(),
-                    Aggregate = restore.ClearRelocation
-                        ? ZLinkAuthorityAggregateCodec.Replace(current.Meta.Aggregate, null)
-                        : current.Meta.Aggregate,
+                    Aggregate = ApplyAuthorityRelocation(current, restore),
                 };
             }
             else if (mutation is ZLinkAuthorityMutation.Delete)
@@ -399,25 +397,25 @@ internal sealed partial class ZLinkProviderLocationRepository
                         || targetAllocation.Capacity != current.Snapshot.Allocation.Capacity
                     )
                         return Conflict(current);
-                    var target = await ReadEligibleTargetAsync(
-                            targetAllocation.Descriptor,
-                            targetAllocation.DescriptorLifecycleGeneration,
-                            targetOwner,
-                            targetAllocation.ObjectKind,
-                            targetAllocation.StableType,
-                            cancellationToken,
-                            requireNewPlacementEligibility: false
-                        )
+                    var targetDescriptorKey = MeshKey(
+                        targetAllocation.Descriptor.MeshName,
+                        targetAllocation.Descriptor.Rid
+                    );
+                    var targetDescriptorRead = await _provider
+                        .ReadAsync(targetDescriptorKey, cancellationToken)
                         .ConfigureAwait(false);
-                    if (target is null)
+                    if (
+                        targetDescriptorRead is not ZLinkStoreReadResult.Found foundTargetDescriptor
+                    )
                         return Conflict(current);
-                    AddCondition(conditions, target.DescriptorCondition);
-                    AddCondition(conditions, target.OwnerCondition);
+                    var targetDescriptor = DecodeDescriptor<ZLinkMeshNodeDescriptor>(
+                        foundTargetDescriptor.Value.Bytes
+                    ).Descriptor;
                     if (targetAllocation.Descriptor != current.Snapshot.Allocation.Descriptor)
                     {
-                        ownerTargetDescriptor = target.Descriptor;
+                        ownerTargetDescriptor = targetDescriptor;
                         ownerCapacityConditions = CapacityReservationConditions(
-                            target.Descriptor,
+                            targetDescriptor,
                             targetAllocation.Capacity
                         );
                         if (ownerCapacityConditions is null)
@@ -479,13 +477,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 meta = current.Meta with
                 {
                     Payload = put.Payload.ToArray(),
-                    Aggregate =
-                        put.Relocation is not null || put.ClearRelocation
-                            ? ZLinkAuthorityAggregateCodec.Replace(
-                                current.Meta.Aggregate,
-                                put.ApplyRelocation(current.Snapshot)
-                            )
-                            : current.Meta.Aggregate,
+                    Aggregate = ApplyAuthorityRelocation(current, put),
                     ObjectGeneration = nextObjectGeneration,
                     AuthorityOwnerGeneration = nextAuthorityOwnerGeneration,
                     OwnerId = targetOwner.OwnerId,
@@ -500,8 +492,24 @@ internal sealed partial class ZLinkProviderLocationRepository
                     meta = meta.WithoutParticipantFence() with { VisibleStoreVersion = null };
                 mutations.Add(new ZLinkStoreMutation.Put(metaKey, Encode(meta), null));
             }
-            var result = await _provider
-                .WriteAsync(new ZLinkStoreWriteRequest(conditions, mutations), cancellationToken)
+            var acceptedReplies = (mutation as ZLinkAuthorityMutation.Put)?.AcceptedReplies;
+            if (
+                acceptedReplies is { Count: > 0 }
+                && mutation is ZLinkAuthorityMutation.Put putWithReplies
+            )
+                AddAcceptedReplyRows(
+                    putWithReplies.Relocation!.RelocationId,
+                    putWithReplies.TargetOwner!.Value,
+                    acceptedReplies,
+                    conditions,
+                    mutations
+                );
+            var result = await WriteRelocationCommitAsync(
+                    conditions,
+                    mutations,
+                    acceptedReplies is { Count: > 0 },
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             if (result is not ZLinkStoreWriteResult.Applied applied)
             {
@@ -1557,8 +1565,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                             Sha256(participant.AuthorityPayload),
                             Sha256(participant.MembershipMutation),
                             0,
-                            requestFingerprint,
-                            participant.AcceptedRequests
+                            requestFingerprint
                         )
                 )
                 .ToArray();
@@ -1717,23 +1724,19 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken = default
     )
     {
-        return await CommitAggregateCoreAsync(fence, cancellationToken, allowPreparingTarget: false)
-            .ConfigureAwait(false);
+        return await CommitAggregateCoreAsync(fence, [], cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask<ZLinkAggregateCommitResult> CommitAggregateForRecoveryAsync(
+    public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return await CommitAggregateCoreAsync(fence, cancellationToken, allowPreparingTarget: true)
-            .ConfigureAwait(false);
-    }
+        IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
+        CancellationToken cancellationToken
+    ) => CommitAggregateCoreAsync(fence, acceptedReplies, cancellationToken);
 
     private async ValueTask<ZLinkAggregateCommitResult> CommitAggregateCoreAsync(
         ZLinkAggregateFence fence,
-        CancellationToken cancellationToken,
-        bool allowPreparingTarget
+        IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
+        CancellationToken cancellationToken
     )
     {
         for (; ; )
@@ -1759,20 +1762,9 @@ internal sealed partial class ZLinkProviderLocationRepository
                 )
                 .ConfigureAwait(false);
             var request = RehydrateAggregateRequest(aggregate.Record, participants);
-            var target = await ReadEligibleTargetAsync(
-                    request.TargetDescriptor,
-                    request.TargetDescriptorLifecycleGeneration,
-                    request.TargetOwner,
-                    null,
-                    null,
-                    cancellationToken,
-                    requireNewPlacementEligibility: request.Participants.Any(static participant =>
-                        participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner
-                    ),
-                    allowPreparingTarget: allowPreparingTarget
-                )
+            var targetOwner = await ReadLiveOwnerAsync(request.TargetOwner, cancellationToken)
                 .ConfigureAwait(false);
-            if (target is null)
+            if (targetOwner is null)
                 return ZLinkAggregateCommitResult.Stale;
             var authorities = new StoredAuthority?[request.Participants.Count];
             await Parallel
@@ -1808,24 +1800,36 @@ internal sealed partial class ZLinkProviderLocationRepository
             var conditions = new List<ZLinkStoreCondition>
             {
                 new ZLinkStoreCondition.Version(key, aggregate.Version),
-                target.DescriptorCondition,
-                target.OwnerCondition,
+                new ZLinkStoreCondition.Value(
+                    OwnerKey(request.TargetOwner.OwnerId),
+                    targetOwner.Value
+                ),
             };
             for (var index = 0; index < request.Participants.Count; index++)
+            {
+                var participant = request.Participants[index];
+                var authority = authorities[index]!.Snapshot;
+                var payload = ZLinkAggregateParticipantPayload.Commit(
+                    authority.Allocation.ObjectKind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    request.TargetOwner,
+                    request.TargetDescriptor,
+                    request.TargetDescriptorLifecycleGeneration
+                );
                 if (
-                    (
-                        await AddMembershipCommitConditionsAsync(
-                                request.Participants[index].AuthorityPayload,
-                                authorities[index]!.Snapshot,
-                                conditions,
-                                cancellationToken,
-                                request
-                            )
-                            .ConfigureAwait(false)
-                    )
+                    await AddMembershipCommitConditionsAsync(
+                            payload,
+                            authority,
+                            conditions,
+                            cancellationToken,
+                            request
+                        )
+                        .ConfigureAwait(false)
                     is not null
                 )
                     return ZLinkAggregateCommitResult.Stale;
+            }
             var mutations = new List<ZLinkStoreMutation>();
             // authorities[index].Meta already carries both generation values
             // for this exact read (checklist C-2b: no separate GenerationKey
@@ -1866,12 +1870,20 @@ internal sealed partial class ZLinkProviderLocationRepository
                     null
                 )
             );
+            AddAcceptedReplyRows(
+                fence.AggregateId,
+                request.TargetOwner,
+                acceptedReplies,
+                conditions,
+                mutations
+            );
             ZLinkStoreWriteResult result;
             try
             {
-                result = await _provider
-                    .WriteAsync(
-                        new ZLinkStoreWriteRequest(conditions, mutations),
+                result = await WriteRelocationCommitAsync(
+                        conditions,
+                        mutations,
+                        acceptedReplies.Count != 0,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -2048,10 +2060,16 @@ internal sealed partial class ZLinkProviderLocationRepository
                                 Encode(
                                     authority.Meta.WithoutParticipantFence() with
                                     {
-                                        Payload = participant.AuthorityPayload.ToArray(),
+                                        Payload = ZLinkAggregateParticipantPayload.Commit(
+                                            authority.Meta.Allocation.ObjectKind,
+                                            participant.OwnerTransition,
+                                            participant.AuthorityPayload.Span,
+                                            request.TargetOwner,
+                                            request.TargetDescriptor,
+                                            request.TargetDescriptorLifecycleGeneration
+                                        ),
                                         Aggregate = aggregate.Header.ApplyRelocation(
-                                            authority.Meta.Aggregate,
-                                            participant.AcceptedRequests
+                                            authority.Meta.Aggregate
                                         ),
                                         AuthorityOwnerGeneration = nextGeneration,
                                         OwnerId = changesOwner
@@ -2280,15 +2298,21 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (
             !CryptographicOperations.FixedTimeEquals(
                 authority.Snapshot.Payload.Span,
-                participant.AuthorityPayload.Span
+                ZLinkAggregateParticipantPayload.Commit(
+                    authority.Meta.Allocation.ObjectKind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    aggregate.Header.TargetOwner,
+                    aggregate.Header.TargetDescriptor,
+                    aggregate.Header.TargetDescriptorLifecycleGeneration
+                )
             )
         )
             return false;
         if (
             aggregate.Header.ClearRelocation && authority.Snapshot.Relocation is not null
             || aggregate.Header.Relocation is { } relocation
-                && authority.Snapshot.Relocation
-                    != relocation.WithAcceptedRequests(participant.AcceptedRequests)
+                && authority.Snapshot.Relocation != relocation
         )
             return false;
         if (!changesOwner)
@@ -3708,7 +3732,6 @@ internal sealed partial class ZLinkProviderLocationRepository
                 StringComparison.Ordinal
             )
             && meta.Record.OwnerTransition == expected.OwnerTransition
-            && meta.Record.AcceptedRequests == expected.AcceptedRequests
             && CryptographicOperations.FixedTimeEquals(
                 meta.Record.AuthorityPayloadSha256,
                 expected.AuthorityPayloadSha256
@@ -4168,7 +4191,6 @@ internal sealed partial class ZLinkProviderLocationRepository
                     StringComparison.Ordinal
                 )
                 || actual.Metadata.OwnerTransition != expected.OwnerTransition
-                || actual.Metadata.AcceptedRequests != expected.AcceptedRequests
                 || !CryptographicOperations.FixedTimeEquals(
                     actual.Payload.Span,
                     expected.AuthorityPayload.Span
@@ -4196,8 +4218,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     participant.Metadata.ExpectedStoreVersion,
                     participant.Metadata.OwnerTransition,
                     participant.Payload,
-                    ReadOnlyMemory<byte>.Empty,
-                    participant.Metadata.AcceptedRequests
+                    ReadOnlyMemory<byte>.Empty
                 ))
                 .ToArray(),
             aggregate.Header.InventoryDigest,
@@ -4249,13 +4270,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             stream.WriteByte((byte)participant.OwnerTransition);
             WriteInventoryHash(stream, Sha256(participant.AuthorityPayload));
             WriteInventoryHash(stream, Sha256(participant.MembershipMutation));
-        }
-        foreach (var participant in participants)
-        {
-            if (participant.AcceptedRequests is not { } acceptedRequests)
-                continue;
-            WriteInventoryString(stream, participant.Key.Value);
-            WriteInventoryUInt64(stream, acceptedRequests);
         }
         hash.AppendData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length)));
         return hash.GetHashAndReset();
@@ -4617,7 +4631,6 @@ internal sealed partial class ZLinkProviderLocationRepository
                 return null;
             var found = ((ZLinkStoreReadResult.Found)first).Value;
             var meta = DecodeAuthorityMeta(found.Bytes);
-            ReadOnlyMemory<byte> payloadBytes = meta.Payload;
             if (projectCommittedAggregate && meta.AggregateFence is { } aggregateFence)
             {
                 var aggregate = await ReadRecordAsync<AggregateRecord>(
@@ -4687,11 +4700,15 @@ internal sealed partial class ZLinkProviderLocationRepository
                         == ZLinkAuthorityGenerationTransition.NewOwner;
                     meta = meta with
                     {
-                        Payload = participant.Payload.ToArray(),
-                        Aggregate = aggregate.Record.Header.ApplyRelocation(
-                            meta.Aggregate,
-                            participant.Metadata.AcceptedRequests
+                        Payload = ZLinkAggregateParticipantPayload.Commit(
+                            meta.Allocation.ObjectKind,
+                            participant.Metadata.OwnerTransition,
+                            participant.Payload.Span,
+                            aggregate.Record.Header.TargetOwner,
+                            aggregate.Record.Header.TargetDescriptor,
+                            aggregate.Record.Header.TargetDescriptorLifecycleGeneration
                         ),
+                        Aggregate = aggregate.Record.Header.ApplyRelocation(meta.Aggregate),
                         AuthorityOwnerGeneration = changesOwner
                             ? targetAuthorityOwnerGeneration
                             : meta.AuthorityOwnerGeneration,
@@ -4712,14 +4729,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                             }
                             : meta.Allocation,
                     };
-                    payloadBytes = participant.Payload;
                 }
             }
             return new StoredAuthority(
                 key,
                 meta,
                 found.Version,
-                Snapshot(meta, found.Version, found.StoreNow, payloadBytes)
+                Snapshot(meta, found.Version, found.StoreNow, meta.Payload)
             );
         }
         throw new IOException($"Authority '{key.Value}' changed continuously while it was read.");
@@ -4941,6 +4957,17 @@ internal sealed partial class ZLinkProviderLocationRepository
                 ? new ZLinkAuthorityReadResult.Missing(DateTimeOffset.UtcNow)
                 : new ZLinkAuthorityReadResult.Found(current.Snapshot)
         );
+
+    private static JsonElement? ApplyAuthorityRelocation(
+        StoredAuthority current,
+        ZLinkAuthorityMutation mutation
+    ) =>
+        mutation.Relocation is not null || mutation.ClearRelocation
+            ? ZLinkAuthorityAggregateCodec.Replace(
+                current.Meta.Aggregate,
+                mutation.ApplyRelocation(current.Snapshot)
+            )
+            : current.Meta.Aggregate;
 
     private static ZLinkAuthorityCompareExchangeResult.Conflict AggregatePreserveConflict(
         StoredAuthority? current
@@ -5345,12 +5372,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool ClearRelocation { get; init; }
 
-        internal JsonElement? ApplyRelocation(JsonElement? aggregate, ulong? acceptedRequests) =>
+        internal JsonElement? ApplyRelocation(JsonElement? aggregate) =>
             ClearRelocation || Relocation is not null
-                ? ZLinkAuthorityAggregateCodec.Replace(
-                    aggregate,
-                    Relocation?.WithAcceptedRequests(acceptedRequests)
-                )
+                ? ZLinkAuthorityAggregateCodec.Replace(aggregate, Relocation)
                 : aggregate;
     }
 
@@ -5512,9 +5536,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         byte[] AuthorityPayloadSha256,
         byte[] MembershipMutationSha256,
         ulong TargetAuthorityOwnerGeneration,
-        byte[] RequestFingerprint,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            ulong? AcceptedRequests = null
+        byte[] RequestFingerprint
     );
 
     private sealed record StoredAggregateParticipant(

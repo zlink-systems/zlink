@@ -24,6 +24,181 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PreparedAggregateCommitAllowsTargetLivenessToEnd(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "liveness-source");
+        var targetOwner = await ClaimAsync(repository, "liveness-target");
+        var source = Descriptor("source", sourceOwner);
+        var target = Descriptor("target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("liveness-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(
+                reserved.Reservation,
+                ActorPayload("liveness-actor", source, sourceOwner, ZLinkActorAuthorityState.Ready)
+            )
+        );
+        var participant = new ZLinkAggregateParticipant(
+            create.Key,
+            created.Snapshot.StoreVersion,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            created.Snapshot.Payload.ToArray(),
+            new byte[] { 3 }
+        );
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(
+                AggregateRequest([participant], target, targetOwner)
+            )
+        );
+
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(
+                    target with
+                    {
+                        DescriptorRevision = target.DescriptorRevision + 1,
+                        State = ZLinkFrameworkRuntimeState.Stopped,
+                    },
+                    ZLinkLocationWriteIntent.Renew
+                )
+            ).Status
+        );
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(prepared.Fence)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedAggregateCommitAllowsDescriptorLifecycleChange(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "generation-source");
+        var targetOwner = await ClaimAsync(repository, "generation-target");
+        var source = Descriptor("source", sourceOwner);
+        var target = Descriptor("target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("generation-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(
+                reserved.Reservation,
+                ActorPayload(
+                    "generation-actor",
+                    source,
+                    sourceOwner,
+                    ZLinkActorAuthorityState.Ready
+                )
+            )
+        );
+        var participant = new ZLinkAggregateParticipant(
+            create.Key,
+            created.Snapshot.StoreVersion,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            created.Snapshot.Payload.ToArray(),
+            new byte[] { 3 }
+        );
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(
+                AggregateRequest([participant], target, targetOwner)
+            )
+        );
+        var targetKey = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await repository.RemoveMeshNodeAsync(targetKey, targetOwner)
+        );
+        var replacement = target with { LifecycleGeneration = target.LifecycleGeneration + 1 };
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(replacement, ZLinkLocationWriteIntent.NewClaim)
+            ).Status
+        );
+
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(prepared.Fence)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewOwnerAuthorityCommitAllowsDescriptorLifecycleChange(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "direct-generation-source");
+        var targetOwner = await ClaimAsync(repository, "direct-generation-target");
+        var source = Descriptor("source", sourceOwner);
+        var target = Descriptor("target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("direct-generation-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reserved.Reservation, new byte[] { 1 })
+        );
+        var targetKey = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await repository.RemoveMeshNodeAsync(targetKey, targetOwner)
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(
+                    target with
+                    {
+                        LifecycleGeneration = target.LifecycleGeneration + 1,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+
+        var result = await repository.CompareExchangeAuthorityAsync(
+            create.Key,
+            created.Snapshot.StoreVersion,
+            new ZLinkAuthorityMutation.Put(
+                new byte[] { 2 },
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                targetOwner,
+                created.Snapshot.Allocation with
+                {
+                    Descriptor = targetKey,
+                    DescriptorLifecycleGeneration = target.LifecycleGeneration,
+                }
+            )
+        );
+
+        var moved = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(result);
+        Assert.Equal(targetOwner.OwnerId, moved.Snapshot.OwnerId);
+        Assert.Equal(targetKey, moved.Snapshot.Allocation.Descriptor);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NewOwnerCommitConflictsWhenTargetActorCapacityIsFull(bool provider)
     {
         IZLinkLocationRepository repository = provider
@@ -1517,7 +1692,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
             var prepare = await repository.PrepareAggregateAsync(
                 AggregateRequest(
-                    [AggregateParticipant(first.Reservation.Key, active.Snapshot.StoreVersion, 0)],
+                    [
+                        AggregateParticipant(
+                            first.Reservation.Key,
+                            active.Snapshot.StoreVersion,
+                            ready,
+                            0
+                        ),
+                    ],
                     oldDescriptor,
                     oldOwner
                 ) with
@@ -2080,6 +2262,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                                 AggregateParticipant(
                                     new ZLinkAuthorityKey(memberIds[0]),
                                     member.Snapshot.StoreVersion,
+                                    member.Snapshot.Payload,
                                     0
                                 ),
                             ],
@@ -3995,17 +4178,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var target = Descriptor("target", targetOwner);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
         _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
-        var request = Reservation("actor:reincarnate-fence", descriptor, owner);
+        const string actorId = "actor:reincarnate-fence";
+        var request = Reservation(actorId, descriptor, owner);
+        var payload = ActorPayload(actorId, descriptor, owner, ZLinkActorAuthorityState.Ready);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(request)
         );
         var created = Assert
             .IsType<ZLinkObjectCommitResult.Committed>(
-                await repository.CommitAsync(reserved.Reservation, new byte[] { 2 })
+                await repository.CommitAsync(reserved.Reservation, payload)
             )
             .Snapshot;
         var aggregate = AggregateRequest(
-            [AggregateParticipant(request.Key, created.StoreVersion, 0)],
+            [AggregateParticipant(request.Key, created.StoreVersion, payload, 0)],
             target,
             targetOwner
         );
@@ -6186,13 +6371,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             targetDescriptor,
             ZLinkLocationWriteIntent.NewClaim
         );
-        var createRequest = Reservation("actor:ambiguous-aggregate", sourceDescriptor, sourceOwner);
+        var actorId = "actor:ambiguous-aggregate";
+        var createRequest = Reservation(actorId, sourceDescriptor, sourceOwner);
+        var sourcePayload = ActorPayload(
+            actorId,
+            sourceDescriptor,
+            sourceOwner,
+            ZLinkActorAuthorityState.Ready
+        );
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(createRequest)
         );
         var created = Assert
             .IsType<ZLinkObjectCommitResult.Committed>(
-                await repository.CommitAsync(reserved.Reservation, new byte[] { 0x61 })
+                await repository.CommitAsync(reserved.Reservation, sourcePayload)
             )
             .Snapshot;
         var request = new ZLinkAggregatePrepareRequest(
@@ -6203,7 +6395,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     createRequest.Key,
                     created.StoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    new byte[] { 0x62 },
+                    sourcePayload,
                     new byte[] { 0x63 }
                 ),
             ],
@@ -6257,13 +6449,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             targetDescriptor,
             ZLinkLocationWriteIntent.NewClaim
         );
-        var createRequest = Reservation("actor:aggregate-visible", sourceDescriptor, sourceOwner);
+        var actorId = "actor:aggregate-visible";
+        var createRequest = Reservation(actorId, sourceDescriptor, sourceOwner);
+        var sourcePayload = ActorPayload(
+            actorId,
+            sourceDescriptor,
+            sourceOwner,
+            ZLinkActorAuthorityState.Ready
+        );
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(createRequest)
         );
         var created = Assert
             .IsType<ZLinkObjectCommitResult.Committed>(
-                await repository.CommitAsync(reserved.Reservation, new byte[] { 0x65 })
+                await repository.CommitAsync(reserved.Reservation, sourcePayload)
             )
             .Snapshot;
         var relocationId = Guid.NewGuid();
@@ -6297,7 +6496,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     createRequest.Key,
                     created.StoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    new byte[] { 0x66 },
+                    sourcePayload,
                     new byte[] { 0x67 }
                 ),
             ],
@@ -6327,7 +6526,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await repository.ReadAuthorityAsync(createRequest.Key)
             )
             .Snapshot;
-        Assert.Equal(new byte[] { 0x66 }, visible.Payload);
+        AssertCommittedActorPayload(
+            request.Participants[0],
+            visible,
+            targetDescriptor,
+            targetOwner
+        );
         Assert.Equal(targetOwner.OwnerId, visible.OwnerId);
         Assert.Equal(
             prepared.TargetAuthorityOwnerGenerations[createRequest.Key],
@@ -6360,6 +6564,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 {
                     ExpectedStoreVersion = normalized.StoreVersion,
                     OwnerTransition = ZLinkAuthorityGenerationTransition.Preserve,
+                    AuthorityPayload = normalized.Payload,
                 },
             ],
             Relocation = null,
@@ -6887,17 +7092,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var participants = new List<ZLinkAggregateParticipant>();
         for (var index = 0; index < 2; index++)
         {
-            var createRequest = Reservation(
-                $"actor:aggregate-contention:{index}",
+            var actorId = $"actor:aggregate-contention:{index}";
+            var createRequest = Reservation(actorId, sourceDescriptor, sourceOwner);
+            var sourcePayload = ActorPayload(
+                actorId,
                 sourceDescriptor,
-                sourceOwner
+                sourceOwner,
+                ZLinkActorAuthorityState.Ready
             );
             var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(createRequest)
             );
             var created = Assert
                 .IsType<ZLinkObjectCommitResult.Committed>(
-                    await repository.CommitAsync(reserved.Reservation, new byte[] { 0x69 })
+                    await repository.CommitAsync(reserved.Reservation, sourcePayload)
                 )
                 .Snapshot;
             participants.Add(
@@ -6905,7 +7113,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     createRequest.Key,
                     created.StoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    new byte[] { 0x6A, (byte)index },
+                    sourcePayload,
                     new byte[] { 0x6B }
                 )
             );
@@ -6931,7 +7139,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
                 .Snapshot;
             Assert.Equal(targetOwner.OwnerId, authority.OwnerId);
-            Assert.True(participant.AuthorityPayload.Span.SequenceEqual(authority.Payload.Span));
+            AssertCommittedActorPayload(participant, authority, targetDescriptor, targetOwner);
         }
     }
 
@@ -6955,17 +7163,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var participants = new List<ZLinkAggregateParticipant>(1024);
         for (var index = 0; index < 1024; index++)
         {
-            var createRequest = Reservation(
-                $"actor:aggregate-bound:{index}",
+            var actorId = $"actor:aggregate-bound:{index}";
+            var createRequest = Reservation(actorId, sourceDescriptor, sourceOwner);
+            var sourcePayload = ActorPayload(
+                actorId,
                 sourceDescriptor,
-                sourceOwner
+                sourceOwner,
+                ZLinkActorAuthorityState.Ready
             );
             var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(createRequest)
             );
             var created = Assert
                 .IsType<ZLinkObjectCommitResult.Committed>(
-                    await repository.CommitAsync(reserved.Reservation, new byte[] { 0x71 })
+                    await repository.CommitAsync(reserved.Reservation, sourcePayload)
                 )
                 .Snapshot;
             participants.Add(
@@ -6973,7 +7184,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     createRequest.Key,
                     created.StoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    Enumerable.Repeat((byte)0x72, 4096).ToArray(),
+                    SizedLegacyActorPayload(sourcePayload, sourceOwner, 4096),
                     new byte[] { 0x73 }
                 )
             );
@@ -6998,6 +7209,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             prepared.TargetAuthorityOwnerGenerations.Values,
             generation => Assert.Equal(2UL, generation)
         );
+        await AssertStagedAggregatePayloadsAsync(
+            provider,
+            AggregatePrefix(prepared.Fence),
+            participants,
+            4096
+        );
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
             await repository.CommitAggregateAsync(prepared.Fence)
@@ -7013,9 +7230,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     await repository.ReadAuthorityAsync(participant.Key)
                 )
                 .Snapshot;
-            Assert.Equal(4096, authority.Payload.Length);
-            Assert.Equal((byte)0x72, authority.Payload.Span[0]);
-            Assert.Equal((byte)0x72, authority.Payload.Span[^1]);
+            AssertCommittedActorPayload(participant, authority, targetDescriptor, targetOwner);
             Assert.Equal(targetOwner.OwnerId, authority.OwnerId);
             Assert.Equal(targetOwner.LeaseGeneration, authority.OwnerLeaseGeneration);
             Assert.Equal(
@@ -7031,28 +7246,28 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var provider = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
-        var targetOwner = await ClaimAsync(repository, "target-owner");
         var sourceDescriptor = Descriptor("source", sourceOwner);
-        var targetDescriptor = Descriptor("target", targetOwner);
         _ = await repository.UpdateMeshNodeAsync(
             sourceDescriptor,
             ZLinkLocationWriteIntent.NewClaim
         );
-        _ = await repository.UpdateMeshNodeAsync(
-            targetDescriptor,
-            ZLinkLocationWriteIntent.NewClaim
-        );
-
         var participants = new List<ZLinkAggregateParticipant>();
         for (var index = 0; index < 4; index++)
         {
-            var create = Reservation($"actor:payload-bound:{index}", sourceDescriptor, sourceOwner);
+            var actorId = $"actor:payload-bound:{index}";
+            var create = Reservation(actorId, sourceDescriptor, sourceOwner);
+            var sourcePayload = ActorPayload(
+                actorId,
+                sourceDescriptor,
+                sourceOwner,
+                ZLinkActorAuthorityState.Ready
+            );
             var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(create)
             );
             var created = Assert
                 .IsType<ZLinkObjectCommitResult.Committed>(
-                    await repository.CommitAsync(reserved.Reservation, new byte[] { (byte)index })
+                    await repository.CommitAsync(reserved.Reservation, sourcePayload)
                 )
                 .Snapshot;
             var payload = new byte[1024 * 1024];
@@ -7062,22 +7277,31 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new ZLinkAggregateParticipant(
                     create.Key,
                     created.StoreVersion,
-                    ZLinkAuthorityGenerationTransition.NewOwner,
+                    ZLinkAuthorityGenerationTransition.Preserve,
                     payload,
                     SHA256.HashData(payload)
                 )
             );
         }
 
-        var request = AggregateRequest(participants, targetDescriptor, targetOwner);
+        var request = AggregateRequest(participants, sourceDescriptor, sourceOwner) with
+        {
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
         var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(request)
         );
+        var prefix = AggregatePrefix(prepared.Fence);
+        var root = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(new ZLinkStoreKey(prefix))
+        );
+        Assert.InRange(root.Value.Bytes.Length, 1, 1024 * 1024 - 1);
+        await AssertStagedAggregatePayloadsAsync(provider, prefix, participants, 1024 * 1024);
+
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
             await repository.CommitAggregateAsync(prepared.Fence)
         );
-
         foreach (var participant in participants)
         {
             var authority = Assert
@@ -7086,8 +7310,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
                 .Snapshot;
             Assert.Equal(1024 * 1024, authority.Payload.Length);
-            Assert.Equal(participant.AuthorityPayload.Span[0], authority.Payload.Span[0]);
-            Assert.Equal(participant.AuthorityPayload.Span[^1], authority.Payload.Span[^1]);
+            Assert.Equal(participant.AuthorityPayload.ToArray(), authority.Payload.ToArray());
         }
     }
 
@@ -7112,17 +7335,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var participants = new List<ZLinkAggregateParticipant>();
         for (var index = 0; index < 16; index++)
         {
-            var create = Reservation(
-                $"actor:partial-normalize:{index}",
+            var actorId = $"actor:partial-normalize:{index}";
+            var create = Reservation(actorId, sourceDescriptor, sourceOwner);
+            var sourcePayload = ActorPayload(
+                actorId,
                 sourceDescriptor,
-                sourceOwner
+                sourceOwner,
+                ZLinkActorAuthorityState.Ready
             );
             var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(create)
             );
             var created = Assert
                 .IsType<ZLinkObjectCommitResult.Committed>(
-                    await repository.CommitAsync(reserved.Reservation, new byte[] { (byte)index })
+                    await repository.CommitAsync(reserved.Reservation, sourcePayload)
                 )
                 .Snapshot;
             participants.Add(
@@ -7130,7 +7356,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     create.Key,
                     created.StoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    new byte[] { 0xa0, (byte)index },
+                    sourcePayload,
                     new byte[] { 0xb0, (byte)index }
                 )
             );
@@ -7158,7 +7384,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     await repository.ReadAuthorityAsync(participant.Key)
                 )
                 .Snapshot;
-            Assert.Equal(participant.AuthorityPayload, visible.Payload);
+            AssertCommittedActorPayload(participant, visible, targetDescriptor, targetOwner);
             Assert.Equal(targetOwner.OwnerId, visible.OwnerId);
         }
         Assert.Contains(
@@ -7178,7 +7404,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     await repository.ReadAuthorityAsync(participant.Key)
                 )
                 .Snapshot;
-            Assert.Equal(participant.AuthorityPayload, normalized.Payload);
+            AssertCommittedActorPayload(participant, normalized, targetDescriptor, targetOwner);
             Assert.Equal(targetOwner.OwnerId, normalized.OwnerId);
         }
         Assert.DoesNotContain(
@@ -7260,13 +7486,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var participants = new List<ZLinkAggregateParticipant>();
         for (var index = 0; index < 2; index++)
         {
-            var create = Reservation($"actor:staging-retry:{index}", sourceDescriptor, sourceOwner);
+            var actorId = $"actor:staging-retry:{index}";
+            var create = Reservation(actorId, sourceDescriptor, sourceOwner);
+            var sourcePayload = ActorPayload(
+                actorId,
+                sourceDescriptor,
+                sourceOwner,
+                ZLinkActorAuthorityState.Ready
+            );
             var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(create)
             );
             var created = Assert
                 .IsType<ZLinkObjectCommitResult.Committed>(
-                    await repository.CommitAsync(reserved.Reservation, new byte[] { (byte)index })
+                    await repository.CommitAsync(reserved.Reservation, sourcePayload)
                 )
                 .Snapshot;
             participants.Add(
@@ -7274,7 +7507,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     create.Key,
                     created.StoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    new byte[] { 0xe0, (byte)index },
+                    sourcePayload,
                     new byte[] { 0xf0, (byte)index }
                 )
             );
@@ -7500,7 +7733,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
-            await repository.CommitAggregateForRecoveryAsync(prepared.Fence)
+            await repository.CommitAggregateAsync(prepared.Fence)
         );
         var normalized = Assert
             .IsType<ZLinkAuthorityReadResult.Found>(
@@ -7681,7 +7914,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 )
                 .Snapshot;
             Assert.Equal(targetOwner.OwnerId, authority.OwnerId);
-            Assert.True(participant.AuthorityPayload.Span.SequenceEqual(authority.Payload.Span));
+            AssertCommittedActorPayload(participant, authority, targetDescriptor, targetOwner);
         }
         Assert.DoesNotContain(
             await ScanKeysAsync(provider, AggregatePrefix(prepared.Fence)),
@@ -8145,7 +8378,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var template = Assert
             .IsType<ZLinkObjectCommitResult.Committed>(
-                await repository.CommitAsync(templateReservation.Reservation, new byte[] { 0x69 })
+                await repository.CommitAsync(
+                    templateReservation.Reservation,
+                    ActorPayload(
+                        templateActorId,
+                        sourceDescriptor,
+                        sourceOwner,
+                        ZLinkActorAuthorityState.Ready
+                    )
+                )
             )
             .Snapshot;
         var templateMeta = Assert.IsType<ZLinkStoreReadResult.Found>(
@@ -8155,6 +8396,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         participants[0] = AggregateParticipant(
             templateRequest.Key,
             template.StoreVersion,
+            template.Payload,
             index: 0
         );
 
@@ -8188,9 +8430,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             for (var batchIndex = 0; batchIndex < count; batchIndex++)
             {
                 var index = offset + batchIndex;
+                var actorId = $"actor:ten-thousand:{index}";
                 participants[index] = AggregateParticipant(
-                    ZLinkAuthorityKeyCodec.EncodeActor($"actor:ten-thousand:{index}"),
+                    ZLinkAuthorityKeyCodec.EncodeActor(actorId),
                     applied.PutVersions[metaKeys[batchIndex]].Value,
+                    ActorPayload(
+                        actorId,
+                        sourceDescriptor,
+                        sourceOwner,
+                        ZLinkActorAuthorityState.Ready
+                    ),
                     index
                 );
             }
@@ -8222,15 +8471,93 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     private static ZLinkAggregateParticipant AggregateParticipant(
         ZLinkAuthorityKey key,
         string storeVersion,
+        ReadOnlyMemory<byte> payload,
         int index
     ) =>
         new(
             key,
             storeVersion,
             ZLinkAuthorityGenerationTransition.NewOwner,
-            Enumerable.Repeat((byte)(index % 251), 32).ToArray(),
+            payload,
             new byte[] { 0x51, (byte)index }
         );
+
+    private static async Task AssertStagedAggregatePayloadsAsync(
+        IZLinkLocationStore provider,
+        string prefix,
+        IReadOnlyList<ZLinkAggregateParticipant> participants,
+        int expectedLength
+    )
+    {
+        var ordered = participants
+            .OrderBy(participant => participant.Key.Value, StringComparer.Ordinal)
+            .ToArray();
+        var keys = await ScanKeysAsync(provider, prefix);
+        Assert.Equal(
+            ordered.Length,
+            keys.Count(key => key.EndsWith(":payload", StringComparison.Ordinal))
+        );
+        for (var index = 0; index < ordered.Length; index++)
+        {
+            var staged = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(new ZLinkStoreKey($"{prefix}:participant:{index}:payload"))
+            );
+            Assert.Equal(expectedLength, staged.Value.Bytes.Length);
+            Assert.Equal(ordered[index].AuthorityPayload.ToArray(), staged.Value.Bytes.ToArray());
+        }
+    }
+
+    private static void AssertCommittedActorPayload(
+        ZLinkAggregateParticipant participant,
+        ZLinkAuthoritySnapshot authority,
+        ZLinkMeshNodeDescriptor target,
+        ZLinkLocationOwnerToken targetOwner
+    )
+    {
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                participant.AuthorityPayload.Span,
+                out var source
+            )
+        );
+        var expected = ZLinkActorAuthorityPayloadCodec.Encode(
+            source with
+            {
+                OwnerId = targetOwner.OwnerId,
+                OwnerLeaseGeneration = (ulong)targetOwner.LeaseGeneration,
+                MeshName = target.MeshName,
+                NodeRid = target.Rid,
+                NodeGeneration = target.LifecycleGeneration,
+            }
+        );
+        Assert.Equal(expected, authority.Payload.ToArray());
+    }
+
+    private static byte[] SizedLegacyActorPayload(
+        byte[] payload,
+        ZLinkLocationOwnerToken owner,
+        int length
+    )
+    {
+        var publication = new ZLinkRelocationAuthorityPayload(
+            "r",
+            0,
+            Guid.NewGuid(),
+            1,
+            new byte[32],
+            owner.OwnerId,
+            owner.LeaseGeneration,
+            payload
+        );
+        var referenceLength =
+            length - ZLinkRelocationAuthorityPayloadCodec.Encode(publication).Length + 1;
+        return ZLinkRelocationAuthorityPayloadCodec.Encode(
+            publication with
+            {
+                Reference = new string('r', referenceLength),
+            }
+        );
+    }
 
     private static void SetJsonString(JsonObject json, string propertyName, string value)
     {
