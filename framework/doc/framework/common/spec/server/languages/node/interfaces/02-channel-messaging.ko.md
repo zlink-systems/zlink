@@ -472,6 +472,12 @@ export interface ZLinkSessionSendCall {
 }
 ```
 
+`ZLinkSessionContext.close()`가 돌려주는 promise는 session 종료가 끝난 뒤(종료가 만드는 기록 포함,
+[Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) resolve된다.
+단 **그 session의 handler turn 안에서 부르면** 종료는 그 turn 뒤 같은 session serial에서 끝나므로, 기다리면 자기
+turn을 기다리게 된다. 그때는 종료를 시작만 하고 promise를 바로 resolve한다(오류로 거부하지 않는다 — handler 안에서
+자기 session을 닫는 것은 정상적인 쓰임이다). 종료 기록은 그 turn 뒤 종료 작업에서 남는다.
+
 `onActorBindingReplaced(...)`는 같은 Actor가 새 session에 bind된 경우 이전 session에서 한 번 실행되는 선택
 callback이다. Framework는 callback 전에 session을 closing으로 바꿔 새로운 inbound application dispatch를
 거부한다. Application은 `context.client.send(...)`로 client 안내를 보낼 수 있지만 `context.close()`를 호출하지
