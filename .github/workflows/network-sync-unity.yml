@@ -54,7 +54,6 @@ jobs:
           projectPath: ${{ env.PROJECT_PATH }}
           testMode: editmode
           customParameters: "-nographics -assemblyNames Zlink.NetworkSync.EditorTests"
-          coverageEnabled: false
           githubToken: ""
           artifactsPath: unity-editmode-results
           runAsHostUser: true
