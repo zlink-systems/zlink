@@ -10,10 +10,12 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class RelocationBehaviorConformanceTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public async Task CapturedActorRequestReturnsTerminalToOriginalRequesterAcrossDeferredCrossNodeJoin(
-        bool independentRequester
+        bool independentRequester,
+        bool failFirstNormalization
     )
     {
         using var flowListener = Environment.GetEnvironmentVariable(
@@ -25,6 +27,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         using var backlog = new SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider();
         var timeout = TimeSpan.FromSeconds(15);
         var releaseCapture = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var targetWorkMarker = new TaskCompletionSource<string>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var trace = new RelocationBehaviorTrace
@@ -124,10 +129,15 @@ public sealed partial class RelocationBehaviorConformanceTests
                 ),
             timeout
         );
+        var normalization = failFirstNormalization
+            ? SpotWideNormalizationGate.Install(target.Runtime.Registration.Locations)
+            : null;
+        if (normalization is not null)
+            normalization.FailNextActorNormalization(actorKey);
 
         trace.OnTargetWork = (actor, request) =>
         {
-            Assert.Equal(marker, request.Marker);
+            targetWorkMarker.TrySetResult(request.Marker);
             actor
                 .Context.JoinSpot(joinOnlyRoom, new BeginBehaviorJoin(joinOnlyRoom))
                 .Timeout(timeout)
@@ -178,6 +188,22 @@ public sealed partial class RelocationBehaviorConformanceTests
             await backlog.WaitForBacklogAsync(actorId).WaitAsync(timeout);
             Assert.False(reply.IsCompleted);
             releaseCapture.SetResult();
+            Assert.Equal(marker, await targetWorkMarker.Task.WaitAsync(timeout));
+
+            if (normalization is not null)
+            {
+                await normalization.NormalizationFailed.Task.WaitAsync(timeout);
+                Assert.Equal(
+                    ZLinkAggregateCommitResult.Committed,
+                    await normalization.NormalizationRetried.Task.WaitAsync(timeout)
+                );
+                var (firstPrepare, retryPrepare) =
+                    await normalization.SecondActorNormalizationPrepare.Task.WaitAsync(timeout);
+                Assert.Same(firstPrepare, retryPrepare);
+                Assert.True(target.Runtime.TryGetActorState(actorId, out var targetActorState));
+                await WaitUntilAsync(() => targetActorState._deferredJoinPending == 1, timeout);
+                Assert.Single(trace.JoinCompletions);
+            }
 
             var moved = await moving.WaitAsync(timeout);
             Assert.True(
@@ -196,9 +222,20 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, pending.Entry.Delivery);
 
             await WaitUntilAsync(() => trace.JoinCompletions.Count >= 2, timeout);
+            if (normalization is not null)
+                await WaitUntilAsync(
+                    () =>
+                        target.Runtime.TryGetActorState(actorId, out var settledActorState)
+                        && settledActorState._deferredJoinPending == 0,
+                    timeout
+                );
             var joins = trace.JoinCompletions.ToArray();
             Assert.Equal(2, joins.Length);
-            var joined = Assert.IsType<ZLinkActorJoinCompletion.Accepted>(joins[1].Completion);
+            Assert.True(
+                joins[1].Completion is ZLinkActorJoinCompletion.Accepted,
+                $"Deferred Join completion: {joins[1].Completion}."
+            );
+            var joined = (ZLinkActorJoinCompletion.Accepted)joins[1].Completion;
             Assert.Equal("destination", joins[1].Node);
             Assert.Equal(destination.LocalNodeRid, joined.Actor.NodeRid);
             var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(

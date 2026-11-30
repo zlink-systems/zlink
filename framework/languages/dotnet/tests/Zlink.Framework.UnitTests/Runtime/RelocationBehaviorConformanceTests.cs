@@ -200,12 +200,12 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>();
             if (!shortDeadline)
             {
-                await WaitUntilAsync(() =>
-                    trace.Events.Count(value => value == "targetAdmissionReplied") == 2
-                );
                 Assert.Single(trace.JoinCompletions);
                 Assert.True(store.TargetCleaningStarted.Task.IsCompletedSuccessfully);
                 store.ReleaseTargetCleaning.TrySetResult();
+                await WaitUntilAsync(() =>
+                    trace.Events.Count(value => value == "targetAdmissionReplied") == 2
+                );
             }
             await WaitUntilAsync(() => trace.JoinCompletions.Count == 2);
             var completion = trace.JoinCompletions.Last();
@@ -3226,96 +3226,18 @@ public sealed partial class RelocationBehaviorConformanceTests
         if (saved is null)
         {
             var stage = Assert.Single(relocation._targetAttempts.Values).Stage!;
-            var current = Assert
-                .IsType<ZLinkAuthorityReadResult.Found>(
-                    await authorityStore.ReadAuthorityAsync(actorKey)
-                )
-                .Snapshot;
-            Assert.True(
-                ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(current, out var direct)
-            );
             Assert.Empty(stage.AcceptedFrames);
-            var stored = await ZLinkRelocationTreeStore.PutAsync(
-                relocationStore,
-                stage.Envelope,
-                TimeSpan.FromHours(24),
-                CancellationToken.None
-            );
-            var routed = direct.State with
-            {
-                AggregateGeneration = stage.Envelope.AggregateGeneration,
-                RelocationReference = stored.Root.Reference,
-                RelocationChecksumCrc32c = stored.Root.ChecksumCrc32c,
-            };
-            var published = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
-                direct.SteadyAuthorityPayload.Span,
-                routed,
-                stage.Envelope
-            );
-            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
-                await authorityStore.CompareExchangeAuthorityAsync(
-                    actorKey,
-                    current.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        published,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
-                    )
-                    {
-                        ClearRelocation = true,
-                    }
-                )
-            );
-
-            var request = stage.RemoteJoinRequest!;
-            var recovery = stage.RemoteJoinRecovery!;
-            var handoff = stage.ActorState.Handoff;
-            var prepared = await handoff.WaitForPreparationAsync(
-                request.HandoffId,
-                CancellationToken.None
-            );
-            handoff.BeginCanonicalMaintenanceImport(request.HandoffId, []);
-            var preparation = new TaskCompletionSource<ZLinkRemoteActorJoinReply>(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            handoff.SetPreparationForTesting(request.HandoffId, preparation);
-            handoff.MarkAuthorityCommitted(
-                request.HandoffId,
-                current.ObjectGeneration,
-                current.ObjectGeneration
-            );
-            Assert.True(handoff.TryBeginJoinedNotification(request.HandoffId));
-            handoff.CompleteJoinedNotification(request.HandoffId, prepared);
-            Assert.Empty(handoff.PrepareImportedReplay([]));
-
-            try
-            {
-                await target.Runtime.CompleteRoutedActorHandoffAsync(
-                    recovery.TargetSpotId,
-                    ZLinkFrameworkRuntime.CreateCanonicalRoutedActorCompletion(
-                        request,
-                        recovery.TargetSpotId,
-                        recovery
-                    ),
-                    CancellationToken.None
-                );
-            }
-            finally
-            {
-                if (!observedJoinPublication.Task.IsCompleted)
-                {
-                    await target.Runtime.ForceStopAsync(CancellationToken.None);
-                    await source.Runtime.ForceStopAsync(CancellationToken.None);
-                }
-            }
+            await relocation.ReconcilePublishedTargetAsync(stage.Prepare, CancellationToken.None);
             var callback = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await observedJoinPublication.Task.WaitAsync(TimeSpan.FromSeconds(5))
             );
-            await relocation.ReconcilePublishedTargetAsync(stage.Prepare, CancellationToken.None);
-            Assert.False(
-                ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(callback.Snapshot, out _)
+            await secondNormalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
+            Assert.Equal(
+                ServiceWireCodec.RelocationPhase.Activated,
+                callback.Snapshot.Relocation?.Phase
             );
+            await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
             Assert.Single(trace.JoinCompletions);
             return;
         }

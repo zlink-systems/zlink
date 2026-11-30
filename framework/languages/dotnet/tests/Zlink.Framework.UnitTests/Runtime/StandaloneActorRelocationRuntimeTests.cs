@@ -1422,7 +1422,40 @@ public sealed class StandaloneActorRelocationRuntimeTests
                 owner
             )
         );
+        var deferredHandoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
+        deferredHandoff.BeginCanonicalMaintenanceImport("handoff", []);
+        deferredHandoff.MarkAuthorityCommitted("handoff", 42, 42);
+        _ = deferredHandoff.PrepareCanonicalMaintenanceReplay("handoff");
+        deferredHandoff.OpenTransferredActorDispatch("handoff");
+        var deferredJoin = Assert.IsAssignableFrom<Task>(
+            deferredHandoff.BeginDeferredJoinCapture()
+        );
+        Assert.False(deferredJoin.IsCompleted);
+
+        authorityStore.FailNextCompareExchange();
+        var unavailable = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            coordinator.NormalizeSteadyAsync(identity, owner, CancellationToken.None).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, unavailable.Kind);
+        Assert.False(deferredJoin.IsCompleted);
+
         await coordinator.NormalizeSteadyAsync(identity, owner, CancellationToken.None);
+        deferredHandoff.Complete("handoff");
+        await deferredJoin.WaitAsync(TimeSpan.FromSeconds(1));
+        var deferredJoinSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "source-owner",
+            3,
+            RoutingId.From("source"),
+            7
+        );
+        using var deferredFrame = ZLinkActorHandoffFrames.Restore(
+            new ZLinkBackendActorRef(RoutingId.From("target"), "actor-1", 42),
+            [AcceptedFrame(91, deferredJoinSource)]
+        );
+        Assert.Equal(
+            ZLinkActorHandoffCaptureResult.Captured,
+            deferredHandoff.TryCapture(deferredFrame[0])
+        );
 
         var final = await authorityStore.ReadAuthorityAsync(
             participant.AuthorityKey,
@@ -1615,6 +1648,10 @@ public sealed class StandaloneActorRelocationRuntimeTests
         private ZLinkAuthoritySnapshot _snapshot = snapshot;
         private int _version = int.Parse(snapshot.StoreVersion);
         private readonly object _gate = new();
+        private int _failNextCompareExchange;
+
+        internal void FailNextCompareExchange() =>
+            Interlocked.Exchange(ref _failNextCompareExchange, 1);
 
         public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
             ZLinkAuthorityKey requested,
@@ -1636,6 +1673,11 @@ public sealed class StandaloneActorRelocationRuntimeTests
             CancellationToken cancellationToken = default
         )
         {
+            if (Interlocked.Exchange(ref _failNextCompareExchange, 0) != 0)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "Injected authority Store CAS unavailability."
+                );
             ZLinkAuthorityCompareExchangeResult result;
             lock (_gate)
             {

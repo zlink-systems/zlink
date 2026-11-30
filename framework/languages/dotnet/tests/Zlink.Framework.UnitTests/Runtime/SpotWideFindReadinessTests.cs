@@ -340,6 +340,17 @@ public class SpotWideNormalizationGate : DispatchProxy
     private ZLinkAuthorityKey? _spotBeforeLocalFence;
     private (ulong ObjectGeneration, RoutingId TargetRid)? _sourceReadTarget;
     private int _sourceReadClaimed;
+    private ZLinkAuthorityKey? _actorNormalizationKey;
+    private Guid? _actorNormalizationAggregateId;
+    private int _failActorNormalization;
+    private int _actorNormalizationPrepareCount;
+    private ZLinkAggregatePrepareRequest? _firstActorNormalizationPrepare;
+
+    internal TaskCompletionSource<(
+        ZLinkAggregatePrepareRequest First,
+        ZLinkAggregatePrepareRequest Second
+    )> SecondActorNormalizationPrepare { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal Guid? NormalizationAggregateId { get; set; }
 
@@ -354,6 +365,16 @@ public class SpotWideNormalizationGate : DispatchProxy
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource<ZLinkAggregateCommitResult> Settled { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource NormalizationFailed { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource<ZLinkAggregateCommitResult> NormalizationRetried { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal void FailNextActorNormalization(ZLinkAuthorityKey actorKey)
+    {
+        _actorNormalizationKey = actorKey;
+        Interlocked.Exchange(ref _failActorNormalization, 1);
+    }
 
     internal static SpotWideNormalizationGate Install(
         ZLinkLocationRegistration locations,
@@ -382,6 +403,45 @@ public class SpotWideNormalizationGate : DispatchProxy
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
+        var actorNormalizationPrepare =
+            method!.Name == nameof(IZLinkLocationRepository.PrepareAggregateAsync)
+            && args![0] is ZLinkAggregatePrepareRequest prepare
+            && prepare.ClearRelocation
+            && _actorNormalizationKey is { } actorKey
+            && prepare.Participants.Any(participant => participant.Key == actorKey);
+        if (actorNormalizationPrepare && args![0] is ZLinkAggregatePrepareRequest request)
+        {
+            _actorNormalizationAggregateId = request.AggregateId;
+            if (Interlocked.Increment(ref _actorNormalizationPrepareCount) == 1)
+                _firstActorNormalizationPrepare = request;
+            else if (_firstActorNormalizationPrepare is { } first)
+                SecondActorNormalizationPrepare.TrySetResult((first, request));
+        }
+        if (
+            method.Name == nameof(IZLinkLocationRepository.CommitAggregateForRecoveryAsync)
+            && args![0] is ZLinkAggregateFence normalizationFence
+            && normalizationFence.AggregateId == _actorNormalizationAggregateId
+        )
+        {
+            if (Interlocked.Exchange(ref _failActorNormalization, 0) != 0)
+            {
+                NormalizationFailed.TrySetResult();
+                return ValueTask.FromException<ZLinkAggregateCommitResult>(
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "Injected SPOT normalization CAS unavailability.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    )
+                );
+            }
+            if (NormalizationFailed.Task.IsCompleted)
+                return ObserveNormalizationRetryAsync(
+                    _store.CommitAggregateForRecoveryAsync(
+                        normalizationFence,
+                        (CancellationToken)args[1]!
+                    )
+                );
+        }
         if (
             method!.Name == nameof(IZLinkLocationRepository.ReadAuthorityAsync)
             && _spotBeforeLocalFence is { } spot
@@ -398,7 +458,8 @@ public class SpotWideNormalizationGate : DispatchProxy
             return CommitNormalizationAsync(fence, (CancellationToken)args[1]!);
         try
         {
-            return method.Invoke(_store, args);
+            var result = method.Invoke(_store, args);
+            return result;
         }
         catch (TargetInvocationException exception) when (exception.InnerException is not null)
         {
@@ -433,6 +494,15 @@ public class SpotWideNormalizationGate : DispatchProxy
             BeforeLocalFence.TrySetResult();
             await ReleaseLocalFence.Task.WaitAsync(cancellationToken);
         }
+        return result;
+    }
+
+    private async ValueTask<ZLinkAggregateCommitResult> ObserveNormalizationRetryAsync(
+        ValueTask<ZLinkAggregateCommitResult> commit
+    )
+    {
+        var result = await commit;
+        NormalizationRetried.TrySetResult(result);
         return result;
     }
 

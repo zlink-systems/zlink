@@ -147,7 +147,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
             else
             {
-                Assert.Null(atCallback);
+                var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
+                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
                 Assert.False(handlerEntered.Task.IsCompleted);
             }
 

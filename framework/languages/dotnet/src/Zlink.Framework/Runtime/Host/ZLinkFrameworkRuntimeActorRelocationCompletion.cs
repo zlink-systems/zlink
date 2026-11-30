@@ -152,35 +152,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             ZLinkRelocationCompletionDelivery.Accepted
         );
 
-    internal async ValueTask ReplayPendingRelocationRepliesBeforeActivationAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    )
-    {
-        if (Registration.Locations.ResolveStore() is not { } repository)
-            return;
-        var store = new ZLinkRelocationCompletionStore(repository);
-        var rows = await repository
-            .ReadRelocationRepliesAsync(relocationId, cancellationToken)
-            .ConfigureAwait(false);
-        foreach (var row in rows)
-        {
-            if (row.Entry.Delivery != ZLinkRelocationCompletionDelivery.Pending)
-                continue;
-            var evidence = await TryDeliverStoredRelocationReplyAsync(row, cancellationToken)
-                .ConfigureAwait(false);
-            if (
-                evidence
-                is ZLinkRelocationCompletionDelivery.TerminalReceived
-                    or ZLinkRelocationCompletionDelivery.AlreadyTerminal
-                    or ZLinkRelocationCompletionDelivery.SourceLeaseExpired
-            )
-                await store
-                    .AcknowledgeAsync(row, evidence, cancellationToken)
-                    .ConfigureAwait(false);
-        }
-    }
-
     private static ZLinkServiceWireCodec.ReplyRelayRecord CreateStandaloneActorReplyRelay(
         ZLinkRelocationEnvelope identity,
         ZLinkServiceWireCodec.RelocationCoordinatorFence coordinator,

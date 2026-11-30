@@ -144,7 +144,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 false,
                 new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
-                    "Actor authority still has an active handoff publication."
+                    ZLinkStandaloneActorRelocationPrecommitCoordinator.ActiveHandoffPublicationMessage
                 )
             );
 
@@ -2337,9 +2337,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
                 .ConfigureAwait(false);
 
-        var hasAcceptedRequests = stage.AcceptedFrames.Any(static frame =>
-            frame.RelocationReplyRouteId != 0
-        );
         await runtime
             .CompleteDirectCanonicalRoutedActorJoinAsync(
                 recovery.TargetSpotId,
@@ -2362,14 +2359,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         .NormalizeSteadyAsync(stage.Envelope, owner, cancellationToken)
                         .ConfigureAwait(false);
                 },
-                hasAcceptedRequests,
                 cancellationToken,
                 dispatchOpened,
                 () => RemoveTargetStage(key, slot, stage)
             )
             .ConfigureAwait(false);
-        if (!hasAcceptedRequests)
-            RemoveTargetStage(key, slot, stage);
     }
 
     private async ValueTask ActivatePublishedTargetCoreAsync(

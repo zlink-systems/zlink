@@ -1132,7 +1132,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         string targetMeshName,
         Func<Task> admitPrefix,
         Func<ValueTask> releasePublication,
-        bool hasAcceptedRequests,
         CancellationToken cancellationToken,
         Action dispatchOpened,
         Action normalizationCompleted
@@ -1148,7 +1147,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
-            if (hasAcceptedRequests && actorState.Handoff.IsTargetDispatchOpen(request.HandoffId))
+            if (actorState.Handoff.IsTargetDispatchOpen(request.HandoffId))
             {
                 await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                 return;
@@ -1172,12 +1171,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             _ = ResolveActorHandoffTarget(spotId);
             await ZLinkActorTargetActivation
                 .CompleteAsync(
-                    () =>
-                        ZLinkActorTargetActivation.NormalizeAtJoinBoundaryAsync(
-                            hasAcceptedRequests,
-                            dispatchOpening: false,
-                            releasePublication
-                        ),
+                    static () => ValueTask.CompletedTask,
                     () =>
                     {
                         actorState.Handoff.PrepareImportedReplay([]);
@@ -1239,25 +1233,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
+                        actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
                         dispatchOpened();
-                        actorState.Handoff.Complete(request.HandoffId);
-                        if (hasAcceptedRequests)
-                        {
-                            await ZLinkActorTargetActivation
-                                .NormalizeAtJoinBoundaryAsync(
-                                    hasAcceptedRequests,
-                                    dispatchOpening: true,
-                                    ScheduleNormalizationAndCompletionAsync
-                                )
-                                .ConfigureAwait(false);
-                            return;
-                        }
-                        await _actorHandoffAdmissions
-                            .RecordCompletionAsync(completion, spotId)
-                            .ConfigureAwait(false);
-                        await _actorHandoffAdmissions
-                            .CompleteAsync(request.HandoffId)
-                            .ConfigureAwait(false);
+                        await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )
                 .ConfigureAwait(false);
@@ -1278,6 +1256,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 await _actorHandoffAdmissions
                                     .CompleteAsync(request.HandoffId)
                                     .ConfigureAwait(false);
+                                actorState.Handoff.Complete(request.HandoffId);
                                 normalizationCompleted();
                             }
                             catch
@@ -1598,13 +1577,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 frame.RelocationReplyRouteId != 0
                             );
                         }
-                        await ZLinkActorTargetActivation
-                            .NormalizeAtJoinBoundaryAsync(
-                                hasAcceptedRequests,
-                                dispatchOpening: false,
-                                normalizeAuthority
-                            )
-                            .ConfigureAwait(false);
                     },
                     () =>
                     {
@@ -1690,26 +1662,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
-                        if (canonicalMaintenance)
-                            actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
-                        actorState.Handoff.Complete(request.HandoffId);
-                        if (hasAcceptedRequests)
-                        {
-                            await ZLinkActorTargetActivation
-                                .NormalizeAtJoinBoundaryAsync(
-                                    hasAcceptedRequests,
-                                    dispatchOpening: true,
-                                    ScheduleNormalizationAndCompletionAsync
-                                )
-                                .ConfigureAwait(false);
-                            return;
-                        }
-                        await _actorHandoffAdmissions
-                            .RecordCompletionAsync(request, spotId)
-                            .ConfigureAwait(false);
-                        await _actorHandoffAdmissions
-                            .CompleteAsync(request.HandoffId)
-                            .ConfigureAwait(false);
+                        actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
+                        await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )
                 .ConfigureAwait(false);

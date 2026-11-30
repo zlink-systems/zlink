@@ -15,6 +15,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
 )
 {
     internal const string DirectTransferReference = "pending";
+    internal const string ActiveHandoffPublicationMessage =
+        "Actor authority still has an active handoff publication.";
     private const int MaxConflictRetries = 8;
 
     internal static bool IsDirectTransferReference(string reference, uint checksumCrc32c) =>
@@ -34,7 +36,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         if (source.Relocation is not null)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
-                "Actor authority still has an active handoff publication.",
+                ActiveHandoffPublicationMessage,
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
         var (high, low) = RelocationParts(relocationId);
