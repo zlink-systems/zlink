@@ -385,8 +385,10 @@ binding before와 after 사이에는 검토 중인 변경만 있어야 하며 �
 
 ### 7.0 측정 단위와 순차 실행
 
-전체 matrix를 먼저 실행해 기준값을 만드는 방식은 사용하지 않는다. 한 번에 하나의
-`binding + suite + pattern + transport` 조합만 비교 대상으로 선택한다. 먼저
+전체 matrix를 먼저 실행해 기준값을 만드는 방식은 사용하지 않는다. 측정 하나는
+`binding + suite + pattern + transport` 조합 하나를 비교 대상으로 한다. 개선할 pattern의
+기준값은 그 pattern의 모든 transport·size를 셀마다 C 1회 → binding 1회로 번갈아 한 번에
+측정해 만들 수 있다(§7.3 paired 규칙은 셀 단위로 지킨다). 먼저
 `bindings/c/perf`에서 같은 pattern과 transport를 같은 message size, duration, runs,
 client 수, I/O thread 수, 해당 작업에서 고정한 Core runtime으로 측정하고, C report가
 `status: complete`이면 같은 session tag와 조건으로 해당 binding runner를 바로 측정한다.
@@ -397,9 +399,9 @@ client 수, I/O thread 수, 해당 작업에서 고정한 Core runtime으로 측
 다른 조합을 확인할 필요가 생기면 기존 측정을 확장하지 않고 새 paired 대상으로 별도로
 선택해 같은 절차를 반복한다.
 
-perf 실행은 항상 직렬화한다. C runner, binding runner, 후보 after 측정 중 어느 것도
-동시에 실행하지 않으며, 한 runner process의 report가 종료되고 `status: complete`인지
-확인한 뒤 다음 하나의 측정을 시작한다. 백그라운드에서 다른 perf process를 함께 실행해
+perf 실행은 항상 직렬화한다. 측정은 측정 전용 host 한 대에서만 하고, 언어가 달라도
+C runner, binding runner, 후보 after 측정 중 어느 것도 동시에 실행하지 않으며, 한 runner
+process의 report가 종료되고 `status: complete`인지 확인한 뒤 다음 하나의 측정을 시작한다. 백그라운드에서 다른 perf process를 함께 실행해
 host CPU·memory·I/O 부하를 섞지 않는다.
 
 ### 7.0.1 `PERF_SINGLE_TEST_POLICY` parity gate
@@ -502,8 +504,12 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 1. inventory gate를 통과시키고 정책, runner, 상세 표의 측정 범위를 일치시킨다.
 2. GitHub `core/v{{CORE_VERSION}}` release asset과 package provenance를 준비하고 재현
    환경 manifest를 기록한다. Core source를 다시 build하지 않는다.
-3. C++, .NET, Java, Node, Go, Rust, Python 순서로 진행한다.
-4. 현재 언어에서 진행할 pattern 하나를 선택한다. C 전체 pattern이나 다음 언어를 미리
+3. 언어는 나란히 진행한다. 개선 구현과 기능 시험은 측정 host가 아닌 작업 host에서
+   언어마다 Single 담당 작업 1개와 Multi 담당 작업 1개로 동시에 진행한다. Multi 담당은
+   Multi runner 파일만 고치고, binding 공용 파일 변경이 필요하면 같은 언어의 Single
+   담당에게 넘긴다. 같은 언어 안에서 같은 공용 파일을 고치는 작업은 차례로 한다.
+   측정(C·binding paired, before/after)은 측정 host에서 §7.0대로 한 번에 하나씩 한다.
+4. 담당 작업마다 진행할 pattern 하나를 선택한다. 개선과 상관없는 C 전체 pattern을 미리
    측정하지 않는다.
 5. 현재 pattern에서 진행할 transport 하나를 선택한다. Single은 tcp, ws, wss, tls,
    inproc, ipc 순서로 진행하고, runner가 지원하지 않는 transport는 건너뛴다.
@@ -537,18 +543,20 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 17. 선택한 pattern의 모든 공식 transport report가 complete이고 각 transport의
     throughput·latency aggregate 평균이 통과 또는 보류로 확정되면 pattern 완료를 기록하고
     관련 문서를 커밋해 원격에 푸시한다.
-18. pattern 커밋과 푸시가 끝난 뒤에만 같은 언어의 다음 pattern을 선택한다.
-19. 현재 언어의 Single과 Multi 모든 pattern이 완료된 뒤 pattern별 최종 report와 표를
-    다시 대조한다. 미측정 또는 유효한 report가 없는 셀이 남아 있으면 다음 언어로
-    이동하지 않는다. aggregate 평균 미달이지만 hot path 검토와 후보 A/B, 필요한 Sol
+18. pattern 커밋과 푸시가 끝난 뒤에 같은 담당 작업의 다음 pattern을 선택한다.
+19. 한 언어의 Single과 Multi 모든 pattern이 완료된 뒤 pattern별 최종 report와 표를
+    다시 대조한다. 미측정 또는 유효한 report가 없는 셀이 남아 있으면 그 언어를 완료로
+    기록하지 않는다. aggregate 평균 미달이지만 hot path 검토와 후보 A/B, 필요한 Sol
     리뷰를 끝낸 대상은 `보류`로 기록하고 다음 선택 대상에 진행할 수 있다.
-20. 현재 언어가 모두 완료된 뒤에만 다음 언어로 이동한다.
+20. 언어 완료는 그 언어의 모든 pattern이 `통과` 또는 `보류`일 때 기록한다. 다른 언어의
+    진행은 이 완료를 기다리지 않는다.
 
-한 번에 하나의 언어만 측정한다. C와 binding을 paired 제한 측정할 때도 공식 perf
-프로세스는 순차 실행해 서로 CPU와 memory에 영향을 주지 않게 한다.
+측정 host에서는 언어와 상관없이 한 번에 하나의 측정만 실행한다. C와 binding을 paired 제한
+측정할 때도 공식 perf 프로세스는 순차 실행해 서로 CPU와 memory에 영향을 주지 않게 한다.
+작업 host에서는 성능 측정을 하지 않는다.
 모든 최종 측정은 `--pin-cpu`를 사용하지 않는다. 한 번에 perf process 하나만 실행한다.
 
-### 7.5 Pattern 완료와 언어 전환 gate
+### 7.5 Pattern 완료와 언어 완료 gate
 
 pattern 완료는 수치를 한 번 얻었다는 뜻이 아니다. 다음 조건을 모두 만족해야 완료로
 기록한다.
@@ -1338,7 +1346,8 @@ paired 측정을 완료할 때마다 아래 표에 측정 조건과 결과만 �
 - throughput, 평균 latency, client 수, auto-HWM, 대상 외 대표 셀 회귀 gate를 측정값으로
   판정하고 원시 반복값을 기록했다.
 - 변경한 binding의 단위 테스트와 통합 테스트가 통과한다.
-- 한 언어의 모든 pattern이 각각 완료되기 전에는 다음 언어로 이동하지 않는다.
+- 한 언어의 모든 pattern이 각각 완료되기 전에는 그 언어를 완료로 기록하지 않는다(언어끼리는
+  §7.4 3대로 나란히 진행한다).
 - 채택한 성능 개선은 검증된 범위만 커밋하고 원격에 푸시했으며 commit id를 기록했다.
 - perf 전용 우회, private API 접근, 무시되는 필수 option, timeout/sleep 증가가 남아
   있지 않다.
