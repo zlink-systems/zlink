@@ -344,21 +344,28 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
+        var submission = SubmitCoreAsync(
+                actorId,
+                actorType,
+                createOnly,
+                meshName,
+                createRequest,
+                timeout,
+                deadlineAt,
+                started,
+                deadline.Token,
+                cancellationToken
+            )
+            .AsTask();
+        _ = submission.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
         try
         {
-            return await SubmitCoreAsync(
-                    actorId,
-                    actorType,
-                    createOnly,
-                    meshName,
-                    createRequest,
-                    timeout,
-                    deadlineAt,
-                    started,
-                    deadline.Token,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            return await submission.WaitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (Exception error)
             when (error is OperationCanceledException or TimeoutException
@@ -609,6 +616,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             }
             catch (Exception error)
             {
+                if (
+                    deadlineToken.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested
+                )
+                    throw;
                 if (creationOperation is { } operationIdentity)
                 {
                     var retained = await ReadCreationTerminalAsync(
