@@ -56,7 +56,6 @@ jobs:
           customParameters: "-nographics -assemblyNames Zlink.NetworkSync.EditorTests"
           githubToken: ""
           artifactsPath: unity-editmode-results
-          runAsHostUser: true
 
       - name: Verify ConsumerTests ran
         if: steps.license.outputs.licensed == 'true'
