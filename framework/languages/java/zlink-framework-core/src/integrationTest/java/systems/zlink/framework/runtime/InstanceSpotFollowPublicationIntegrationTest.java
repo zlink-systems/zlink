@@ -109,9 +109,8 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
                                 ZLinkSpotRuntimeTestAccess.aggregateCoordinator(ingress);
                 ZLinkAggregateRelocationCoordinatorTestAccess.interceptCommit(
                         coordinator,
-                        (repository, fence, acceptedReplies, cancellation) ->
-                                repository
-                                        .commitAggregate(fence, acceptedReplies, cancellation)
+                        submit ->
+                                submit.get()
                                         .thenCompose(
                                                 result -> {
                                                     committed.complete(result);

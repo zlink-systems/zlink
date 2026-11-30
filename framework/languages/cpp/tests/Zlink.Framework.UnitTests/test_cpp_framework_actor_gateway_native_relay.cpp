@@ -186,7 +186,11 @@ int local_relay_preserves_handoff_request_route (bool has_original_operation, bo
       std::make_shared<runtime::offload_executor_t> (1, "local-relay-route-worker");
     const auto actor = test_actor_ref ("actor-a", "player", "local-relay-actor", 1);
     const auto key = std::string ("player:local-relay-actor");
-    if (!node->actor_transfer_coordinator->try_begin_local (key))
+    const auto moving =
+      has_original_operation
+        ? node->actor_transfer_coordinator->try_begin_source_remote (key, "local-relay-hop")
+        : node->actor_transfer_coordinator->try_begin_local (key);
+    if (!moving)
         return 1;
 
     runtime::messaging::envelope_header_t header;

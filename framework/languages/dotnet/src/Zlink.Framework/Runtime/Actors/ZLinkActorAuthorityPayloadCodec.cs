@@ -335,10 +335,7 @@ internal static class ZLinkActorAuthorityPayloadCodec
         out ZLinkActorAuthorityPayload value
     )
     {
-        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(encoded, out var canonical))
-            encoded = canonical.SteadyAuthorityPayload.Span;
-        if (ZLinkRelocationAuthorityPayloadCodec.TryDecode(encoded, out var relocation))
-            encoded = relocation.ApplicationPayload.Span;
+        encoded = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(encoded);
         if (ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(encoded, out var phase))
             encoded = phase.ApplicationPayload.Span;
         return TryDecodeDirect(encoded, out value);

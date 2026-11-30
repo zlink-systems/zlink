@@ -296,6 +296,11 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
       .target_node_generation = target.lifecycle_generation,
       .application_version =
         static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
+      .actor_target_spot = target.entry_spot_id
+                             ? std::optional{runtime::stateful::actor_relocation_spot_t{
+                                 *target.entry_spot_id, target.lifecycle_generation,
+                                 runtime::actor_authority_spot_kind_t::entry}}
+                             : std::nullopt,
       .capture_session_bindings =
         [this, source = *source, authority, target, relocation, coordinator, session_seal,
          session_checkpoint_attempted, restore_deadline] () {
@@ -309,7 +314,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
                          relocation, coordinator, deadline_unix_ms] (
                           const std::vector<runtime::stateful::frozen_object_state_t> &,
                           const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           runtime::protocol::relocation_object_kind_t kind;
           switch (source.kind) {
               case runtime::stateful::object_kind_t::actor:
@@ -322,9 +327,10 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
                   kind = runtime::protocol::relocation_object_kind_t::instance_spot;
                   break;
               default:
-                  co_return runtime::stateful::relocation_reason_t::restore_failed;
+                  co_return runtime::stateful::relocation_prepare_result_t{
+                    runtime::stateful::relocation_reason_t::restore_failed};
           }
-          co_return co_await _node->prepare_relocation_remote (
+          const auto prepared = co_await _node->prepare_relocation_remote (
             target.rid,
             runtime::protocol::relocation_prepare_t{
               relocation,
@@ -343,6 +349,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
               static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
               deadline_unix_ms},
             std::chrono::seconds (5));
+          co_return prepared;
       },
       .send_state_chunk =
         [this, target] (const runtime::protocol::relocation_state_t &chunk) -> task_t<bool> {
@@ -530,7 +537,7 @@ mesh_node_runtime_t::relocate_application_unit (
         [this, target, status, sources, stable_types, principal_index, relocation, coordinator,
          deadline_unix_ms] (const std::vector<frozen_object_state_t> &,
                             const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           runtime::protocol::relocation_object_kind_t kind;
           switch (sources[principal_index].kind) {
               case object_kind_t::actor:
@@ -543,9 +550,10 @@ mesh_node_runtime_t::relocate_application_unit (
                   kind = runtime::protocol::relocation_object_kind_t::instance_spot;
                   break;
               default:
-                  co_return runtime::stateful::relocation_reason_t::restore_failed;
+                  co_return runtime::stateful::relocation_prepare_result_t{
+                    runtime::stateful::relocation_reason_t::restore_failed};
           }
-          co_return co_await _node->prepare_relocation_remote (
+          const auto prepared = co_await _node->prepare_relocation_remote (
             target.rid,
             runtime::protocol::relocation_prepare_t{
               relocation,
@@ -565,6 +573,7 @@ mesh_node_runtime_t::relocate_application_unit (
               static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
               deadline_unix_ms},
             std::chrono::seconds (5));
+          co_return prepared;
       },
       .send_state_chunk =
         [this, target] (const runtime::protocol::relocation_state_t &chunk) -> task_t<bool> {

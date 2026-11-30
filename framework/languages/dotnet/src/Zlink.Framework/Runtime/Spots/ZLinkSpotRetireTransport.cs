@@ -428,7 +428,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     || ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
                         found.Snapshot,
                         spot,
-                        relocation.Fence.AggregateId,
                         reservation.TargetDescriptor,
                         reservation.TargetDescriptorLifecycleGeneration,
                         reservation.TargetOwner
@@ -1148,8 +1147,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 var recovery = ZLinkCanonicalParticipantRecoveryCodec.Decode(
                     stage.SourceRecoveries[state.AuthorityKey].Span
                 );
-                // Commit the member's target owner identity while preserving its
-                // relocation phase until steady normalization.
                 return new ZLinkAggregateRelocationParticipant(
                     state with
                     {
@@ -1157,15 +1154,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     },
                     recovery.ExpectedStoreVersion,
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    state.ObjectKind == ZLinkPlacementObjectKind.Actor
-                        ? BuildTargetReadyPayload(
-                            state.ObjectKind,
-                            recovery.AuthorityPayload,
-                            stage,
-                            targetOwner,
-                            ZLinkActorRelocationAuthorityPhase.Activated
-                        )
-                        : recovery.AuthorityPayload,
+                    recovery.AuthorityPayload,
                     recovery.MembershipMutation
                 );
             })
@@ -2008,8 +1997,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                             participant.AuthorityKey
                         ),
                     },
-                    stage.Envelope.AggregateId,
-                    new ZLinkMeshNodeDescriptorKey(stage.SourceMeshName, stage.Node.Node.RoutingId),
+                    new ZLinkMeshNodeDescriptorKey(stage.TargetMeshName, stage.Node.Node.RoutingId),
                     stage.Node.Node.MeshStatus().LifecycleGeneration,
                     exactLocalOwner,
                     allowCurrentAuthorityGeneration: stage.TargetAuthorityOwnerGenerationFor(
@@ -2074,18 +2062,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             foreach (var participant in stage.Envelope.Participants)
             {
                 var authority = authorities[participant.AuthorityKey];
-                var ready = BuildTargetReadyPayload(
-                    participant.ObjectKind,
-                    authority.Payload,
-                    stage,
-                    localOwner
-                );
                 participants.Add(
                     new ZLinkAggregateRelocationParticipant(
                         participant,
                         authority.StoreVersion,
                         ZLinkAuthorityGenerationTransition.Preserve,
-                        ready,
+                        BuildSteadyAuthorityPayload(participant.ObjectKind, authority.Payload),
                         ReadOnlyMemory<byte>.Empty
                     )
                 );
@@ -2211,109 +2193,39 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         }
     }
 
-    private static ReadOnlyMemory<byte> BuildTargetReadyPayload(
+    internal static ReadOnlyMemory<byte> BuildSteadyAuthorityPayload(
         ZLinkPlacementObjectKind kind,
-        ReadOnlyMemory<byte> sourcePayload,
-        TargetStage stage,
-        ZLinkLocationOwnerToken targetOwner,
-        ZLinkActorRelocationAuthorityPhase actorPhase = ZLinkActorRelocationAuthorityPhase.Steady
-    ) =>
-        BuildTargetReadyPayload(
-            kind,
-            sourcePayload,
-            stage.Node.Node.RoutingId,
-            stage.Node.Node.MeshStatus().LifecycleGeneration,
-            targetOwner,
-            stage.Envelope.AggregateId,
-            actorPhase
-        );
-
-    internal static ReadOnlyMemory<byte> BuildTargetReadyPayload(
-        ZLinkPlacementObjectKind kind,
-        ReadOnlyMemory<byte> sourcePayload,
-        RoutingId targetNode,
-        ulong targetNodeGeneration,
-        ZLinkLocationOwnerToken targetOwner,
-        Guid relocationId,
-        ZLinkActorRelocationAuthorityPhase actorPhase = ZLinkActorRelocationAuthorityPhase.Steady
+        ReadOnlyMemory<byte> payload
     )
     {
-        var ownerGeneration = checked((ulong)targetOwner.LeaseGeneration);
         if (
             kind == ZLinkPlacementObjectKind.UserSpot
-            && ZLinkUserSpotAuthorityPayloadCodec.TryDecode(sourcePayload.Span, out var user)
+            && ZLinkUserSpotAuthorityPayloadCodec.TryDecode(payload.Span, out var user)
         )
             return ZLinkUserSpotAuthorityPayloadCodec.Encode(
                 user with
                 {
                     State = ZLinkUserSpotAuthorityState.Ready,
-                    OwnerId = targetOwner.OwnerId,
-                    OwnerLeaseGeneration = ownerGeneration,
-                    NodeRid = targetNode,
-                    NodeGeneration = targetNodeGeneration,
                 }
             );
         if (
             kind == ZLinkPlacementObjectKind.InstanceSpot
-            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                sourcePayload.Span,
-                out var instance
-            )
+            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(payload.Span, out var instance)
         )
             return ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
                 instance with
                 {
                     State = ZLinkInstanceSpotAuthorityState.Ready,
-                    OwnerId = targetOwner.OwnerId,
-                    OwnerLeaseGeneration = ownerGeneration,
-                    NodeRid = targetNode,
-                    NodeGeneration = targetNodeGeneration,
                 }
             );
         if (
             kind == ZLinkPlacementObjectKind.Actor
-            && ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
-                sourcePayload.Span,
-                out var relocation
-            )
-            && relocation.RelocationId == relocationId
-            && relocation.Phase == ZLinkActorRelocationAuthorityPhase.Activated
-            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocation.ApplicationPayload.Span,
-                out var actor
-            )
-        )
-            return ZLinkActorRelocationAuthorityPayloadCodec.Encode(
-                relocation with
-                {
-                    Phase = actorPhase,
-                    ApplicationPayload = ZLinkActorAuthorityPayloadCodec.Encode(
-                        actor with
-                        {
-                            State = ZLinkActorAuthorityState.Ready,
-                            OwnerId = targetOwner.OwnerId,
-                            OwnerLeaseGeneration = ownerGeneration,
-                            NodeRid = targetNode,
-                            NodeGeneration = targetNodeGeneration,
-                        }
-                    ),
-                }
-            );
-        if (
-            kind == ZLinkPlacementObjectKind.Actor
-            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                sourcePayload.Span,
-                out var canonicalActor
-            )
+            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(payload.Span, out var actor)
         )
             return ZLinkActorAuthorityPayloadCodec.Encode(
-                canonicalActor with
+                actor with
                 {
                     State = ZLinkActorAuthorityState.Ready,
-                    OwnerId = targetOwner.OwnerId,
-                    OwnerLeaseGeneration = ownerGeneration,
-                    NodeRid = targetNode,
-                    NodeGeneration = targetNodeGeneration,
                 }
             );
         throw new ZLinkRelocationDataLostException(

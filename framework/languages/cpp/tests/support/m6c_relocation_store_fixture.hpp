@@ -77,19 +77,20 @@ class settlement_authority_t final : public authority_relocation_port_t
                               const std::vector<object_ref_t> &participants,
                               bool preserve) override;
 
-    authority_publish_result_t
-    publish (const object_ref_t &,
-             const object_ref_t &,
-             zlink::framework::location_owner_token_t,
-             zlink::framework::object_creation_target_t,
-             std::string,
-             std::uint32_t,
-             inventory_digest_t,
-             std::vector<std::byte> = {},
-             std::string = {},
-             zlink::framework::runtime::protocol::relocation_id_t = {},
-             zlink::framework::location_owner_token_t = {},
-             const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr) override;
+    authority_publish_result_t publish (
+      const object_ref_t &,
+      const object_ref_t &,
+      zlink::framework::location_owner_token_t,
+      zlink::framework::object_creation_target_t,
+      std::string,
+      std::uint32_t,
+      inventory_digest_t,
+      std::string = {},
+      zlink::framework::runtime::protocol::relocation_id_t = {},
+      zlink::framework::location_owner_token_t = {},
+      const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
+      const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
+      std::vector<std::byte> = {}) override;
 
     std::optional<authority_relocation_reference_t> read (object_kind_t,
                                                           const std::string &) override;
