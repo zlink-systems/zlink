@@ -14,6 +14,7 @@ public sealed class NetworkSyncMatchBuilder
     private TimeSpan? _maxInterpolationDelay;
     internal const RewindFailurePolicy DefaultRewindFailurePolicy = global::Zlink.NetworkSync.Server.RewindFailurePolicy.Current;
     private RewindFailurePolicy _rewindFailurePolicy = DefaultRewindFailurePolicy;
+    private object? _rewindHistory;
 
     internal NetworkSyncMatchBuilder(long timestampFrequency)
     {
@@ -72,6 +73,16 @@ public sealed class NetworkSyncMatchBuilder
         return this;
     }
 
+    /// <summary>Registers the game state captured after each simulation tick for action rewind queries.</summary>
+    public NetworkSyncRewindHistory<TRewind> RewindHistory<TRewind>(Func<TRewind> capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        SetOnce(32, nameof(RewindHistory));
+        var history = new NetworkSyncRewindHistory<TRewind>(capture);
+        _rewindHistory = history;
+        return history;
+    }
+
     internal SimulationSettings BuildSettings() => _defaults with
     {
         TickRate = _tickRate,
@@ -85,10 +96,23 @@ public sealed class NetworkSyncMatchBuilder
 
     internal RewindFailurePolicy BuildRewindFailurePolicy() => _rewindFailurePolicy;
 
+    internal object? BuildRewindHistory() => _rewindHistory;
+
+    internal void InitializeRewindHistory(int tickRate, TimeSpan maxInterpolationDelay) =>
+        (_rewindHistory as INetworkSyncRewindHistory)?.Initialize(
+            RewindValidator.HistoryCapacity(tickRate, maxInterpolationDelay));
+
     private void SetOnce(int bit, string name)
     {
         if ((_configured & bit) != 0)
             throw new InvalidOperationException($"Network sync match option '{name}' is already configured.");
         _configured |= bit;
     }
+}
+
+internal interface INetworkSyncRewindHistory
+{
+    void Initialize(int capacity);
+    void Capture(long tick);
+    void ResetEpoch();
 }

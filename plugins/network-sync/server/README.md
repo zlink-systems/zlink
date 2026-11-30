@@ -10,6 +10,35 @@
 - Each recipient holds at most one send admission in progress and the newest full snapshot not yet sent. Ticks never wait for an admission, so a slow client does not block the Spot.
 - If the simulation (`Step` or `CaptureSnapshot`) throws, the timer stops and the Spot closes.
 
+### Rewinding action views
+
+Register the immutable game state needed for hit checks once in `ConfigureMatch`. The plugin captures it after every simulation tick. In `Step`, query each action's validation and judge against the interpolated view when both records are available; otherwise use the current state:
+
+```csharp
+protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+{
+    _history = match.RewindHistory(() => CapturePositions());
+}
+
+protected override void Step(long epoch, long tick, NetworkSyncInputs<Input, Action> inputs)
+{
+    for (var index = 0; index < inputs.Count; index++)
+    {
+        var actions = inputs[index];
+        for (var actionIndex = 0; actionIndex < actions.ActionCount; actionIndex++)
+        {
+            var action = actions.GetAction(actionIndex);
+            if (_history.TryGet(action.ViewValidation, out var f))
+                Hit(Lerp(f.From, f.To, f.Fraction));
+            else
+                Hit(current);
+        }
+    }
+}
+```
+
+The game chooses which state to capture and how to interpolate it. The plugin owns the bounded tick history and returns the validated adjacent records.
+
 ## Verification
 
 `dotnet test Simulation.Tests` and `dotnet test Server.Tests` (Server.Tests needs Redis at `ZLINK_REDIS_TEST_ENDPOINT`, default `127.0.0.1:6379`). CI is `.github/workflows/network-sync-server.yml`.
