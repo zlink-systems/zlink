@@ -393,7 +393,9 @@ client 수, I/O thread 수, 해당 작업에서 고정한 Core runtime으로 측
 `status: complete`이면 같은 session tag와 조건으로 해당 binding runner를 바로 측정한다.
 
 선택한 조합의 C와 binding 결과를 비교해 병목과 개선 대상을 정한 뒤, 구현 변경 후에도
-같은 조합을 C와 binding 순서로 다시 paired 측정한다. 다른 pattern이나 transport의
+같은 조합을 C와 binding 순서로 다시 paired 측정한다. 개선 전/후 확인(before/after)은 `tcp` transport 하나에서
+그 suite의 모든 크기를 셀마다 C 1회 → base 1회 → new 1회로 측정하고, 6 transport 전체는
+pattern 판정(통과·보류와 시트 값)에서만 측정한다. 다른 pattern이나 transport의
 결과를 미리 측정하거나, 전체 matrix 결과를 현재 조합의 C 기준으로 재사용하지 않는다.
 다른 조합을 확인할 필요가 생기면 기존 측정을 확장하지 않고 새 paired 대상으로 별도로
 선택해 같은 절차를 반복한다.
