@@ -657,8 +657,10 @@ final class ZLinkProviderAuthorityRepository {
         if (!move.matches(snapshot)) return completed(new ZLinkAuthorityConflict(snapshot));
         var target = move.targetDescriptor();
         var allocation = current.allocation();
+        // The descriptor supplies capacity limits; its version is not a commit fence.
+        var descriptorConditions = new ArrayList<ZLinkStoreCondition>();
         return descriptors
-                .readMeshNode(target, conditions, cancellation)
+                .readMeshNode(target, descriptorConditions, cancellation)
                 .thenCompose(
                         descriptor -> {
                             if (descriptor.isEmpty()
