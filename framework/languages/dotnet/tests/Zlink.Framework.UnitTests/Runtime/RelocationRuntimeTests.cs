@@ -2960,6 +2960,39 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
+    public async Task Placement_capacity_usage_continues_across_descriptor_lifecycle()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+        var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+            await store.ClaimOwnerLeaseAsync("lifecycle-capacity-owner", TimeSpan.FromMinutes(1))
+        );
+        var descriptor = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("lifecycle-node"));
+        await store.UpdateMeshNodeAsync(
+            AuthorityDescriptor("lifecycle-node", owner.Token),
+            ZLinkLocationWriteIntent.NewClaim
+        );
+
+        var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await store.ReserveAsync(
+                ObjectReservation("actor:mesh:lifecycle-capacity", descriptor, owner.Token)
+            )
+        );
+        Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await store.CommitAsync(reservation.Reservation, new byte[] { 0x55 })
+        );
+
+        Assert.Equal(
+            (0L, 1L),
+            await store.GetPlacementCapacityUsageAsync(
+                descriptor,
+                2,
+                ZLinkPlacementObjectKind.Actor,
+                "Game.Actor"
+            )
+        );
+    }
+
+    [Fact]
     public async Task Creation_admission_checks_stable_type_and_capacity_limits()
     {
         var store = new ZLinkInMemoryLocationStore();
