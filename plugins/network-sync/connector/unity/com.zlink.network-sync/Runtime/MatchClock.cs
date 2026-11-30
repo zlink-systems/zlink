@@ -6,6 +6,8 @@ namespace Zlink.NetworkSync
 {
     internal sealed class MatchClock
     {
+        internal const decimal ClientTickRateAdjustment = 0.05m;
+        internal const decimal ClientTickResyncThreshold = 10m;
         private const ulong RttHistoryUs = 30_000_000;
         private readonly (ulong At, ulong Rtt)[] _samples = new (ulong, ulong)[32];
         private readonly ulong[] _sortedRtts = new ulong[32];
@@ -24,6 +26,16 @@ namespace Zlink.NetworkSync
         internal decimal LeadUs { get; private set; }
 
         internal decimal TickAt(ulong now) => _tick + (decimal)(now - _observedAt) / TickUs;
+
+        internal decimal ClientTickInterval(ulong now, ulong nextClientTick, out bool resync)
+        {
+            var discrepancy = LeadUs / TickUs - (nextClientTick - TickAt(now));
+            resync = Math.Abs(discrepancy) >= ClientTickResyncThreshold;
+            if (resync)
+                return TickUs;
+            var adjustment = Clamp(discrepancy, -ClientTickRateAdjustment, ClientTickRateAdjustment);
+            return TickUs * (1 - adjustment);
+        }
 
         internal void Observe(MatchTimelineAnchor anchor, ulong now, ulong rtt, InputFeedback? feedback)
         {

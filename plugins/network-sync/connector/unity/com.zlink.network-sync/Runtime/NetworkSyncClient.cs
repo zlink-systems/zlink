@@ -60,6 +60,10 @@ namespace Zlink.NetworkSync
         private ulong? _lastTargetTick;
         private ulong? _readyAt;
         private bool _disposed;
+        private bool _requiresResynchronization;
+
+        /// <summary>True when the client tick lead is too far from the target and the match must restart.</summary>
+        public bool RequiresResynchronization => _requiresResynchronization;
 
         /// <param name="snapshotInterval">The server's snapshot period. Defaults to 50 ms.</param>
         public NetworkSyncClient(TimeSpan? snapshotInterval = null)
@@ -128,6 +132,21 @@ namespace Zlink.NetworkSync
             _nextProbeAt = now + (_clock.HasSample ? IdleProbeIntervalUs : WarmupProbeIntervalUs);
             _samples.Remember(true, probe, now);
             return send.Async();
+        }
+
+        /// <summary>
+        /// Gets the real-time interval before the next simulation tick. The simulation duration
+        /// represented by each tick remains fixed. Returns false until clock synchronization is ready.
+        /// </summary>
+        public bool TryGetClientTickInterval(ulong nextClientTick, out TimeSpan interval)
+        {
+            interval = default;
+            if (!_clock.HasSample || _clock.TickUs == 0)
+                return false;
+            var intervalUs = _clock.ClientTickInterval(_now(), nextClientTick, out var resync);
+            _requiresResynchronization = resync;
+            interval = TimeSpan.FromTicks(decimal.ToInt64(decimal.Round(intervalUs * 10m)));
+            return true;
         }
 
         /// <summary>
@@ -286,6 +305,7 @@ namespace Zlink.NetworkSync
             }
             _epoch = anchor.Epoch;
             _clock.Reset(anchor.TickUs);
+            _requiresResynchronization = false;
         }
 
         private void MarkReady(ulong now)
