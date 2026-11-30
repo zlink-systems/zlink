@@ -2558,6 +2558,14 @@ final class ZLinkProviderAuthorityRepository {
                                                                     ZLinkAggregateCommitResult
                                                                             .STALE));
                                                 }
+                                                for (ZLinkAggregateParticipant participant :
+                                                        request.participants()) {
+                                                    ZLinkAggregateRelocationCoordinator
+                                                            .committedAuthorityPayload(
+                                                                    participant.authorityPayload(),
+                                                                    request,
+                                                                    participant.ownerTransition());
+                                                }
                                                 List<ZLinkStoreCondition> conditions =
                                                         new ArrayList<>();
                                                 conditions.add(
@@ -3630,10 +3638,16 @@ final class ZLinkProviderAuthorityRepository {
                                                         marker.ownerTransition()
                                                                 == ZLinkAuthorityGenerationTransition
                                                                         .NEW_OWNER;
+                                                byte[] committedPayload =
+                                                        ZLinkAggregateRelocationCoordinator
+                                                                .committedAuthorityPayload(
+                                                                        payload,
+                                                                        request,
+                                                                        marker.ownerTransition());
                                                 AuthorityRecord next =
                                                         moves
                                                                 ? current.relocatedTo(
-                                                                        payload,
+                                                                        committedPayload,
                                                                         marker
                                                                                 .targetAuthorityOwnerGeneration(),
                                                                         request.targetOwner(),
@@ -3641,7 +3655,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                         request
                                                                                 .targetDescriptorLifecycleGeneration())
                                                                 : current.normalizePreserved(
-                                                                        payload, Optional.empty());
+                                                                        committedPayload,
+                                                                        Optional.empty());
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         List.of(
@@ -3686,7 +3701,10 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkAggregateParticipant participant,
             ZLinkAggregatePrepareRequest request,
             byte[] payload) {
-        if (!Arrays.equals(current.payload(), payload)
+        byte[] committedPayload =
+                ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
+                        payload, request, participant.ownerTransition());
+        if (!Arrays.equals(current.payload(), committedPayload)
                 || current.objectGeneration() != participant.objectGeneration()
                 || current.allocation().state() != ZLinkPlacementAllocationState.ACTIVE
                 || current.visibleStoreVersion() != null) {

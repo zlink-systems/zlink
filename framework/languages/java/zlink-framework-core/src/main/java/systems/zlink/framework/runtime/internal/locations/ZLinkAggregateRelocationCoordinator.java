@@ -1050,7 +1050,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                     || generation != targetGeneration)
                 throw new IllegalArgumentException(
                         "Preserved authority owner differs from target fence");
-            return application;
+            return payload;
         }
         if (actor.isPresent()) {
             var value = actor.orElseThrow();
@@ -1088,6 +1088,22 @@ public final class ZLinkAggregateRelocationCoordinator {
                         targetDescriptor.rid(),
                         targetGeneration,
                         value.activationRecoveryState());
+    }
+
+    /** Returns the authority payload bytes that an aggregate commit publishes. */
+    public static byte[] committedAuthorityPayload(
+            byte[] sealedPayload,
+            ZLinkAggregatePrepareRequest request,
+            ZLinkAuthorityGenerationTransition transition) {
+        Objects.requireNonNull(sealedPayload, "sealedPayload");
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(transition, "transition");
+        return projectAuthorityPayload(
+                sealedPayload,
+                request.targetDescriptor(),
+                request.targetDescriptorLifecycleGeneration(),
+                request.targetOwner(),
+                transition);
     }
 
     private CompletionStage<Prepared> prepareAuthority(
@@ -1141,26 +1157,6 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                             .relocationId()
                                                             .equals(request.aggregateId()))
                                     .findFirst();
-                    if (captured.isEmpty()) {
-                        mutations.replaceAll(
-                                participant ->
-                                        new ZLinkAggregateParticipant(
-                                                participant.authorityKey(),
-                                                participant.objectGeneration(),
-                                                participant.sourceAuthorityOwnerGeneration(),
-                                                participant.expectedStoreVersion(),
-                                                participant.ownerTransition(),
-                                                projectAuthorityPayload(
-                                                        participant.authorityPayload(),
-                                                        request.targetDescriptor(),
-                                                        request
-                                                                .targetDescriptorLifecycleGeneration(),
-                                                        request.targetOwner(),
-                                                        participant.ownerTransition()),
-                                                participant.membershipMutation(),
-                                                null,
-                                                participant.casStoreVersion()));
-                    }
                     byte[] digest = ZLinkAggregateInventoryStore.digest(mutations);
                     if (captured.isPresent()
                             && !captured.get()

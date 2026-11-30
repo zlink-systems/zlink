@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEn
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -2429,7 +2430,17 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         current.authorityOwnerGeneration(),
                                         current.storeVersion(),
                                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                                        new byte[] {2},
+                                        new ZLinkServiceAuthorityPayloadCodec()
+                                                .encodeUser(
+                                                        ZLinkServiceAuthorityPayloadCodec.State
+                                                                .READY,
+                                                        "room",
+                                                        "relocated-room",
+                                                        owner.ownerId(),
+                                                        owner.leaseGeneration(),
+                                                        "game",
+                                                        source.rid(),
+                                                        source.lifecycleGeneration()),
                                         new byte[] {'[', ']'})),
                         new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                         target.lifecycleGeneration(),
@@ -4119,7 +4130,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         1,
                         seeded.putVersions().get(authority).value(),
                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                        new byte[] {11},
+                        sourceActorPayload(
+                                ZLinkAuthorityKeyCodec.decode(authorityContractKey).id(),
+                                owner.token(),
+                                new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-a")),
+                                1),
                         new byte[] {12});
         var request =
                 new ZLinkAggregatePrepareRequest(
@@ -4877,7 +4892,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 count);
         var participants = new ArrayList<ZLinkAggregateParticipant>();
         for (int index = 0; index < count; index++) {
-            String key = ZLinkAuthorityKeyCodec.actor("authority-%04d".formatted(index));
+            String actorId = "authority-%04d".formatted(index);
+            String key = ZLinkAuthorityKeyCodec.actor(actorId);
+            byte[] authorityPayload = sourceActorPayload(actorId, owner, target, 1);
             var stored =
                     assertInstanceOf(
                             systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied.class,
@@ -4887,7 +4904,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                     List.of(
                                                             new ZLinkStorePut(
                                                                     authorityKey(key),
-                                                                    seed,
+                                                                    authorityRecordWithPayload(
+                                                                            seed, authorityPayload),
                                                                     null))),
                                             () -> false)
                                     .toCompletableFuture()
@@ -4902,7 +4920,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             1,
                             stored.putVersions().get(authorityKey(key)).value(),
                             transition,
-                            new byte[] {11},
+                            authorityPayload,
                             new byte[] {12}));
         }
         return new AggregateFixture(
@@ -4916,6 +4934,21 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         1,
                         ZLinkPlacementCapacityBundle.actor(count),
                         owner));
+    }
+
+    private static byte[] authorityRecordWithPayload(byte[] seed, byte[] payload) {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        try {
+            var record = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(seed);
+            var payloadRecord =
+                    (com.fasterxml.jackson.databind.node.ObjectNode)
+                            json.readTree(encodedAuthorityRecord(payload));
+            record.set("payload", payloadRecord.path("payload"));
+            return json.writeValueAsBytes(record);
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException(
+                    "aggregate fixture authority payload is invalid", failure);
+        }
     }
 
     private static final class PausedParticipantStore implements ZLinkLocationStore, AutoCloseable {
@@ -4988,6 +5021,26 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 ZLinkAuthorityGenerationTransition.PRESERVE,
                 authorityPayload,
                 membershipMutation);
+    }
+
+    private static byte[] sourceActorPayload(
+            String actorId,
+            ZLinkLocationOwnerToken owner,
+            ZLinkMeshNodeDescriptorKey descriptor,
+            long nodeGeneration) {
+        return new ZLinkActorAuthorityPayloadCodec()
+                .encode(
+                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                        "actor",
+                        actorId,
+                        "spot",
+                        1,
+                        1,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        nodeGeneration);
     }
 
     // Mirrors the production ZLinkProviderAuthorityRepository.authorityKey()

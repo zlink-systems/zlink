@@ -47,8 +47,8 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                 new ZLinkServiceAuthorityPayloadCodec()
                         .decode(participant.authorityPayload())
                         .orElseThrow();
-        assertEquals("owner-b", stagedOwner.ownerId());
-        assertEquals(12, stagedOwner.ownerLeaseGeneration());
+        assertEquals("owner-a", stagedOwner.ownerId());
+        assertEquals(6, stagedOwner.ownerLeaseGeneration());
 
         var published =
                 coordinator
@@ -251,7 +251,12 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                         participant.authorityKey(),
                         new ZLinkAuthoritySnapshot(
                                 "committed-" + participant.authorityKey(),
-                                participant.authorityPayload(),
+                                ZLinkAggregateRelocationCoordinator.projectAuthorityPayload(
+                                        participant.authorityPayload(),
+                                        prepared.targetDescriptor(),
+                                        prepared.targetDescriptorLifecycleGeneration(),
+                                        prepared.targetOwner(),
+                                        participant.ownerTransition()),
                                 participant.objectGeneration(),
                                 participant.sourceAuthorityOwnerGeneration() + 1,
                                 prepared.targetOwner().ownerId(),
