@@ -745,7 +745,7 @@ pattern_msg_sizes() {
   if [[ -n "${PERF_MSG_SIZES:-}" ]]; then
     echo "${PERF_MSG_SIZES}"
   else
-    echo "64,256,1024,4096,65536,131072"
+    echo "64,256,1024,4096,16384,65536"
   fi
 }
 
