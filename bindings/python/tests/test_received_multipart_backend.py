@@ -1,21 +1,29 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import asyncio
-from pathlib import Path
 
 import zlink
 
 
-def test_native_receive_starts_with_two_inline_parts():
-    native_source = (
-        Path(__file__).resolve().parents[1]
-        / "src/zlink/_native/_zlink_native.c"
-    ).read_text()
-
-    assert "#define RECEIVED_INLINE_PARTS 2" in native_source
-    assert "zlink_msg_t inline_parts[RECEIVED_INLINE_PARTS];" in native_source
-    assert "received->capacity = 2;" in native_source
-    assert native_source.count("ensure_received_capacity (&received, 2)") == 3
+def test_native_receive_inline_and_heap_parts_close_independently():
+    # 1 and 2 parts use the inline native storage, 3 parts the heap path.
+    with (
+        zlink.create_context() as context,
+        zlink.create_pair_socket(context) as sender,
+        zlink.create_pair_socket(context) as receiver,
+        zlink.create_received() as received,
+    ):
+        sender.options.linger_ms = receiver.options.linger_ms = 0
+        receiver.options.receive_timeout_ms = 1000
+        receiver.bind("inproc://inline-heap-parts")
+        sender.connect("inproc://inline-heap-parts")
+        for payloads in ([b"one"], [b"head", b""], [b"a", b"b", b"c"]):
+            sender.send().messages(*payloads).submit_sync()
+            assert receiver.recv_into(received)
+            parts = received.parts
+            assert [part.to_bytes() for part in parts] == payloads
+            parts[0].close()
+            assert [part.to_bytes() for part in parts[1:]] == payloads[1:]
 
 
 def test_router_recv_into_uses_trusted_core_routing_id(monkeypatch):

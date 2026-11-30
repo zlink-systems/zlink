@@ -1084,7 +1084,7 @@ static int ensure_received_capacity (received_parts_t *received, size_t required
         return 0;
     if (received->capacity == 0 && required <= RECEIVED_INLINE_PARTS) {
         received->parts = received->inline_parts;
-        received->capacity = 2;
+        received->capacity = RECEIVED_INLINE_PARTS;
         return 0;
     }
     zlink_msg_t *next = received->parts == received->inline_parts
@@ -1233,7 +1233,7 @@ static int recv_owner (unsigned long long handle_value, int flags,
     received_parts_t received = {0};
 
     memset (&routing_copy, 0, sizeof (routing_copy));
-    if (ensure_received_capacity (&received, 2) != 0) {
+    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
         PyErr_NoMemory ();
         return -1;
     }
@@ -1325,7 +1325,7 @@ static PyObject *router_recv_owner (unsigned long long handle_value, int flags)
     received_parts_t received = {0};
 
     memset (&routing_copy, 0, sizeof (routing_copy));
-    if (ensure_received_capacity (&received, 2) != 0) {
+    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
         PyErr_NoMemory ();
         return NULL;
     }
@@ -1468,7 +1468,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
 
     memset (&routing_copy, 0, sizeof (routing_copy));
     memset (topic, 0, sizeof (topic));
-    if (ensure_received_capacity (&received, 2) != 0) {
+    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
         PyErr_NoMemory ();
         return NULL;
     }
