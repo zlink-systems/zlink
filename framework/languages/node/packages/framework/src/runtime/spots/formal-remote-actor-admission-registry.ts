@@ -4,8 +4,7 @@ import type { ActorRef, RoutingId, ZLinkActor, ZLinkActorJoinOperationId } from 
 import type { ZLinkRemoteBoundSessionTarget } from '../actors/actor-runtime-state';
 import type { ZLinkDeferredJoinCompletion } from '../actors/deferred-join-completion';
 import type { ZLinkActorRequestTerminal } from './spot-actor-packet-dispatch';
-
-const ADMISSION_RETENTION_MS = 30_000;
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 
 /**
  * One production-ingress arrival parked at the target between admission
@@ -88,7 +87,7 @@ export interface ZLinkFormalRemoteActorAdmissionRecord {
 }
 
 interface ZLinkFormalRemoteActorAdmissionEntry extends ZLinkFormalRemoteActorAdmissionRecord {
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
   readonly resolveResult: (result: ZLinkFormalRemoteActorAdmissionResult) => void;
   admission: ZLinkFormalRemoteActorAdmission;
   state: ZLinkFormalRemoteActorAdmissionState;
@@ -113,6 +112,8 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
   //  the older attempt — newest attempt wins.
   private readonly byObject = new Map<string, string>();
 
+  constructor(private readonly defaultRequestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {}
+
   get(transferId: string): ZLinkFormalRemoteActorAdmissionEntry | undefined {
     return this.admissions.get(transferId);
   }
@@ -132,8 +133,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const entry = this.admissions.get(transferId);
     if (entry === undefined) return;
     if (entry.state === 'committed') {
-      clearTimeout(entry.timer);
-      entry.timer = this.scheduleExpiry(transferId);
+      this.restartExpiry(entry, transferId);
     } else {
       this.abort(transferId);
       this.delete(transferId);
@@ -148,9 +148,14 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
   }
 
   private scheduleExpiry(transferId: string): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => this.delete(transferId), ADMISSION_RETENTION_MS);
+    const timer = setTimeout(() => this.delete(transferId), this.defaultRequestTimeoutMs);
     timer.unref();
     return timer;
+  }
+
+  private restartExpiry(entry: ZLinkFormalRemoteActorAdmissionEntry, transferId: string): void {
+    clearTimeout(entry.timer);
+    entry.timer = this.scheduleExpiry(transferId);
   }
 
   begin(input: ZLinkFormalRemoteActorAdmission): {
@@ -228,12 +233,10 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const resultTask = new Promise<ZLinkFormalRemoteActorAdmissionResult>((resolve) => {
       resolveResult = resolve;
     });
-    const timer = this.scheduleExpiry(input.transferId);
     const entry = {
       admission: input,
       state,
       resultTask,
-      timer,
       resolveResult,
       parked: [],
       migrated: false
@@ -320,6 +323,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const entry = this.admissions.get(transferId);
     if (entry === undefined || entry.state === 'aborted' || entry.state === 'committed') return;
     entry.state = outcome.accepted ? 'admitted' : 'rejected';
+    this.restartExpiry(entry, transferId);
     entry.result = {
       accepted: outcome.accepted,
       actorRef: { ...outcome.actorRef },
@@ -346,6 +350,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     entry.state = 'failed';
     entry.result = { error };
     entry.resolveResult(entry.result);
+    this.restartExpiry(entry, transferId);
     this.failParked(entry, error);
   }
 

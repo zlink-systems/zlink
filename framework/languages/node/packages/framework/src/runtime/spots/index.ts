@@ -354,7 +354,7 @@ export class DefaultZLinkSpotManager {
   private readonly actorMembership: ZLinkSpotActorMembership;
   private readonly activationLifecycle: ZLinkSpotActivationLifecycle;
 
-  readonly formalRemoteActorAdmissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+  readonly formalRemoteActorAdmissions: ZLinkFormalRemoteActorAdmissionRegistry;
   private readonly pendingInstanceMaterializations = new Map<
     string,
     Promise<ZLinkSpotActivation>
@@ -388,6 +388,9 @@ export class DefaultZLinkSpotManager {
       throw new ZLinkConfigurationException('Spot manager requires a detached task runner.');
     }
     this.activations = new ZLinkSpotActivationRegistry(options.metrics);
+    this.formalRemoteActorAdmissions = new ZLinkFormalRemoteActorAdmissionRegistry(
+      options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    );
     this.factories = new Set(options.spotFactories);
     this.workerRuntime = options.workerRuntime ?? new ZLinkWorkerRuntime();
     this.locationClaim = new ZLinkSpotLocationClaim({

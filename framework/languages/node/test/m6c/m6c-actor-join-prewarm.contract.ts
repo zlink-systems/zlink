@@ -281,6 +281,22 @@ test('committed Join replay retention starts at the attempt terminal', (t) => {
   assert.equal(registry.get('commit-retention'), undefined);
 });
 
+test('admission retention uses the target default request timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('configured-retention'));
+  t.mock.timers.tick(10);
+  assert.ok(registry.get('configured-retention'));
+  registry.complete('configured-retention', { accepted: true, actorRef: fallbackRef() });
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('configured-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('configured-retention'), undefined);
+});
+
 /**
  * `dispatch()` yields at least one microtask tick before reaching the
  * missing-actor/park branch (its production code awaits an optional
