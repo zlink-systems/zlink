@@ -4294,8 +4294,83 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertInstanceOf(ZLinkAggregateConflict.class, result);
     }
 
+    @RepeatedTest(20)
+    void malformedParticipantFailsAggregateCommitWithoutStoreWrites() {
+        var store = new FailingParticipantStore(new ZLinkInMemoryProviderLocationStore(), null);
+        var fixture =
+                preparedFixture(
+                        1,
+                        UUID.randomUUID(),
+                        1,
+                        ZLinkAuthorityGenerationTransition.PRESERVE,
+                        store);
+        var valid = fixture.request();
+        var participant = valid.participants().getFirst();
+        var request =
+                new ZLinkAggregatePrepareRequest(
+                        valid.aggregateId(),
+                        valid.aggregateGeneration(),
+                        List.of(
+                                new ZLinkAggregateParticipant(
+                                        participant.authorityKey(),
+                                        participant.objectGeneration(),
+                                        participant.sourceAuthorityOwnerGeneration(),
+                                        participant.expectedStoreVersion(),
+                                        participant.ownerTransition(),
+                                        new byte[] {1},
+                                        participant.membershipMutation())),
+                        valid.targetDescriptor(),
+                        valid.targetDescriptorLifecycleGeneration(),
+                        valid.capacityBundle(),
+                        valid.targetOwner());
+        var repository = fixture.repository();
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        repository
+                                .prepareAggregate(request, () -> false)
+                                .toCompletableFuture()
+                                .join());
+        long writesBeforeCommit = store.writeAttempts;
+
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                repository
+                                        .commitAggregate(prepared.fence(), List.of(), () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+
+        assertAll(
+                () ->
+                        assertEquals(
+                                ZLinkFrameworkErrorKind.DATA_LOST,
+                                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                        .kind()),
+                () -> assertEquals(writesBeforeCommit, store.writeAttempts),
+                () ->
+                        assertEquals(
+                                ZLinkAggregateAbortResult.ABORTED,
+                                repository
+                                        .abortAggregate(prepared.fence(), () -> false)
+                                        .toCompletableFuture()
+                                        .join()));
+    }
+
     @Test
-    void aggregateCommitRetriesAConditionalWriteConflict() {
+    void aggregateCommitRetriesAConditionalWriteConflict() throws IOException {
+        assertAggregateCommitRetriesAConditionalWriteConflict(false);
+    }
+
+    @RepeatedTest(20)
+    void aggregateCommitStoresApplicationPayloadForWrappedPreservedParticipant()
+            throws IOException {
+        assertAggregateCommitRetriesAConditionalWriteConflict(true);
+    }
+
+    private static void assertAggregateCommitRetriesAConditionalWriteConflict(boolean wrapped)
+            throws IOException {
         var delegate = new ZLinkInMemoryProviderLocationStore();
         var store = new FailingParticipantStore(delegate, null, true);
         var owner =
@@ -4355,11 +4430,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkPlacementCapacityBundle.actor(1),
                         owner.token(),
                         version);
-        byte[] canonicalPayload =
-                ZLinkLegacyRelocationAuthorityFixture.publish(
-                        basePayload,
-                        relocationRequest,
-                        ZLinkAuthorityGenerationTransition.PRESERVE);
+        byte[] sealedPayload =
+                wrapped
+                        ? ZLinkLegacyRelocationAuthorityFixture.publish(
+                                basePayload,
+                                relocationRequest,
+                                ZLinkAuthorityGenerationTransition.PRESERVE)
+                        : basePayload;
         var participant =
                 new ZLinkAggregateParticipant(
                         authorityAContractKey,
@@ -4367,7 +4444,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         1,
                         version,
                         ZLinkAuthorityGenerationTransition.PRESERVE,
-                        canonicalPayload,
+                        sealedPayload,
                         new byte[] {'[', ']'});
         var request =
                 new ZLinkAggregatePrepareRequest(
@@ -4412,7 +4489,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 .read(authorityAContractKey, () -> false)
                                 .toCompletableFuture()
                                 .join());
-        assertArrayEquals(canonicalPayload, visible.payload());
+        var stored =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        delegate.read(authorityKey, () -> false).toCompletableFuture().join());
+        var record =
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(stored.value().bytes());
+        assertArrayEquals(basePayload, record.path("payload").binaryValue());
+        assertArrayEquals(basePayload, visible.payload());
     }
 
     @RepeatedTest(20)
@@ -5367,6 +5451,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         private boolean failCommitOnce;
         private int failingWrites;
         private int failingCommits;
+        private long writeAttempts;
 
         private FailingParticipantStore(ZLinkLocationStore delegate, String failingAuthority) {
             this(delegate, failingAuthority, false);
@@ -5388,6 +5473,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            writeAttempts++;
             boolean writesFailingParticipant =
                     failingKey != null
                             && request.mutations().stream()

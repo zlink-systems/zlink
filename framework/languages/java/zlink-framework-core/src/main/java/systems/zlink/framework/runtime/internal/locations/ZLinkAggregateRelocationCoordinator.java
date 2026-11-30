@@ -1014,6 +1014,19 @@ public final class ZLinkAggregateRelocationCoordinator {
     }
 
     /** Returns the authority payload bytes that an aggregate commit publishes. */
+    public static List<byte[]> committedAuthorityPayloads(ZLinkAggregatePrepareRequest request) {
+        return request.participants().stream()
+                .map(
+                        participant ->
+                                committedAuthorityPayload(
+                                        participant.authorityPayload(),
+                                        request.targetDescriptor(),
+                                        request.targetDescriptorLifecycleGeneration(),
+                                        request.targetOwner(),
+                                        participant.ownerTransition()))
+                .toList();
+    }
+
     public static byte[] committedAuthorityPayload(
             byte[] sealedPayload,
             ZLinkMeshNodeDescriptorKey targetDescriptor,
@@ -1032,7 +1045,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                 new systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec();
         var spot = spotCodec.decode(application);
         if (actor.isEmpty() && spot.isEmpty())
-            throw new IllegalArgumentException("Relocation authority payload is invalid");
+            throw new RelocationDataLostException("Relocation authority payload is invalid");
         if (transition == ZLinkAuthorityGenerationTransition.PRESERVE) {
             String ownerId =
                     actor.isPresent() ? actor.get().ownerId() : spot.orElseThrow().ownerId();
@@ -1054,7 +1067,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                     || generation != targetGeneration)
                 throw new IllegalArgumentException(
                         "Preserved authority owner differs from target fence");
-            return sealedPayload;
+            return application;
         }
         if (actor.isPresent()) {
             var value = actor.orElseThrow();

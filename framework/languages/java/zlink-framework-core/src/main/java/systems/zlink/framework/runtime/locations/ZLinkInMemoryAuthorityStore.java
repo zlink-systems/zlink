@@ -1060,6 +1060,7 @@ final class ZLinkInMemoryAuthorityStore {
                                 ZLinkOwnerLeaseRecordCodec.valueCondition(
                                         owner.ownerId(), owner.leaseGeneration()));
                     }
+                    List<byte[]> committedPayloads;
                     try {
                         ZLinkAggregateCommitBatch.create(
                                 fence,
@@ -1073,23 +1074,12 @@ final class ZLinkInMemoryAuthorityStore {
                                                                 .get(index)
                                                                 .authorityKey())
                                                 .allocation);
+                        committedPayloads =
+                                ZLinkAggregateRelocationCoordinator.committedAuthorityPayloads(
+                                        state.request);
                     } catch (ZLinkFrameworkException failure) {
                         return CompletableFuture.failedFuture(failure);
                     }
-                    List<byte[]> committedPayloads =
-                            state.request.participants().stream()
-                                    .map(
-                                            participant ->
-                                                    ZLinkAggregateRelocationCoordinator
-                                                            .committedAuthorityPayload(
-                                                                    participant.authorityPayload(),
-                                                                    state.request
-                                                                            .targetDescriptor(),
-                                                                    state.request
-                                                                            .targetDescriptorLifecycleGeneration(),
-                                                                    state.request.targetOwner(),
-                                                                    participant.ownerTransition()))
-                                    .toList();
                     relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));
                     for (var row : replies) {
                         if (relocationReplies.containsKey(row.key())) {

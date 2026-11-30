@@ -1,10 +1,12 @@
 package systems.zlink.framework.runtime.locations;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -101,6 +103,49 @@ final class ZLinkInMemoryAggregateCapacityTest {
                 sourcePayload,
                 request.participants().getFirst().authorityPayload(),
                 "the sealed participant bytes remain source-owned");
+    }
+
+    @RepeatedTest(20)
+    void malformedParticipantFailsAggregateCommitWithoutChangingAuthority() throws Exception {
+        var fixture = fixture();
+        var request =
+                aggregateRequest(
+                        UUID.randomUUID(), fixture.current, fixture.target, new byte[] {1});
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(request, () -> false)
+                                .toCompletableFuture()
+                                .join());
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.store
+                                        .commitAggregate(prepared.fence(), List.of(), () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+
+        var unchanged = current(fixture);
+        assertAll(
+                () ->
+                        assertEquals(
+                                ZLinkFrameworkErrorKind.DATA_LOST,
+                                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                        .kind()),
+                () -> assertEquals(fixture.current.storeVersion(), unchanged.storeVersion()),
+                () -> assertArrayEquals(fixture.current.payload(), unchanged.payload()),
+                () -> assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9)),
+                () -> assertEquals(0, fixture.store.activeCapacity(TARGET_DESCRIPTOR, 9)),
+                () ->
+                        assertEquals(
+                                ZLinkAggregateAbortResult.ABORTED,
+                                fixture.store
+                                        .abortAggregate(prepared.fence(), () -> false)
+                                        .toCompletableFuture()
+                                        .join()));
     }
 
     @Test
