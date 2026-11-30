@@ -535,8 +535,21 @@ TEST (ZLinkFrameworkInMemoryLocationStore, CapacityUnderflowReportsCorruptionWit
 
     runtime::in_memory_location_repository_test_access_t::clear_actor_pending_capacity (
       store, request.target);
+    const auto capacity_before =
+      store.list_mesh_nodes ("play").result ().value ().items.front ().capacity.actors;
     EXPECT_THROW (store.abort ({request.key, reservation->fence}).result ().value (),
                   framework_exception_t);
+    try {
+        (void) store.abort ({request.key, reservation->fence}).result ().value ();
+        FAIL () << "underflow retry unexpectedly changed the reservation";
+    }
+    catch (const framework_exception_t &error) {
+        EXPECT_EQ (framework_error_kind_t::data_lost, error.kind ());
+    }
+    const auto capacity_after =
+      store.list_mesh_nodes ("play").result ().value ().items.front ().capacity.actors;
+    EXPECT_EQ (capacity_before.reserved, capacity_after.reserved);
+    EXPECT_EQ (capacity_before.active, capacity_after.active);
     const auto authority = std::get<authority_snapshot_t> (
       store.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
     EXPECT_EQ (reservation->creating.store_version, authority.store_version);
@@ -565,6 +578,8 @@ TEST (ZLinkFrameworkInMemoryLocationStore, CreationRejectionUnderflowPreservesAu
       operation, {std::byte{'n'}}, std::chrono::system_clock::now () + std::chrono::seconds (30)};
     runtime::in_memory_location_repository_test_access_t::clear_actor_pending_capacity (
       store, request.target);
+    const auto capacity_before =
+      store.list_mesh_nodes ("play").result ().value ().items.front ().capacity.actors;
 
     EXPECT_THROW (
       store
@@ -572,6 +587,21 @@ TEST (ZLinkFrameworkInMemoryLocationStore, CreationRejectionUnderflowPreservesAu
         .result ()
         .value (),
       framework_exception_t);
+    try {
+        (void) store
+          .complete_creation (
+            {request.key, reserved.fence, object_creation_rejected_t{publication}})
+          .result ()
+          .value ();
+        FAIL () << "underflow retry unexpectedly changed the reservation";
+    }
+    catch (const framework_exception_t &error) {
+        EXPECT_EQ (framework_error_kind_t::data_lost, error.kind ());
+    }
+    const auto capacity_after =
+      store.list_mesh_nodes ("play").result ().value ().items.front ().capacity.actors;
+    EXPECT_EQ (capacity_before.reserved, capacity_after.reserved);
+    EXPECT_EQ (capacity_before.active, capacity_after.active);
     const auto authority = std::get<authority_snapshot_t> (
       store.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
     EXPECT_EQ (reserved.creating.store_version, authority.store_version);
@@ -613,8 +643,21 @@ TEST (ZLinkFrameworkInMemoryLocationStore, EndedReservationUnderflowPreservesAut
                  .status);
     runtime::in_memory_location_repository_test_access_t::clear_actor_pending_capacity (
       store, request.target);
+    const auto capacity_before =
+      store.list_mesh_nodes ("play").result ().value ().items.front ().capacity.actors;
 
     EXPECT_THROW (store.reserve (request).result ().value (), framework_exception_t);
+    try {
+        (void) store.reserve (request).result ().value ();
+        FAIL () << "underflow retry unexpectedly changed the reservation";
+    }
+    catch (const framework_exception_t &error) {
+        EXPECT_EQ (framework_error_kind_t::data_lost, error.kind ());
+    }
+    const auto capacity_after =
+      store.list_mesh_nodes ("play").result ().value ().items.front ().capacity.actors;
+    EXPECT_EQ (capacity_before.reserved, capacity_after.reserved);
+    EXPECT_EQ (capacity_before.active, capacity_after.active);
     const auto authority = std::get<authority_snapshot_t> (
       store.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
     EXPECT_EQ (reserved.creating.store_version, authority.store_version);
