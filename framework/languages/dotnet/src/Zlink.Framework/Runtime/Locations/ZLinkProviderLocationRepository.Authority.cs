@@ -1812,20 +1812,30 @@ internal sealed partial class ZLinkProviderLocationRepository
                 target.OwnerCondition,
             };
             for (var index = 0; index < request.Participants.Count; index++)
+            {
+                var participant = request.Participants[index];
+                var authority = authorities[index]!.Snapshot;
+                var payload = ZLinkAggregateParticipantPayload.Commit(
+                    authority.Allocation.ObjectKind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    request.TargetOwner,
+                    request.TargetDescriptor,
+                    request.TargetDescriptorLifecycleGeneration
+                );
                 if (
-                    (
-                        await AddMembershipCommitConditionsAsync(
-                                request.Participants[index].AuthorityPayload,
-                                authorities[index]!.Snapshot,
-                                conditions,
-                                cancellationToken,
-                                request
-                            )
-                            .ConfigureAwait(false)
-                    )
+                    await AddMembershipCommitConditionsAsync(
+                            payload,
+                            authority,
+                            conditions,
+                            cancellationToken,
+                            request
+                        )
+                        .ConfigureAwait(false)
                     is not null
                 )
                     return ZLinkAggregateCommitResult.Stale;
+            }
             var mutations = new List<ZLinkStoreMutation>();
             // authorities[index].Meta already carries both generation values
             // for this exact read (checklist C-2b: no separate GenerationKey
@@ -2048,7 +2058,14 @@ internal sealed partial class ZLinkProviderLocationRepository
                                 Encode(
                                     authority.Meta.WithoutParticipantFence() with
                                     {
-                                        Payload = participant.AuthorityPayload.ToArray(),
+                                        Payload = ZLinkAggregateParticipantPayload.Commit(
+                                            authority.Meta.Allocation.ObjectKind,
+                                            participant.OwnerTransition,
+                                            participant.AuthorityPayload.Span,
+                                            request.TargetOwner,
+                                            request.TargetDescriptor,
+                                            request.TargetDescriptorLifecycleGeneration
+                                        ),
                                         Aggregate = aggregate.Header.ApplyRelocation(
                                             authority.Meta.Aggregate,
                                             participant.AcceptedRequests
@@ -2280,7 +2297,14 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (
             !CryptographicOperations.FixedTimeEquals(
                 authority.Snapshot.Payload.Span,
-                participant.AuthorityPayload.Span
+                ZLinkAggregateParticipantPayload.Commit(
+                    authority.Meta.Allocation.ObjectKind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    aggregate.Header.TargetOwner,
+                    aggregate.Header.TargetDescriptor,
+                    aggregate.Header.TargetDescriptorLifecycleGeneration
+                )
             )
         )
             return false;
@@ -4617,7 +4641,6 @@ internal sealed partial class ZLinkProviderLocationRepository
                 return null;
             var found = ((ZLinkStoreReadResult.Found)first).Value;
             var meta = DecodeAuthorityMeta(found.Bytes);
-            ReadOnlyMemory<byte> payloadBytes = meta.Payload;
             if (projectCommittedAggregate && meta.AggregateFence is { } aggregateFence)
             {
                 var aggregate = await ReadRecordAsync<AggregateRecord>(
@@ -4687,7 +4710,14 @@ internal sealed partial class ZLinkProviderLocationRepository
                         == ZLinkAuthorityGenerationTransition.NewOwner;
                     meta = meta with
                     {
-                        Payload = participant.Payload.ToArray(),
+                        Payload = ZLinkAggregateParticipantPayload.Commit(
+                            meta.Allocation.ObjectKind,
+                            participant.Metadata.OwnerTransition,
+                            participant.Payload.Span,
+                            aggregate.Record.Header.TargetOwner,
+                            aggregate.Record.Header.TargetDescriptor,
+                            aggregate.Record.Header.TargetDescriptorLifecycleGeneration
+                        ),
                         Aggregate = aggregate.Record.Header.ApplyRelocation(
                             meta.Aggregate,
                             participant.Metadata.AcceptedRequests
@@ -4712,14 +4742,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                             }
                             : meta.Allocation,
                     };
-                    payloadBytes = participant.Payload;
                 }
             }
             return new StoredAuthority(
                 key,
                 meta,
                 found.Version,
-                Snapshot(meta, found.Version, found.StoreNow, payloadBytes)
+                Snapshot(meta, found.Version, found.StoreNow, meta.Payload)
             );
         }
         throw new IOException($"Authority '{key.Value}' changed continuously while it was read.");

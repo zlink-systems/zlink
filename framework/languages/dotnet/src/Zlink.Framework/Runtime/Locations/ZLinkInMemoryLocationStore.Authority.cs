@@ -1143,28 +1143,35 @@ internal sealed partial class ZLinkInMemoryLocationStore
             )
                 return ZLinkAggregateCommitResult.Stale;
 
-            if (
-                aggregate.Request.Participants.Any(participant =>
-                    MembershipCommitFailure(
-                        participant.AuthorityPayload,
-                        _authorities[participant.Key.Value],
-                        now,
-                        aggregate.Request
-                    )
-                        is not null
-                )
-            )
-                return ZLinkAggregateCommitResult.Stale;
-
-            foreach (var participant in aggregate.Request.Participants)
+            var participants = aggregate.Request.Participants;
+            var committedPayloads = new byte[participants.Count][];
+            for (var index = 0; index < participants.Count; index++)
             {
+                var participant = participants[index];
+                var current = _authorities[participant.Key.Value];
+                var payload = ZLinkAggregateParticipantPayload.Commit(
+                    current.Allocation.ObjectKind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    aggregate.Request.TargetOwner,
+                    aggregate.Request.TargetDescriptor,
+                    aggregate.Request.TargetDescriptorLifecycleGeneration
+                );
+                if (MembershipCommitFailure(payload, current, now, aggregate.Request) is not null)
+                    return ZLinkAggregateCommitResult.Stale;
+                committedPayloads[index] = payload;
+            }
+
+            for (var index = 0; index < participants.Count; index++)
+            {
+                var participant = participants[index];
                 var current = _authorities[participant.Key.Value];
                 var changesOwner =
                     participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner;
                 var stored = current with
                 {
                     StoreVersion = Next(ref _authorityRevision).ToString(),
-                    Payload = participant.AuthorityPayload.ToArray(),
+                    Payload = committedPayloads[index],
                     Relocation = aggregate.Request.ApplyRelocation(current.Relocation, participant),
                     AuthorityOwnerGeneration = changesOwner
                         ? aggregate.TargetAuthorityOwnerGenerations[participant.Key]
