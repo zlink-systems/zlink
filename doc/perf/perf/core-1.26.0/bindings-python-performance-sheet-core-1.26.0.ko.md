@@ -110,56 +110,56 @@ Core 1.26.0에서 병합한 Python 성능 PR(러너 포함):
 상태 값과 기록 방법은 template §8을 따른다. 셀 값은 C 대비 처리량 비율이고, 메모는 `상태 크기평균/latency 크기평균 · 측정 기록`이다.
 
 - perf 경로: `bindings/python/perf`
-- Single 상태: `PAIR만 측정(6 transport 미달), 나머지 미측정`
+- Single 상태: `7 pattern × 6 transport 측정(p62bpy, main d65ec9d529, C·Python 번갈아 1회). PAIR·PUBSUB 보류(개선 2회 뒤), 나머지 5 pattern 미달(개선 진행 중)`
 - Multi 상태: `미측정`
-- 다음 작업: PAIR는 다른 패턴을 끝낸 뒤 다시 본다(2026-11-29 대표님). 다음은 Single `PUBSUB`부터 template §9 표 순서로 진행한다.
+- 다음 작업: 미달 셀은 모두 64B~1KiB(셀 최소 35% 미달)와 inproc(크기 평균 14~27%)이다. 언어별 병렬 개선(template §7.4 3)으로 Single 메시지당 고정 비용과 Multi를 진행한다.
 
 ### 5.1 Single suite
 
 | Transport | Pattern | 64 | 256 | 1024 | 65536 | 131072 | 262144 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|-------|--------|--------|------------------|
-| `tcp` | `PAIR` | 5.9% | 11.5% | 26.2% | 100.5% | 139.7% | 114.1% | 미달 66.3%/lat0.49× · p2python(#6181 포함 main 826f58ce9f, C 번갈아 3회 중앙값) |
-| `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `PAIR` | 6.7% | 10.9% | 15.6% | 100.6% | 155.2% | 112.3% | 미달 66.9%/lat0.42× · p2python(#6181 포함 main 826f58ce9f, C 번갈아 3회 중앙값) |
-| `ws` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `PAIR` | 6.5% | 12.3% | 24.5% | 101.5% | 101.6% | 102.3% | 미달 58.1%/lat0.51× · p2python(#6181 포함 main 826f58ce9f, C 번갈아 3회 중앙값) |
-| `wss` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `PAIR` | 7.1% | 15.4% | 45.3% | 93.8% | 97.6% | 98.8% | 미달 59.7%/lat0.53× · p2python(#6181 포함 main 826f58ce9f, C 번갈아 3회 중앙값) |
-| `tls` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `PAIR` | 4.5% | 5.2% | 5.3% | 21.0% | 38.7% | 42.7% | 미달 19.6%/lat8.07× · r23ri(#6194 포함 main, C 번갈아 3회 중앙값) |
-| `inproc` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `PAIR` | 5.0% | 8.5% | 15.1% | 99.0% | 105.6% | 101.0% | 미달 55.7%/lat0.58× · p2python(#6181 포함 main 826f58ce9f, C 번갈아 3회 중앙값) |
-| `ipc` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
+| `tcp` | `PAIR` | 6.7% | 12.9% | 30.4% | 102.3% | 109.0% | 106.2% | 보류 61.245%/lat0.534× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(1차 send 계층 축소 무효·숫자만, 2차 러너 hot loop #6254) 뒤 소형·inproc 미달 · POSDDD: 러너 송신 transient 처리·frame 판정 중복 제거(#6254), 패스스루 `run_one_way_receiver_public_recv` 남음(시험 1) |
+| `tcp` | `PUBSUB` | 8.3% | 13.7% | 27.7% | 103.1% | 98.5% | 117.5% | 보류 61.459%/lat0.522× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(SUB 다중 part native 수신 #6252, PUB 송신 검사 축소 #6256) 뒤 소형·inproc 미달 · POSDDD: 수신 용량 재시도 판정 3곳 → helper 1곳(#6252), C 확장의 topic 256B 초과 Python helper 호출 결합 남음(운영 1), PUB 초기화 사본은 slot 비교 시험으로 묶음(#6256) |
+| `tcp` | `DEALER_DEALER` | 6.9% | 11.7% | 28.0% | 126.4% | 146.1% | 131.1% | 미달 75.044%/lat0.430× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tcp` | `DEALER_ROUTER` | 5.8% | 10.0% | 24.0% | 102.9% | 148.8% | 92.9% | 미달 64.054%/lat0.506× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tcp` | `DEALER_ROUTER_REQREP` | 1.3% | 1.9% | 4.7% | 58.0% | 87.0% | 101.0% | 미달 42.302%/lat1.000× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tcp` | `ROUTER_ROUTER` | 5.4% | 9.7% | 12.9% | 107.1% | 143.2% | 99.5% | 미달 62.974%/lat0.462× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tcp` | `ROUTER_ROUTER_REQREP` | 1.3% | 1.8% | 4.2% | 61.2% | 86.2% | 105.8% | 미달 43.424%/lat0.894× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ws` | `PAIR` | 8.0% | 13.0% | 18.8% | 102.2% | 153.9% | 102.5% | 보류 66.412%/lat0.481× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(1차 send 계층 축소 무효·숫자만, 2차 러너 hot loop #6254) 뒤 소형·inproc 미달 · POSDDD: 러너 송신 transient 처리·frame 판정 중복 제거(#6254), 패스스루 `run_one_way_receiver_public_recv` 남음(시험 1) |
+| `ws` | `PUBSUB` | 8.9% | 10.9% | 19.3% | 92.2% | 99.5% | 94.8% | 보류 54.285%/lat0.550× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(SUB 다중 part native 수신 #6252, PUB 송신 검사 축소 #6256) 뒤 소형·inproc 미달 · POSDDD: 수신 용량 재시도 판정 3곳 → helper 1곳(#6252), C 확장의 topic 256B 초과 Python helper 호출 결합 남음(운영 1), PUB 초기화 사본은 slot 비교 시험으로 묶음(#6256) |
+| `ws` | `DEALER_DEALER` | 7.4% | 12.7% | 17.8% | 99.9% | 113.9% | 110.2% | 미달 60.313%/lat0.468× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ws` | `DEALER_ROUTER` | 6.5% | 9.7% | 15.2% | 102.2% | 154.5% | 105.9% | 미달 65.651%/lat0.457× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ws` | `DEALER_ROUTER_REQREP` | 5.7% | 7.4% | 2.9% | 68.1% | 79.7% | 107.4% | 미달 45.212%/lat0.626× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ws` | `ROUTER_ROUTER` | 6.3% | 9.7% | 15.2% | 101.1% | 154.7% | 103.1% | 미달 65.032%/lat0.442× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ws` | `ROUTER_ROUTER_REQREP` | 5.8% | 7.6% | 5.7% | 66.4% | 73.3% | 104.7% | 미달 43.909%/lat0.651× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `wss` | `PAIR` | 7.6% | 13.7% | 29.3% | 98.8% | 101.7% | 101.7% | 보류 58.798%/lat0.515× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(1차 send 계층 축소 무효·숫자만, 2차 러너 hot loop #6254) 뒤 소형·inproc 미달 · POSDDD: 러너 송신 transient 처리·frame 판정 중복 제거(#6254), 패스스루 `run_one_way_receiver_public_recv` 남음(시험 1) |
+| `wss` | `PUBSUB` | 9.1% | 14.0% | 26.9% | 99.7% | 115.3% | 99.6% | 보류 60.765%/lat0.478× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(SUB 다중 part native 수신 #6252, PUB 송신 검사 축소 #6256) 뒤 소형·inproc 미달 · POSDDD: 수신 용량 재시도 판정 3곳 → helper 1곳(#6252), C 확장의 topic 256B 초과 Python helper 호출 결합 남음(운영 1), PUB 초기화 사본은 slot 비교 시험으로 묶음(#6256) |
+| `wss` | `DEALER_DEALER` | 7.0% | 12.4% | 28.0% | 99.8% | 99.6% | 98.9% | 미달 57.636%/lat0.545× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `wss` | `DEALER_ROUTER` | 6.5% | 10.9% | 24.2% | 98.5% | 83.3% | 98.4% | 미달 53.637%/lat0.595× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `wss` | `DEALER_ROUTER_REQREP` | 5.0% | 7.4% | 7.7% | 86.4% | 88.8% | 102.4% | 미달 49.625%/lat0.550× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `wss` | `ROUTER_ROUTER` | 6.2% | 11.2% | 23.8% | 99.7% | 84.6% | 97.6% | 미달 53.849%/lat0.541× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `wss` | `ROUTER_ROUTER_REQREP` | 4.0% | 7.3% | 5.5% | 83.8% | 88.2% | 102.8% | 미달 48.580%/lat0.558× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tls` | `PAIR` | 8.0% | 17.6% | 47.0% | 98.2% | 94.3% | 100.1% | 보류 60.874%/lat0.541× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(1차 send 계층 축소 무효·숫자만, 2차 러너 hot loop #6254) 뒤 소형·inproc 미달 · POSDDD: 러너 송신 transient 처리·frame 판정 중복 제거(#6254), 패스스루 `run_one_way_receiver_public_recv` 남음(시험 1) |
+| `tls` | `PUBSUB` | 9.7% | 18.6% | 51.2% | 100.9% | 99.6% | 101.0% | 보류 63.486%/lat0.525× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(SUB 다중 part native 수신 #6252, PUB 송신 검사 축소 #6256) 뒤 소형·inproc 미달 · POSDDD: 수신 용량 재시도 판정 3곳 → helper 1곳(#6252), C 확장의 topic 256B 초과 Python helper 호출 결합 남음(운영 1), PUB 초기화 사본은 slot 비교 시험으로 묶음(#6256) |
+| `tls` | `DEALER_DEALER` | 7.8% | 8.4% | 75.9% | 99.6% | 98.3% | 96.5% | 미달 64.400%/lat0.534× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tls` | `DEALER_ROUTER` | 6.7% | 14.6% | 40.5% | 87.0% | 84.6% | 99.7% | 미달 55.529%/lat0.581× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tls` | `DEALER_ROUTER_REQREP` | 1.5% | 3.0% | 6.4% | 81.0% | 88.6% | 102.1% | 미달 47.108%/lat0.572× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tls` | `ROUTER_ROUTER` | 5.8% | 10.2% | 22.1% | 100.0% | 98.3% | 100.1% | 미달 56.092%/lat0.514× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `tls` | `ROUTER_ROUTER_REQREP` | 1.6% | 3.1% | 4.8% | 83.5% | 88.7% | 104.0% | 미달 47.637%/lat0.562× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `inproc` | `PAIR` | 6.5% | 7.2% | 6.4% | 58.0% | 34.2% | 43.9% | 보류 26.054%/lat74.604× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(1차 send 계층 축소 무효·숫자만, 2차 러너 hot loop #6254) 뒤 소형·inproc 미달 · POSDDD: 러너 송신 transient 처리·frame 판정 중복 제거(#6254), 패스스루 `run_one_way_receiver_public_recv` 남음(시험 1) |
+| `inproc` | `PUBSUB` | 8.5% | 8.8% | 7.3% | 15.5% | 32.0% | 45.5% | 보류 19.610%/lat9.689× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(SUB 다중 part native 수신 #6252, PUB 송신 검사 축소 #6256) 뒤 소형·inproc 미달 · POSDDD: 수신 용량 재시도 판정 3곳 → helper 1곳(#6252), C 확장의 topic 256B 초과 Python helper 호출 결합 남음(운영 1), PUB 초기화 사본은 slot 비교 시험으로 묶음(#6256) |
+| `inproc` | `DEALER_DEALER` | 5.4% | 5.4% | 5.6% | 26.1% | 42.8% | 43.8% | 미달 21.506%/lat3.908× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `inproc` | `DEALER_ROUTER` | 6.0% | 7.4% | 5.4% | 21.9% | 32.7% | 13.4% | 미달 14.467%/lat7.033× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `inproc` | `DEALER_ROUTER_REQREP` | 1.5% | 1.5% | 1.6% | 10.6% | 8.5% | 121.6% | 미달 24.204%/lat7.152× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `inproc` | `ROUTER_ROUTER` | 4.2% | 4.7% | 4.9% | 68.0% | 31.2% | 47.1% | 미달 26.685%/lat10.505× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `inproc` | `ROUTER_ROUTER_REQREP` | 1.5% | 1.5% | 1.5% | 10.8% | 36.8% | 104.8% | 미달 26.150%/lat5.760× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ipc` | `PAIR` | 5.5% | 9.1% | 16.7% | 99.1% | 121.7% | 98.5% | 보류 58.428%/lat0.559× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(1차 send 계층 축소 무효·숫자만, 2차 러너 hot loop #6254) 뒤 소형·inproc 미달 · POSDDD: 러너 송신 transient 처리·frame 판정 중복 제거(#6254), 패스스루 `run_one_way_receiver_public_recv` 남음(시험 1) |
+| `ipc` | `PUBSUB` | 7.4% | 10.2% | 15.1% | 95.0% | 103.3% | 110.6% | 보류 56.910%/lat0.532× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) · 개선 2회(SUB 다중 part native 수신 #6252, PUB 송신 검사 축소 #6256) 뒤 소형·inproc 미달 · POSDDD: 수신 용량 재시도 판정 3곳 → helper 1곳(#6252), C 확장의 topic 256B 초과 Python helper 호출 결합 남음(운영 1), PUB 초기화 사본은 slot 비교 시험으로 묶음(#6256) |
+| `ipc` | `DEALER_DEALER` | 5.6% | 9.0% | 17.0% | 102.5% | 109.6% | 102.7% | 미달 57.745%/lat0.545× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ipc` | `DEALER_ROUTER` | 4.8% | 8.0% | 15.4% | 105.5% | 114.6% | 107.3% | 미달 59.276%/lat0.535× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ipc` | `DEALER_ROUTER_REQREP` | 1.3% | 1.6% | 3.2% | 42.1% | 62.5% | 98.8% | 미달 34.905%/lat1.510× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ipc` | `ROUTER_ROUTER` | 4.6% | 7.6% | 10.7% | 103.0% | 128.4% | 108.9% | 미달 60.545%/lat0.666× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
+| `ipc` | `ROUTER_ROUTER_REQREP` | 1.4% | 1.6% | 2.6% | 44.5% | 64.2% | 97.9% | 미달 35.360%/lat1.486× · p62bpy(main d65ec9d529, C·Python 번갈아 1회) |
 
 ### 5.2 Multi suite
 
