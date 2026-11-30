@@ -10,8 +10,7 @@ internal sealed record ZLinkAggregateRelocationParticipant(
     string ExpectedStoreVersion,
     ZLinkAuthorityGenerationTransition OwnerTransition,
     ReadOnlyMemory<byte> ApplicationAuthorityPayload,
-    ReadOnlyMemory<byte> MembershipMutation,
-    ZLinkRelocationCompletionBudget? CompletionBudget = null
+    ReadOnlyMemory<byte> MembershipMutation
 );
 
 internal sealed record ZLinkAggregateRelocationRequest(
@@ -25,7 +24,10 @@ internal sealed record ZLinkAggregateRelocationRequest(
     ZLinkLocationOwnerToken TargetOwner,
     ZLinkAuthorityRelocation.CoordinatorFence Source,
     ZLinkRelocationEnvelope? CanonicalEnvelope = null
-);
+)
+{
+    internal IReadOnlyList<ZLinkRelocationCompletionEntry> AcceptedReplies { get; init; } = [];
+}
 
 internal sealed record ZLinkAggregateRelocationPublished(
     ZLinkAggregateFence Fence,
@@ -77,8 +79,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         ArgumentNullException.ThrowIfNull(request);
         Validate(request);
         cancellationToken.ThrowIfCancellationRequested();
-        foreach (var participant in request.Participants)
-            participant.CompletionBudget?.EnsureFitsBeforeCommit();
 
         // Canonical wire envelopes carry the source-captured inventory digest.
         // Their target-local participant recovery is reconstructed from the
@@ -150,8 +150,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     participant.ExpectedStoreVersion,
                     participant.OwnerTransition,
                     participant.ApplicationAuthorityPayload,
-                    participant.MembershipMutation,
-                    participant.CompletionBudget?.AcceptedRequests
+                    participant.MembershipMutation
                 ))
                 .ToArray();
             var prepare = await authorityStore
@@ -251,7 +250,11 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                 )
                 .ConfigureAwait(false);
             var commit = await authorityStore
-                .CommitAggregateAsync(publication.Fence, cancellationToken)
+                .CommitAggregateAsync(
+                    publication.Fence,
+                    publication.Request.AcceptedReplies,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             if (commit == ZLinkAggregateCommitResult.GenerationExhausted)
                 throw new ZLinkAuthorityGenerationExhaustedException(

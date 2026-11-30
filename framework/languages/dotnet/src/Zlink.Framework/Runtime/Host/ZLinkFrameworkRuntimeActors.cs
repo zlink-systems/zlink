@@ -263,13 +263,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                 //  Waiting for the host-wide operation count here would make an
                 //  accepted turn wait for the relocation marker that can only be
                 //  published after this preflight returns.
-                preflightStage = "completion_preflight";
-                if (
-                    await _actorDrainCoordinator
-                        .HasCompletionBlockerAsync(cancellationToken)
-                        .ConfigureAwait(false)
-                )
-                    return ZLinkFrameworkRelocationReason.OperationInProgress;
                 preflightStage = "relocation_target_preflight";
                 if (
                     (
@@ -1141,11 +1134,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkRemoteActorJoinRequest request,
         ZLinkActorRelocationRecoveryRecord recovery,
         string targetMeshName,
-        Func<ValueTask> clearPublication,
         Func<Task> admitPrefix,
-        Func<Task, Func<ValueTask>, ValueTask> settleCompletion,
+        Func<ValueTask> releasePublication,
         CancellationToken cancellationToken,
-        Action dispatchOpened
+        Action dispatchOpened,
+        Action normalizationCompleted
     )
     {
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
@@ -1158,6 +1151,12 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
+            if (actorState.Handoff.IsTargetDispatchOpen(request.HandoffId))
+            {
+                await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
+                return;
+            }
+
             // A direct remote join always holds a remote-join import
             // (Handoff.Import), never a canonical maintenance import, so this
             // completion path owns the replay drive itself: the durable and
@@ -1174,14 +1173,13 @@ internal sealed partial class ZLinkFrameworkRuntime
             // session route commit is held by the session seal and released
             // when the route update lands (spec 15 §4.2 step 8).
             _ = ResolveActorHandoffTarget(spotId);
-            Task prefix = Task.CompletedTask;
             await ZLinkActorTargetActivation
                 .CompleteAsync(
-                    clearPublication,
+                    static () => ValueTask.CompletedTask,
                     () =>
                     {
                         actorState.Handoff.PrepareImportedReplay([]);
-                        prefix = admitPrefix();
+                        _ = admitPrefix();
                         return ValueTask.CompletedTask;
                     },
                     async () =>
@@ -1239,19 +1237,47 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
-                        await _actorHandoffAdmissions
-                            .RecordCompletionAsync(completion, spotId)
-                            .ConfigureAwait(false);
-                        actorState.Handoff.Complete(request.HandoffId);
+                        actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
                         dispatchOpened();
+                        await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )
                 .ConfigureAwait(false);
-            await settleCompletion(
-                    prefix,
-                    () => _actorHandoffAdmissions.CompleteAsync(request.HandoffId)
+
+            ValueTask ScheduleNormalizationAndCompletionAsync()
+            {
+                if (
+                    !TryRunDetached(
+                        $"actor-relocation-normalize:{request.HandoffId}",
+                        async _ =>
+                        {
+                            try
+                            {
+                                await releasePublication().ConfigureAwait(false);
+                                await _actorHandoffAdmissions
+                                    .RecordCompletionAsync(completion, spotId)
+                                    .ConfigureAwait(false);
+                                await _actorHandoffAdmissions
+                                    .CompleteAsync(request.HandoffId)
+                                    .ConfigureAwait(false);
+                                actorState.Handoff.Complete(request.HandoffId);
+                                normalizationCompleted();
+                            }
+                            catch
+                            {
+                                await _actorHandoffAdmissions
+                                    .CancelCompletionAsync(completion, spotId)
+                                    .ConfigureAwait(false);
+                                throw;
+                            }
+                        }
+                    )
                 )
-                .ConfigureAwait(false);
+                    throw new InvalidOperationException(
+                        "Actor relocation normalization could not be scheduled."
+                    );
+                return ValueTask.CompletedTask;
+            }
         }
         catch (Exception completionFailure)
         {
@@ -1537,8 +1563,13 @@ internal sealed partial class ZLinkFrameworkRuntime
             ZLinkRelocationEnvelope? replayIdentity = null;
             ZLinkLocationOwnerToken replayOwner = default;
             ZLinkStandaloneActorRelocationProgressCoordinator? replayCoordinator = null;
-            var replayHasAcceptedRequests = false;
-            Task? durablePrefix = null;
+            var replayFrames = request.Frames.ToArray();
+            var hasAcceptedRequests = replayFrames.Any(static frame =>
+                frame.RelocationReplyRouteId != 0
+            );
+            Func<ValueTask> normalizeAuthority = canonicalMaintenance
+                ? NormalizeSteadyAsync
+                : ReleasePublishedAsync;
             await ZLinkActorTargetActivation
                 .CompleteAsync(
                     async () =>
@@ -1563,39 +1594,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                             replayProgress = await replayCoordinator
                                 .ReadAsync(replayIdentity, replayOwner, cancellationToken)
                                 .ConfigureAwait(false);
-                            replayHasAcceptedRequests =
-                                ZLinkRelocationCompletionStore
-                                    .RequireProgress(replayProgress.Authority.Relocation)
-                                    .AcceptedRequests != 0;
-                            if (replayHasAcceptedRequests)
-                                return;
-                            var steady = await replayCoordinator
-                                .NormalizeSteadyAsync(
-                                    replayIdentity,
-                                    replayOwner,
-                                    cancellationToken
+                            replayFrames = ZLinkStandaloneActorRelocationRuntime
+                                .DecodeAcceptedRecords(
+                                    replayProgress.Root.Participants.Single().AcceptedJobs
                                 )
-                                .ConfigureAwait(false);
-                            await actorLocations
-                                .UpdateTrackedSnapshotAsync(request.ActorId, steady)
-                                .ConfigureAwait(false);
-                            return;
+                                .Select(record => record.Frame)
+                                .ToArray();
+                            hasAcceptedRequests = replayFrames.Any(static frame =>
+                                frame.RelocationReplyRouteId != 0
+                            );
                         }
-                        var released = await new ZLinkRelocationPublicationCoordinator(
-                            ErrorSink,
-                            authorityStore,
-                            relocationStore
-                        )
-                            .ReleasePublishedAsync(
-                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
-                                publishedReference,
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
-                        if (released is { } releasedSnapshot)
-                            await actorLocations
-                                .UpdateTrackedSnapshotAsync(request.ActorId, releasedSnapshot)
-                                .ConfigureAwait(false);
                     },
                     () =>
                     {
@@ -1604,24 +1612,14 @@ internal sealed partial class ZLinkFrameworkRuntime
                             _ = actorState.Handoff.PrepareCanonicalMaintenanceReplay(
                                 request.HandoffId
                             );
-                            actorState.TrackRelocationCompletion(
-                                replayProgress!.Authority.Relocation
-                            );
-                            var prefix = QueueCanonicalStandaloneActorFrames(
+                            _ = QueueCanonicalStandaloneActorFrames(
                                 actorState,
                                 publishedActorAuthority,
                                 replayIdentity!,
                                 request.HandoffId,
                                 replayProgress!.Authority,
-                                ZLinkStandaloneActorRelocationRuntime
-                                    .DecodeAcceptedRecords(
-                                        replayProgress.Root.Participants.Single().AcceptedJobs
-                                    )
-                                    .Select(record => record.Frame)
-                                    .ToArray()
+                                replayFrames
                             );
-                            if (replayHasAcceptedRequests)
-                                durablePrefix = prefix;
                         }
                         else
                         {
@@ -1691,27 +1689,77 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
-                        await _actorHandoffAdmissions
-                            .RecordCompletionAsync(request, spotId)
-                            .ConfigureAwait(false);
-                        if (
-                            durablePrefix is null
-                            || !TryFinishDurableActorCompletion(
-                                actorState,
-                                durablePrefix,
-                                replayIdentity!,
-                                replayOwner,
-                                replayCoordinator!,
-                                () => _actorHandoffAdmissions.CompleteAsync(request.HandoffId)
-                            )
-                        )
-                            await _actorHandoffAdmissions
-                                .CompleteAsync(request.HandoffId)
-                                .ConfigureAwait(false);
-                        actorState.Handoff.Complete(request.HandoffId);
+                        actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
+                        await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )
                 .ConfigureAwait(false);
+
+            ValueTask ScheduleNormalizationAndCompletionAsync()
+            {
+                if (
+                    !TryRunDetached(
+                        $"routed-actor-relocation-normalize:{request.HandoffId}",
+                        async _ =>
+                        {
+                            try
+                            {
+                                await normalizeAuthority().ConfigureAwait(false);
+                                await _actorHandoffAdmissions
+                                    .RecordCompletionAsync(request, spotId)
+                                    .ConfigureAwait(false);
+                                await _actorHandoffAdmissions
+                                    .CompleteAsync(request.HandoffId)
+                                    .ConfigureAwait(false);
+                                actorState.Handoff.Complete(request.HandoffId);
+                            }
+                            catch
+                            {
+                                if (ownsRecordedCompletion)
+                                    await _actorHandoffAdmissions
+                                        .CancelCompletionAsync(request, spotId)
+                                        .ConfigureAwait(false);
+                                throw;
+                            }
+                        }
+                    )
+                )
+                    throw new InvalidOperationException(
+                        "Routed Actor relocation normalization could not be scheduled."
+                    );
+                return ValueTask.CompletedTask;
+            }
+
+            ValueTask ReleasePublishedAsync() => ReleasePublishedAsyncCore();
+
+            async ValueTask ReleasePublishedAsyncCore()
+            {
+                var released = await new ZLinkRelocationPublicationCoordinator(
+                    ErrorSink,
+                    authorityStore,
+                    relocationStore
+                )
+                    .ReleasePublishedAsync(
+                        ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
+                        publishedReference,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (released is { } releasedSnapshot)
+                    await actorLocations
+                        .UpdateTrackedSnapshotAsync(request.ActorId, releasedSnapshot)
+                        .ConfigureAwait(false);
+            }
+
+            async ValueTask NormalizeSteadyAsync()
+            {
+                var steady = await replayCoordinator!
+                    .NormalizeSteadyAsync(replayIdentity!, replayOwner, cancellationToken)
+                    .ConfigureAwait(false);
+                await actorLocations
+                    .UpdateTrackedSnapshotAsync(request.ActorId, steady)
+                    .ConfigureAwait(false);
+            }
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"handoff_completion actor={request.ActorId} id={request.HandoffId} frames={request.Frames.Count}"
             );
@@ -2935,15 +2983,13 @@ internal sealed partial class ZLinkFrameworkRuntime
         string handoffId,
         string receiverMeshName,
         Func<ZLinkActorHandoffFrame, Task>? dispatch = null,
-        Func<ZLinkActorHandoffFrame, bool>? isCapturedRequest = null,
         long? acceptedThrough = null
     )
     {
-        var start = actorState.Handoff.TargetActivation;
+        var start = actorState.Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None);
         return actorState.Handoff.AdmitDurablePrefix(
             handoffId,
             frame => AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName, dispatch),
-            isCapturedRequest,
             acceptedThrough
         );
     }

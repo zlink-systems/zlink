@@ -60,7 +60,7 @@ public sealed class AuthorityAggregateRelocationTests
             File.ReadAllBytes(
                 Path.Combine(
                     directory.FullName,
-                    "framework/runtime/protocol/golden/authority-aggregate-relocation-v1.json"
+                    "framework/runtime/protocol/golden/authority-aggregate-relocation-v2.json"
                 )
             )
         );

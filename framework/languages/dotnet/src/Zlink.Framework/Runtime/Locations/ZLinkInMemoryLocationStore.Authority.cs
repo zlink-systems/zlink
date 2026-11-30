@@ -1110,8 +1110,15 @@ internal sealed partial class ZLinkInMemoryLocationStore
     public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken = default
+    ) => CommitAggregateAsync(fence, [], cancellationToken);
+
+    public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
+        ZLinkAggregateFence fence,
+        IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
+        CancellationToken cancellationToken
     )
     {
+        ArgumentNullException.ThrowIfNull(acceptedReplies);
         cancellationToken.ThrowIfCancellationRequested();
         return _lane.RunAsync<ZLinkAggregateCommitResult>(() =>
         {
@@ -1132,6 +1139,37 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 )
             )
                 return ZLinkAggregateCommitResult.Stale;
+
+            var replyRows = new List<ZLinkRelocationReplyRow>(acceptedReplies.Count);
+            var replyKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in acceptedReplies)
+            {
+                var row = new ZLinkRelocationReplyRow(
+                    fence.AggregateId,
+                    aggregate.Request.TargetOwner,
+                    entry with
+                    {
+                        Delivery = ZLinkRelocationCompletionDelivery.Accepted,
+                        Reply = "",
+                    }
+                );
+                if (!replyKeys.Add(row.Key.Value))
+                    throw new ZLinkRelocationDataLostException(
+                        "Relocation contains a duplicate captured request."
+                    );
+                if (
+                    row.Encode().Length > ZLinkRelocationReplyRow.MaximumBytes
+                    || System.Text.Encoding.UTF8.GetByteCount(row.Key.Value)
+                        > ZLinkLocationStoreLimits.MaximumKeyBytes
+                )
+                    throw new ZLinkRelocationReplyBatchLimitException();
+                if (
+                    _relocationReplies.TryGetValue(row.Key.Value, out var existing)
+                    && existing.ExpiresAt > _time.GetUtcNow()
+                )
+                    return ZLinkAggregateCommitResult.Stale;
+                replyRows.Add(row);
+            }
             var now = _time.GetUtcNow();
             if (
                 !MatchesLiveTarget(
@@ -1172,7 +1210,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 {
                     StoreVersion = Next(ref _authorityRevision).ToString(),
                     Payload = committedPayloads[index],
-                    Relocation = aggregate.Request.ApplyRelocation(current.Relocation, participant),
+                    Relocation = aggregate.Request.ApplyRelocation(current.Relocation),
                     AuthorityOwnerGeneration = changesOwner
                         ? aggregate.TargetAuthorityOwnerGenerations[participant.Key]
                         : current.AuthorityOwnerGeneration,
@@ -1201,6 +1239,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 }
                 _authorities[participant.Key.Value] = stored;
             }
+            foreach (var row in replyRows)
+                _relocationReplies[row.Key.Value] = (
+                    row,
+                    now + ZLinkRelocationReplyRow.ActiveRetention
+                );
             aggregate.Status = AggregateStatus.Committed;
             return ZLinkAggregateCommitResult.Committed;
         });
@@ -1586,7 +1629,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 || !leftParticipant.AuthorityPayload.Span.SequenceEqual(
                     rightParticipant.AuthorityPayload.Span
                 )
-                || leftParticipant.AcceptedRequests != rightParticipant.AcceptedRequests
                 || !leftParticipant.MembershipMutation.Span.SequenceEqual(
                     rightParticipant.MembershipMutation.Span
                 )
