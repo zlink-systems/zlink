@@ -24,6 +24,78 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task NewOwnerCommitConflictsWhenTargetActorCapacityIsFull(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "capacity-source");
+        var targetOwner = await ClaimAsync(repository, "capacity-target");
+        var source = Descriptor("source", sourceOwner, actorLimit: 1);
+        var target = Descriptor("target", targetOwner, actorLimit: 1);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var occupant = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(Reservation("capacity-occupant", target, targetOwner))
+        );
+        _ = await repository.CommitAsync(occupant.Reservation, new byte[] { 1 });
+        var actorRequest = Reservation("capacity-moving", source, sourceOwner);
+        var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(actorRequest)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reservation.Reservation, new byte[] { 2 })
+        ).Snapshot;
+
+        var result = await repository.CompareExchangeAuthorityAsync(
+            actorRequest.Key,
+            created.StoreVersion,
+            new ZLinkAuthorityMutation.Put(
+                new byte[] { 3 },
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                targetOwner,
+                created.Allocation with
+                {
+                    Descriptor = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid),
+                    DescriptorLifecycleGeneration = target.LifecycleGeneration,
+                },
+                created.AuthorityOwnerGeneration + 1
+            )
+        );
+
+        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(result);
+        var unchanged = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await repository.ReadAuthorityAsync(actorRequest.Key)
+        ).Snapshot;
+        Assert.Equal(created.StoreVersion, unchanged.StoreVersion);
+        Assert.Equal(sourceOwner.OwnerId, unchanged.OwnerId);
+        Assert.Equal(source.Rid, unchanged.Allocation.Descriptor.Rid);
+        Assert.IsType<ZLinkObjectReserveResult.PlacementCapacityExhausted>(
+            await repository.ReserveAsync(Reservation("capacity-still-full", target, targetOwner))
+        );
+
+        var sameDescriptor = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+            await repository.CompareExchangeAuthorityAsync(
+                actorRequest.Key,
+                created.StoreVersion,
+                new ZLinkAuthorityMutation.Put(
+                    new byte[] { 4 },
+                    ZLinkAuthorityGenerationTransition.NewOwner,
+                    sourceOwner,
+                    created.Allocation,
+                    created.AuthorityOwnerGeneration + 1
+                )
+            )
+        );
+        Assert.Equal(source.Rid, sameDescriptor.Snapshot.Allocation.Descriptor.Rid);
+        Assert.IsType<ZLinkObjectReserveResult.PlacementCapacityExhausted>(
+            await repository.ReserveAsync(Reservation("source-capacity-still-full", source, sourceOwner))
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task RecoveryPreserveReplacesOnlySameOwnerLease(bool provider)
     {
         var time = new ControllableTimeProvider();
@@ -5823,8 +5895,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var target = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(source, "source-owner");
         var targetOwner = await ClaimAsync(target, "target-owner");
-        var sourceDescriptor = Descriptor("source", sourceOwner);
-        var targetDescriptor = Descriptor("target", targetOwner);
+        var sourceDescriptor = Descriptor("source", sourceOwner, actorLimit: 1);
+        var targetDescriptor = Descriptor("target", targetOwner, actorLimit: 1);
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,
             (
@@ -5888,6 +5960,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(targetGeneration, observed.AuthorityOwnerGeneration);
         Assert.True(targetGeneration > created.AuthorityOwnerGeneration);
         Assert.Equal(targetDescriptor.Rid, observed.Allocation.Descriptor.Rid);
+        Assert.IsType<ZLinkObjectReserveResult.PlacementCapacityExhausted>(
+            await target.ReserveAsync(Reservation("actor:target-full", targetDescriptor, targetOwner))
+        );
+        _ = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await source.ReserveAsync(Reservation("actor:source-freed", sourceDescriptor, sourceOwner))
+        );
+        Assert.IsType<ZLinkObjectReserveResult.PlacementCapacityExhausted>(
+            await source.ReserveAsync(Reservation("actor:source-full", sourceDescriptor, sourceOwner))
+        );
         Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(
             await target.CompareExchangeAuthorityAsync(
                 request.Key,

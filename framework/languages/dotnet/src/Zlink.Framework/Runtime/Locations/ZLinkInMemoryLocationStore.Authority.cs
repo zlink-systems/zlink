@@ -270,9 +270,19 @@ internal sealed partial class ZLinkInMemoryLocationStore
                             targetAllocation.ObjectKind,
                             targetAllocation.StableType,
                             now,
-                            out _,
+                            out var targetDescriptor,
                             requireNewPlacementEligibility: false
                         )
+                    )
+                    {
+                        return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                            new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                        );
+                    }
+
+                    if (
+                        targetAllocation.Descriptor != current.Allocation.Descriptor
+                        && !HasPlacementCapacity(targetDescriptor, targetAllocation.Capacity)
                     )
                     {
                         return new ZLinkAuthorityCompareExchangeResult.Conflict(
