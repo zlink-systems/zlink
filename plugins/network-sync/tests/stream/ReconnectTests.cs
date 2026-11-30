@@ -210,29 +210,33 @@ public sealed class ReconnectTests
         Assert.True(restart.UsedFallbackInput);
         Assert.Equal(lastAppliedTick, restart.LastAppliedInputTick);
         Assert.Null(restart.InputFeedback);
-        Assert.Equal(3, fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input));
+        Assert.Equal(oldSnapshots[^1].Anchor.Epoch, restart.Anchor.Epoch);
         await PumpSimulationUntilAsync(
             newConnector,
             newClient,
             fixture,
             newSnapshots,
             settings.Clock,
-            () => newClient.TryGetInterpolation(out var p) && !p.IsHolding,
+            () => newClient.TryGetInterpolation(out _),
             ct
         );
-        Assert.True(newClient.TryGetInterpolation(out _));
+        // Buffer clearing on reconnect is checked deterministically by ReconnectLifecycleTests; a fresh
+        // client starts empty, and whether one or two snapshots arrived before readiness depends on timing.
+        await newConnector.Send(new ReconnectBarrier()).Async(ct);
+        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 4, ct);
+        Assert.Equal(3, fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input));
         settings.Clock.Set(settings.Clock.Now + 100_000);
         fixture.ClientNow = settings.Clock.Now + 2_000;
         var resumedAt = fixture.ClientNow;
         Assert.True(await newClient.SendInputAsync(0, [7], ct));
+        await newConnector.Send(new ReconnectBarrier()).Async(ct);
+        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 5, ct);
         await PumpDispatchUntilAsync(
             newConnector,
             fixture,
             () => fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input) == 4,
             ct
         );
-        await newConnector.Send(new ReconnectBarrier()).Async(ct);
-        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 4, ct);
         await PumpSimulationUntilAsync(
             newConnector,
             newClient,
@@ -539,20 +543,24 @@ public sealed class ReconnectTests
         {
             if (dispatch.PacketName == nameof(ReconnectJoin))
             {
-                Systems.Zlink.ActorRef actor;
                 var firstBinding = fixture.PlayerActor is null;
-                if (fixture.PlayerActor is { } existingActor)
-                    actor = existingActor;
-                else
+                var created = await actors
+                    .GetOrCreate(PlayerType, PlayerType)
+                    .InMesh(Mesh)
+                    .Request(ZLinkMessage.Empty)
+                    .Async(ct);
+                var actor = created switch
                 {
-                    var created = await actors
-                        .GetOrCreate(PlayerType, PlayerType)
-                        .InMesh(Mesh)
-                        .Request(ZLinkMessage.Empty)
-                        .Async(ct);
-                    actor = Assert.IsType<ZLinkActorCreateResult.Created>(created).Actor;
-                    fixture.PlayerActor = actor;
+                    ZLinkActorCreateResult.Created value => value.Actor,
+                    ZLinkActorCreateResult.Existing value => value.Actor,
+                    _ => throw new InvalidOperationException("Player actor resolution failed."),
+                };
+                if (fixture.PlayerActor is { } previousActor)
+                {
+                    Assert.Equal(previousActor.ActorId, actor.ActorId);
+                    Assert.Equal(previousActor.ObjectGeneration, actor.ObjectGeneration);
                 }
+                fixture.PlayerActor = actor;
                 var binding = await Context.Actors.BindAsync(actor, ct);
                 Interlocked.Increment(ref fixture.BindCount);
                 if (firstBinding)
@@ -672,4 +680,5 @@ public sealed class ReconnectTests
             return ValueTask.CompletedTask;
         }
     }
+
 }
