@@ -16,6 +16,7 @@ import java.util.Objects;
 public final class ZLinkServiceM6AWireCodec {
     public static final int IDENTITY_MISMATCH_REJECT_REASON =
             (int) ServiceWireCodec.RejectReason.IDENTITY_MISMATCH.wire;
+    public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int MAX_ENDPOINT_BYTES = 4096;
     private static final int FIELD_STATE = 1;
     private static final int FIELD_APPLICATION_VERSION = 2;
@@ -677,7 +678,11 @@ public final class ZLinkServiceM6AWireCodec {
         if (Byte.toUnsignedInt(major) != ServiceWireConstants.WIRE_MAJOR) {
             throw protocol("unsupported service wire major");
         }
-        return (Byte.toUnsignedInt(command) << Byte.SIZE) | Byte.toUnsignedInt(flags);
+        int id = Byte.toUnsignedInt(command);
+        if (!ZLinkServiceWireCodec.isKnownCommand(id)) {
+            throw protocol("unknown service command: " + id);
+        }
+        return (id << Byte.SIZE) | Byte.toUnsignedInt(flags);
     }
 
     public byte[] encodeReject(int reason) {

@@ -1187,6 +1187,27 @@ final class ZLinkDefaultSpotContextTest {
             return context;
         }
 
+        private final AtomicReference<ZLinkSpotCloseCoordinator> retainedClose =
+                new AtomicReference<>();
+
+        @Override
+        void retainClosingCoordinator(
+                String spotId,
+                long objectGeneration,
+                long ownerGeneration,
+                ZLinkSpotCloseCoordinator coordinator) {
+            assertTrue(retainedClose.compareAndSet(null, coordinator));
+        }
+
+        @Override
+        void releaseClosingCoordinator(
+                String spotId,
+                long objectGeneration,
+                long ownerGeneration,
+                ZLinkSpotCloseCoordinator coordinator) {
+            assertTrue(retainedClose.compareAndSet(coordinator, null));
+        }
+
         @Override
         Executor serialExecutor() {
             return executor;

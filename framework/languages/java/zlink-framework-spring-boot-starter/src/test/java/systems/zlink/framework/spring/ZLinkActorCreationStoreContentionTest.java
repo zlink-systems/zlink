@@ -77,16 +77,59 @@ final class ZLinkActorCreationStoreContentionTest {
                 var callsBefore = store.calls();
                 var results =
                         new ArrayList<CompletableFuture<ZLinkActorCreateResult>>(creationCount);
+                var failedCreate = new CompletableFuture<ZLinkActorCreateResult>();
                 for (int index = 0; index < creationCount; index++) {
-                    results.add(
+                    var result =
                             runtime.actorManager()
                                     .create(idPrefix + index, actorType)
                                     .submit()
-                                    .toCompletableFuture());
+                                    .toCompletableFuture();
+                    result.whenComplete(
+                            (terminal, failure) -> {
+                                if (failure != null) failedCreate.completeExceptionally(failure);
+                                else if (!(terminal instanceof ZLinkActorCreateResult.Created))
+                                    failedCreate.complete(terminal);
+                            });
+                    results.add(result);
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                Object progress;
+                try {
+                    progress =
+                            CompletableFuture.anyOf(store.releaseReady, failedCreate)
+                                    .get(10, TimeUnit.SECONDS);
+                } catch (java.util.concurrent.ExecutionException failure) {
+                    store.releaseReady.complete(null);
+                    throw new AssertionError(
+                            "Actor Create failed before the fixture barrier: " + failure.getCause(),
+                            failure.getCause());
+                } catch (java.util.concurrent.TimeoutException timeout) {
+                    store.releaseReady.complete(null);
+                    throw timeout;
+                }
+                if (progress instanceof ZLinkActorCreateResult terminal) {
+                    store.releaseReady.complete(null);
+                    throw new AssertionError("Actor Create returned terminal result: " + terminal);
                 }
                 try {
-                    CompletableFuture.allOf(results.toArray(CompletableFuture[]::new))
-                            .get(10, TimeUnit.SECONDS);
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw new java.util.concurrent.TimeoutException();
+                    Object terminal =
+                            CompletableFuture.anyOf(
+                                            CompletableFuture.allOf(
+                                                    results.toArray(CompletableFuture[]::new)),
+                                            failedCreate)
+                                    .get(remaining, TimeUnit.NANOSECONDS);
+                    if (terminal instanceof ZLinkActorCreateResult result) {
+                        store.releaseReady.complete(null);
+                        throw new AssertionError(
+                                "Actor Create returned terminal result: " + result);
+                    }
+                } catch (java.util.concurrent.ExecutionException failure) {
+                    store.releaseReady.complete(null);
+                    throw new AssertionError(
+                            "Actor Create failed after the fixture barrier: " + failure.getCause(),
+                            failure.getCause());
                 } finally {
                     var calls = store.calls().since(callsBefore);
                     System.out.printf(

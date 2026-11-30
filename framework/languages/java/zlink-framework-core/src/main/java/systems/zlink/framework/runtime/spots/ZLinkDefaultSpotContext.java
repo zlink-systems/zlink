@@ -46,6 +46,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispatchLine {
@@ -476,6 +477,8 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     final ZLinkSpotTimerRegistry timers;
     private final ZLinkHandlerInstanceOwner handlerInstances;
     final ZLinkSpotSerialExecutor serials;
+    private final AtomicReference<CompletableFuture<Boolean>> closeRegistration =
+            new AtomicReference<>();
     private java.util.function.BooleanSupplier closeCommitted = () -> false;
     final Map<String, ZLinkSpotTimerRegistry> actorTimers = new ConcurrentHashMap<>();
     private final ZLinkUserSpotExecutionMode executionMode;
@@ -991,8 +994,43 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         closeCommitted = Objects.requireNonNull(committed, "committed");
     }
 
-    CompletionStage<Void> enqueueClose(Supplier<CompletionStage<Void>> operation) {
-        return serials.enqueueClose(() -> runLifecycleExecution(operation), closeCommitted);
+    CompletionStage<Boolean> enqueueClose(Supplier<CompletionStage<Boolean>> operation) {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        CompletableFuture<Boolean> current = closeRegistration.compareAndExchange(null, result);
+        if (current != null) return current.copy();
+
+        try {
+            serials.enqueueClose(
+                            () ->
+                                    runLifecycleExecution(
+                                            () ->
+                                                    operation
+                                                            .get()
+                                                            .thenAccept(
+                                                                    closed ->
+                                                                            finishClose(
+                                                                                    result, closed,
+                                                                                    null))),
+                            closeCommitted)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) finishClose(result, null, failure);
+                            });
+        } catch (RuntimeException failure) {
+            finishClose(result, null, failure);
+        }
+        return result.copy();
+    }
+
+    CompletableFuture<Boolean> registeredClose() {
+        return closeRegistration.get();
+    }
+
+    private void finishClose(CompletableFuture<Boolean> result, Boolean closed, Throwable failure) {
+        // Release before completing the future so a callback can submit the next Close.
+        if (!closeRegistration.compareAndSet(result, null)) return;
+        if (failure == null) result.complete(closed);
+        else result.completeExceptionally(failure);
     }
 
     CompletionStage<Void> commitClose() {
@@ -1045,7 +1083,9 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return inRelocationStateLane(
                 () -> {
                     if (relocationBarrier == null) {
-                        relocationBarrier = new ZLinkUserSpotRelocationBarrier(this, actors);
+                        relocationBarrier =
+                                new ZLinkUserSpotRelocationBarrier(
+                                        this, actors, host.telemetryHost());
                     }
                     return relocationBarrier;
                 });

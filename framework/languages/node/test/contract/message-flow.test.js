@@ -171,7 +171,10 @@ test('MFLOW-004 provider failures do not change the message operation', async ()
   await observation.fail();
   assert.doesNotThrow(() => tracer.trace(receivedEvent()));
   await observeTelemetry();
-  assert.match(observation.fallbackRecords[0], /logger.*Error: logger provider failed/);
+  assert.match(
+    observation.fallbackRecords[0],
+    /^ZLink telemetry logger provider failed: Error: logger provider failed\\nsecond\\nthird\n$/
+  );
   assert.equal(tracer.providerFailureCount - beforeFailures, 1);
 });
 

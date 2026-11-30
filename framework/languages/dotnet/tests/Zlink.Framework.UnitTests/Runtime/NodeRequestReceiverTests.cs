@@ -126,7 +126,7 @@ public sealed class NodeRequestReceiverTests
         physical.SetResult(parts);
         await observation!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, ReplyConverter.Reads);
-        Assert.All(parts, part => Assert.Throws<ObjectDisposedException>(() => _ = part.Size));
+        Assert.All(parts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         if (terminal == "normal")
         {
             if (throwing)
@@ -215,7 +215,7 @@ public sealed class NodeRequestReceiverTests
                     null,
                     null
                 ));
-            Assert.Throws<ObjectDisposedException>(() => _ = part.Size);
+            Assert.True(MessageTestAssertions.IsDisposed(part));
 
             async Task Lose<TReply>(
                 Func<ZLinkManagedMeshNode.ManagedRequestCompletion, TReply> decode

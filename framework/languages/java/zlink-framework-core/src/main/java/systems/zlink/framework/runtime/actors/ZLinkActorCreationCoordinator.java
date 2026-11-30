@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -808,7 +810,7 @@ public final class ZLinkActorCreationCoordinator
                         : payloads.encodeApplicationPayload(
                                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
                                         "zlink.actor-create-reply",
-                                        "application/zlink-framework-json-v1",
+                                        LEGACY_JSON_CONTENT_TYPE,
                                         ZLinkEncodedPayloadAccess.borrow(
                                                 reply.toEncodedPayload(serializer))));
         return wire.encodeCreationOperationTerminal(
@@ -1018,7 +1020,7 @@ public final class ZLinkActorCreationCoordinator
         byte[] encoded = ZLinkEncodedPayloadAccess.borrow(request.toEncodedPayload(serializer));
         return payloads.encodeApplicationPayload(
                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                        "zlink.actor-create", "application/zlink-framework-json-v1", encoded));
+                        "zlink.actor-create", LEGACY_JSON_CONTENT_TYPE, encoded));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> response(byte[] envelope) {

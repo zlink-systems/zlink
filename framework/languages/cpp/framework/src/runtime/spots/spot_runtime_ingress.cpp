@@ -326,10 +326,16 @@ task_t<bool> settle_handoff_packet (std::shared_ptr<detail::spot_node_builder_st
       runtime::protocol::application_payload_t::from_parts (terminal.items ()));
 }
 
-void fail_handoff_backlog (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
-                           std::vector<detail::handoff_packet_t> discarded,
-                           const actor_ref_t *sealed_actor)
+task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_state_t> state,
+                                   std::vector<detail::handoff_packet_t> discarded,
+                                   const actor_ref_t *sealed_actor)
 {
+    const auto report = [state] (const result_t<bool> &result) {
+        if (!result || !result.value ())
+            report_handoff_terminal_drop (state, "discarded_backlog_terminal_failed");
+        return result_t<void>::success ();
+    };
+    std::vector<task_t<void>> pending;
     for (auto &packet : discarded) {
         auto failure = result_t<zlink::message_t>::failure (
           framework_error_kind_t::unavailable, sealed_actor
@@ -359,14 +365,16 @@ void fail_handoff_backlog (const std::shared_ptr<detail::spot_node_builder_state
               });
         }
         auto terminal =
-          settle_handoff_packet (state, packet.application_record, packet.is_request,
+          settle_handoff_packet (state, std::move (packet.application_record), packet.is_request,
                                  handoff_terminal_route (packet.metadata), std::move (failure));
-        detail::observe_task_completion (terminal, [state] (const result_t<bool> &result) {
-            if (!result || !result.value ()) {
-                report_handoff_terminal_drop (state, "discarded_backlog_terminal_failed");
-            }
-        });
+        if (terminal.await_ready ())
+            report (detail::task_result_access_t::read (terminal));
+        else
+            pending.push_back (detail::project_task_terminal<void> (terminal, report));
     }
+    discarded.clear ();
+    for (auto &terminal : pending)
+        co_await terminal;
 }
 
 std::optional<zlink::routing_id_t>

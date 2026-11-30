@@ -164,8 +164,14 @@ oversize·blocked·aggregate flag, `budget_generation`과 `measurement_epoch`을
 - `Message.copy()`는 원본과 따로 닫을 수 있는 message를 반환한다.
 - `Received`는 caller가 만든 수신 저장 공간이다. `recv_into(received)` 성공 시 parts와 routing
   metadata가 `Received`에 기록되고, `close()` 또는 context manager 종료 시 native parts를 해제한다.
-- `Received`의 `parts`가 제공하는 native view는 owner가 열린 동안만 유효하다. 다른 수명으로 넘겨야
-  하면 `to_bytes()` 또는 `to_bytes_list()`로 값을 복사한다.
+- `Received`의 각 part에서 `data`는 Python이 소유한 snapshot `memoryview`를, `to_bytes()`·`to_bytes_list()`는
+  `bytes` 복사를 반환한다. 이 값은 `Received`를 닫거나 다음 수신에 다시 써도 그대로 유효하다.
+- `ReceivedMessage.read_into(buffer, offset=0) -> int`는 part payload의 `offset`부터
+  `min(len(buffer), size - offset)` 바이트를 caller의 쓰기 가능한 `buffer`에 복사하고 그 수를 반환한다.
+  쓰기 가능한 buffer protocol 객체가 아니면 `TypeError`, `offset < 0` 또는 `offset > size`면
+  `ValueError`다. payload 저장 공간을 새로 할당하지 않고, C 확장 경로는 Python 객체도 만들지 않는다. 복사한 바이트는 caller 버퍼에
+  있으므로 `to_bytes()`와 같은 snapshot 의미를 가지며 뒤의 `close()`와 무관하다. part가 닫힌 뒤의
+  호출은 `to_bytes()`와 같은 오류를 낸다.
 
 `Received`와 `TopicMessage`는 native part, routing ID, reply token, topic과 multipart
 framing을 보존하고 `close()`, context manager 종료 또는 저장소 재사용으로 정리한다.
@@ -409,6 +415,15 @@ test 하나로 이어진다.
 - 같은 owner·value token만 같으며 다른 owner token의 reply는 native 호출 전에 실패한다.
 - `recv_packet_into()`는 성공 뒤 output을 채우고 no-data·오류 때 empty로 유지하며 `close()` 뒤
   재사용할 수 있다.
+
+**수신 part 복사**
+
+- `ReceivedMessage.read_into()`는 읽기 전용 buffer와 buffer protocol이 아닌 객체에 `TypeError`를 낸다.
+- `offset < 0`과 `offset > size`는 `ValueError`다.
+- 복사 수는 `min(len(buffer), size - offset)`이다: `size - offset`이 `len(buffer)`보다 크면 `offset`부터
+  `len(buffer)` 바이트, 작으면 `size - offset` 바이트이고 `offset == size`면 0이다.
+- 복사한 내용은 `Received.close()` 뒤에도 그대로이고, 닫힌 part의 호출은 `to_bytes()`와 같은 오류를 낸다.
+- 반복 호출 중 Python 할당 블록 수가 늘지 않는다(C 확장 경로).
 
 **Pull eventing**
 

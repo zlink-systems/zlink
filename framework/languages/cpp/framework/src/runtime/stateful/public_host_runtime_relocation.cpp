@@ -99,7 +99,8 @@ void public_host_runtime_t::configure_actor_join_relocation (
   actor_join_recovery_consumer_t recovery_consumer,
   actor_relocation_authority_resolver_t authority_spot_resolver,
   actor_join_recovery_rollback_t recovery_rollback,
-  actor_join_committed_authority_adopter_t authority_adopter)
+  actor_join_committed_authority_adopter_t authority_adopter,
+  std::function<task_t<void> ()> discard_unclaimed_admissions)
 {
     if (!prepare_validator || !recovery_consumer || !authority_spot_resolver || !authority_adopter)
         throw std::invalid_argument ("Actor Join relocation callbacks must not be empty");
@@ -111,6 +112,7 @@ void public_host_runtime_t::configure_actor_join_relocation (
         _actor_relocation_authority_resolver = std::move (authority_spot_resolver);
         _actor_join_recovery_rollback = std::move (recovery_rollback);
         _actor_join_committed_authority_adopter = std::move (authority_adopter);
+        _discard_unclaimed_actor_join_admissions = std::move (discard_unclaimed_admissions);
     });
 }
 
@@ -666,6 +668,8 @@ task_t<void> public_host_runtime_t::discard_unverified_relocation_targets (
 
 task_t<void> public_host_runtime_t::seal_relocation_targets ()
 {
+    // A forced teardown can release the MeshNode while a target terminal settles.
+    const auto lifetime = weak_from_this ().lock ();
     std::vector<std::shared_ptr<std::stop_source>> cancellations;
     std::vector<pending_relocation_assembly_t> assemblies;
     std::vector<task_t<void>> terminals;
@@ -696,8 +700,20 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
         operation->admission.complete (result_t<instance_activation_admission_t>::failure (
           framework_error_kind_t::shutting_down, "Instance Spot activation target stopped"));
     co_await discard_unverified_relocation_targets ();
-    for (auto &terminal : terminals)
-        co_await terminal;
+    std::exception_ptr stage_failure;
+    for (auto &terminal : terminals) {
+        try {
+            co_await terminal;
+        }
+        catch (...) {
+            if (!stage_failure)
+                stage_failure = std::current_exception ();
+        }
+    }
+    if (_discard_unclaimed_actor_join_admissions)
+        co_await _discard_unclaimed_actor_join_admissions ();
+    if (stage_failure)
+        std::rethrow_exception (stage_failure);
     for (const auto &[spot_id, operation] : activations)
         co_await operation->terminal.task ();
 }

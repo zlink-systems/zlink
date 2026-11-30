@@ -51,6 +51,7 @@
 #include <thread>
 #include <vector>
 #include "../support/store_location_resolver_repository_fixture.hpp"
+#include "../support/cpp_source_root.hpp"
 
 namespace zlink::framework::runtime
 {
@@ -531,12 +532,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RuntimeQueryProjectsExactAndPagedObj
 TEST (ZLinkFrameworkStoreLocationResolvers, ObjectLocationPagesFollowSharedFixture)
 {
     using namespace zlink::framework;
-    auto root = std::filesystem::path (__FILE__).parent_path ();
-    while (!std::filesystem::exists (
-      root / "framework/runtime/conformance/object-location-pages-v1.json")) {
-        ASSERT_NE (root, root.parent_path ());
-        root = root.parent_path ();
-    }
+    const auto root = zlink::framework::test::repository_root ();
     std::ifstream input (root / "framework/runtime/conformance/object-location-pages-v1.json");
     const auto fixture = nlohmann::json::parse (input);
     const std::string escaped_utf8_probe = "é\\\"\b\t\n\f\r\x01";

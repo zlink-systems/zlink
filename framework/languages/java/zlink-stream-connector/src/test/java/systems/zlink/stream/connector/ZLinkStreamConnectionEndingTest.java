@@ -55,7 +55,7 @@ final class ZLinkStreamConnectionEndingTest {
                 ConnectorTestAwait.await(connector.connect());
                 CompletableFuture<ZLinkStreamEncodedPayload> request =
                         connector.request(payload("Pending")).submit().toCompletableFuture();
-                server.readFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
 
                 switch (failure) {
                     case "decode" ->
@@ -300,7 +300,7 @@ final class ZLinkStreamConnectionEndingTest {
                 ConnectorTestAwait.await(connector.connect());
                 CompletableFuture<ZLinkStreamEncodedPayload> request =
                         connector.request(payload("Pending")).submit().toCompletableFuture();
-                server.readFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
 
                 byte[] compressed = ZLinkStreamLz4Pickler.pickle(new byte[4096]);
                 assertTrue(compressed.length <= 1024);
@@ -370,7 +370,7 @@ final class ZLinkStreamConnectionEndingTest {
                 CompletableFuture<ZLinkStreamEncodedPayload> request =
                         connector.request(payload("Cancelled")).submit().toCompletableFuture();
                 TcpStreamConnectorTestServer.ReceivedFrame sent =
-                        server.readFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
 
                 assertTrue(request.cancel(false));
                 assertThrows(CancellationException.class, request::join);

@@ -22,8 +22,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -124,7 +124,7 @@ final class ZLinkRelocationSettlementFixture {
         final AtomicLong targetAttemptGeneration = new AtomicLong();
         final List<Long> failedFailureCodes = new CopyOnWriteArrayList<>();
         CompletableFuture<Void> prepareCompletion = CompletableFuture.completedFuture(null);
-        final CompletableFuture<Void> prepareEntered = new CompletableFuture<>();
+        final CompletableFuture<CompletionStage<?>> prepareEntered = new CompletableFuture<>();
 
         Fixture() {
             this(false, null);
@@ -216,37 +216,41 @@ final class ZLinkRelocationSettlementFixture {
                                                 && authorityKey.equals(args[0]))
                                             return CompletableFuture.completedFuture(
                                                     authorityRead.get());
-                                        if (method.getName().equals("compareExchange")
-                                                && authorityKey.equals(args[0])
-                                                && args[2] instanceof ZLinkAuthorityPut put
-                                                && put.relocation() != null
-                                                && put.relocation().aborted()) {
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                        .isStandaloneAbort(method, args)
+                                                && authorityKey.equals(args[0])) {
                                             return preserveWrite.apply(
                                                     () ->
                                                             locations.compareExchange(
                                                                     authorityKey,
                                                                     (ZLinkAuthorityExpectation)
                                                                             args[1],
-                                                                    put,
+                                                                    (ZLinkAuthorityPut) args[2],
                                                                     (ZLinkStoreCancellation)
                                                                             args[3]));
                                         }
-                                        if (method.getName().equals("prepareAggregate")) {
-                                            prepareEntered.complete(null);
-                                            return prepareCompletion.thenCompose(
-                                                    ignored -> {
-                                                        try {
-                                                            return (CompletionStage<?>)
-                                                                    method.invoke(locations, args);
-                                                        } catch (
-                                                                ReflectiveOperationException
-                                                                        failure) {
-                                                            return CompletableFuture.failedFuture(
-                                                                    failure);
-                                                        }
-                                                    });
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandalonePrepare(method, args)) {
+                                            var write =
+                                                    prepareCompletion.thenCompose(
+                                                            ignored -> {
+                                                                try {
+                                                                    return (CompletionStage<?>)
+                                                                            method.invoke(
+                                                                                    locations,
+                                                                                    args);
+                                                                } catch (
+                                                                        ReflectiveOperationException
+                                                                                failure) {
+                                                                    return CompletableFuture
+                                                                            .failedFuture(failure);
+                                                                }
+                                                            });
+                                            prepareEntered.complete(write);
+                                            return write;
                                         }
-                                        if (method.getName().equals("commitAggregate")) {
+                                        if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                                .isStandaloneCommit(method, args)) {
                                             commits.incrementAndGet();
                                             if (ambiguousCommit.get()) {
                                                 return ((CompletionStage<?>)
@@ -260,16 +264,13 @@ final class ZLinkRelocationSettlementFixture {
                                                                                                         + " lost")));
                                             }
                                         }
-                                        if (method.getName().equals("readAggregateProgress")
+                                        if (method.getName().equals("read")
+                                                && authorityKey.equals(args[0])
                                                 && ambiguousCommit.get()
-                                                && commits.get() != 0) {
-                                            reconciliationEntered.complete(null);
+                                                && commits.get() != 0
+                                                && reconciliationEntered.complete(null)) {
                                             return reconciliationRelease.thenCompose(
-                                                    ignored ->
-                                                            locations.readAggregateProgress(
-                                                                    (ZLinkAggregateFence) args[0],
-                                                                    (ZLinkStoreCancellation)
-                                                                            args[1]));
+                                                    ignored -> locations.read(authorityKey, OPEN));
                                         }
                                         try {
                                             return method.invoke(locations, args);
@@ -675,7 +676,17 @@ final class ZLinkRelocationSettlementFixture {
         }
 
         @Override
-        public CompletionStage<Void> publish(ZLinkSpotRetireControl.StageRequest request) {
+        public ZLinkTargetRelocationReplies prepareCompletions(
+                ZLinkSpotRetireControl.StageRequest request,
+                List<byte[]> verifiedBatch,
+                java.util.function.Consumer<Runnable> resubmit) {
+            return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
+        }
+
+        @Override
+        public CompletionStage<Void> publish(
+                ZLinkSpotRetireControl.StageRequest request,
+                ZLinkTargetRelocationReplies completions) {
             published.incrementAndGet();
             publishedEvent.complete(null);
             return CompletableFuture.completedFuture(null);

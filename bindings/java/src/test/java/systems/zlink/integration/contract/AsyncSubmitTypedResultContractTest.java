@@ -158,7 +158,7 @@ class AsyncSubmitTypedResultContractTest {
                 dealer.setRoutingId(dealerId);
                 String endpoint = transport.endpoint("terminal");
                 router.bind(endpoint);
-                dealer.connect(endpoint);
+                dealer.connect(TestSupport.boundEndpoint(router));
                 dealer.send().message(Message.from("ready")).submit_sync();
                 try (Received received = new Received()) {
                     assertTrue(router.recv(received, RecvFlags.NONE));
@@ -187,7 +187,7 @@ class AsyncSubmitTypedResultContractTest {
         dealer.setRoutingId(dealerId);
         String endpoint = transport.endpoint(purpose);
         router.bind(endpoint);
-        dealer.connect(endpoint);
+        dealer.connect(TestSupport.boundEndpoint(router));
         try (Message probe = Message.from("ready")) {
             dealer.send().message(probe).submit_sync();
         }
@@ -255,7 +255,7 @@ class AsyncSubmitTypedResultContractTest {
         },
         TCP {
             @Override String endpoint(String purpose) {
-                return TestSupport.tcpEndpoint();
+                return "tcp://127.0.0.1:0";
             }
         };
 

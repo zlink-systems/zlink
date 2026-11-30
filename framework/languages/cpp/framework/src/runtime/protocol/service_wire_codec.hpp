@@ -818,6 +818,7 @@ struct instance_spot_activation_header_t
     wire_operation_id_t operation;
     std::uint64_t reply_route_id = 0;
     bool has_metadata = false;
+    std::uint8_t message_follow_hop_count = 0;
 
     friend bool operator== (const instance_spot_activation_header_t &,
                             const instance_spot_activation_header_t &) = default;
@@ -1074,6 +1075,12 @@ std::vector<std::uint8_t>
 encode_instance_spot_activation_header (const instance_spot_activation_header_t &record);
 instance_spot_activation_header_t
 decode_instance_spot_activation_header (std::span<const std::uint8_t> bytes);
+std::vector<std::uint8_t>
+encode_instance_spot_follow_header (const instance_spot_activation_header_t &source,
+                                    const spot_route_fence_t &target,
+                                    std::uint8_t hop);
+instance_spot_activation_header_t
+decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record);
 /* capture_flow=false (flow-correlation §4): the recovered application

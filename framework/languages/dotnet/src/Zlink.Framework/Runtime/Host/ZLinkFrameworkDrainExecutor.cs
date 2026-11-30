@@ -304,6 +304,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             await CleanupOwnerAsync(deadlineToken).ConfigureAwait(false);
             await _stopMeshMonitoring().ConfigureAwait(false);
             await _operations.StopRuntime(absoluteDeadline, deadlineToken).ConfigureAwait(false);
+            deadlineToken.ThrowIfCancellationRequested();
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
             return Result(null);
@@ -689,7 +690,7 @@ internal sealed record ZLinkDrainExecutionOperations(
             runtime.SealApplicationAdmissionsForDrain,
             runtime.PublishDrainingToPeers,
             runtime.WaitForAcceptedOperationsForDrainAsync,
-            runtime.WaitForAcceptedActorHandoffsAsync,
+            runtime.WaitForShutdownActorHandoffsAsync,
             runtime.TryDrainSpotsAsync,
             runtime.DrainRelocationWorkloadsAsync,
             runtime.DrainStreamSessionsAsync,

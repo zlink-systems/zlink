@@ -6,6 +6,7 @@
 #include "runtime/http/http_startup_test_probe.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/http/http_request_pipeline.hpp"
+#include "runtime/utils/listener_socket_options.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
 
 #include <boost/asio/buffer.hpp>
@@ -214,10 +215,7 @@ class http_host_service_t::listener_t
         for (const auto &candidate : endpoints) {
             _acceptor.open (candidate.endpoint ().protocol (), error);
             if (!error) {
-#ifndef _WIN32
-                // Windows SO_REUSEADDR permits binding another listener's port.
-                _acceptor.set_option (tcp::acceptor::reuse_address (true), error);
-#endif
+                apply_listener_address_reuse (_acceptor, error);
             }
             if (!error) {
                 _acceptor.bind (candidate.endpoint (), error);

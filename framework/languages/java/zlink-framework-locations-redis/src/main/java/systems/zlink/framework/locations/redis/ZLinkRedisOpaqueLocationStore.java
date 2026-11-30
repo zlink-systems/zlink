@@ -1,5 +1,9 @@
 package systems.zlink.framework.locations.redis;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS;
+
 import io.lettuce.core.RedisNoScriptException;
 import io.lettuce.core.ScriptOutputType;
 
@@ -78,10 +82,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
     private static final int MAXIMUM_KEY_BYTES = 1024;
     private static final int MAXIMUM_VERSION_BYTES = 4096;
     private static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
-    private static final int MAXIMUM_BATCH_KEYS = 2048;
-    private static final int MAXIMUM_ENCODED_BATCH_BYTES = 4 * 1024 * 1024;
 
-    private static final int MAXIMUM_SCAN_ITEMS = 1000;
     private static final int MAXIMUM_ENCODED_PAGE_BYTES = 4 * 1024 * 1024;
     private static final long VERSION_CLEANUP_GRACE_MILLIS = 60_000;
     private static final long SNAPSHOT_RETENTION_MILLIS = 60_000;
