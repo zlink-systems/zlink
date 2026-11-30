@@ -39,6 +39,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
@@ -254,7 +255,18 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
                                     current.authorityOwnerGeneration(),
                                     current.storeVersion(),
                                     ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                                    new byte[] {2},
+                                    // The commit publishes these bytes with the target
+                                    // owner location, so they are a real source authority.
+                                    new ZLinkServiceAuthorityPayloadCodec()
+                                            .encodeUser(
+                                                    ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                                    "room",
+                                                    "moved-room",
+                                                    owner.ownerId(),
+                                                    owner.leaseGeneration(),
+                                                    source.meshName(),
+                                                    source.rid(),
+                                                    source.lifecycleGeneration()),
                                     new byte[] {'[', ']'})),
                     new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                     target.lifecycleGeneration(),
