@@ -22,6 +22,7 @@ import systems.zlink.framework.testsupport.ZLinkStatusAwait;
 import systems.zlink.stream.connector.ZLinkStreamConnector;
 import systems.zlink.stream.connector.ZLinkStreamConnectorFactory;
 import systems.zlink.stream.connector.ZLinkStreamConnectorOptions;
+import systems.zlink.stream.connector.ZLinkStreamException;
 
 import java.net.URI;
 import java.time.Duration;
@@ -29,6 +30,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -79,21 +82,75 @@ final class AdmissionQueueGlobalLimitIntegrationTest {
                                 ZLinkStreamConnectorOptions.createDefault(endpoint));
                 connectors.add(connector);
                 connector.connect().submit().toCompletableFuture().get(10, TimeUnit.SECONDS);
-                replies.add(
-                        connector
-                                .request(new Login("user-" + connectors.size()))
-                                .timeout(Duration.ofSeconds(90))
-                                .submit(String.class)
-                                .toCompletableFuture());
             }
-            for (var reply : replies) {
-                assertEquals("ok", reply.get(100, TimeUnit.SECONDS));
+
+            // Start the first cold activations at distinct targets together. A losing target
+            // must complete that operation as Unavailable; after the winner is Ready, the same
+            // client can submit a new operation and be admitted through the current owner.
+            var starting = new CountDownLatch(1);
+            var firstA =
+                    CompletableFuture.supplyAsync(
+                                    () -> {
+                                        await(starting);
+                                        return login(connectors.get(0), 1);
+                                    })
+                            .thenCompose(future -> future);
+            var firstB =
+                    CompletableFuture.supplyAsync(
+                                    () -> {
+                                        await(starting);
+                                        return login(connectors.get(2), 3);
+                                    })
+                            .thenCompose(future -> future);
+            starting.countDown();
+            replies.add(firstA);
+            replies.add(login(connectors.get(1), 2));
+            replies.add(firstB);
+
+            List<Integer> retryClients = new ArrayList<>();
+            int[] clientIndexes = {0, 1, 2};
+            for (int index = 0; index < replies.size(); index++) {
+                try {
+                    assertEquals("ok", replies.get(index).get(100, TimeUnit.SECONDS));
+                } catch (ExecutionException failure) {
+                    Throwable cause = failure.getCause();
+                    if (cause instanceof ZLinkStreamException streamFailure) {
+                        cause = streamFailure.error().exception();
+                    }
+                    assertTrue(cause != null, "expected Unavailable terminal, got " + failure);
+                    assertEquals(
+                            "unavailable: Admission queue is unavailable.", cause.getMessage());
+                    retryClients.add(clientIndexes[index]);
+                }
+            }
+            for (int clientIndex : retryClients) {
+                assertEquals(
+                        "ok",
+                        login(connectors.get(clientIndex), clientIndex + 1)
+                                .get(100, TimeUnit.SECONDS));
             }
             assertEquals(3, completed.get());
             assertTrue(peak.get() <= 1, "handlers overlapped: peak=" + peak.get());
             for (var connector : connectors) {
                 connector.close();
             }
+        }
+    }
+
+    private static CompletableFuture<String> login(ZLinkStreamConnector connector, int client) {
+        return connector
+                .request(new Login("user-" + client))
+                .timeout(Duration.ofSeconds(90))
+                .submit(String.class)
+                .toCompletableFuture();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(interrupted);
         }
     }
 
