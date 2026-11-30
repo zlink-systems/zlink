@@ -188,6 +188,7 @@ if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "java-cross" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "user-spot-join-java-node" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "actor-destroy" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission" ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission-queue" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != actor-join-sealed-remote-* ]] \
   && [[ ! -x "${CPP_HOST}" ]]; then
   echo "cross-language host is missing: ${CPP_HOST}" >&2
@@ -2369,6 +2370,11 @@ case "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" in
     stage_login_admission
     exit 0
     ;;
+  login-admission-queue)
+    source "${SCRIPT_DIR}/login_admission_queue.sh"
+    stage_login_admission_queue
+    exit 0
+    ;;
   outage-relocation-node-dotnet-descriptor-first|outage-relocation-node-dotnet-cas-first|\
   outage-relocation-dotnet-java-descriptor-first|outage-relocation-dotnet-java-cas-first|\
   outage-relocation-java-cpp-descriptor-first|outage-relocation-java-cpp-cas-first|\
@@ -2655,6 +2661,9 @@ stage_dotnet_source_java_target_remote_actor_create
 source "${SCRIPT_DIR}/login_admission.sh"
 stage_login_admission
 RESULTS+=("login admission: C++/.NET/Java/Node servers x (wire probe + four connectors)")
+source "${SCRIPT_DIR}/login_admission_queue.sh"
+stage_login_admission_queue
+RESULTS+=("login admission queue: cross-language server x connector matrix")
 
 for result in "${RESULTS[@]}"; do
   echo "ok - ${result}"
