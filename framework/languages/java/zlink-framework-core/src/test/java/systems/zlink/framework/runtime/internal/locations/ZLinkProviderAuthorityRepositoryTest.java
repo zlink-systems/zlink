@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
+
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -326,7 +328,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
                         .commitAggregate(
-                                new ZLinkAggregateFence(id, 7), java.util.List.of(), () -> false)
+                                new ZLinkAggregateFence(id, 7),
+                                java.util.List.of(),
+                                () -> false,
+                                participant.authorityKey(),
+                                Long.parseUnsignedLong(
+                                        relocation.target().path("attemptGeneration").textValue()),
+                                stored.storeVersion())
                         .toCompletableFuture()
                         .join());
         var committed =
@@ -384,13 +392,20 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.repository()
-                                .prepareAggregate(fixture.request(), () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(fixture.request(), before), () -> false)
                                 .toCompletableFuture()
                                 .join());
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
-                        .commitAggregate(prepared.fence(), List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                List.of(),
+                                () -> false,
+                                key,
+                                1,
+                                before.storeVersion())
                         .toCompletableFuture()
                         .join());
         var committed =
@@ -553,7 +568,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
                         .commitAggregate(
-                                new ZLinkAggregateFence(id, 7), java.util.List.of(), () -> false)
+                                new ZLinkAggregateFence(id, 7),
+                                java.util.List.of(),
+                                () -> false,
+                                participant.authorityKey(),
+                                Long.parseUnsignedLong(
+                                        relocation.target().path("attemptGeneration").textValue()),
+                                stored.storeVersion())
                         .toCompletableFuture()
                         .join());
         var committed =
@@ -2452,20 +2473,33 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         repository
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, current), () -> false)
                                 .toCompletableFuture()
                                 .join());
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 repository
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                key,
+                                1,
+                                current.storeVersion())
                         .toCompletableFuture()
                         .join());
         assertFalse(provider.failCommitOnce);
         assertEquals(
                 ZLinkAggregateCommitResult.ALREADY_COMMITTED,
                 repository
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                key,
+                                1,
+                                current.storeVersion())
                         .toCompletableFuture()
                         .join());
         assertEquals(
@@ -2684,7 +2718,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
             assertEquals(
                     ZLinkAggregateCommitResult.COMMITTED,
                     repository
-                            .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                            .commitAggregate(
+                                    prepared.fence(),
+                                    java.util.List.of(),
+                                    () -> false,
+                                    key,
+                                    1,
+                                    current.storeVersion())
                             .toCompletableFuture()
                             .join());
             var published =
@@ -3502,7 +3542,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
-                        .commitAggregate(prepared.fence(), rows, () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                rows,
+                                () -> false,
+                                fixture.request().participants().getFirst().authorityKey(),
+                                1,
+                                fixture.request().participants().getFirst().expectedStoreVersion())
                         .toCompletableFuture()
                         .join());
         for (var row : rows) {
@@ -3541,7 +3587,19 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         java.util.concurrent.CompletionException.class,
                         () ->
                                 fixture.repository()
-                                        .commitAggregate(prepared.fence(), rows, () -> false)
+                                        .commitAggregate(
+                                                prepared.fence(),
+                                                rows,
+                                                () -> false,
+                                                fixture.request()
+                                                        .participants()
+                                                        .getFirst()
+                                                        .authorityKey(),
+                                                1,
+                                                fixture.request()
+                                                        .participants()
+                                                        .getFirst()
+                                                        .expectedStoreVersion())
                                         .toCompletableFuture()
                                         .join());
         assertEquals(
@@ -3579,7 +3637,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
-                        .commitAggregate(prepared.fence(), rows, () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                rows,
+                                () -> false,
+                                fixture.request().participants().getFirst().authorityKey(),
+                                1,
+                                fixture.request().participants().getFirst().expectedStoreVersion())
                         .toCompletableFuture()
                         .join());
         var original = rows.getFirst();
@@ -3670,7 +3734,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
-                        .commitAggregate(prepared.fence(), rows, () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                rows,
+                                () -> false,
+                                fixture.request().participants().getFirst().authorityKey(),
+                                1,
+                                fixture.request().participants().getFirst().expectedStoreVersion())
                         .toCompletableFuture()
                         .join());
         var lease = new ZLinkProviderOwnerLeaseRepository(fixture.store());
@@ -3743,11 +3813,27 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
     }
 
+    private static ZLinkAuthoritySnapshot readCommitRepresentative(
+            ZLinkProviderAuthorityRepository repository, ZLinkAggregatePrepareRequest request) {
+        var representative = request.participants().get(request.representativeIndex());
+        return assertInstanceOf(
+                ZLinkAuthoritySnapshot.class,
+                repository
+                        .read(representative.authorityKey(), () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
     private static ZLinkAggregatePrepared prepareReplyFixture(AggregateFixture fixture) {
         return assertInstanceOf(
                 ZLinkAggregatePrepared.class,
                 fixture.repository()
-                        .prepareAggregate(fixture.request(), () -> false)
+                        .prepareAggregate(
+                                withPreparedAttempt(
+                                        fixture.request(),
+                                        readCommitRepresentative(
+                                                fixture.repository(), fixture.request())),
+                                () -> false)
                         .toCompletableFuture()
                         .join());
     }
@@ -3790,13 +3876,24 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.repository()
-                                .prepareAggregate(fixture.request(), () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(
+                                                fixture.request(),
+                                                readCommitRepresentative(
+                                                        fixture.repository(), fixture.request())),
+                                        () -> false)
                                 .toCompletableFuture()
                                 .join());
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.repository()
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.request().participants().getFirst().authorityKey(),
+                                1,
+                                fixture.request().participants().getFirst().expectedStoreVersion())
                         .toCompletableFuture()
                         .join());
 
@@ -4328,7 +4425,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         repository
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(
+                                                request,
+                                                readCommitRepresentative(repository, request)),
+                                        () -> false)
                                 .toCompletableFuture()
                                 .join());
         long writesBeforeCommit = store.writeAttempts;
@@ -4338,7 +4439,19 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         java.util.concurrent.CompletionException.class,
                         () ->
                                 repository
-                                        .commitAggregate(prepared.fence(), List.of(), () -> false)
+                                        .commitAggregate(
+                                                prepared.fence(),
+                                                List.of(),
+                                                () -> false,
+                                                fixture.request()
+                                                        .participants()
+                                                        .getFirst()
+                                                        .authorityKey(),
+                                                1,
+                                                fixture.request()
+                                                        .participants()
+                                                        .getFirst()
+                                                        .expectedStoreVersion())
                                         .toCompletableFuture()
                                         .join());
 
@@ -4459,14 +4572,23 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var repository = new ZLinkProviderAuthorityRepository(store);
         assertInstanceOf(
                 ZLinkAggregatePrepared.class,
-                repository.prepareAggregate(request, () -> false).toCompletableFuture().join());
+                repository
+                        .prepareAggregate(
+                                withPreparedAttempt(
+                                        request, readCommitRepresentative(repository, request)),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
         var result =
                 new ZLinkProviderAuthorityRepository(store)
                         .commitAggregate(
                                 new ZLinkAggregateFence(
                                         request.aggregateId(), request.aggregateGeneration()),
                                 java.util.List.of(),
-                                () -> false)
+                                () -> false,
+                                authorityAContractKey,
+                                1,
+                                version)
                         .toCompletableFuture()
                         .join();
 
@@ -4479,7 +4601,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 new ZLinkAggregateFence(
                                         request.aggregateId(), request.aggregateGeneration()),
                                 java.util.List.of(),
-                                () -> false)
+                                () -> false,
+                                authorityAContractKey,
+                                1,
+                                version)
                         .toCompletableFuture()
                         .join());
         var visible =
@@ -4628,7 +4753,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         repository
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, current), () -> false)
                                 .toCompletableFuture()
                                 .join());
         assertArrayEquals(
@@ -4673,7 +4799,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var committing = new ZLinkProviderAuthorityRepository(heldStore);
         var commit =
                 committing
-                        .commitAggregate(prepared.fence(), List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                List.of(),
+                                () -> false,
+                                key,
+                                1,
+                                current.storeVersion())
                         .toCompletableFuture();
         try {
             normalizationEntered.orTimeout(5, TimeUnit.SECONDS).join();
@@ -4690,7 +4822,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         var reopened = new ZLinkProviderAuthorityRepository(store);
                         assertEquals(
                                 ZLinkAggregateCommitResult.ALREADY_COMMITTED,
-                                reopened.commitAggregate(prepared.fence(), List.of(), () -> false)
+                                reopened.commitAggregate(
+                                                prepared.fence(),
+                                                List.of(),
+                                                () -> false,
+                                                key,
+                                                1,
+                                                current.storeVersion())
                                         .toCompletableFuture()
                                         .join());
                         var normalized =
@@ -4825,7 +4963,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 repository
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                key,
+                                1,
+                                prepared.expectedStoreVersion(key))
                         .toCompletableFuture()
                         .join());
         assertEquals(conflictCount, store.conflictsReturned);
@@ -4886,7 +5030,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         return encodedAuthorityRecord(new byte[] {1, 2, 3});
     }
 
-    private static ZLinkObjectReservationRequest capacityRequest(
+    static ZLinkObjectReservationRequest capacityRequest(
             String authorityKey,
             ZLinkMeshNodeDescriptor descriptor,
             ZLinkLocationOwnerToken owner) {
@@ -5010,7 +5154,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 limit)));
     }
 
-    private static ZLinkMeshNodeDescriptor capacityDescriptor(
+    static ZLinkMeshNodeDescriptor capacityDescriptor(
             ZLinkLocationOwnerToken owner,
             String meshName,
             RoutingId nodeRid,
@@ -5377,7 +5521,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         + request.aggregateGeneration());
     }
 
-    private static byte[] goldenRoot() {
+    static byte[] goldenRoot() {
         Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         Pattern logicalHex = Pattern.compile("\\\"logicalHex\\\"\\s*:\\s*\\\"([0-9a-f]+)\\\"");
         while (current != null) {
