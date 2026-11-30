@@ -65,19 +65,20 @@ class fixed_reconcile_authority_store_t final
 
     std::optional<zlink::framework::runtime::stateful::authority_relocation_reference_t> record;
 
-    zlink::framework::runtime::stateful::authority_publish_result_t
-    publish (const zlink::framework::runtime::stateful::object_ref_t &,
-             const zlink::framework::runtime::stateful::object_ref_t &,
-             zlink::framework::location_owner_token_t,
-             zlink::framework::object_creation_target_t,
-             std::string,
-             std::uint32_t,
-             zlink::framework::runtime::stateful::inventory_digest_t,
-             std::vector<std::byte> = {},
-             std::string = {},
-             zlink::framework::runtime::protocol::relocation_id_t = {},
-             zlink::framework::location_owner_token_t = {},
-             const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr) override
+    zlink::framework::runtime::stateful::authority_publish_result_t publish (
+      const zlink::framework::runtime::stateful::object_ref_t &,
+      const zlink::framework::runtime::stateful::object_ref_t &,
+      zlink::framework::location_owner_token_t,
+      zlink::framework::object_creation_target_t,
+      std::string,
+      std::uint32_t,
+      zlink::framework::runtime::stateful::inventory_digest_t,
+      std::string = {},
+      zlink::framework::runtime::protocol::relocation_id_t = {},
+      zlink::framework::location_owner_token_t = {},
+      const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
+      const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
+      std::vector<std::byte> = {}) override
     {
         return {};
     }
@@ -759,11 +760,12 @@ int early_zero_generation_leave_waits_for_source_transfer_completion (bool no_fo
           std::string,
           std::uint32_t,
           stateful::inventory_digest_t,
-          std::vector<std::byte> = {},
           std::string = {},
           zlink::framework::runtime::protocol::relocation_id_t = {},
           location_owner_token_t = {},
-          const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr) override
+          const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
+          const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
+          std::vector<std::byte> = {}) override
         {
             return {};
         }

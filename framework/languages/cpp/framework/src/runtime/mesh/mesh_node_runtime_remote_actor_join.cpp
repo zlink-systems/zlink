@@ -19,6 +19,14 @@ namespace zlink::framework::detail
 {
 using mesh_node_runtime_internal::send_relocation_data_task;
 
+framework_error_kind_t classify_remote_actor_join_target_failure (
+  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept
+{
+    return failure_code ? runtime::host::classify_relocation_failure_code (
+                            static_cast<std::uint32_t> (*failure_code))
+                        : framework_error_kind_t::internal_failure;
+}
+
 namespace
 {
 
@@ -779,6 +787,11 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       .target_node_routing_id = s->target.node_rid.to_bytes (),
       .target_node_generation = s->target.node_generation,
       .application_version = s->target_application_version,
+      .actor_target_spot =
+        runtime::stateful::actor_relocation_spot_t{s->target.spot_id, s->target.object_generation,
+                                                   s->target_entry
+                                                     ? runtime::actor_authority_spot_kind_t::entry
+                                                     : runtime::actor_authority_spot_kind_t::user},
       .session_bindings = std::move (session_bindings),
       .augment_frozen =
         [recovery,
@@ -806,7 +819,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       .prepare_target = [this, s,
                          object] (const std::vector<runtime::stateful::frozen_object_state_t> &,
                                   const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           co_return co_await _node->prepare_relocation_remote (
             s->target.node_rid,
             runtime::protocol::relocation_prepare_t{
@@ -967,9 +980,10 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
         }
         (void) co_await abort_remote_actor_join_seal (s);
         throw framework_exception_t (
-          data_lost        ? framework_error_kind_t::data_lost
-          : authority_lost ? framework_error_kind_t::unavailable
-                           : framework_error_kind_t::internal_failure,
+          data_lost ? framework_error_kind_t::data_lost
+          : authority_lost
+            ? framework_error_kind_t::unavailable
+            : classify_remote_actor_join_target_failure (relocated.target_failure_code),
           "canonical Actor Join relocation did not complete (terminal="
             + std::to_string (static_cast<int> (relocated.terminal))
             + ", reason=" + std::to_string (static_cast<int> (relocated.reason)) + ")"
