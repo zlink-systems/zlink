@@ -15,7 +15,9 @@ internal static class ZLinkAggregateParticipantPayload
     )
     {
         if (transition == ZLinkAuthorityGenerationTransition.Preserve)
-            return sourcePayload.ToArray();
+            return ZLinkRelocationAuthorityPayloadCodec
+                .ApplicationPayloadOrOriginal(sourcePayload)
+                .ToArray();
 
         var ownerGeneration = checked((ulong)owner.LeaseGeneration);
         if (

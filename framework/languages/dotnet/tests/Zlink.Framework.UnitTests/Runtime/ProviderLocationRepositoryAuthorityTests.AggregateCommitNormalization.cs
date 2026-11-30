@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -8,6 +9,104 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class ProviderLocationRepositoryAuthorityTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreserveAggregateParticipantStoresActorApplicationPayload(bool inMemory)
+    {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        IZLinkLocationRepository repository = inMemory
+            ? new ZLinkInMemoryLocationStore()
+            : new ZLinkProviderLocationRepository(provider);
+        var owner = await ClaimAsync(repository, "source-owner");
+        var source = Descriptor("source", owner);
+        await PublishAsync(repository, source, ZLinkLocationWriteIntent.NewClaim);
+
+        const string actorId = "preserved-actor";
+        var create = Reservation(actorId, source, owner);
+        var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var applicationPayload = ActorPayload(
+            actorId,
+            source,
+            owner,
+            ZLinkActorAuthorityState.Ready
+        );
+        var ready = Assert
+            .IsType<ZLinkObjectCommitResult.Committed>(
+                await repository.CommitAsync(reservation.Reservation, applicationPayload)
+            )
+            .Snapshot;
+        var wrappedPayload = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
+            applicationPayload,
+            new ZLinkCanonicalRelocationAuthorityState(
+                RelocationHigh: 1,
+                RelocationLow: 2,
+                TargetAttemptGeneration: 0,
+                SourceNodeRid: source.Rid.ToHex(),
+                SourceNodeGeneration: source.LifecycleGeneration,
+                SourceOwnerId: owner.OwnerId,
+                SourceOwnerLeaseGeneration: (ulong)owner.LeaseGeneration,
+                TargetNodeRid: "",
+                TargetNodeGeneration: 0,
+                TargetOwnerId: "",
+                TargetOwnerLeaseGeneration: 0,
+                CoordinatorOwnerId: owner.OwnerId,
+                CoordinatorLeaseGeneration: (ulong)owner.LeaseGeneration,
+                CoordinatorNodeRid: source.Rid.ToHex(),
+                CoordinatorNodeGeneration: source.LifecycleGeneration,
+                Phase: (byte)ServiceWireCodec.RelocationPhase.Preparing,
+                ApplicationVersion: 1
+            )
+            {
+                RelocationReference = "previous-relocation",
+            },
+            root: null
+        );
+        var request = AggregateRequest(
+            [
+                new ZLinkAggregateParticipant(
+                    create.Key,
+                    ready.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    wrappedPayload,
+                    ReadOnlyMemory<byte>.Empty
+                ),
+            ],
+            source,
+            owner
+        ) with
+        {
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(request)
+        );
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(prepared.Fence)
+        );
+
+        if (inMemory)
+        {
+            var stored = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await repository.ReadAuthorityAsync(create.Key)
+            );
+            Assert.Equal(applicationPayload, stored.Snapshot.Payload.ToArray());
+        }
+        else
+        {
+            var key = new ZLinkStoreKey($"authority\0actor\0{actorId}");
+            var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
+            using var record = JsonDocument.Parse(stored.Value.Bytes);
+            Assert.Equal(
+                applicationPayload,
+                record.RootElement.GetProperty("payload").GetBytesFromBase64()
+            );
+        }
+    }
+
     [Theory]
     [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "current")]
     [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "current")]
