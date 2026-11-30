@@ -939,14 +939,9 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.True(
-            ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var relocating
-            )
-        );
-        Assert.True(
-            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                relocating.ApplicationPayload.Span,
+                root.AggregateId,
                 out var targetAuthority
             )
         );
@@ -1208,9 +1203,10 @@ public sealed class StandaloneActorRelocationRuntimeTests
             participant.RecoveryPayload.Span
         );
         Assert.True(
-            ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(
+            ZLinkActorRelocationAuthorityPayloadCodec.TryDecodeTargetAuthority(
                 recovery.AuthorityPayload.Span,
-                out var phase
+                canonical.AggregateId,
+                out _
             )
         );
 
