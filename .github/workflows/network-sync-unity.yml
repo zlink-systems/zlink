@@ -31,22 +31,25 @@ jobs:
       - name: Check for a Unity licence
         id: license
         env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         shell: bash
         run: |
-          if [[ -n "${UNITY_LICENSE}" && -n "${UNITY_EMAIL}" ]]; then
+          if [[ -n "${UNITY_EMAIL}" && -n "${UNITY_PASSWORD}" ]]; then
             echo "licensed=true" >> "${GITHUB_OUTPUT}"
           else
             echo "licensed=false" >> "${GITHUB_OUTPUT}"
-            echo "::warning title=Unity EditMode skipped::UNITY_LICENSE/UNITY_EMAIL are unavailable."
+            echo "::warning title=Unity EditMode skipped::UNITY_EMAIL/UNITY_PASSWORD are unavailable."
           fi
 
       - name: Run the Network Sync consumer tests
         if: steps.license.outputs.licensed == 'true'
         uses: game-ci/unity-test-runner@v4
+        # Personal activation by account only: game-ci v4.4.0 prefers a supplied
+        # UNITY_LICENSE file, and Unity's licensing server rejects Hub-generated
+        # Personal .ulf files with "TimeStamp validation failed"
+        # (game-ci/unity-test-runner#336, run 46468183578).
         env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
