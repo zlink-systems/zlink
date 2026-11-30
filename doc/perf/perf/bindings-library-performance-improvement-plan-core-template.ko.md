@@ -385,8 +385,10 @@ binding before와 after 사이에는 검토 중인 변경만 있어야 하며 �
 
 ### 7.0 측정 단위와 순차 실행
 
-전체 matrix를 먼저 실행해 기준값을 만드는 방식은 사용하지 않는다. 한 번에 하나의
-`binding + suite + pattern + transport` 조합만 비교 대상으로 선택한다. 먼저
+전체 matrix를 먼저 실행해 기준값을 만드는 방식은 사용하지 않는다. 측정 하나는
+`binding + suite + pattern + transport` 조합 하나를 비교 대상으로 한다. 개선할 pattern의
+기준값은 그 pattern의 모든 transport·size를 셀마다 C 1회 → binding 1회로 번갈아 한 번에
+측정해 만들 수 있다(§7.3 paired 규칙은 셀 단위로 지킨다). 먼저
 `bindings/c/perf`에서 같은 pattern과 transport를 같은 message size, duration, runs,
 client 수, I/O thread 수, 해당 작업에서 고정한 Core runtime으로 측정하고, C report가
 `status: complete`이면 같은 session tag와 조건으로 해당 binding runner를 바로 측정한다.
@@ -397,9 +399,9 @@ client 수, I/O thread 수, 해당 작업에서 고정한 Core runtime으로 측
 다른 조합을 확인할 필요가 생기면 기존 측정을 확장하지 않고 새 paired 대상으로 별도로
 선택해 같은 절차를 반복한다.
 
-perf 실행은 항상 직렬화한다. C runner, binding runner, 후보 after 측정 중 어느 것도
-동시에 실행하지 않으며, 한 runner process의 report가 종료되고 `status: complete`인지
-확인한 뒤 다음 하나의 측정을 시작한다. 백그라운드에서 다른 perf process를 함께 실행해
+perf 실행은 항상 직렬화한다. 측정은 측정 전용 host 한 대에서만 하고, 언어가 달라도
+C runner, binding runner, 후보 after 측정 중 어느 것도 동시에 실행하지 않으며, 한 runner
+process의 report가 종료되고 `status: complete`인지 확인한 뒤 다음 하나의 측정을 시작한다. 백그라운드에서 다른 perf process를 함께 실행해
 host CPU·memory·I/O 부하를 섞지 않는다.
 
 ### 7.0.1 `PERF_SINGLE_TEST_POLICY` parity gate
@@ -502,8 +504,12 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 1. inventory gate를 통과시키고 정책, runner, 상세 표의 측정 범위를 일치시킨다.
 2. GitHub `core/v{{CORE_VERSION}}` release asset과 package provenance를 준비하고 재현
    환경 manifest를 기록한다. Core source를 다시 build하지 않는다.
-3. C++, .NET, Java, Node, Go, Rust, Python 순서로 진행한다.
-4. 현재 언어에서 진행할 pattern 하나를 선택한다. C 전체 pattern이나 다음 언어를 미리
+3. 언어는 나란히 진행한다. 개선 구현과 기능 시험은 측정 host가 아닌 작업 host에서
+   언어마다 Single 담당 작업 1개와 Multi 담당 작업 1개로 동시에 진행한다. Multi 담당은
+   Multi runner 파일만 고치고, binding 공용 파일 변경이 필요하면 같은 언어의 Single
+   담당에게 넘긴다. 같은 언어 안에서 같은 공용 파일을 고치는 작업은 차례로 한다.
+   측정(C·binding paired, before/after)은 측정 host에서 §7.0대로 한 번에 하나씩 한다.
+4. 담당 작업마다 진행할 pattern 하나를 선택한다. 개선과 상관없는 C 전체 pattern을 미리
    측정하지 않는다.
 5. 현재 pattern에서 진행할 transport 하나를 선택한다. Single은 tcp, ws, wss, tls,
    inproc, ipc 순서로 진행하고, runner가 지원하지 않는 transport는 건너뛴다.
@@ -517,9 +523,10 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 10. aggregate 평균이 미달한 대상은 먼저 자체 hot-path 개선 pass를 수행한다. 후보는
     public interface, ownership, error contract와 측정 의미를 유지해야 하며, 후보 after를
     한 번 측정해 자체 pass의 효과를 기록한다.
-11. 자체 pass 뒤에도 대상의 최종 판단을 닫지 않는다. Sol에 read-only review를 요청하고,
-    리뷰에서 선택한 계약 보존 후보로 두 번째 개선 pass를 수행해 after를 한 번 측정한다.
-    Sol이 안전한 후보를 제시하지 않으면 그 no-go 판단을 두 번째 pass의 결과로 기록한다.
+11. 자체 pass 뒤에도 대상의 최종 판단을 닫지 않는다. Opus 리뷰 sub-agent(감독자 가이드 1.2)에
+    read-only review를 요청하고, 리뷰에서 선택한 계약 보존 후보로 두 번째 개선 pass를 수행해
+    after를 한 번 측정한다. 리뷰가 안전한 후보를 제시하지 않으면 그 no-go 판단을 두 번째
+    pass의 결과로 기록한다.
 12. 두 개선 pass의 before/after와 aggregate 결과를 비교한다. 추가 반복은 원인 진단이나
     before/after 확인에 꼭 필요할 때만 수행하며, 변동값을 이유로 반복하지 않는다.
 13. 기능 테스트와 같은 pattern 안의 대상이 아닌 대표 셀에 대한 회귀 gate를 통과시킨다.
@@ -531,24 +538,26 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
     평균이 목표를 만족하면 transport 완료를 기록한다. 개별 size 미달은 결과에 기록한다.
     성능 개선 또는 POSDDD 리팩토링을 채택했다면 검증된 변경과 측정 근거만 커밋하고
     원격에 푸시한 뒤 다음 transport로 이동한다.
-16. aggregate 평균이 미달한 대상은 자체 pass와 Sol pass가 모두 끝난 뒤에도 공개 contract를
+16. aggregate 평균이 미달한 대상은 자체 pass와 리뷰 기반 pass가 모두 끝난 뒤에도 공개 contract를
     유지한 성능 또는 POSDDD 이득 후보가 없을 때만 `보류`로 기록하고 다음 transport로
     이동한다. POSDDD 이득만으로 채택한 후보는 성능 aggregate 미달을 통과로 바꾸지 않는다.
 17. 선택한 pattern의 모든 공식 transport report가 complete이고 각 transport의
     throughput·latency aggregate 평균이 통과 또는 보류로 확정되면 pattern 완료를 기록하고
     관련 문서를 커밋해 원격에 푸시한다.
-18. pattern 커밋과 푸시가 끝난 뒤에만 같은 언어의 다음 pattern을 선택한다.
-19. 현재 언어의 Single과 Multi 모든 pattern이 완료된 뒤 pattern별 최종 report와 표를
-    다시 대조한다. 미측정 또는 유효한 report가 없는 셀이 남아 있으면 다음 언어로
-    이동하지 않는다. aggregate 평균 미달이지만 hot path 검토와 후보 A/B, 필요한 Sol
-    리뷰를 끝낸 대상은 `보류`로 기록하고 다음 선택 대상에 진행할 수 있다.
-20. 현재 언어가 모두 완료된 뒤에만 다음 언어로 이동한다.
+18. pattern 커밋과 푸시가 끝난 뒤에 같은 담당 작업의 다음 pattern을 선택한다.
+19. 한 언어의 Single과 Multi 모든 pattern이 완료된 뒤 pattern별 최종 report와 표를
+    다시 대조한다. 미측정 또는 유효한 report가 없는 셀이 남아 있으면 그 언어를 완료로
+    기록하지 않는다. aggregate 평균 미달이지만 hot path 검토와 후보 A/B, 필요한 Opus
+    리뷰 sub-agent 리뷰를 끝낸 대상은 `보류`로 기록하고 다음 선택 대상에 진행할 수 있다.
+20. 언어 완료는 그 언어의 모든 pattern이 `통과` 또는 `보류`일 때 기록한다. 다른 언어의
+    진행은 이 완료를 기다리지 않는다.
 
-한 번에 하나의 언어만 측정한다. C와 binding을 paired 제한 측정할 때도 공식 perf
-프로세스는 순차 실행해 서로 CPU와 memory에 영향을 주지 않게 한다.
+측정 host에서는 언어와 상관없이 한 번에 하나의 측정만 실행한다. C와 binding을 paired 제한
+측정할 때도 공식 perf 프로세스는 순차 실행해 서로 CPU와 memory에 영향을 주지 않게 한다.
+작업 host에서는 성능 측정을 하지 않는다.
 모든 최종 측정은 `--pin-cpu`를 사용하지 않는다. 한 번에 perf process 하나만 실행한다.
 
-### 7.5 Pattern 완료와 언어 전환 gate
+### 7.5 Pattern 완료와 언어 완료 gate
 
 pattern 완료는 수치를 한 번 얻었다는 뜻이 아니다. 다음 조건을 모두 만족해야 완료로
 기록한다.
@@ -563,7 +572,7 @@ pattern 완료는 수치를 한 번 얻었다는 뜻이 아니다. 다음 조건
 - 상세 표에 C report, binding report, 반복값, 비율과 판정 근거를 기록했다.
 - POSDDD 위험 신호를 변경 전후로 다시 확인했고 새 복잡성을 만들지 않았다.
 
-목표에 미달하면 자체 개선 pass와 Sol 리뷰 기반 개선 pass를 각각 한 번씩 수행한다. 각
+목표에 미달하면 자체 개선 pass와 Opus 리뷰 sub-agent(감독자 가이드 1.2) 리뷰 기반 개선 pass를 각각 한 번씩 수행한다. 각
 pass는 before/after 또는 후보 no-go 결과를 남긴다. 두 pass가 끝난 뒤에도 공개 contract를
 유지한 효과 있는 후보가 없으면 `보류`로 확정한다. 변동값과 안정성을 이유로 같은 셀을
 반복하지 않는다. public contract 변경이 필요하면 우회 구현으로 통과시키지 않고 `보류`로
@@ -572,7 +581,7 @@ pass는 before/after 또는 후보 no-go 결과를 남긴다. 두 pass가 끝난
 ### 7.6 개선 코드 커밋과 푸시
 
 public/runtime 경계, ownership, callback 수명, allocator, queue 또는 thread model을
-바꾸는 구조 변경은 구현·측정 전에 Sol 에이전트에 read-only review를 요청한다. 리뷰에는
+바꾸는 구조 변경은 구현·측정 전에 Opus 리뷰 sub-agent(감독자 가이드 1.2)에 read-only review를 요청한다. 리뷰에는
 변경 범위, 계약과 수명 영향, 예상 비용, A/B 측정 방법을 함께 전달한다. 리뷰 결과와
 before/after 측정으로 이득이 분리되지 않거나 cleanup·thread 이동·예외 경로 위험이 남으면
 후보를 채택하지 않고 제거한다. C harness parity 수정과 binding source 개선은 별도 후보로
@@ -632,7 +641,7 @@ transport 세부 정보, perf 전용 option을 노출하지 않는다. 새 helpe
   개별 size의 최소 기준·latency 상한 미달은 outlier로 함께 기록할 수 있다.
 - `미달(비율%)`: 최종 판정 전의 임시 상태다. 유효한 paired 결과가 있지만 throughput 또는
   latency의 aggregate 평균 목표에 도달하지 않았고 hot path 검토 또는 후보 비교가 남아 있다.
-- `보류`: paired 측정, 자체 개선 pass, Sol 리뷰 기반 두 번째 개선 pass를 완료했지만
+- `보류`: paired 측정, 자체 개선 pass, Opus 리뷰 sub-agent 리뷰 기반 두 번째 개선 pass를 완료했지만
   public contract를 유지한 추가 개선 요소가 없어 현재 aggregate 목표를 달성하지 못한 채
   다음 대상으로 이동한다. 변동 폭이나 안정성을 이유로 `보류`하지 않는다.
 - 상세 표의 최종 상태는 `통과(비율%)`, `보류(비율%)`, `미측정`을 사용한다. C와 binding의
@@ -647,7 +656,7 @@ transport 세부 정보, perf 전용 option을 노출하지 않는다. 새 helpe
 원시 반복값이나 하향 drift는 필요한 경우 측정 기록으로만 남긴다. 이것만으로 `미측정`
 또는 별도 판정 상태를 만들지 않는다. 측정값이 있으면 throughput ratio와 latency ratio의
 aggregate 평균으로 판정하고, aggregate 목표가 미달이면 hot path 검토와 후보 A/B, 필요한
-Sol 리뷰 후 즉시 `보류` 여부를 결정한다. public contract 변경이 필요한 후보는 채택하지
+Opus 리뷰 sub-agent 리뷰 후 즉시 `보류` 여부를 결정한다. public contract 변경이 필요한 후보는 채택하지
 않고 현재 interface를 유지한다.
 
 과거 문서나 로그의 분류는 이력으로 보존하되, C와 binding report가 모두 `status: complete`이고
@@ -1338,7 +1347,8 @@ paired 측정을 완료할 때마다 아래 표에 측정 조건과 결과만 �
 - throughput, 평균 latency, client 수, auto-HWM, 대상 외 대표 셀 회귀 gate를 측정값으로
   판정하고 원시 반복값을 기록했다.
 - 변경한 binding의 단위 테스트와 통합 테스트가 통과한다.
-- 한 언어의 모든 pattern이 각각 완료되기 전에는 다음 언어로 이동하지 않는다.
+- 한 언어의 모든 pattern이 각각 완료되기 전에는 그 언어를 완료로 기록하지 않는다(언어끼리는
+  §7.4 3대로 나란히 진행한다).
 - 채택한 성능 개선은 검증된 범위만 커밋하고 원격에 푸시했으며 commit id를 기록했다.
 - perf 전용 우회, private API 접근, 무시되는 필수 option, timeout/sleep 증가가 남아
   있지 않다.
