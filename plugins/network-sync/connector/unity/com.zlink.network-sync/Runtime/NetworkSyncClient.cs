@@ -172,8 +172,24 @@ namespace Zlink.NetworkSync
             var firstActionId = count != 0 && _lastActionId is { } last ? checked(last + 1) : 0;
             var lastActionId = count != 0 ? checked(firstActionId + (ulong)(count - 1)) : _lastActionId;
             var entries = count == 0 ? Array.Empty<NetworkSyncAction<TAction>>() : new NetworkSyncAction<TAction>[count];
+            NetworkSyncView? view = null;
+            if (count != 0 && TryGetInterpolation(out var pair) && pair.FromTick < pair.ToTick)
+            {
+                var fractionQ16 = (ushort)Math.Min(ushort.MaxValue, Math.Max(0, Math.Floor(pair.Ratio * 65536d)));
+                view = new NetworkSyncView
+                {
+                    FromTick = pair.FromTick,
+                    ToTick = pair.ToTick,
+                    FractionQ16 = fractionQ16,
+                };
+            }
             for (var i = 0; i < entries.Length; i++)
-                entries[i] = new NetworkSyncAction<TAction> { ActionId = firstActionId + (ulong)i, Payload = actions![i] };
+                entries[i] = new NetworkSyncAction<TAction>
+                {
+                    ActionId = firstActionId + (ulong)i,
+                    Payload = actions![i],
+                    View = view,
+                };
 
             var sentAt = _now();
             var packet = new NetworkSyncInputV1<TInput, TAction>

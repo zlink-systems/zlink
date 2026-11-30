@@ -10,12 +10,15 @@
 | `u64` | 부호와 선행 0 없는 10진 문자열, 0..18446744073709551615 |
 | `positive_u64` | `u64` 중 1..18446744073709551615 |
 | `i64` | 선행 0과 양수 부호가 없는 10진 문자열, -9223372036854775808..9223372036854775807. `-0`은 허용하지 않음 |
+| `u16` | 부호와 선행 0 없는 10진 문자열, 0..65535 |
 | `string`, `bool` | JSON 문자열, JSON boolean |
 | `T[]` | T의 JSON 배열 |
 
 `match_id`는 불투명한 매치 식별자입니다. `epoch`, `tick`, `target_tick`, `last_snapshot_tick`, `last_applied_input_tick`, `probe_id`, `action_id`는 각각 세대·틱 또는 식별 순번입니다. `t1_us`, `hold_us`, `since_tick_us`, `arrival_margin_us`, `tick_us`의 단위는 마이크로초입니다. `tick_us`는 양수이고 `arrival_margin_us`만 음수를 허용합니다. `tick`은 최신 완료 틱입니다. `input_feedback`은 해당 입력의 관측값이고 `used_fallback_input`은 마지막 적용 입력 틱의 대체 입력 사용 여부입니다.
 
 `u64`, `positive_u64`, `i64`는 표의 범위를 따르는 64비트 정수이며 10진 JSON 문자열로 표현합니다. `disposition`은 `wire-v1.json`의 `enums`에 선언한 이름을 대소문자까지 맞춰 JSON 문자열로 표현합니다. 선언하지 않은 이름, JSON 숫자, 숫자 ordinal 문자열은 거부합니다. 정수와 enum 표현은 [framework-json-v1 §5](../../../framework/doc/framework/common/spec/server/00-foundation/05-message-model.ko.md#5-framework-json-v1-typed-payload-profile)를 따릅니다.
+
+`fraction_q16`은 보간 비율에 65536을 곱해 내림한 값이며, 0..65535의 부호 없는 16비트 정수입니다. 비율을 복원할 때는 이 값을 65536으로 나눕니다.
 
 서버의 입력 판정 사유는 `InputDisposition` 하나로 대응합니다(`plugins/network-sync/server/Simulation/InputFeedback.cs`의 `ToWire`): `Accepted` → `Accepted`, `Late` → `Late`, `DuplicateTick`·`DuplicateAction` → `Duplicate`, `WrongMatch`·`WrongEpoch`·`UnknownActor`·`InvalidSize`·`RateLimited`·`InvalidTick`·`TooFarAhead` → `Rejected`. `action_id`는 Actor마다 같은 epoch 안에서 증가해야 하며, 같거나 작은 ID는 `Duplicate`입니다. Actor가 나갔다가 다시 들어오거나 새 epoch가 시작되면 새 순서로 시작합니다.
 

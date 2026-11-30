@@ -22,5 +22,6 @@
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <Compile Include="../Simulation/*.cs" Link="Simulation/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="Zlink.NetworkSync.Server.Tests" />
+    <InternalsVisibleTo Include="Zlink.NetworkSync.Interop.Tests" />
   </ItemGroup>
 </Project>

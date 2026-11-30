@@ -18,11 +18,14 @@ public sealed class NetworkSyncRoom
 
     public NetworkSyncRoom(
         IZLinkSpotContext context, NodeSettings settings, ILogger<NetworkSyncRoom> logger
-    ) : base(context, logger, tickRate: TickRate, wakeupBudget: TimeSpan.FromSeconds(0.5 / TickRate))
+    ) : base(context, logger)
     {
         nodeId = settings.Id;
         state = new(() => elapsedTicks * 1000.0 / TickRate);
     }
+
+    protected override void ConfigureMatch(NetworkSyncMatchBuilder match) =>
+        match.TickRate(TickRate).WakeupBudget(TimeSpan.FromSeconds(0.5 / TickRate));
 
     protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
         string actorId, ZLinkMessage request, CancellationToken ct
