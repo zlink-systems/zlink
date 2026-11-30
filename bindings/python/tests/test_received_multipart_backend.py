@@ -1,8 +1,21 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import asyncio
+from pathlib import Path
 
 import zlink
+
+
+def test_native_receive_starts_with_two_inline_parts():
+    native_source = (
+        Path(__file__).resolve().parents[1]
+        / "src/zlink/_native/_zlink_native.c"
+    ).read_text()
+
+    assert "#define RECEIVED_INLINE_PARTS 2" in native_source
+    assert "zlink_msg_t inline_parts[RECEIVED_INLINE_PARTS];" in native_source
+    assert "received->capacity = 2;" in native_source
+    assert native_source.count("ensure_received_capacity (&received, 2)") == 3
 
 
 def test_router_recv_into_uses_trusted_core_routing_id(monkeypatch):
