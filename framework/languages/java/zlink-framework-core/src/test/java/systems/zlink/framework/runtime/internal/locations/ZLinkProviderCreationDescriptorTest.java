@@ -117,6 +117,40 @@ final class ZLinkProviderCreationDescriptorTest {
     }
 
     @Test
+    void previousSpotLifecycleOccupiesCapacityUntilItsReservationIsReleased() {
+        var fixture =
+                new ZLinkProviderCreationTerminalTest.Fixture(ZLinkPlacementObjectKind.USER_SPOT);
+        long nextGeneration = 9;
+        republish(fixture, nextGeneration, null);
+        var candidate = fixture.request("next-spot");
+        var next =
+                new ZLinkObjectReservationRequest(
+                        candidate.objectKind(),
+                        candidate.authorityKey(),
+                        candidate.stableType(),
+                        candidate.creationIntentReference(),
+                        candidate.creationIntentHash(),
+                        candidate.creationIntentEncodedSize(),
+                        candidate.targetDescriptor(),
+                        nextGeneration,
+                        candidate.targetOwner(),
+                        candidate.creatingPayload(),
+                        candidate.capacityBundle());
+
+        assertInstanceOf(
+                ZLinkPlacementCapacityExhausted.class,
+                await(fixture.repository.reserve(next, () -> false)));
+        assertTrue(
+                await(
+                        fixture.repository.releaseEndedReservation(
+                                fixture.reservation.authorityKey(),
+                                fixture.reservation.storeVersion(),
+                                () -> false)));
+        assertInstanceOf(
+                ZLinkObjectReserved.class, await(fixture.repository.reserve(next, () -> false)));
+    }
+
+    @Test
     void acceptedCreationCompletesWhileTargetDraining() {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         republish(fixture, null, "draining");

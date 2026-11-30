@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Systems.Zlink.Stream.Connector;
@@ -12,6 +11,7 @@ namespace Zlink.NetworkSync.FpsDemo
     {
         private readonly IZlinkStreamConnector connector;
         private NetworkSyncClient<Point, Point, RoomView>? match;
+        private DemoPredictor? predictor;
         private Point[]? pendingShot;
 
         public string Status { get; private set; } = "Connecting";
@@ -27,7 +27,9 @@ namespace Zlink.NetworkSync.FpsDemo
             });
             connector.On<MatchFound>((message, _) =>
             {
+                predictor = new DemoPredictor(PlayerId);
                 match = new NetworkSyncClient<Point, Point, RoomView>();
+                match.Prediction(predictor).Enable();
                 match.Attach(connector, message.Payload.RoomId);
                 Status = "Synchronizing";
                 return default;
@@ -36,6 +38,7 @@ namespace Zlink.NetworkSync.FpsDemo
             {
                 match?.Dispose();
                 match = null;
+                predictor = null;
                 pendingShot = null;
                 Status = "Disconnected";
                 return default;
@@ -63,8 +66,22 @@ namespace Zlink.NetworkSync.FpsDemo
             if (shot is { } aim)
                 pendingShot = new[] { aim };
             await match.Update();
-            if (await match.SendInputAsync(move, pendingShot, ct))
-                pendingShot = null;
+        }
+
+        public bool TryGetPredictionTickInterval(out ulong tick, out TimeSpan interval)
+        {
+            tick = 0;
+            interval = default;
+            return match is not null && match.TryGetPredictionTickInterval(out tick, out interval);
+        }
+
+        public Point? PredictedPosition => predictor?.Position;
+
+        public async Task<bool> SendTickAsync(Point move, CancellationToken ct)
+        {
+            if (match is null || !await match.SendInputAsync(move, pendingShot, ct)) return false;
+            pendingShot = null;
+            return true;
         }
 
         public bool TryGetInterpolation(out SnapshotPair<RoomView> pair)
@@ -93,34 +110,4 @@ namespace Zlink.NetworkSync.FpsDemo
         public string RoomId { get; }
     }
 
-    internal readonly struct Point
-    {
-        [JsonConstructor]
-        public Point(double x, double y, double z) => (X, Y, Z) = (x, y, z);
-        public double X { get; }
-        public double Y { get; }
-        public double Z { get; }
-    }
-
-    internal enum MatchPhase { Waiting, Playing, Finished }
-
-    internal sealed class RoomView
-    {
-        public RoomView(PlayerView[] players, MatchPhase phase, string? winner) =>
-            (Players, Phase, Winner) = (players, phase, winner);
-
-        public PlayerView[] Players { get; }
-        public MatchPhase Phase { get; }
-        public string? Winner { get; }
-    }
-
-    internal sealed class PlayerView
-    {
-        public PlayerView(string playerId, Point position, int hp) =>
-            (PlayerId, Position, Hp) = (playerId, position, hp);
-
-        public string PlayerId { get; }
-        public Point Position { get; }
-        public int Hp { get; }
-    }
 }

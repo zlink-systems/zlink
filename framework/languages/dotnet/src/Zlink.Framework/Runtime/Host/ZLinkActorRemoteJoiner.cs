@@ -349,7 +349,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                                             "Source Preserve did not return confirmed authority."
                                         ),
                                     sourceAuthority,
-                                    actorRef
+                                    actorRef,
+                                    runtime.ForceStopToken
                                 )
                                 .ConfigureAwait(false);
                         relocationMetric.CompleteSource(settlement.Outcome);
@@ -410,7 +411,8 @@ internal sealed class ZLinkActorRemoteJoiner(
         IZLinkLocationRepository authorityStore,
         ZLinkAuthoritySnapshot sourceAuthoritySnapshot,
         ZLinkActorAuthorityPayload sourceAuthority,
-        ZLinkBackendActorRef sourceActorRef
+        ZLinkBackendActorRef sourceActorRef,
+        CancellationToken stopDeadline = default
     )
     {
         if (sourceCaptureStarted)
@@ -428,9 +430,23 @@ internal sealed class ZLinkActorRemoteJoiner(
                 )
             )
             {
-                var restored = await precommit
-                    .AbortSourceAsync(key, relocationId, CancellationToken.None)
-                    .ConfigureAwait(false);
+                ZLinkAuthoritySnapshot restored;
+                try
+                {
+                    restored = await precommit
+                        .AbortSourceAsync(key, relocationId, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception error)
+                    when (stopDeadline.IsCancellationRequested
+                        && ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None)
+                    )
+                {
+                    throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                        sourcePreserved: true,
+                        error: error
+                    );
+                }
                 if (
                     !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
                         new ZLinkAuthorityReadResult.Found(restored),
@@ -935,10 +951,6 @@ internal sealed class ZLinkActorRemoteJoiner(
                 .BeginPreparingAsync(
                     currentAuthority.Snapshot,
                     sourceAuthority,
-                    ZLinkStandaloneActorRelocationRuntime.PlanTargetAuthority(
-                        sourceAuthority,
-                        destination
-                    ),
                     relocationId,
                     registration.ApplicationVersion,
                     cancellationToken
@@ -1006,7 +1018,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  whose StoreVersion has already moved past what ZLJR carries. The
             //  cpp reference source builds exactly one `coordinator` from the
             //  pre-precommit authority snapshot and reuses it for both wire
-            //  messages (mesh_node_runtime.cpp's relocate_application_actor).
+            //  messages (mesh_node_runtime_relocation.cpp's relocate_application_actor).
             //  ObjectGeneration/AuthorityOwnerGeneration/OwnerId/LeaseGeneration
             //  are unaffected by this swap: BeginPreparingAsync/CaptureAsync
             //  preserve them (ZLinkAuthorityGenerationTransition.Preserve) and

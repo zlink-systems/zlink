@@ -1022,6 +1022,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return result.copy();
     }
 
+    CompletableFuture<Boolean> registeredClose() {
+        return closeRegistration.get();
+    }
+
     private void finishClose(CompletableFuture<Boolean> result, Boolean closed, Throwable failure) {
         // Release before completing the future so a callback can submit the next Close.
         if (!closeRegistration.compareAndSet(result, null)) return;
@@ -1079,7 +1083,9 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return inRelocationStateLane(
                 () -> {
                     if (relocationBarrier == null) {
-                        relocationBarrier = new ZLinkUserSpotRelocationBarrier(this, actors);
+                        relocationBarrier =
+                                new ZLinkUserSpotRelocationBarrier(
+                                        this, actors, host.telemetryHost());
                     }
                     return relocationBarrier;
                 });

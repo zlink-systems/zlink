@@ -66,15 +66,18 @@
         <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
+        <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
         <Compile Include="Support/FailureTimeline.cs"/>
+        <Compile Include="Support/MessageTestAssertions.cs"/>
         <Compile Include="Runtime/MessageWrapperLifetimeTests.cs"/>
         <Compile Include="Support/PerCallAllocationTests.cs"/>
         <Compile Include="Runtime/PrestartCallTests.cs"/>
         <Compile Include="Runtime/InstanceReadyAdmissionTests.cs"/>
         <Compile Include="Runtime/InstanceSpotReadyFollowTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotCreatingFollowTests.cs"/>
         <Compile Include="Runtime/InstanceIntentAuthorityFollowTests.cs"/>
         <Compile Include="Runtime/SessionFailureClassificationTests.cs"/>
         <Compile Include="Runtime/SpotShutdownExecutionTests.cs"/>
@@ -83,6 +86,7 @@
         <Compile Include="Runtime/MeshLivenessPhysicalCloseTests.cs"/>
         <Compile Include="Runtime/MeshLivenessDisconnectContractTests.cs"/>
         <Compile Include="Runtime/RequestAdmissionStageTests.cs"/>
+        <Compile Include="Runtime/RestoreAdmissionTests.cs"/>
         <Compile Include="Runtime/RequestCompletionCancellationTests.cs"/>
         <Compile Include="Runtime/NodeRequestReceiverTests.cs"/>
         <Compile Include="Runtime/RequestReplyBoundaryTests.cs"/>
@@ -212,6 +216,7 @@
         <Compile Include="Runtime/AcceptedHandlerSendSealTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.StartupIdentity.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SourceRetirement.cs"/>
+        <Compile Include="Runtime/ClosedMessageIngressTests.cs"/>
         <Compile Include="Runtime/EntrySpotIdentityStoreTests.cs"/>
         <Compile Include="Runtime/RuntimeIdentifierTests.cs"/>
         <Compile Include="Runtime/FanoutAutomaticDiscoveryTests.cs"/>

@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.binding;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -67,6 +68,7 @@ final class ZLinkJavaStreamFraming {
             throw new IllegalArgumentException("stream frame requires exactly one payload part");
         }
         Message body = parts.getFirst();
+        ZLinkPayloadEncoding.requireOpenMessage(body);
         if (body.size() == 0) {
             if (header == ZLinkStreamHeader.HEARTBEAT_PING)
                 return Message.from(HEARTBEAT_PING_FRAME);
@@ -96,6 +98,9 @@ final class ZLinkJavaStreamFraming {
     private static StreamPayload streamPayload(String packetName, List<Message> parts) {
         if (parts == null || parts.isEmpty()) {
             throw new IllegalArgumentException("stream payload requires at least one part");
+        }
+        for (Message part : parts) {
+            ZLinkPayloadEncoding.requireOpenMessage(part);
         }
         if (packetName != null) {
             return new StreamPayload(packetName, parts.get(0).toByteArray());

@@ -156,6 +156,7 @@ import type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contrac
 export type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
 export type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkSpotLocationClaim } from './spot-location-claim';
+import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import { ZLinkRoutedSpotPacketDispatch } from './spot-routed-spot-packet-dispatch';
 export { ZLinkEntrySpotActivation } from './spot-entry-activation';
 export {
@@ -325,7 +326,9 @@ interface ZLinkTargetSpotCloseOperation {
   ) => Promise<
     import('../locations/spot-location-claims').ZLinkInstanceClosingAuthority | undefined
   >;
-  authority?: import('../locations/spot-location-claims').ZLinkInstanceClosingAuthority;
+  authority?:
+    | import('../locations/spot-location-claims').ZLinkInstanceClosingAuthority
+    | ZLinkUserSpotClosingAuthority;
   authorityDecision?: Promise<void>;
   ready?: Promise<boolean>;
   canExecuteApplication?(
@@ -351,7 +354,7 @@ export class DefaultZLinkSpotManager {
   private readonly actorMembership: ZLinkSpotActorMembership;
   private readonly activationLifecycle: ZLinkSpotActivationLifecycle;
 
-  readonly formalRemoteActorAdmissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+  readonly formalRemoteActorAdmissions: ZLinkFormalRemoteActorAdmissionRegistry;
   private readonly pendingInstanceMaterializations = new Map<
     string,
     Promise<ZLinkSpotActivation>
@@ -364,6 +367,12 @@ export class DefaultZLinkSpotManager {
     Map<string, Promise<ZLinkSpotActivation>>
   >();
   readonly closeOperations = new Map<string, ZLinkTargetSpotCloseOperation>();
+  private closeResultSettlingForTest?: () => Promise<void>;
+
+  /** Test hook: runs after a Close result is decided and before it is returned. */
+  setCloseResultSettlingForTest(hook: (() => Promise<void>) | undefined): void {
+    this.closeResultSettlingForTest = hook;
+  }
   private readonly pendingInstanceTerminals = new Map<string, number>();
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
@@ -379,6 +388,9 @@ export class DefaultZLinkSpotManager {
       throw new ZLinkConfigurationException('Spot manager requires a detached task runner.');
     }
     this.activations = new ZLinkSpotActivationRegistry(options.metrics);
+    this.formalRemoteActorAdmissions = new ZLinkFormalRemoteActorAdmissionRegistry(
+      options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    );
     this.factories = new Set(options.spotFactories);
     this.workerRuntime = options.workerRuntime ?? new ZLinkWorkerRuntime();
     this.locationClaim = new ZLinkSpotLocationClaim({
@@ -808,13 +820,17 @@ export class DefaultZLinkSpotManager {
         ? this.activations.resolveUnique(spotId)
         : this.activations.resolve(meshName, spotId);
     if (current !== undefined) return current;
+    // Only Instance intent can outlive a detached activation's Close.
     if (meshName !== undefined) {
       const closing = this.closeOperations.get(`${meshName}\0${String(spotId)}`);
-      return closing?.authority === undefined ? undefined : closing.activation;
+      return closing?.activation.domain.kind === 'instance' && closing.authority !== undefined
+        ? closing.activation
+        : undefined;
     }
     for (const operation of this.closeOperations.values()) {
       if (
         operation.authority !== undefined &&
+        operation.activation.domain.kind === 'instance' &&
         String(operation.activation.spotId) === String(spotId)
       )
         return operation.activation;
@@ -1258,6 +1274,41 @@ export class DefaultZLinkSpotManager {
     );
   }
 
+  joinCloseOperation(
+    spotId: RoutingId,
+    objectGeneration: bigint,
+    authorityOwnerGeneration: bigint,
+    signal?: AbortSignal,
+    expectedStoreVersion?: string
+  ): Promise<boolean> | undefined {
+    for (const { activation, authority, ready } of this.closeOperations.values()) {
+      if (
+        activation.domain.kind !== 'user' ||
+        !routingIdsEqual(activation.spotId, spotId) ||
+        activation.objectGeneration !== objectGeneration ||
+        authority === undefined ||
+        !('authorityOwnerGeneration' in authority) ||
+        authority.authorityOwnerGeneration !== authorityOwnerGeneration ||
+        ready === undefined
+      )
+        continue;
+      if (
+        expectedStoreVersion !== undefined &&
+        expectedStoreVersion !== authority.readyStoreVersion &&
+        expectedStoreVersion !== authority.closingStoreVersion
+      )
+        return Promise.reject(
+          createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.SpotMoving,
+            `User Spot '${String(spotId)}' Close store version has changed.`,
+            true
+          )
+        );
+      return awaitWithAbort(ready, signal);
+    }
+    return undefined;
+  }
+
   private closeFromContext(
     activation: ZLinkSpotActivation,
     objectGeneration: bigint,
@@ -1384,13 +1435,11 @@ export class DefaultZLinkSpotManager {
           ? undefined
           : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
       );
-      active.ready = run.finally(() => {
-        active.ready = undefined;
-        if (this.closeOperations.get(key) === active) {
-          this.closeOperations.delete(key);
-        }
-      });
-      return await active.ready;
+      active.ready = run;
+      // Joiners wait on run itself. Its outcome settles before registration cleanup.
+      const release = () => this.releaseCloseOperation(key, active);
+      void run.then(release, release);
+      return await run;
     }
     return await awaitWithAbort(operation.ready, signal);
   }
@@ -1449,7 +1498,9 @@ export class DefaultZLinkSpotManager {
       operation.reason === ZLinkSpotCloseReason.ExplicitClose &&
       hasIntent &&
       intentFailure === undefined &&
-      operation.authority?.reincarnate !== undefined
+      operation.authority !== undefined &&
+      'reincarnate' in operation.authority &&
+      operation.authority.reincarnate !== undefined
     ) {
       try {
         await operation.authority.reincarnate(async (authority) => {
@@ -1493,13 +1544,21 @@ export class DefaultZLinkSpotManager {
           if (context?.replay !== undefined) record.operation = context.replay;
         });
     }
-    this.closeOperations.delete(`${meshName}\0${String(spotId)}`);
+    if (this.closeResultSettlingForTest !== undefined) {
+      await this.closeResultSettlingForTest();
+    }
     // An OnClosing failure never changes a Close result; host shutdown alone
     // reports it as its teardown outcome after cleanup has finished.
     if (closingFailure !== undefined && operation.reason === ZLinkSpotCloseReason.HostShutdown) {
       throw closingFailure;
     }
     return true;
+  }
+
+  private releaseCloseOperation(key: string, operation: ZLinkTargetSpotCloseOperation): void {
+    if (this.closeOperations.get(key) === operation) {
+      this.closeOperations.delete(key);
+    }
   }
 
   private async beginCloseAuthority(
@@ -3021,10 +3080,7 @@ export class DefaultZLinkSpotManager {
       `actor Join source leave ${actorId}`,
       () => sourceLeave
     );
-    if (beforeJoinCompletion !== undefined) {
-      await sourceLeave;
-      await beforeJoinCompletion();
-    }
+    await beforeJoinCompletion?.();
     if (outcome.deferredJoinCompletion !== undefined) {
       await this.options.actorTransferRuntime?.deliverDeferredJoinCompletion(
         outcome.deferredJoinCompletion,

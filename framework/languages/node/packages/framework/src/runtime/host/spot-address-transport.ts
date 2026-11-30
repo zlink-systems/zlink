@@ -117,7 +117,16 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     const activationDeadlineUnixMs = BigInt(
       Math.round(Date.now() + this.options.defaultRequestTimeoutMs)
     );
-    const resolution = await this.resolveExisting(spotId, undefined, call);
+    const routeShutdown = this.options.shutdownSignal?.();
+    let resolution: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined;
+    try {
+      resolution = await this.resolveExisting(spotId, routeShutdown, call);
+    } catch (error) {
+      if (routeShutdown?.aborted === true && isAbortError(error)) {
+        return { status: ZLinkSubmitStatus.Shutdown };
+      }
+      throw error;
+    }
     const existing = resolution !== undefined && !('kind' in resolution) ? resolution : undefined;
     if (resolution !== undefined && 'kind' in resolution)
       call = this.reactivationCall(resolution, call);
@@ -474,9 +483,11 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       throw error;
     }
     const deadlineUnixMs = BigInt(deadline.deadlineUnixMs);
+    const packetName = resolveFrameworkPacketName(request, undefined, 'Channel');
     const encoded = this.encodeAtDeadline(
       ZLinkChannelMessageKind.Request,
       selected.meshName,
+      packetName,
       request,
       deadline.deadlineUnixMs
     );
@@ -518,7 +529,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           throw error;
         }
-        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs);
+        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, packetName);
         this.traceInstanceAddress(
           ZLinkMessageFlowOutcome.ReplyReceived,
           ZLinkDispatchMessageKind.Request,
@@ -796,13 +807,14 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   private encodeAtDeadline(
     kind: ZLinkChannelMessageKind,
     meshName: string,
+    packetName: string,
     payload: unknown,
     deadlineUnixMs: number
   ): readonly MessageLike[] {
     return encodeChannelEnvelopePartsAtDeadline(
       kind,
       meshName,
-      undefined,
+      packetName,
       payload,
       deadlineUnixMs,
       undefined,

@@ -212,6 +212,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             {
                 new ZLinkStoreCondition.Version(metaKey, current.Version),
             };
+            List<ZLinkStoreCondition>? ownerCapacityConditions = null;
+            ZLinkMeshNodeDescriptor? ownerTargetDescriptor = null;
             var mutations = new List<ZLinkStoreMutation>();
             var aggregateFence = current.Meta.AggregateFence;
             if (aggregateFence is { } fence)
@@ -286,9 +288,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 meta = current.Meta with
                 {
                     Payload = restore.Payload.ToArray(),
-                    Aggregate = restore.ClearRelocation
-                        ? ZLinkAuthorityAggregateCodec.Replace(current.Meta.Aggregate, null)
-                        : current.Meta.Aggregate,
+                    Aggregate = ApplyAuthorityRelocation(current, restore),
                 };
             }
             else if (mutation is ZLinkAuthorityMutation.Delete)
@@ -411,7 +411,17 @@ internal sealed partial class ZLinkProviderLocationRepository
                         return Conflict(current);
                     AddCondition(conditions, target.DescriptorCondition);
                     AddCondition(conditions, target.OwnerCondition);
-
+                    if (targetAllocation.Descriptor != current.Snapshot.Allocation.Descriptor)
+                    {
+                        ownerTargetDescriptor = target.Descriptor;
+                        ownerCapacityConditions = CapacityReservationConditions(
+                            target.Descriptor,
+                            targetAllocation.Capacity
+                        );
+                        if (ownerCapacityConditions is null)
+                            return Conflict(current);
+                        conditions.AddRange(ownerCapacityConditions);
+                    }
                     var deltas = new Dictionary<ZLinkStoreKey, long>();
                     var source = current.Snapshot.Allocation;
                     AccumulateCapacity(deltas, source.Descriptor, source.Capacity, active: -1);
@@ -467,13 +477,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 meta = current.Meta with
                 {
                     Payload = put.Payload.ToArray(),
-                    Aggregate =
-                        put.Relocation is not null || put.ClearRelocation
-                            ? ZLinkAuthorityAggregateCodec.Replace(
-                                current.Meta.Aggregate,
-                                put.ApplyRelocation(current.Snapshot)
-                            )
-                            : current.Meta.Aggregate,
+                    Aggregate = ApplyAuthorityRelocation(current, put),
                     ObjectGeneration = nextObjectGeneration,
                     AuthorityOwnerGeneration = nextAuthorityOwnerGeneration,
                     OwnerId = targetOwner.OwnerId,
@@ -497,6 +501,16 @@ internal sealed partial class ZLinkProviderLocationRepository
                     return AggregatePreserveConflict(
                         await ReadAuthorityRecordAsync(key, cancellationToken).ConfigureAwait(false)
                     );
+                if (
+                    ownerCapacityConditions is not null
+                    && await IsReservationCapacityExceededAsync(
+                            ownerTargetDescriptor!,
+                            ownerCapacityConditions,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return Conflict(current);
                 continue;
             }
             if (AuthorityObservedAsync is { } observed)
@@ -4919,6 +4933,17 @@ internal sealed partial class ZLinkProviderLocationRepository
                 ? new ZLinkAuthorityReadResult.Missing(DateTimeOffset.UtcNow)
                 : new ZLinkAuthorityReadResult.Found(current.Snapshot)
         );
+
+    private static JsonElement? ApplyAuthorityRelocation(
+        StoredAuthority current,
+        ZLinkAuthorityMutation mutation
+    ) =>
+        mutation.Relocation is not null || mutation.ClearRelocation
+            ? ZLinkAuthorityAggregateCodec.Replace(
+                current.Meta.Aggregate,
+                mutation.ApplyRelocation(current.Snapshot)
+            )
+            : current.Meta.Aggregate;
 
     private static ZLinkAuthorityCompareExchangeResult.Conflict AggregatePreserveConflict(
         StoredAuthority? current

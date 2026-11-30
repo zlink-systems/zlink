@@ -276,6 +276,11 @@ jobs:
         working-directory: framework/languages/node
         run: npm run verify:m5-foundation
 
+      - name: Run Node context type contract
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: npm run verify:context-contract
+
       - name: Run the tutorial StreamClient receiving check
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/tutorial/StreamClient

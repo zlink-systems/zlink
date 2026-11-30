@@ -1362,7 +1362,9 @@ public sealed partial class EntrySpotActorDispatchTests
             meshResolverWrapper: inner => new RemoteInstanceResolver(inner)
         );
         var timeout = TimeSpan.FromMilliseconds(100);
-        runtime.Registration.SpotNodes["entry"].DefaultRequestTimeout = timeout;
+        var registration = runtime.Registration;
+        var source = registration.SpotNodes["entry"];
+        source.DefaultRequestTimeout = timeout;
         try
         {
             await PublishCandidateAsync(
@@ -1382,6 +1384,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var pending = call.Async().AsTask();
             var after = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             await heldStore!.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            source.DefaultRequestTimeout = TimeSpan.FromSeconds(10);
             await Task.Delay(TimeSpan.FromMilliseconds(350));
             Assert.False(pending.IsCompleted);
             heldStore.Release.TrySetResult();

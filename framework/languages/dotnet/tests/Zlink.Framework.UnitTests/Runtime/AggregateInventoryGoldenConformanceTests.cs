@@ -1,11 +1,50 @@
 using System.Text.Json;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class AggregateInventoryGoldenConformanceTests
 {
+    [Fact]
+    public void StandaloneActorCommitMatchesGolden()
+    {
+        using var fixture = LoadFixture();
+        var vector = fixture.RootElement.GetProperty("standaloneActorCommit");
+        var input = vector.GetProperty("input");
+        var source = input.GetProperty("source");
+        var entry = source.GetProperty("entrySpot");
+        var actorId = input.GetProperty("actorId").GetString()!;
+        var sourcePayload = new ZLinkActorAuthorityPayload(
+            ZLinkActorAuthorityState.Ready,
+            input.GetProperty("stableType").GetString()!,
+            actorId,
+            entry.GetProperty("id").GetString()!,
+            ulong.Parse(entry.GetProperty("generation").GetString()!),
+            ZLinkSpotKind.Entry,
+            source.GetProperty("ownerId").GetString()!,
+            ulong.Parse(source.GetProperty("ownerLeaseGeneration").GetString()!),
+            source.GetProperty("meshName").GetString()!,
+            RoutingId.FromHex(source.GetProperty("routingIdHex").GetString()!),
+            ulong.Parse(source.GetProperty("nodeGeneration").GetString()!)
+        );
+        var payload = ZLinkActorAuthorityPayloadCodec.Encode(sourcePayload);
+        var digest = ZLinkDirectRelocationInventory.Digest(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+            input.GetProperty("expectedStoreVersion").GetString()!,
+            payload
+        );
+        var expected = vector.GetProperty("expected");
+        Assert.Equal(
+            (
+                expected.GetProperty("sourceAuthorityPayloadHex").GetString(),
+                expected.GetProperty("digestSha256").GetString()
+            ),
+            (Convert.ToHexString(payload).ToLowerInvariant(), digest)
+        );
+    }
+
     [Fact]
     public void StorageKeysMatchGolden()
     {
@@ -308,7 +347,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
             .EnumerateArray()
             .Single(item => item.GetProperty("name").GetString() == name);
 
-    private static JsonDocument LoadFixture() =>
+    internal static JsonDocument LoadFixture() =>
         JsonDocument.Parse(
             File.ReadAllBytes(
                 Path.Combine(

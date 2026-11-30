@@ -444,26 +444,22 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
         var actorActive = PlacementCapacityUsage(
             _activePlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var actorReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var spotActive = PlacementCapacityUsage(
             _activePlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.UserSpot,
             ZLinkPlacementObjectKind.InstanceSpot
         );
         var spotReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             key,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.UserSpot,
             ZLinkPlacementObjectKind.InstanceSpot
         );
@@ -477,7 +473,6 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
             {
                 var typeKey = new PlacementCapacityKey(
                     key,
-                    descriptor.LifecycleGeneration,
                     capability.ObjectKind,
                     capability.StableType
                 );

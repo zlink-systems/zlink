@@ -27,9 +27,15 @@ public readonly ref struct NetworkSyncPlayerInput<TInput, TAction>
     public bool UsedFallbackInput => _input.UsedFallbackInput;
     public int ActionCount => _input.Actions.Length;
 
-    public (ulong Id, TAction Payload) GetAction(int index)
+    public NetworkSyncAction<TAction> GetAction(int index)
     {
         var action = _input.Actions.Span[index];
-        return (action.Id, action.Payload);
+        return new(action.Id, action.Payload, action.ViewValidation);
     }
 }
+
+/// <summary>An action accepted into a simulation step and its optional view-time validation.</summary>
+public readonly record struct NetworkSyncAction<TAction>(
+    ulong Id,
+    TAction Payload,
+    NetworkSyncActionValidation? ViewValidation);

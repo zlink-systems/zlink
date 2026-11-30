@@ -225,11 +225,15 @@ internal sealed class ZLinkMessageFlowDelivery
             return;
         try
         {
+            var message = error
+                .Message.Replace("\r\n", "\\n")
+                .Replace("\r", "\\n")
+                .Replace("\n", "\\n");
             Console.Error.WriteLine(
                 "ZLink telemetry {0} provider failed: {1}: {2}",
                 role,
                 error.GetType().Name,
-                error.Message
+                message
             );
         }
         catch

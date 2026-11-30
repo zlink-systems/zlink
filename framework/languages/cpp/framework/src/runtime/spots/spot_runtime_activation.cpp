@@ -121,7 +121,7 @@ void configure_spot_execution (
     state->serial_queue =
       retained_queue ? std::move (retained_queue)
                      : std::make_shared<runtime::serial_execution_queue_t> (
-                         *state->serial_executor, runtime::serial_execution_queue_options_t{},
+                         state->serial_executor, runtime::serial_execution_queue_options_t{},
                          runtime::serial_execution_queue_t::error_handler_t{},
                          state->is_entry_spot () ? runtime::serial_lane_policy_t::entry_spot ()
                          : state->execution_mode == user_spot_execution_mode_t::spot_wide
@@ -801,8 +801,7 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
   std::string content_type,
   zlink::message_t payload,
   std::map<std::string, std::string> metadata,
-  bool request,
-  std::string correlation_id,
+  const runtime::protocol::instance_spot_activation_header_t &activation,
   service_provider_t &services,
   serializer_registry_t &serializers,
   std::function<void ()> accept_activation,
@@ -812,6 +811,10 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
   std::shared_ptr<const instance_spot_retained_message_t> retained_message,
   std::optional<runtime::flow_value_t> *terminal_flow)
 {
+    auto correlation_id = activation.operation == runtime::protocol::wire_operation_id_t{}
+                            ? std::nullopt
+                            : std::make_optional (std::to_string (activation.operation.high) + ":"
+                                                  + std::to_string (activation.operation.low));
     const auto received_at = std::chrono::system_clock::now ();
     if (accepted_turn_terminal)
         *accepted_turn_terminal = {};
@@ -862,10 +865,10 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
         *accepted_turn_terminal = release_accepted_turn;
     }
     const auto message_kind =
-      request ? dispatch_message_kind_t::request : dispatch_message_kind_t::send;
+      activation.request ? dispatch_message_kind_t::request : dispatch_message_kind_t::send;
     report_spot_dispatch_trace (_state, message_flow_outcome_t::received,
                                 dispatch_error_surface_t::spot_route, message_kind, packet_name, {},
-                                spot_id, {}, correlation_id);
+                                spot_id, {}, correlation_id ? *correlation_id : std::string_view{});
     /* Copies exist only for the completion-time trace/error report; skip them
      * while tracing is fully off (spec 26 §4: no allocation before the gate). */
     const bool activation_trace_enabled =
@@ -884,7 +887,8 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
     if (activation_trace_enabled) {
         trace_packet_name = packet_name;
         trace_spot_id = std::string (spot_id);
-        trace_correlation_id = correlation_id;
+        if (correlation_id)
+            trace_correlation_id = *correlation_id;
     }
     state->spot_serial_executor->admit_preparation_message (retained_message);
     auto handler_task = [&] {
@@ -903,11 +907,14 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
               },
               spot_handler_kind_t::packet, packet_name, {}, std::type_index (typeid (void)),
               state->spot_instance.get (), nullptr, services, serializers, std::move (payload),
-              spot_inbound_message_t{.content_type = std::move (content_type),
-                                     .values = std::move (metadata),
-                                     .mesh_name = state->mesh_name,
-                                     .correlation_id = std::move (correlation_id),
-                                     .received_at = received_at},
+              spot_inbound_message_t{
+                .content_type = std::move (content_type),
+                .values = std::move (metadata),
+                .mesh_name = state->mesh_name,
+                .correlation_id = std::move (correlation_id),
+                .source =
+                  zlink::routing_id_t::from (activation.source_node_routing_id).to_string (),
+                .received_at = received_at},
               true, {}, {}, {}, spot_handler_registry_t::actor_queue_dispatch_t::acquire, {}, {}, 0,
               {}, {}, retained_message);
         }
@@ -1694,14 +1701,24 @@ std::shared_ptr<service::spot_t> detail::spot_node_runtime_t::attach_native_spot
             native = std::make_shared<service::spot_t> (plan.native_node->entry_spot ());
         } else {
             try {
-                auto spot =
-                  relocation_restore
-                    ? plan.native_node->bind_relocation_spot (runtime::stateful::object_ref_t{
-                        plan.instance_spot ? runtime::stateful::object_kind_t::instance_spot
-                                           : runtime::stateful::object_kind_t::user_spot,
-                        plan.rid, plan.object_generation, plan.authority_owner_generation,
-                        plan.mesh_name, plan.node_rid})
-                    : plan.native_node->get_or_create_spot (plan.rid);
+                auto spot = [&] {
+                    if (!relocation_restore && !plan.instance_spot)
+                        return plan.native_node->get_or_create_spot (plan.rid);
+                    runtime::stateful::object_ref_t object{
+                      plan.instance_spot ? runtime::stateful::object_kind_t::instance_spot
+                                         : runtime::stateful::object_kind_t::user_spot,
+                      plan.rid,
+                      plan.object_generation,
+                      plan.authority_owner_generation,
+                      plan.mesh_name,
+                      plan.node_rid};
+                    if (relocation_restore)
+                        return plan.native_node->bind_relocation_spot (std::move (object));
+                    return plan.native_node
+                      ->get_or_create_spot_async (plan.rid, std::move (object), plan.spot_name)
+                      .result ()
+                      .value ();
+                }();
                 native = std::make_shared<service::spot_t> (std::move (spot));
             }
             catch (const std::exception &error) {

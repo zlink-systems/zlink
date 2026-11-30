@@ -13,6 +13,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1429,10 +1430,12 @@ int verify_telemetry_host_progress ()
     {
         std::unique_lock lock (provider->mutex);
         const auto &records = provider->delivered;
-        const std::vector<std::string> expected{"A:inflight-host-A", "A:queued-host-A",
-                                                "B:queued-host-B"};
+        const std::array expected{"A:inflight-host-A", "A:queued-host-A", "B:queued-host-B"};
+        const auto count = [&] (const char *id) {
+            return std::count (records.begin (), records.end (), id);
+        };
         const bool delivered = provider->changed.wait_for (lock, 2s, [&] {
-            return std::find (records.begin (), records.end (), expected.back ()) != records.end ();
+            return std::ranges::all_of (expected, [&] (const char *id) { return count (id) > 0; });
         });
         frozen_ok = provider->finished;
         bool packet = false, corr = false;

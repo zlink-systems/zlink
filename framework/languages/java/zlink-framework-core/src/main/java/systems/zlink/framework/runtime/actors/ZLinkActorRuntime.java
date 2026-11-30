@@ -2849,6 +2849,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             long acceptedSessionSequence,
             ZLinkStreamHeader header,
             Message payload) {
+        ZLinkPayloadEncoding.requireOpenMessage(payload);
         return spotNode.encodeLocalSessionActorAccepted(
                 actor,
                 sourceNodeRid,

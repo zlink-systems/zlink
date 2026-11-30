@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
@@ -44,6 +45,10 @@ abstract class ZLinkSpotContextHost {
 
     abstract ZLinkHandlerInstanceOwner createHandlerInstances();
 
+    ZLinkTelemetryOwner.Host telemetryHost() {
+        return null;
+    }
+
     abstract CompletionStage<Void> destroyActorFromEntry(RoutingId nodeRid, ZLinkActor actor);
 
     abstract CompletionStage<Void> leaveActor(ZLinkActor actor);
@@ -72,6 +77,18 @@ abstract class ZLinkSpotContextHost {
     CompletionStage<Boolean> closeSpotOnLifecycle(DefaultSpotContext context) {
         return closeSpot(context.spotId(), context.objectGeneration());
     }
+
+    abstract void retainClosingCoordinator(
+            String spotId,
+            long objectGeneration,
+            long ownerGeneration,
+            ZLinkSpotCloseCoordinator coordinator);
+
+    abstract void releaseClosingCoordinator(
+            String spotId,
+            long objectGeneration,
+            long ownerGeneration,
+            ZLinkSpotCloseCoordinator coordinator);
 
     abstract CompletionStage<Boolean> closeInstanceSpot(String spotId, long objectGeneration);
 

@@ -1127,6 +1127,15 @@ serial_execution_queue_t::serial_execution_queue_t (offload_executor_t &executor
         _publication_cursor = _publication_tail = new publication_node_t ();
 }
 
+serial_execution_queue_t::serial_execution_queue_t (std::shared_ptr<offload_executor_t> executor,
+                                                    serial_execution_queue_options_t options,
+                                                    error_handler_t error_handler,
+                                                    serial_lane_policy_t policy) :
+    serial_execution_queue_t (*executor, options, std::move (error_handler), std::move (policy))
+{
+    _executor_owner = std::move (executor);
+}
+
 serial_execution_queue_t::~serial_execution_queue_t ()
 {
     close ();
@@ -2024,6 +2033,21 @@ serial_execution_queue_t::admit_native_application (std::function<void (bool)> p
         if (owns_shared_gate ())
             import_publications ();
         return restoring;
+    });
+}
+
+task_t<std::shared_ptr<stateful::relocation_seal_binding_t>>
+serial_execution_queue_t::hold_relocation_restore ()
+{
+    return control_async<std::shared_ptr<stateful::relocation_seal_binding_t>> ([this] {
+        std::unique_lock lock (_mutex, std::defer_lock);
+        if (!owns_shared_gate ())
+            lock.lock ();
+        if (!_relocation_seal) {
+            _relocation_seal = std::make_shared<stateful::relocation_seal_binding_t> ();
+            _relocation_seal->bound.store (true, std::memory_order_release);
+        }
+        return _relocation_seal;
     });
 }
 

@@ -159,15 +159,23 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                            && snapshot->store_version != expected_store_version)
             return {authority_publish_status_t::conflict, decode_current (read)};
         const std::string cas_version = snapshot->store_version;
-        std::vector<std::byte> application_payload = target_application_payload;
-        authority_relocation_reference_t reference{
-          source,
-          source,
-          relocation_reference,
-          checksum_crc32c,
-          inventory_digest,
-          target_owner,
-          application_payload.empty () ? snapshot->payload : std::move (application_payload)};
+        if (source.kind == object_kind_t::instance_spot) {
+            auto payload =
+              target_authority_payload (source.kind, *snapshot, target.node_id, target_owner,
+                                        target_placement.node_lifecycle_generation);
+            if (!payload)
+                return {authority_publish_status_t::conflict, decode_current (read)};
+            target_application_payload = std::move (*payload);
+        }
+        authority_relocation_reference_t reference{source,
+                                                   source,
+                                                   relocation_reference,
+                                                   checksum_crc32c,
+                                                   inventory_digest,
+                                                   target_owner,
+                                                   target_application_payload.empty ()
+                                                     ? snapshot->payload
+                                                     : std::move (target_application_payload)};
         reference.target = target;
         if (source.kind == object_kind_t::actor) {
             const auto projection = runtime::decode_actor_authority_payload (
@@ -186,8 +194,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             mutation.replace_aggregate =
               source.kind == object_kind_t::actor
                 ? authority_aggregate_codec::replace (
-                    snapshot->aggregate,
-                    target_record (*snapshot, key, mutation.payload, *prepare, "committed"))
+                    snapshot->aggregate, target_record (*snapshot, key, *prepare, "committed"))
                 : authority_aggregate_codec::without_capture (snapshot->aggregate);
         const auto exchanged =
           infrastructure_result ([&] {
@@ -227,6 +234,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     {
         try {
             const auto &primary = relocation_primary (participants);
+            const bool standalone_actor =
+              participants.size () == 1 && primary.kind == object_kind_t::actor;
             std::optional<authority_snapshot_t> original;
             std::vector<aggregate_participant_t> inventory;
             inventory.reserve (participants.size ());
@@ -249,23 +258,28 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                             fence.source_node_routing_id,
                                             fence.source_node_generation, &participant == &primary))
                     co_return std::optional<std::string>{};
-                auto payload =
-                  target_authority_payload (participant.kind, snapshot->payload, target_node_id,
-                                            fence.target_owner, target_node_generation);
-                if (!payload)
-                    co_return std::optional<std::string>{};
-                inventory.push_back ({key,
-                                      snapshot->store_version,
-                                      authority_generation_transition_t::new_owner,
-                                      std::move (*payload),
-                                      {}});
+                if (!standalone_actor) {
+                    auto payload =
+                      target_authority_payload (participant.kind, *snapshot, target_node_id,
+                                                fence.target_owner, target_node_generation);
+                    if (!payload)
+                        co_return std::optional<std::string>{};
+                    inventory.push_back ({key,
+                                          snapshot->store_version,
+                                          authority_generation_transition_t::new_owner,
+                                          std::move (*payload),
+                                          {}});
+                }
                 if (&participant == &primary)
                     original = std::move (*snapshot);
             }
             std::ranges::sort (inventory, {}, [] (const auto &entry) { return entry.key.value; });
-            const auto tree = aggregate_inventory::build_tree (inventory);
-            const auto digest =
-              tree.root.at (location_record_fields::digestSha256).get<std::string> ();
+            const auto digest = standalone_actor ? aggregate_inventory::standalone_actor_digest (
+                                                     authority_key (primary),
+                                                     original->store_version, original->payload)
+                                                 : aggregate_inventory::build_tree (inventory)
+                                                     .root.at (location_record_fields::digestSha256)
+                                                     .get<std::string> ();
             if (inventory.size () > 1) {
                 const auto sealed = co_await _store->seal_relocation_inventory (
                   sealed_inventory_fence (fence.relocation), digest, std::move (inventory));
@@ -330,7 +344,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             co_return true;
         if (snapshot->aggregate->relocation->phase != "captured")
             co_return false;
-        auto record = target_record (*snapshot, key, {}, prepare, "prepared");
+        auto record = target_record (*snapshot, key, prepare, "prepared");
         co_return std::holds_alternative<authority_stored_t> (
           co_await write_relocation (key, std::move (*snapshot), std::move (record)));
     }
@@ -713,14 +727,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
 
     static std::optional<std::vector<std::byte>>
     target_authority_payload (object_kind_t kind,
-                              const std::vector<std::byte> &source_payload,
+                              const authority_snapshot_t &source,
                               const std::string &target_node_id,
                               const location_owner_token_t &target_owner,
                               std::uint64_t target_node_generation)
     {
         const auto owner_lease = static_cast<std::uint64_t> (target_owner.lease_generation);
         if (kind == object_kind_t::actor) {
-            auto payload = runtime::decode_direct_actor_authority_payload (source_payload);
+            auto payload = runtime::decode_direct_actor_authority_payload (source.payload);
             if (!payload)
                 return std::nullopt;
             payload->owner_id = target_owner.owner_id;
@@ -730,7 +744,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             return runtime::encode_actor_authority_payload (*payload);
         }
         if (kind == object_kind_t::user_spot) {
-            auto payload = runtime::decode_direct_user_spot_authority_payload (source_payload);
+            auto payload = runtime::decode_direct_user_spot_authority_payload (source.payload);
             if (!payload)
                 return std::nullopt;
             payload->owner_id = target_owner.owner_id;
@@ -740,8 +754,11 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             return runtime::encode_user_spot_authority_payload (*payload);
         }
         if (kind == object_kind_t::instance_spot) {
-            auto payload = runtime::decode_instance_spot_authority_payload (source_payload);
-            if (!payload)
+            auto application = source;
+            authority_relocation_payload_codec_t::project_application_payload (application);
+            auto payload = runtime::decode_instance_spot_authority_payload (application.payload);
+            if (!payload || payload->state != runtime::instance_spot_authority_state_t::ready
+                || payload->activation_recovery)
                 return std::nullopt;
             payload->owner_id = target_owner.owner_id;
             payload->owner_lease_generation = owner_lease;
@@ -803,23 +820,17 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     static authority_aggregate_codec::json_t
     target_record (const authority_snapshot_t &snapshot,
                    const authority_key_t &key,
-                   const std::vector<std::byte> &payload,
                    const protocol::relocation_prepare_t &prepare,
                    std::string_view phase)
     {
         auto record =
           snapshot.aggregate && snapshot.aggregate->relocation
             ? snapshot.aggregate->encoded.at ("relocation")
-            : relocation_record (prepare.relocation, prepare.coordinator,
-                                 aggregate_inventory::build_tree (
-                                   {{key,
-                                     prepare.coordinator.expected_authority_store_version,
-                                     authority_generation_transition_t::new_owner,
-                                     payload,
-                                     {}}})
-                                   .root.at (location_record_fields::digestSha256)
-                                   .get<std::string> (),
-                                 prepare.application_version, phase);
+            : relocation_record (
+                prepare.relocation, prepare.coordinator,
+                aggregate_inventory::standalone_actor_digest (
+                  key, prepare.coordinator.expected_authority_store_version, snapshot.payload),
+                prepare.application_version, phase);
         record["phase"] = phase;
         record["target"] = encoded_target (prepare);
         return record;
@@ -881,7 +892,20 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                    fence.source_node_generation, require_steady_version)
                && (!snapshot.aggregate || !snapshot.aggregate->relocation
                    || snapshot.aggregate->relocation->phase != "preparing")
-               && prepared_target_matches (snapshot, fence);
+               && prepared_target_matches (snapshot, fence)
+               && holds_standalone_actor_inventory (snapshot, fence);
+    }
+
+    static bool holds_standalone_actor_inventory (const authority_snapshot_t &snapshot,
+                                                  const relocation_authority_fence_t &fence)
+    {
+        return fence.kind != object_kind_t::actor || !snapshot.aggregate
+               || !snapshot.aggregate->relocation
+               || snapshot.aggregate->encoded.at (location_record_fields::relocation)
+                      .at (location_record_fields::sourceInventorySha256)
+                    == aggregate_inventory::standalone_actor_digest (
+                      actor_authority_key (fence.key), fence.expected_store_version,
+                      snapshot.payload);
     }
 
     static bool holds_source_fence (const authority_snapshot_t &snapshot,
@@ -895,6 +919,9 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     {
         if (source_owner.owner_id.empty () || source_owner.lease_generation <= 0
             || !same_owner (snapshot.owner, source_owner))
+            return false;
+        if (snapshot.allocation.object_kind == placement_object_kind_t::instance_spot
+            && runtime::decode_instance_closing_state (snapshot.payload))
             return false;
         const auto &placement = snapshot.allocation.target;
         const auto rid = placement.node_rid.value ();
@@ -999,6 +1026,15 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             || current->authority_owner_generation != source.authority_owner_generation
             || !same_owner (current->owner, fence.source_owner))
             return {relocation_authority_t::data_lost, {}};
+        if (source.kind == object_kind_t::instance_spot) {
+            const auto closing = runtime::decode_instance_closing_state (current->payload);
+            if (current->allocation.object_kind == placement_object_kind_t::instance_spot && closing
+                && closing->spot_id == source.key
+                && closing->stable_type == current->allocation.stable_type
+                && closing->object_generation == source.object_generation
+                && closing->authority_owner_generation == source.authority_owner_generation)
+                return {relocation_authority_t::closed_before_relocation, {}};
+        }
         return {holds_source_fence (*current, fence.key, fence.relocation, fence.source_owner,
                                     fence.expected_store_version, fence.source_node_routing_id,
                                     fence.source_node_generation)

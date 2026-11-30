@@ -59,6 +59,11 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                 executor);
     }
 
+    CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> readApplicationFrameAsync() {
+        return TcpStreamConnectorTestServer.readApplicationFrameAsync(
+                this::readFrameAsync, this::sendAsync);
+    }
+
     CompletableFuture<Void> sendAsync(ZLinkStreamWireProtocol.Header header, byte[] payload) {
         return CompletableFuture.runAsync(
                 () -> {

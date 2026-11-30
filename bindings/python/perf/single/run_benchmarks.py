@@ -33,7 +33,7 @@ DEFAULT_PATTERNS = (
     "DEALER_ROUTER_REQREP",
     "ROUTER_ROUTER_REQREP",
 )
-DEFAULT_MSG_SIZES = ("64", "256", "1024", "65536", "131072", "262144")
+DEFAULT_MSG_SIZES = ("64", "256", "1024", "4096", "16384", "65536")
 RAW_TRANSPORTS = (
     ("tcp", "tls", "ws", "wss", "inproc")
     if sys.platform.startswith("win")
