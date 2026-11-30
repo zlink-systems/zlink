@@ -3746,11 +3746,6 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
 
     internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
     internal Func<ZLinkStoreScanPage, ZLinkStoreScanPage>? FilterScanPage { get; set; }
-    internal string? HoldAuthorityReadFor { get; set; }
-    internal TaskCompletionSource AuthorityReadHeld { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal TaskCompletionSource AuthorityReadCanceled { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
@@ -3759,23 +3754,6 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     {
         if (BeforeRead is { } beforeRead)
             await beforeRead(key);
-        if (
-            HoldAuthorityReadFor is { } heldSpot
-            && key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-            && key.Value.EndsWith("\0" + heldSpot, StringComparison.Ordinal)
-        )
-        {
-            AuthorityReadHeld.TrySetResult();
-            try
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                AuthorityReadCanceled.TrySetResult();
-                throw;
-            }
-        }
         return await inner.ReadAsync(key, cancellationToken);
     }
 

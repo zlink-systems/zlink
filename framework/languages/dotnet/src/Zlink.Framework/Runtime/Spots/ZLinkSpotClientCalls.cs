@@ -144,7 +144,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                 (ulong)submittedAt.Add(activationTimeout).ToUnixTimeMilliseconds()
             );
             (target, handle) = await runtime
-                .ResolveInstanceSpotAsync(target, cancellationToken)
+                .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt: null)
                 .ConfigureAwait(false);
             if (handle is null)
             {
@@ -311,37 +311,12 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             );
         var operationTimeout = _timeout ?? runtime.Registration.DefaultRequestTimeout;
         var deadline = runtime.Registration.TimeProvider.GetElapsedTime(0) + operationTimeout;
-        using var deadlineCancellation = new CancellationTokenSource(
-            operationTimeout,
-            runtime.Registration.TimeProvider
-        );
-        using var linkedCancellation = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken,
-                deadlineCancellation.Token
-            )
-            : null;
-        var resolutionToken = linkedCancellation?.Token ?? deadlineCancellation.Token;
 
         while (true)
         {
             Remaining(deadline);
-            ZLinkResolvedSpotHandle? handle;
-            try
-            {
-                handle = await ResolveHandleAsync(resolutionToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-                when (deadlineCancellation.IsCancellationRequested
-                    && !cancellationToken.IsCancellationRequested
-                )
-            {
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
-                    $"Instance Spot '{target.SpotId}' deadline elapsed while resolving authority.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-            }
+            var handle = await ResolveHandleAsync(cancellationToken, deadline)
+                .ConfigureAwait(false);
             try
             {
                 if (handle is not null)
@@ -402,7 +377,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
     }
 
     private async ValueTask<ZLinkResolvedSpotHandle?> ResolveHandleAsync(
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan deadlineAt
     )
     {
         if (!_instanceIntent)
@@ -410,7 +386,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                 .ResolveSpotHandleAsync(target.SpotId, cancellationToken)
                 .ConfigureAwait(false);
         var resolution = await runtime
-            .ResolveInstanceSpotAsync(target, cancellationToken)
+            .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt)
             .ConfigureAwait(false);
         target = resolution.Address;
         return resolution.Handle;

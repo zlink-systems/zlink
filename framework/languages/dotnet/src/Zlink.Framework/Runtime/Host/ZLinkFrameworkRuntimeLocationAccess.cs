@@ -33,7 +33,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkResolvedSpotHandle? Handle
     )> ResolveInstanceSpotAsync(
         InstanceSpotIntentAddress address,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? deadlineAt
     )
     {
         ZLinkSpotId.RequireCallerProvided(address.SpotId, nameof(address.SpotId));
@@ -41,6 +42,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             Services.GetService(typeof(ZLinkStoreLocationResolvers)) as ZLinkStoreLocationResolvers;
         if (rows is null)
             return (address, null);
+        CancellationTokenSource? deadlineCancellation = null;
+        var resolutionToken = cancellationToken;
         var key = new ZLinkSpotLocationKey(address.SpotId);
         var resolution = (
             Row: (ZLinkResolvedSpotLocation?)null,
@@ -49,7 +52,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
         try
         {
-            resolution = await rows.ResolveSpotRowWithStatusAsync(key, cancellationToken)
+            resolution = await rows.ResolveSpotRowWithStatusAsync(key, resolutionToken)
                 .ConfigureAwait(false);
             while (IsCreatingInstanceSpot(resolution.Authority))
             {
@@ -74,9 +77,19 @@ internal sealed partial class ZLinkFrameworkRuntime
                 // Normal stop seals admission before waiting for this operation to finish.
                 ThrowIfSpotResolutionShuttingDown();
 
+                if (deadlineAt is { } requestDeadline && deadlineCancellation is null)
+                {
+                    deadlineCancellation = CreateResolutionDeadlineCancellation(
+                        address.SpotId,
+                        requestDeadline,
+                        cancellationToken
+                    );
+                    resolutionToken = deadlineCancellation.Token;
+                }
+
                 var liveNodes = await rows.ListLiveMeshNodesAsync(
                         creating.MeshName,
-                        cancellationToken
+                        resolutionToken
                     )
                     .ConfigureAwait(false);
                 var pendingTarget = liveNodes.FirstOrDefault(candidate =>
@@ -95,16 +108,28 @@ internal sealed partial class ZLinkFrameworkRuntime
                     break;
                 }
 
-                var delay = ZLinkSpotRuntimeManager.LocationConvergencePollInterval;
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                resolution = await rows.ResolveSpotRowWithStatusAsync(key, cancellationToken)
+                await Task.Delay(
+                        ZLinkSpotRuntimeManager.LocationConvergencePollInterval,
+                        resolutionToken
+                    )
+                    .ConfigureAwait(false);
+                resolution = await rows.ResolveSpotRowWithStatusAsync(key, resolutionToken)
                     .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException error)
         {
             ThrowIfSpotResolutionShuttingDown(error);
+            if (
+                deadlineCancellation?.IsCancellationRequested == true
+                && !cancellationToken.IsCancellationRequested
+            )
+                throw InstanceSpotResolutionDeadlineElapsed(address.SpotId);
             throw;
+        }
+        finally
+        {
+            deadlineCancellation?.Dispose();
         }
         if (
             resolution.Kind == ZLinkLocationResolutionKind.KnownUnavailable
@@ -186,6 +211,20 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
     }
 
+    private CancellationTokenSource CreateResolutionDeadlineCancellation(
+        string spotId,
+        TimeSpan deadlineAt,
+        CancellationToken cancellationToken
+    )
+    {
+        var remaining = deadlineAt - Registration.TimeProvider.GetElapsedTime(0);
+        if (remaining <= TimeSpan.Zero)
+            throw InstanceSpotResolutionDeadlineElapsed(spotId);
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cancellation.CancelAfter(remaining);
+        return cancellation;
+    }
+
     private static bool IsCreatingInstanceSpot(ZLinkAuthoritySnapshot? authority) =>
         authority is not null
         && authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
@@ -195,6 +234,13 @@ internal sealed partial class ZLinkFrameworkRuntime
             out var creating
         )
         && creating.State == ZLinkInstanceSpotAuthorityState.Creating;
+
+    private static ZLinkFrameworkException InstanceSpotResolutionDeadlineElapsed(string spotId) =>
+        new(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            $"Instance Spot '{spotId}' deadline elapsed while resolving authority.",
+            ZLinkRetryAdvice.RetryAfterBackoff
+        );
 
     internal async ValueTask<IReadOnlyList<Message>> ActivateInstanceSpotAsync(
         InstanceSpotIntentAddress address,

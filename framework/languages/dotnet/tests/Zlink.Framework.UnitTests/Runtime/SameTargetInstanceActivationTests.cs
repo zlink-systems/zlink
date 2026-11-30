@@ -224,14 +224,29 @@ public sealed partial class EntrySpotActorDispatchTests
                 "Tests.InstanceSpot",
                 "spot-ready"
             );
+            var deadline =
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                + runtime.Registration.DefaultRequestTimeout;
             var beforeReady = counter!.AuthorityReads;
             Assert.NotNull(
-                (await runtime.ResolveInstanceSpotAsync(address, CancellationToken.None)).Handle
+                (
+                    await runtime.ResolveInstanceSpotAsync(
+                        address,
+                        CancellationToken.None,
+                        deadline
+                    )
+                ).Handle
             );
             Assert.Equal(beforeReady + 1, counter.AuthorityReads);
             var before = counter.AuthorityReads;
             Assert.NotNull(
-                (await runtime.ResolveInstanceSpotAsync(address, CancellationToken.None)).Handle
+                (
+                    await runtime.ResolveInstanceSpotAsync(
+                        address,
+                        CancellationToken.None,
+                        deadline
+                    )
+                ).Handle
             );
             Assert.Equal(before, counter.AuthorityReads);
         }
@@ -416,7 +431,9 @@ public sealed partial class EntrySpotActorDispatchTests
             var ownerReads = counter.EndedOwnerReads;
             var resolution = await runtime.ResolveInstanceSpotAsync(
                 address,
-                CancellationToken.None
+                CancellationToken.None,
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                    + runtime.Registration.DefaultRequestTimeout
             );
             Assert.Equal(authorityReads + 1, counter.AuthorityReads);
             Assert.Equal(ownerReads + 1, counter.EndedOwnerReads);
