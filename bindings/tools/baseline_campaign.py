@@ -13,7 +13,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -22,6 +21,10 @@ DEFAULT_PATTERNS = ['PAIR', 'PUBSUB', 'DEALER_DEALER', 'DEALER_ROUTER', 'ROUTER_
                     'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP']
 DEFAULT_TRANSPORTS = ['tcp', 'ws', 'wss', 'tls', 'inproc', 'ipc']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
+PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
+TOOLCHAIN = [('python3', ['--version']), ('java', ['-version']), ('node', ['--version']),
+             ('dotnet', ['--version']), ('go', ['version']), ('cargo', ['--version']),
+             ('rustc', ['--version']), ('gcc', ['--version']), ('cmake', ['--version'])]
 
 
 def csv_values(value, convert=str):
@@ -30,14 +33,6 @@ def csv_values(value, convert=str):
 
 def result_dir(args, lang, pattern, transport, size):
     return args.out / lang / pattern / transport / str(size)
-
-
-def category(pattern):
-    if pattern in ('PAIR', 'PUBSUB', 'DEALER_DEALER'):
-        return '단순'
-    if pattern in ('DEALER_ROUTER', 'ROUTER_ROUTER'):
-        return 'routed'
-    return 'req-reply'
 
 
 def core_path(args):
@@ -126,8 +121,11 @@ def gate_matches(excluded):
             argv = [x.decode(errors='replace') for x in Path('/proc', ent.name, 'cmdline').read_bytes().split(b'\0') if x]
         except OSError:
             continue
-        names = [os.path.basename(x) for x in argv if x.endswith(('.py', '.sh', '.js'))]
-        if any(n.startswith('perf_') or n.startswith('run_benchmarks.') or n.startswith('pyzmq_bench') for n in names):
+        # A measurement is anything started from a binding perf folder (runner scripts such as
+        # run_comparison.py, JVM/.NET hosts given perf paths) or a perf_* executable (ELF
+        # benchmarks have no script suffix), plus the pyzmq reference benchmark.
+        if any(PERF_PATH.search(x) or os.path.basename(x).startswith(('perf_', 'pyzmq_bench'))
+               for x in argv):
             found.append(ent.name)
     return found
 
@@ -311,12 +309,31 @@ def write_report(args):
     (args.out/'report.md').write_text('\n'.join(lines) + '\n')
 
 
-def selected_cells(args):
-    for lang in args.langs:
+def selected_cells(args, langs=None):
+    for lang in langs or args.langs:
         for pat in args.patterns:
             for tr in args.transports:
                 for size in args.sizes:
                     yield lang, pat, tr, size
+
+
+def write_toolchain(args):
+    """Record which toolchains the inherited environment resolved to, for reproduction."""
+    lines = [f'PATH={os.environ.get("PATH", "")}']
+    for name in ('CARGO_HOME', 'RUSTUP_HOME', 'DOTNET_ROOT', 'JAVA_HOME', 'CARGO_TARGET_DIR'):
+        lines.append(f'{name}={os.environ.get(name, "")}')
+    for tool, flags in TOOLCHAIN:
+        path = shutil.which(tool)
+        if not path:
+            lines.append(f'{tool}: not found')
+            continue
+        try:
+            out = subprocess.run([path, *flags], capture_output=True, text=True, timeout=30)
+            first = (out.stdout or out.stderr).strip().splitlines()
+            lines.append(f'{tool}: {os.path.realpath(path)} :: {first[0] if first else "(no output)"}')
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            lines.append(f'{tool}: {path} :: {exc}')
+    (args.out / 'toolchain.txt').write_text('\n'.join(lines) + '\n')
 
 
 def run_preflight(args, runtime):
@@ -376,21 +393,16 @@ def main():
                 print(f'CELL {lang} {pat} {tr} {size} role={role} cwd={args.worktree}\n  {" ".join(cmd)}')
         return
     args.out.mkdir(parents=True, exist_ok=True)
+    write_toolchain(args)
     if args.preflight:
         raise SystemExit(run_preflight(args, runtime))
     for lang in args.langs:
-        for pat in args.patterns:
-            for tr in args.transports:
-                for size in args.sizes:
-                    d = result_dir(args, lang, pat, tr, size)
-                    if (d/'c.json').exists() and (d/'lang.json').exists():
-                        c = load_info(args, lang, pat, tr, size, 'c')
-                        a = load_info(args, lang, pat, tr, size, 'lang')
-                    else:
-                        c = execute(args, runtime, lang, 'c', pat, tr, size)
-                        a = execute(args, runtime, lang, 'lang', pat, tr, size)
-                    ratio = a.get('throughput')/c.get('throughput')*100 if a.get('throughput') and c.get('throughput') else None
-                    print(f'CELL {lang} {pat} {tr} {size} c={c.get("status")} lang={a.get("status")} ratio={fmt(ratio)}%', flush=True)
+        for _, pat, tr, size in selected_cells(args, [lang]):
+            # execute() returns the stored JSON when a role already finished (resume).
+            c = execute(args, runtime, lang, 'c', pat, tr, size)
+            a = execute(args, runtime, lang, 'lang', pat, tr, size)
+            ratio = a.get('throughput')/c.get('throughput')*100 if a.get('throughput') and c.get('throughput') else None
+            print(f'CELL {lang} {pat} {tr} {size} c={c.get("status")} lang={a.get("status")} ratio={fmt(ratio)}%', flush=True)
         write_report(args)
         print(f'LANG_COMPLETE {lang}', flush=True)
     write_report(args)
