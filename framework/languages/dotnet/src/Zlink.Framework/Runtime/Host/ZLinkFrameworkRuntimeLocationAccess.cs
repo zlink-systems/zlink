@@ -108,16 +108,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                     break;
                 }
 
-                var delay = ZLinkSpotRuntimeManager.LocationConvergencePollInterval;
-                if (deadlineAt is { } pollDeadline)
-                {
-                    var remaining = pollDeadline - Registration.TimeProvider.GetElapsedTime(0);
-                    if (remaining <= TimeSpan.Zero)
-                        throw InstanceSpotResolutionDeadlineElapsed(address.SpotId);
-                    if (remaining < delay)
-                        delay = remaining;
-                }
-                await Task.Delay(delay, resolutionToken).ConfigureAwait(false);
+                await Task.Delay(
+                        ZLinkSpotRuntimeManager.LocationConvergencePollInterval,
+                        resolutionToken
+                    )
+                    .ConfigureAwait(false);
                 resolution = await rows.ResolveSpotRowWithStatusAsync(key, resolutionToken)
                     .ConfigureAwait(false);
             }

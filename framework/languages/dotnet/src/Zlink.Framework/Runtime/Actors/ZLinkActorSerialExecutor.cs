@@ -150,7 +150,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
     {
         if (_admissionClosed)
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
+                ZLinkFrameworkErrorKind.Rejected,
                 "Actor dispatch admission is closed for a terminal lifecycle transition."
             );
     }
