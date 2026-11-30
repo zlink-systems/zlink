@@ -227,7 +227,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         //  authority snapshot as it stood *before* BeginPreparingAsync's own
         //  CAS write (the cpp reference builds exactly one `coordinator`
         //  from that pre-precommit snapshot and reuses it for both wire
-        //  messages: mesh_node_runtime.cpp's relocate_application_actor).
+        //  messages: mesh_node_runtime_relocation.cpp's relocate_application_actor).
         //  BeginPreparingAsync/CaptureAsync each mint a fresh StoreVersion
         //  via their own CAS write, so asserting against the *post-Capture*
         //  snapshot here would pass accidentally unless the test also pins
