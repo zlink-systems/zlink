@@ -662,11 +662,6 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         descriptor -> {
                             if (descriptor.isEmpty()
-                                    || !descriptorMatchesTarget(
-                                            descriptor.get(),
-                                            target,
-                                            move.targetDescriptorLifecycleGeneration(),
-                                            move.targetOwner())
                                     || (!allocation.descriptor().equals(target)
                                             && !ZLinkCapacityCounters.requireRoom(
                                                     descriptor.get(),

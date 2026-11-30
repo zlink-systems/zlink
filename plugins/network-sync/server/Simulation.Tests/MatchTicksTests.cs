@@ -81,7 +81,8 @@ public sealed class MatchTicksTests
     {
         var clock = new FakeClock();
         var game = new FakeSimulation(clock);
-        var match = new NetworkSyncMatch<int, int>("match", clock, game);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game,
+            new() { OverloadPolicy = NetworkSyncOverloadPolicy.Resync });
         var firstEpoch = match.LatestTick.Epoch;
         match.AddPlayer("actor");
         match.SubmitInput("match", firstEpoch, "actor", 1, 20, 7, [new(10, 11)]);

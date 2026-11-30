@@ -11,7 +11,8 @@ from perf_common import (
     configure_single_tls_client,
     configure_single_tls_server,
     new_payload,
-    measurement_parts,
+    measurement_part_count,
+    MEASUREMENT_EMPTY_TAIL,
     parse_single_args,
     perf_context,
     poll_idle_ms,
@@ -24,7 +25,7 @@ from perf_common import (
     is_transient_submit_error,
     result_metrics,
     run_one_way_subscriber_public_subscribe,
-    stamp_payload,
+    stamp_single_payload,
     wait_monitor_event,
 )
 
@@ -58,14 +59,19 @@ def main(argv=None):
         flag = int(zlink.SendFlags.NONE)
         publish = publisher.publish
         topic = TOPIC
-        stamp = stamp_payload
+        stamp = stamp_single_payload
+        part_count = measurement_part_count()
         perf_counter = time.perf_counter
         seq = 1
         while perf_counter() < active_end:
             try:
-                publish(topic).messages(
-                    *measurement_parts(stamp(payload, phase=1, run_id=run_id, seq=seq))
-                ).flags(flag).submit()
+                stamped = stamp(payload, run_id, seq)
+                op = publish(topic)
+                if part_count == 1:
+                    op.message(stamped)
+                else:
+                    op.messages(stamped, MEASUREMENT_EMPTY_TAIL)
+                op.flags(flag).submit()
                 seq += 1
             except zlink.SubmitError as exc:
                 if not is_transient_submit_error(exc):

@@ -402,6 +402,13 @@ export interface ZLinkInstanceClosingAuthority {
   ): Promise<ZLinkAuthoritySnapshot & { readonly stableType: string }>;
 }
 
+export interface ZLinkUserSpotClosingAuthority {
+  readonly authorityOwnerGeneration: bigint;
+  readonly readyStoreVersion: string;
+  readonly closingStoreVersion: string;
+  release(): Promise<void>;
+}
+
 interface TrackedLegacySpot {
   authority?: ZLinkAuthoritySnapshot;
   executionOwner?: WeakRef<object>;

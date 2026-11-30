@@ -212,6 +212,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             {
                 new ZLinkStoreCondition.Version(metaKey, current.Version),
             };
+            List<ZLinkStoreCondition>? ownerCapacityConditions = null;
+            ZLinkMeshNodeDescriptor? ownerTargetDescriptor = null;
             var mutations = new List<ZLinkStoreMutation>();
             var aggregateFence = current.Meta.AggregateFence;
             if (aggregateFence is { } fence)
@@ -411,7 +413,17 @@ internal sealed partial class ZLinkProviderLocationRepository
                         return Conflict(current);
                     AddCondition(conditions, target.DescriptorCondition);
                     AddCondition(conditions, target.OwnerCondition);
-
+                    if (targetAllocation.Descriptor != current.Snapshot.Allocation.Descriptor)
+                    {
+                        ownerTargetDescriptor = target.Descriptor;
+                        ownerCapacityConditions = CapacityReservationConditions(
+                            target.Descriptor,
+                            targetAllocation.Capacity
+                        );
+                        if (ownerCapacityConditions is null)
+                            return Conflict(current);
+                        conditions.AddRange(ownerCapacityConditions);
+                    }
                     var deltas = new Dictionary<ZLinkStoreKey, long>();
                     var source = current.Snapshot.Allocation;
                     AccumulateCapacity(deltas, source.Descriptor, source.Capacity, active: -1);
@@ -497,6 +509,16 @@ internal sealed partial class ZLinkProviderLocationRepository
                     return AggregatePreserveConflict(
                         await ReadAuthorityRecordAsync(key, cancellationToken).ConfigureAwait(false)
                     );
+                if (
+                    ownerCapacityConditions is not null
+                    && await IsReservationCapacityExceededAsync(
+                            ownerTargetDescriptor!,
+                            ownerCapacityConditions,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return Conflict(current);
                 continue;
             }
             if (AuthorityObservedAsync is { } observed)

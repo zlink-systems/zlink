@@ -291,7 +291,7 @@ public sealed partial class StatefulServiceRuntimeTests
         if (scenario == "withheld")
         {
             source.ConnectPeer(targetEndpoint, target.RoutingId);
-            using var admissionBound = new CancellationTokenSource(observationBound);
+            using var admissionBound = new CancellationTokenSource(defaultRequestDeadline);
             var route = source.ObservePeerRoute(target.RoutingId);
             while (route.ReadyGeneration == 0)
             {

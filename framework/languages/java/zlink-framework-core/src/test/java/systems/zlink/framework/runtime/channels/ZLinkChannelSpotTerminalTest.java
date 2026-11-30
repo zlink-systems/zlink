@@ -136,17 +136,12 @@ final class ZLinkChannelSpotTerminalTest {
                                 authority,
                                 lease,
                                 parts,
-                                timeout,
                                 registry,
                                 operationId,
                                 requestAdmission) -> {
                             probe.submissions++;
-                            probe.operationIds.add(operationId);
-                            return registry.submit(
-                                    operationId,
-                                    timeout,
-                                    () -> CompletableFuture.failedFuture(terminal),
-                                    replies -> replies.forEach(Message::close));
+                            probe.operationIds.add(operationId.id());
+                            return CompletableFuture.failedFuture(terminal);
                         });
         probe.readySend =
                 payload ->
@@ -160,7 +155,7 @@ final class ZLinkChannelSpotTerminalTest {
                                 probe.address.ownerLeaseGeneration(),
                                 payload);
         probe.readyRequest =
-                (payload, timeout) ->
+                (payload, registry, operation) ->
                         runtime.requestToSpot(
                                 probe.address.routerChannelId(),
                                 probe.address.targetNodeRid(),
@@ -170,7 +165,7 @@ final class ZLinkChannelSpotTerminalTest {
                                 probe.address.authorityOwnerGeneration(),
                                 probe.address.ownerLeaseGeneration(),
                                 java.util.List.of(payload),
-                                timeout,
+                                operation,
                                 null);
         try (var payload = ZLinkFrameworkMultipartView.owned(Message.from(new byte[] {1}))) {
             java.util.concurrent.CompletionStage<?> result;

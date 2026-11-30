@@ -6870,10 +6870,16 @@ public sealed partial class EntrySpotActorDispatchTests
                     CancellationToken.None
                 );
 
-            Assert.False(result.Completed);
+            // Host relocation 05-host-relocation-flow.ko.md:708,713-715: a confirmed target commit is Completed.
+            var targetCommitConfirmed =
+                expectedKnowledge == ZLinkRelocationCommitKnowledge.Committed;
+            Assert.Equal(targetCommitConfirmed, result.Completed);
             Assert.Equal(expectedKnowledge, result.CommitKnowledge);
             Assert.Equal(expectedSourceTerminalized, result.SourceTerminalized);
-            Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.TerminalReason);
+            Assert.Equal(
+                targetCommitConfirmed ? null : ZLinkFrameworkRelocationReason.RelocationFailed,
+                result.TerminalReason
+            );
             if (expectedKnowledge == ZLinkRelocationCommitKnowledge.Committed)
             {
                 Assert.Empty(runtime.GetSpotNodeRuntime("entry").Spots);
@@ -9823,12 +9829,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var resolved = Assert.IsType<ZLinkResolvedSpotHandle>(
-                (
-                    await runtime.ResolveInstanceSpotAsync(
-                        new InstanceSpotIntentAddress(string.Empty, string.Empty, "spot-ready"),
-                        CancellationToken.None
-                    )
-                ).Handle
+                await runtime.ResolveSpotHandleAsync("spot-ready", CancellationToken.None)
             );
             var invalidations = 0;
             var refreshes = 0;

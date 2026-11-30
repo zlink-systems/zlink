@@ -59,6 +59,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     private ZLinkInstanceSpot spot;
     private ZLinkInstanceSpotActivation activation;
 
+    private volatile Runnable onCloseSubmittedForTest = () -> {};
+
     DefaultInstanceSpotContext(
             ZLinkSpotContextHost host,
             ZLinkWorkerPool workerPool,
@@ -366,10 +368,23 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         return dispatchQueue;
     }
 
+    void retainClose(long ownerGeneration, ZLinkSpotCloseCoordinator coordinator) {
+        host.retainClosingCoordinator(spotId(), objectGeneration(), ownerGeneration, coordinator);
+    }
+
+    void releaseClose(long ownerGeneration, ZLinkSpotCloseCoordinator coordinator) {
+        host.releaseClosingCoordinator(spotId(), objectGeneration(), ownerGeneration, coordinator);
+    }
+
+    void setOnCloseSubmittedForTest(Runnable callback) {
+        onCloseSubmittedForTest = callback;
+    }
+
     CompletionStage<Void> enqueueClose(
             Supplier<CompletionStage<Void>> operation,
             java.util.function.Function<Object, CompletionStage<Void>> dispatch,
             java.util.function.BooleanSupplier committed) {
+        onCloseSubmittedForTest.run();
         CompletionStage<Void> close =
                 dispatchQueue.enqueueLifecycleTransition(
                         () -> runLifecycleExecution(operation),

@@ -231,3 +231,81 @@ def test_topic_received_parts_owner_read_into_contract():
         part = received.first_part()
         assert isinstance(part._owner, _ReceivedPartsOwner)
         _assert_read_into_contract(part, payload)
+
+
+@pytest.mark.parametrize("part_count", [2, 5])
+def test_subscribe_into_receives_multipart_natively(part_count, monkeypatch):
+    from zlink._runtime.sockets import socket_base
+
+    topic = "topic"
+    payloads = [f"part-{index}".encode() for index in range(part_count)]
+    helper_calls = []
+    original_helper = socket_base._receive_subscribe_owner
+
+    def counted_helper(*args, **kwargs):
+        helper_calls.append(1)
+        return original_helper(*args, **kwargs)
+
+    monkeypatch.setattr(socket_base, "_receive_subscribe_owner", counted_helper)
+    with (
+        zlink.create_context() as context,
+        zlink.create_xpub_socket(context) as publisher,
+        zlink.create_xsub_socket(context) as subscriber,
+        zlink.create_topic_message() as received,
+    ):
+        endpoint = f"inproc://native-subscribe-{part_count}"
+        for socket in (publisher, subscriber):
+            socket.options.linger_ms = 0
+            socket.options.receive_timeout_ms = 1000
+        publisher.bind(endpoint)
+        subscriber.connect(endpoint)
+        subscriber.set_subscription(topic)
+        event = zlink.create_subscription_event()
+        assert publisher.receive_subscription_event_into(event)
+        assert (event.topic, event.subscribed) == (topic, True)
+        assert subscriber.subscribe_into(
+            received, flags=zlink.RecvFlags.DONT_WAIT
+        ) is False
+        publisher.publish(topic).messages(*payloads).submit()
+
+        assert subscriber.subscribe_into(received)
+        assert received.topic == topic
+        assert received.to_bytes_list() == payloads
+        assert helper_calls == []
+
+
+def test_subscribe_into_long_topic_uses_python_helper(monkeypatch):
+    from zlink._runtime.sockets import socket_base
+
+    topic = "t" * 300
+    payloads = [b"payload", b""]
+    helper_calls = []
+    original_helper = socket_base._receive_subscribe_owner
+
+    def counted_helper(*args, **kwargs):
+        helper_calls.append(1)
+        return original_helper(*args, **kwargs)
+
+    monkeypatch.setattr(socket_base, "_receive_subscribe_owner", counted_helper)
+    with (
+        zlink.create_context() as context,
+        zlink.create_xpub_socket(context) as publisher,
+        zlink.create_xsub_socket(context) as subscriber,
+        zlink.create_topic_message() as received,
+    ):
+        endpoint = "inproc://native-subscribe-long-topic"
+        for socket in (publisher, subscriber):
+            socket.options.linger_ms = 0
+            socket.options.receive_timeout_ms = 1000
+        publisher.bind(endpoint)
+        subscriber.connect(endpoint)
+        subscriber.set_subscription(topic)
+        event = zlink.create_subscription_event()
+        assert publisher.receive_subscription_event_into(event)
+        assert (event.topic, event.subscribed) == (topic, True)
+        publisher.publish(topic).messages(*payloads).submit()
+
+        assert subscriber.subscribe_into(received)
+        assert received.topic == topic
+        assert received.to_bytes_list() == payloads
+        assert helper_calls == [1]

@@ -35,7 +35,7 @@ final class PerfMultiDealerDealer {
             PerfUtil.applySocketOptions(server, config);
             PerfUtil.configureServerTls(server, config.transport());
             server.bind(config.endpoint());
-            PerfControl.emitReady(config.endpoint());
+            PerfControl.emitReady(server.options().lastEndpoint());
             PerfControl.awaitStart(config.size(), "dealer/dealer server");
             PerfUtil.recalculateAutoHwm(ctx);
             PerfUtil.printMultiSocketAutoHwm(config, server, "server",

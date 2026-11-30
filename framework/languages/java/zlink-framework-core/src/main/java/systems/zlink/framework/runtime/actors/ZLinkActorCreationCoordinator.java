@@ -42,6 +42,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -98,16 +99,38 @@ public final class ZLinkActorCreationCoordinator
         var operation = newOperation();
         long deadline = Math.addExact(System.currentTimeMillis(), timeout.toMillis());
         byte[] requestEnvelope = encodeCreateRequest(createRequest);
-        return ZLinkObjectCreationDeadline.classify(
-                resumeOrCreate(
-                        operation,
-                        actorId,
-                        actorType,
-                        requestEnvelope,
-                        getOrCreate,
-                        deadline,
-                        Set.of()),
+        return completeByDeadline(
+                ZLinkObjectCreationDeadline.classify(
+                        resumeOrCreate(
+                                operation,
+                                actorId,
+                                actorType,
+                                requestEnvelope,
+                                getOrCreate,
+                                deadline,
+                                Set.of()),
+                        deadline),
                 deadline);
+    }
+
+    static <T> CompletionStage<T> completeByDeadline(CompletionStage<T> creation, long deadline) {
+        long remainingMillis = Math.max(0, deadline - System.currentTimeMillis());
+        return creation.toCompletableFuture()
+                .thenApply(result -> result)
+                .orTimeout(remainingMillis, TimeUnit.MILLISECONDS)
+                .exceptionallyCompose(
+                        error -> {
+                            Throwable cause = error;
+                            while (cause instanceof CompletionException
+                                    && cause.getCause() != null) {
+                                cause = cause.getCause();
+                            }
+                            if (cause instanceof TimeoutException) {
+                                return CompletableFuture.failedFuture(
+                                        ZLinkObjectCreationDeadline.exceeded(cause));
+                            }
+                            return CompletableFuture.failedFuture(cause);
+                        });
     }
 
     private ZLinkCreationOperationIdentity newOperation() {

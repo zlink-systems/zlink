@@ -419,6 +419,7 @@ internal static class ZLinkEnvelopeCodec
                     $"Envelope body type is Message, but body instance is '{body.GetType()}'."
                 );
 
+            ZLinkMessageParts.ThrowIfClosedApplicationMessage(message, nameof(body));
             return Message.From(message);
         }
 

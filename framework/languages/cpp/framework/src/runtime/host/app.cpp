@@ -59,8 +59,6 @@ app_state_t::~app_state_t ()
         relocation_operation.worker.join ();
     if (termination_operation.worker.joinable ())
         termination_operation.worker.join ();
-    if (framework_options)
-        dispatch_options_access_t::retire_telemetry (framework_options->configure_dispatch ());
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";

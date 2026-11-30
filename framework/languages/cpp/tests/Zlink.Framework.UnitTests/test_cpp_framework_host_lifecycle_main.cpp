@@ -29,6 +29,9 @@ int main (int argc, char **argv)
         return verify_degraded_host_blocks_and_resumes_relocation () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "retry-host-relocation")
         return verify_relocation_retry_after_target_unavailable () ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "retry-per-actor-shell-relocation")
+        return verify_relocation_retry_after_target_unavailable (true) ? EXIT_SUCCESS
+                                                                       : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "empty-host-relocation")
         return verify_host_relocation_needs_target_only_for_units () ? EXIT_SUCCESS : EXIT_FAILURE;
 
@@ -72,6 +75,9 @@ int main (int argc, char **argv)
         return EXIT_FAILURE;
 
     if (!verify_relocation_retry_after_target_unavailable ())
+        return EXIT_FAILURE;
+
+    if (!verify_relocation_retry_after_target_unavailable (true))
         return EXIT_FAILURE;
 
     if (!verify_relocating_status_closes_admission ())

@@ -184,6 +184,7 @@ enum class relocation_authority_t
     unsettled,
     target_committed,
     source_preserved,
+    closed_before_relocation,
     source_lease_expired,
     data_lost
 };
@@ -493,6 +494,7 @@ struct relocation_gate_snapshot_t
 enum class relocation_terminal_t
 {
     completed,
+    closed_before_relocation,
     blocked,
     conflict,
     store_failed,

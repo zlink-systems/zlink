@@ -975,10 +975,12 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 
 | 패턴군 | 크기 |
 |--------|------|
-| MULTI_DEALER / MULTI_ROUTER / PUBSUB | `[64, 256, 1024, 4096, 65536, 131072]` |
+| MULTI_DEALER / MULTI_ROUTER / PUBSUB | `[64, 256, 1024, 4096, 16384, 65536]` |
 | STREAM | `[64, 256, 1024, 65536]` |
 
-- STREAM 계열은 대량 동시 연결 환경에서 테스트하므로 65536B까지만 측정한다.
+크기 변경 이유는 [Single 정책 §6.2](PERF_SINGLE_TEST_POLICY.md)에서 설명한다.
+
+- STREAM 계열은 대량 동시 연결 환경에서 테스트하므로 65536B까지만 측정한다. 기본 목록이 별도이므로 4096B와 16384B는 측정하지 않는다.
 
 ### 8.3 transport
 
@@ -1024,7 +1026,7 @@ run_benchmarks_multi.sh / .ps1                         # 공식 multi entrypoint
 | `--io-threads N` | 서버/클라이언트 io threads 동시 설정 (레거시 별칭) | — |
 | `--server-io-threads N` | 서버 io threads (Linux sh만 지원) | 4 |
 | `--client-io-threads N` | 클라이언트 io threads (Linux sh만 지원) | 4 |
-| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,65536,131072` (STREAM: `64,256,1024,65536`) |
+| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,16384,65536` (STREAM: `64,256,1024,65536`) |
 | `--transports LIST` | transport 목록 (쉼표 구분) | `tcp,tls,ws,wss` |
 | `--output PATH` | 결과를 파일에 동시 출력 (tee) | stdout만 |
 | `--results-dir PATH` | 결과 저장 루트 디렉터리 override | `perf/results` |

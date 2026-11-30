@@ -1,6 +1,7 @@
 import { awaitWithAbort } from '../abort';
 import { createObjectOperationDeadline } from './object-operation-deadline';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
+import { waitForAuthorityChange } from '../locations/authority-observation';
 import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import {
@@ -274,32 +275,44 @@ export class ZLinkActorPlacementCoordinator {
           sourceNodeGeneration: target.sourceNodeGeneration,
           operationId
         };
-        let remote: ServiceUserSpotOperationResult | undefined;
-        let transportFailure: unknown;
+        let remote: ServiceUserSpotOperationResult;
         try {
-          remote = await this.options.remoteCreate(
-            target.meshName,
-            String(target.nodeRid),
-            actorCreateRecord(
-              actorId,
-              stableType,
-              reserved.creating,
-              target,
-              deadlineUnixMs,
-              operation
-            ),
-            Math.max(1, Math.ceil(deadlineMs - performance.now()))
+          remote = await awaitWithAbort(
+            (async () => {
+              let result: ServiceUserSpotOperationResult | undefined;
+              let transportFailure: unknown;
+              try {
+                result = await this.options.remoteCreate(
+                  target.meshName,
+                  String(target.nodeRid),
+                  actorCreateRecord(
+                    actorId,
+                    stableType,
+                    reserved.creating,
+                    target,
+                    deadlineUnixMs,
+                    operation
+                  ),
+                  Math.max(1, Math.ceil(deadlineMs - performance.now()))
+                );
+              } catch (error) {
+                transportFailure = error;
+              }
+              if (result === undefined || !isCompletedActorCreate(result)) {
+                const retained = await this.options.store.readCreationTerminal(operation);
+                if (retained.kind === 'found') {
+                  result = remoteActorCreateResult(retained.terminalEnvelope, target);
+                }
+              }
+              if (result === undefined) throw transportFailure;
+              return result;
+            })(),
+            deadline.signal
           );
         } catch (error) {
-          transportFailure = error;
+          if (deadline.signal.aborted) throw deadline.signal.reason ?? error;
+          throw error;
         }
-        if (remote === undefined || !isCompletedActorCreate(remote)) {
-          const retained = await this.options.store.readCreationTerminal(operation);
-          if (retained.kind === 'found') {
-            remote = remoteActorCreateResult(retained.terminalEnvelope, target);
-          }
-        }
-        if (remote === undefined) throw transportFailure;
         if (
           internalFrameworkErrorKindFromWireReply(remote.terminalResult, remote.failureCode) ===
           ZLinkFrameworkInternalErrorKind.RouteNotConnected
@@ -803,18 +816,4 @@ function terminalPublication(record: ServiceActorCreateRecord, terminalEnvelope:
     terminalEnvelope,
     operationDeadline: new Date(Number(record.deadlineUnixMs))
   };
-}
-
-async function waitForAuthorityChange(signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(finish, 10);
-    const abort = () => finish(signal.reason ?? new Error('Actor creation was aborted.'));
-    function finish(error?: unknown) {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
-      error === undefined ? resolve() : reject(error);
-    }
-    signal.addEventListener('abort', abort, { once: true });
-  });
 }

@@ -1006,7 +1006,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  whose StoreVersion has already moved past what ZLJR carries. The
             //  cpp reference source builds exactly one `coordinator` from the
             //  pre-precommit authority snapshot and reuses it for both wire
-            //  messages (mesh_node_runtime.cpp's relocate_application_actor).
+            //  messages (mesh_node_runtime_relocation.cpp's relocate_application_actor).
             //  ObjectGeneration/AuthorityOwnerGeneration/OwnerId/LeaseGeneration
             //  are unaffected by this swap: BeginPreparingAsync/CaptureAsync
             //  preserve them (ZLinkAuthorityGenerationTransition.Preserve) and
