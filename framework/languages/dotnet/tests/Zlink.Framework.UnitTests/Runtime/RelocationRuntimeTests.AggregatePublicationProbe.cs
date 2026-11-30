@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.UnitTests.Runtime;
 
@@ -59,7 +60,7 @@ public sealed partial class RelocationRuntimeTests
             authority,
             relocation
         );
-        var request = CreateAggregateRelocationRequest(CreateEnvelope());
+        var request = CreatePublicationProbeRequest();
 
         var published = await coordinator.PublishAsync(request);
 
@@ -77,7 +78,7 @@ public sealed partial class RelocationRuntimeTests
             authority,
             relocation
         );
-        var request = CreateAggregateRelocationRequest(CreateEnvelope());
+        var request = CreatePublicationProbeRequest();
 
         var published = await coordinator.PublishAsync(request);
 
@@ -204,13 +205,34 @@ public sealed partial class RelocationRuntimeTests
         );
     }
 
-    private static ZLinkAggregateRelocationRequest CreatePublicationProbeRequest() =>
-        CreateAggregateRelocationRequest(CreateEnvelope()) with
+    private static ZLinkAggregateRelocationRequest CreatePublicationProbeRequest()
+    {
+        var request = CreateAggregateRelocationRequest(CreateEnvelope());
+        return request with
         {
+            Participants = request
+                .Participants.Select(participant =>
+                    participant.Envelope.ObjectKind == ZLinkPlacementObjectKind.Actor
+                        ? participant with
+                        {
+                            ApplicationAuthorityPayload =
+                                ZLinkActorRelocationAuthorityPayloadCodec.Encode(
+                                    new ZLinkActorRelocationAuthorityPayload(
+                                        Guid.NewGuid(),
+                                        ZLinkActorRelocationAuthorityPhase.Steady,
+                                        default,
+                                        participant.ApplicationAuthorityPayload
+                                    )
+                                ),
+                        }
+                        : participant
+                )
+                .ToArray(),
             Capacity = new ZLinkCapacityVector(
                 1,
                 1,
                 new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, "room", 1)
             ),
         };
+    }
 }

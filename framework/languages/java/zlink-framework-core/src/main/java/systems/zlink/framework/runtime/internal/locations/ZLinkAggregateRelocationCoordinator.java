@@ -1013,14 +1013,31 @@ public final class ZLinkAggregateRelocationCoordinator {
         return writes;
     }
 
-    public static byte[] projectAuthorityPayload(
-            byte[] payload,
+    /** Returns the authority payload bytes that an aggregate commit publishes. */
+    public static List<byte[]> committedAuthorityPayloads(ZLinkAggregatePrepareRequest request) {
+        return request.participants().stream()
+                .map(
+                        participant ->
+                                committedAuthorityPayload(
+                                        participant.authorityPayload(),
+                                        request.targetDescriptor(),
+                                        request.targetDescriptorLifecycleGeneration(),
+                                        request.targetOwner(),
+                                        participant.ownerTransition()))
+                .toList();
+    }
+
+    public static byte[] committedAuthorityPayload(
+            byte[] sealedPayload,
             ZLinkMeshNodeDescriptorKey targetDescriptor,
             long targetGeneration,
             ZLinkLocationOwnerToken targetOwner,
             ZLinkAuthorityGenerationTransition transition) {
+        Objects.requireNonNull(sealedPayload, "sealedPayload");
+        Objects.requireNonNull(transition, "transition");
         byte[] application =
-                ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(payload);
+                ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(
+                        sealedPayload);
         var actorCodec =
                 new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec();
         var actor = actorCodec.decode(application);
@@ -1028,7 +1045,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                 new systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec();
         var spot = spotCodec.decode(application);
         if (actor.isEmpty() && spot.isEmpty())
-            throw new IllegalArgumentException("Relocation authority payload is invalid");
+            throw new RelocationDataLostException("Relocation authority payload is invalid");
         if (transition == ZLinkAuthorityGenerationTransition.PRESERVE) {
             String ownerId =
                     actor.isPresent() ? actor.get().ownerId() : spot.orElseThrow().ownerId();
@@ -1141,26 +1158,6 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                             .relocationId()
                                                             .equals(request.aggregateId()))
                                     .findFirst();
-                    if (captured.isEmpty()) {
-                        mutations.replaceAll(
-                                participant ->
-                                        new ZLinkAggregateParticipant(
-                                                participant.authorityKey(),
-                                                participant.objectGeneration(),
-                                                participant.sourceAuthorityOwnerGeneration(),
-                                                participant.expectedStoreVersion(),
-                                                participant.ownerTransition(),
-                                                projectAuthorityPayload(
-                                                        participant.authorityPayload(),
-                                                        request.targetDescriptor(),
-                                                        request
-                                                                .targetDescriptorLifecycleGeneration(),
-                                                        request.targetOwner(),
-                                                        participant.ownerTransition()),
-                                                participant.membershipMutation(),
-                                                null,
-                                                participant.casStoreVersion()));
-                    }
                     byte[] digest = ZLinkAggregateInventoryStore.digest(mutations);
                     if (captured.isPresent()
                             && !captured.get()
