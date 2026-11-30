@@ -135,6 +135,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -1714,7 +1715,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             ZLinkObjectCreationDeadline.exceeded(
                                                                     null));
                                                 }
-                                                return delayForAuthorityPoll(deadline)
+                                                return delayForAuthorityPoll(
+                                                                OptionalLong.of(deadline))
                                                         .thenCompose(
                                                                 ignored ->
                                                                         observeUserSpotAuthority(
@@ -1729,8 +1731,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         });
     }
 
-    private static CompletionStage<Void> delayForAuthorityPoll(long deadline) {
-        if (System.currentTimeMillis() >= deadline) {
+    private static CompletionStage<Void> delayForAuthorityPoll(OptionalLong deadline) {
+        if (deadline.isPresent() && System.currentTimeMillis() >= deadline.getAsLong()) {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
         }
         return CompletableFuture.runAsync(
@@ -2895,7 +2897,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             if (existing.allocation().state()
                     == systems.zlink.framework.runtime.internal.locations
                             .ZLinkPlacementAllocationState.PENDING) {
-                long deadline = requestDeadline.orElse(activationDeadline);
                 return userSpotLocationResolvers
                         .listLiveMeshNodes(authority.meshName())
                         .thenCompose(
@@ -2927,7 +2928,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 target.orElseThrow())));
                                     }
                                     return awaitAuthorityChange(
-                                                    store, key, existing.storeVersion(), deadline)
+                                                    store,
+                                                    key,
+                                                    existing.storeVersion(),
+                                                    spotId,
+                                                    requestDeadline)
                                             .thenCompose(
                                                     changed ->
                                                             resolveInstanceSpotAuthority(
@@ -2954,30 +2959,49 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 meshName, requestedType, spotId, activationDeadline, requestDeadline);
     }
 
-    private static CompletionStage<ZLinkAuthorityReadResult> awaitAuthorityChange(
-            ZLinkLocationRepository locations, String key, String observedVersion, long deadline) {
-        ZLinkStoreCancellation cancellation = () -> System.currentTimeMillis() >= deadline;
-        return delayForAuthorityPoll(deadline)
+    private CompletionStage<ZLinkAuthorityReadResult> awaitAuthorityChange(
+            ZLinkLocationRepository locations,
+            String key,
+            String observedVersion,
+            String spotId,
+            OptionalLong requestDeadline) {
+        ZLinkStoreCancellation cancellation =
+                () ->
+                        requestDeadline.isPresent()
+                                && System.currentTimeMillis() >= requestDeadline.getAsLong();
+        return delayForAuthorityPoll(requestDeadline)
                 .thenCompose(
-                        ignored ->
-                                ZLinkObjectCreationDeadline.classify(
-                                                locations.read(key, cancellation), deadline)
-                                        .thenCompose(
-                                                current -> {
-                                                    if (!(current
-                                                                    instanceof
-                                                                    ZLinkAuthoritySnapshot snapshot)
-                                                            || !snapshot.storeVersion()
-                                                                    .equals(observedVersion)) {
-                                                        return CompletableFuture.completedFuture(
-                                                                current);
-                                                    }
-                                                    return awaitAuthorityChange(
-                                                            locations,
-                                                            key,
-                                                            observedVersion,
-                                                            deadline);
-                                                }));
+                        ignored -> {
+                            var closingFailure = spotHostAdmissionFailure(spotId);
+                            if (closingFailure != null) {
+                                return CompletableFuture.failedFuture(closingFailure);
+                            }
+                            CompletionStage<ZLinkAuthorityReadResult> read;
+                            try {
+                                read = locations.read(key, cancellation);
+                            } catch (CancellationException failure) {
+                                read = CompletableFuture.failedFuture(failure);
+                            }
+                            if (requestDeadline.isPresent()) {
+                                read =
+                                        ZLinkObjectCreationDeadline.classify(
+                                                read, requestDeadline.getAsLong());
+                            }
+                            return read.thenCompose(
+                                    current -> {
+                                        if (!(current instanceof ZLinkAuthoritySnapshot snapshot)
+                                                || !snapshot.storeVersion()
+                                                        .equals(observedVersion)) {
+                                            return CompletableFuture.completedFuture(current);
+                                        }
+                                        return awaitAuthorityChange(
+                                                locations,
+                                                key,
+                                                observedVersion,
+                                                spotId,
+                                                requestDeadline);
+                                    });
+                        });
     }
 
     private static void requireInstanceSpotType(
