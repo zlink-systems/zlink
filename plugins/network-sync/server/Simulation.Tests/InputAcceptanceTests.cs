@@ -34,6 +34,100 @@ public sealed class InputAcceptanceTests
     }
 
     [Fact]
+    public void LateActionIsDroppedByDefault()
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game);
+        var epoch = match.LatestTick.Epoch;
+        match.AddPlayer("actor");
+        clock.Advance(33_334);
+
+        Assert.Equal(InputDisposition.Late,
+            match.SubmitInput("match", epoch, "actor", 1, 20, 2, [new(1, 7)]).Disposition);
+        clock.Advance(33_333);
+        match.Wakeup();
+
+        Assert.DoesNotContain(game.Inputs, input => input.Actions.Length > 0);
+    }
+
+    [Fact]
+    public void LateActionCanRunOnNextTickAndDuplicateIdIsRejected()
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game,
+            new() { LateActionPolicy = NetworkSyncLateActionPolicy.NextTick });
+        var epoch = match.LatestTick.Epoch;
+        match.AddPlayer("actor");
+        clock.Advance(33_334);
+        match.Wakeup();
+
+        Assert.Equal(InputDisposition.Late,
+            match.SubmitInput("match", epoch, "actor", 1, 20, 2, [new(1, 7)]).Disposition);
+        Assert.Equal(InputDisposition.DuplicateAction,
+            match.SubmitInput("match", epoch, "actor", 1, 20, 2, [new(1, 7)]).Disposition);
+        clock.Advance(33_333);
+        match.Wakeup();
+
+        var executed = Assert.Single(game.Inputs.Where(input => input.Actions.Length > 0));
+        Assert.Equal(2, game.Ticks[game.Inputs.IndexOf(executed)].Tick);
+        Assert.Equal(7, executed.Actions.Span[0].Payload);
+    }
+
+    [Fact]
+    public void LateActionsMergeWithNextTickActionsInIdOrder()
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game,
+            new() { LateActionPolicy = NetworkSyncLateActionPolicy.NextTick });
+        var epoch = match.LatestTick.Epoch;
+        match.AddPlayer("actor");
+        Assert.Equal(InputDisposition.Accepted,
+            match.SubmitInput("match", epoch, "actor", 2, 20, 2, [new(1, 10)]).Disposition);
+        clock.Advance(33_334);
+        match.Wakeup();
+
+        Assert.Equal(InputDisposition.Late,
+            match.SubmitInput("match", epoch, "actor", 1, 20, 2, [new(2, 20)]).Disposition);
+        clock.Advance(33_333);
+        match.Wakeup();
+
+        var actions = Assert.Single(game.Inputs.Where(input => input.Actions.Length > 0)).Actions.ToArray();
+        Assert.Equal(new ulong[] { 1, 2 }, actions.Select(action => action.Id));
+        Assert.Equal(new[] { 10, 20 }, actions.Select(action => action.Payload));
+    }
+
+    [Fact]
+    public void LateActionReservationAcceptsNextTickInputAndMergesActions()
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game,
+            new() { LateActionPolicy = NetworkSyncLateActionPolicy.NextTick });
+        var epoch = match.LatestTick.Epoch;
+        match.AddPlayer("actor");
+        clock.Advance(33_334);
+        match.Wakeup();
+
+        Assert.Equal(InputDisposition.Late,
+            match.SubmitInput("match", epoch, "actor", 1, 20, 2, [new(1, 10)]).Disposition);
+        Assert.Equal(InputDisposition.Accepted,
+            match.SubmitInput("match", epoch, "actor", 2, 20, 2, [new(2, 20)]).Disposition);
+        Assert.Equal(InputDisposition.DuplicateTick,
+            match.SubmitInput("match", epoch, "actor", 2, 20, 2).Disposition);
+
+        clock.Advance(33_333);
+        match.Wakeup();
+
+        var executed = Assert.Single(game.Inputs.Where(input => input.Actions.Length > 0));
+        Assert.Equal(2, executed.Input);
+        Assert.Equal(new ulong[] { 1, 2 }, executed.Actions.ToArray().Select(action => action.Id));
+        Assert.Equal(new[] { 10, 20 }, executed.Actions.ToArray().Select(action => action.Payload));
+    }
+
+    [Fact]
     public void FirstInputWinsAndActionIdsAreAcceptedOnce()
     {
         var clock = new FakeClock();

@@ -9,6 +9,8 @@
 - **Session dispatch must go through `NetworkSyncSession.TryRelayAsync`.** The input byte limit is checked only at the Session ingress against the original payload length, because the typed Spot handler does not receive the original bytes. Input forwarded to the Actor without this call skips the size check.
 - Each recipient holds at most one send admission in progress and the newest full snapshot not yet sent. Ticks never wait for an admission, so a slow client does not block the Spot.
 - If the simulation (`Step` or `CaptureSnapshot`) throws, the timer stops and the Spot closes.
+- `match.OverloadPolicy(NetworkSyncOverloadPolicy.Resync)` is the default; keep it unless the game defines another supported overload mode.
+- `match.LateActionPolicy(NetworkSyncLateActionPolicy.Drop)` is the default; choose `NextTick` when late one-time actions should still run, such as in cooperative or puzzle games.
 
 ### Rewinding action views
 

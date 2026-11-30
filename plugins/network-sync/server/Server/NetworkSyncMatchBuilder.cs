@@ -6,7 +6,7 @@ namespace Zlink.NetworkSync.Server;
 public sealed class NetworkSyncMatchBuilder
 {
     private readonly long _timestampFrequency;
-    private readonly SimulationSettings _defaults = new();
+    private SimulationSettings _defaults = new();
     private int _configured;
     private int _tickRate;
     private int _snapshotRate;
@@ -70,6 +70,26 @@ public sealed class NetworkSyncMatchBuilder
         if (!Enum.IsDefined(value))
             throw new ArgumentOutOfRangeException(nameof(value));
         _rewindFailurePolicy = value;
+        return this;
+    }
+
+    /// <summary>Sets the tick backlog policy. Defaults to <see cref="NetworkSyncOverloadPolicy.Resync"/>.</summary>
+    public NetworkSyncMatchBuilder OverloadPolicy(NetworkSyncOverloadPolicy value)
+    {
+        SetOnce(64, nameof(OverloadPolicy));
+        if (!Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(nameof(value));
+        _defaults = _defaults with { OverloadPolicy = value };
+        return this;
+    }
+
+    /// <summary>Sets the policy for one-time actions received after their target tick. Defaults to <see cref="NetworkSyncLateActionPolicy.Drop"/>.</summary>
+    public NetworkSyncMatchBuilder LateActionPolicy(NetworkSyncLateActionPolicy value)
+    {
+        SetOnce(128, nameof(LateActionPolicy));
+        if (!Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(nameof(value));
+        _defaults = _defaults with { LateActionPolicy = value };
         return this;
     }
 
