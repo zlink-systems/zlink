@@ -146,8 +146,9 @@ bool verify_unclaimed_actor_join_shutdown_or_expiry (bool shutdown)
                                         .completion_operation_id_low = 1,
                                         .reservation_token = transfer_id};
     auto &transfers = *registration->spot_state->actor_transfer_coordinator;
-    if (!check (static_cast<bool> (transfers.try_add_admission (transfer_id, admission)),
-                "failed to register Accepted reservation"))
+    if (!check (
+          static_cast<bool> (transfers.try_add_admission (transfer_id, admission).has_value ()),
+          "failed to register Accepted reservation"))
         return false;
 
     auto record = std::make_shared<runtime::serial_application_record_t> ();

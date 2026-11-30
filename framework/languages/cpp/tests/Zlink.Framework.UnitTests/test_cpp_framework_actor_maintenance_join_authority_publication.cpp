@@ -171,9 +171,9 @@ TEST (ActorMaintenanceJoin, TargetRejectsChangedCoordinatorFence)
                                 : stateful::relocation_authority_t::source_preserved);
         const auto published =
           adapter.publish (source_ref, target_ref, target_owner, placement, "target-fence", 1, {},
-                           fw::runtime::encode_actor_authority_payload (*payload), baseline,
-                           join ? decltype (fence.relocation){} : fence.relocation,
-                           join ? fw::location_owner_token_t{} : coordinator);
+                           baseline, join ? decltype (fence.relocation){} : fence.relocation,
+                           join ? fw::location_owner_token_t{} : coordinator, nullptr, {},
+                           fw::runtime::encode_actor_authority_payload (*payload));
         EXPECT_EQ (published.status, accepted ? stateful::authority_publish_status_t::published
                                               : stateful::authority_publish_status_t::conflict);
         const auto after =
