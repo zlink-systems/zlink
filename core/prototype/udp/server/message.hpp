@@ -1,6 +1,7 @@
 #pragma once
 #include "../channel/channel.hpp"
 #include "yojimbo.h"
+#include <algorithm>
 #include <vector>
 #include <deque>
 #include <functional>
@@ -51,14 +52,19 @@ public:
         return 0;
     }
     void Push(const yojimbo::Address &from, const uint8_t *data, size_t size) {
-        if (received_.size() >= MaxQueuedPackets) return;
+        if (received_.size() >= MaxQueuedPackets) { ++dropped_packets_; return; }
         Packet p; p.from=from;
         if (size) p.data.assign(data, data + size);
         received_.push_back(std::move(p));
+        peak_queue_depth_ = std::max(peak_queue_depth_, received_.size());
     }
+    uint64_t DroppedPackets() const { return dropped_packets_; }
+    size_t PeakQueueDepth() const { return peak_queue_depth_; }
+    uint64_t ConnectedEvents() const { return connected_events_; }
+    void OnServerClientConnected(int) override { ++connected_events_; }
 private:
     struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };
-    Send send_; std::deque<Packet> received_;
+    Send send_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
 };
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;
