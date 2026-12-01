@@ -196,6 +196,14 @@ mesh_node_runtime_t::capture_session_bindings (
     co_return bindings;
 }
 
+task_t<void> mesh_node_runtime_t::abort_relocation_session_routes (
+  session_relocation_seal_outcome_t &session_seal)
+{
+    auto checkpoints = std::exchange (session_seal.checkpoints, {});
+    if (!co_await abort_bound_sessions (checkpoints))
+        session_seal.recovery_required = true;
+}
+
 task_t<bool> mesh_node_runtime_t::abort_bound_sessions (
   const std::vector<session_relocation_checkpoint_t> &checkpoints)
 {
@@ -290,7 +298,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
 
     runtime::stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = relocation,
-      .target_attempt_generation = target.lifecycle_generation,
+      .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
       .coordinator = coordinator,
       .target_node_routing_id = target.rid.to_bytes (),
       .target_node_generation = target.lifecycle_generation,
@@ -308,6 +316,8 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
                                              target.rid, target.lifecycle_generation, session_seal,
                                              session_checkpoint_attempted, restore_deadline);
         },
+      .abort_session_routes =
+        [this, session_seal] { return abort_relocation_session_routes (*session_seal); },
       .prepare_target = [this, target, source_status = status, source = *source,
                          stable_type = std::string (
                            ::zlink::framework::detail::actor_ref_access_t::actor_type (actor)),
@@ -334,7 +344,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
             target.rid,
             runtime::protocol::relocation_prepare_t{
               relocation,
-              target.lifecycle_generation,
+              runtime::stateful::first_target_attempt_generation,
               coordinator,
               {target.rid.to_bytes (), target.lifecycle_generation, target.owner_id,
                static_cast<std::uint64_t> (target.lease_generation)},
@@ -406,7 +416,8 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
     auto result = co_await maintenance->relocate (
       *source, target.rid.to_string (), {target.owner_id, target.lease_generation},
       256u * 1024u * 1024u, inventory_digest, wire, {}, receive_chunk_limit_bytes);
-    if (*session_checkpoint_attempted && !session_seal->completed) {
+    if (*session_checkpoint_attempted
+        && (!session_seal->completed || session_seal->recovery_required)) {
         result.terminal = session_seal->recovery_required
                             ? runtime::stateful::relocation_terminal_t::recovery_required
                             : runtime::stateful::relocation_terminal_t::blocked;
@@ -414,7 +425,8 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
         co_return result;
     }
     if (result.terminal == runtime::stateful::relocation_terminal_t::blocked) {
-        if (!co_await abort_bound_sessions (session_seal->checkpoints)) {
+        co_await wire.abort_session_routes ();
+        if (session_seal->recovery_required) {
             result.terminal = runtime::stateful::relocation_terminal_t::recovery_required;
             result.reason = runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
         }
@@ -520,7 +532,7 @@ mesh_node_runtime_t::relocate_application_unit (
     auto session_checkpoint_attempted = std::make_shared<bool> (false);
     eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = relocation,
-      .target_attempt_generation = target.lifecycle_generation,
+      .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
       .coordinator = coordinator,
       .target_node_routing_id = target.rid.to_bytes (),
       .target_node_generation = target.lifecycle_generation,
@@ -533,6 +545,8 @@ mesh_node_runtime_t::relocate_application_unit (
                                              target.rid, target.lifecycle_generation, session_seal,
                                              session_checkpoint_attempted, restore_deadline);
         },
+      .abort_session_routes =
+        [this, session_seal] { return abort_relocation_session_routes (*session_seal); },
       .prepare_target =
         [this, target, status, sources, stable_types, principal_index, relocation, coordinator,
          deadline_unix_ms] (const std::vector<frozen_object_state_t> &,
@@ -557,7 +571,7 @@ mesh_node_runtime_t::relocate_application_unit (
             target.rid,
             runtime::protocol::relocation_prepare_t{
               relocation,
-              target.lifecycle_generation,
+              runtime::stateful::first_target_attempt_generation,
               coordinator,
               {target.rid.to_bytes (), target.lifecycle_generation, target.owner_id,
                static_cast<std::uint64_t> (target.lease_generation)},
@@ -627,14 +641,16 @@ mesh_node_runtime_t::relocate_application_unit (
         auto result = co_await maintenance->relocate (
           sources.front (), target.rid.to_string (), {target.owner_id, target.lease_generation},
           256u * 1024u * 1024u, digest, wire, {}, receive_chunk_limit_bytes);
-        if (*session_checkpoint_attempted && !session_seal->completed) {
+        if (*session_checkpoint_attempted
+            && (!session_seal->completed || session_seal->recovery_required)) {
             result.terminal = session_seal->recovery_required
                                 ? relocation_terminal_t::recovery_required
                                 : relocation_terminal_t::blocked;
             result.reason = runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
         }
         if (result.terminal == relocation_terminal_t::blocked) {
-            if (!co_await abort_bound_sessions (session_seal->checkpoints)) {
+            co_await wire.abort_session_routes ();
+            if (session_seal->recovery_required) {
                 result.terminal = relocation_terminal_t::recovery_required;
                 result.reason =
                   runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
@@ -646,13 +662,15 @@ mesh_node_runtime_t::relocate_application_unit (
     auto result = co_await maintenance->relocate_aggregate (
       sources, target.rid.to_string (), {target.owner_id, target.lease_generation},
       256u * 1024u * 1024u, digest, wire, {}, receive_chunk_limit_bytes);
-    if (*session_checkpoint_attempted && !session_seal->completed) {
+    if (*session_checkpoint_attempted
+        && (!session_seal->completed || session_seal->recovery_required)) {
         result.terminal = session_seal->recovery_required ? relocation_terminal_t::recovery_required
                                                           : relocation_terminal_t::blocked;
         result.reason = runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
     }
     if (result.terminal == relocation_terminal_t::blocked) {
-        if (!co_await abort_bound_sessions (session_seal->checkpoints)) {
+        co_await wire.abort_session_routes ();
+        if (session_seal->recovery_required) {
             result.terminal = relocation_terminal_t::recovery_required;
             result.reason = runtime::stateful::relocation_reason_t::bound_session_fence_incomplete;
         }

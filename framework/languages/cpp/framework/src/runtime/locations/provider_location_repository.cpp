@@ -1932,6 +1932,40 @@ provider_location_repository_t::read_relocation_inventory (aggregate_fence_t fen
     co_return co_await read_inventory (fence, digest);
 }
 
+task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggregate_fence_t fence)
+{
+    const auto aggregate_key = key_aggregate (fence);
+    const auto aggregate = co_await _store.read (aggregate_key);
+    if (std::holds_alternative<store_found_t> (aggregate))
+        co_return true;
+    const auto prefix = inventory_prefix (aggregate_inventory::key_suffix (fence)) + ":";
+    std::vector<store_version_condition_t> records;
+    std::optional<store_scan_cursor_t> cursor;
+    do {
+        auto result = co_await _store.scan ({prefix, cursor, location_page_item_limit});
+        auto *page = std::get_if<store_scan_page_t> (&result);
+        if (!page)
+            co_return false;
+        for (auto &item : page->items)
+            records.push_back ({std::move (item.key), std::move (item.value.version)});
+        cursor = std::move (page->next_cursor);
+    } while (cursor);
+
+    std::ranges::partition (
+      records, [] (const auto &record) { return !record.key.value.ends_with (":root"); });
+    for (const auto &record : records) {
+        store_write_request_t remove{{missing_condition (aggregate_key), record},
+                                     {store_delete_t{record.key}}};
+        if (std::holds_alternative<store_write_applied_t> (
+              co_await write_async (std::move (remove))))
+            continue;
+        const auto current = co_await _store.read (record.key);
+        if (!std::holds_alternative<store_missing_t> (current))
+            co_return false;
+    }
+    co_return true;
+}
+
 task_t<std ::int64_t>
 provider_location_repository_t::remove_all_by_owner (location_owner_token_t owner)
 {

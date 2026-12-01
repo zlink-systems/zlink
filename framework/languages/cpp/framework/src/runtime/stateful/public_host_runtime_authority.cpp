@@ -3102,11 +3102,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto count = cutover->boundary_record_count;
                     bool matches = count <= batch.size ();
                     if (matches) {
-                        stateful::relocation_crc32c_accumulator_t accumulator;
+                        stateful::relocation_boundary_checksum_t accumulator;
                         for (auto record = batch.end () - static_cast<std::ptrdiff_t> (count);
                              record != batch.end (); ++record)
-                            accumulator.update (
-                              protocol::encode_relocation_control (std::get<1> (*record)));
+                            accumulator.add (std::get<1> (*record));
                         matches = accumulator.value () == cutover->boundary_checksum_crc32c;
                     }
                     if (matches) {

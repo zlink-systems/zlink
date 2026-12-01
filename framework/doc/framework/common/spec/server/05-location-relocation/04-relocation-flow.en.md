@@ -262,7 +262,8 @@ serializes the relay, it inserts a one-way cutover control as `[send]` after eve
 message accepted so far. Cutover tells the target that **all pre-boundary relay has been
 sent, so it may proceed with the Location Store owner CAS, queue merge, and application
 dispatch opening**. The cutover control carries the `RelocationId`, the count of relay
-records sent before the boundary, and the CRC-32C checksum of that whole relay. The
+records sent before the boundary, and the CRC-32C checksum of that whole relay (the checksum input is defined by the
+[wire protocol CRC-32C convention](../02-channel-transport/06-wire-protocol.en.md#crc-32c-convention-and-capability)). The
 target sends no cutover reply. New messages keep arriving while this control is being
 sent, but they enter the post-boundary span, so cutover doesn't wait for mailbox drain.
 

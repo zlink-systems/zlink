@@ -18,6 +18,7 @@
 #include "runtime/spots/spot_runtime_internal.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#include "runtime/stateful/relocation_transfer.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 
@@ -255,10 +256,24 @@ void check_codec (test_context_t &test, bool request)
     }
 }
 
+void check_boundary_values (test_context_t &test)
+{
+    wire::relocation_data_t boundary_record;
+    boundary_record.record = wire::decode_frozen_record (java_record (false));
+    stateful::relocation_boundary_checksum_t boundary_checksum;
+    boundary_checksum.add (boundary_record);
+    test.require (boundary_checksum.value () == 0x302d112b,
+                  "cutover checksum must cover only the frozen record bytes");
+    test.require (stateful::first_target_attempt_generation == 1,
+                  "the first target attempt must use generation one");
+}
+
 void test_instance_spot_relocation (test_context_t &test)
 {
     check_codec (test, false);
     check_codec (test, true);
+
+    check_boundary_values (test);
 
     const std::vector<std::uint8_t> sender{'s'};
     mesh::raw_mesh_node_owner_t transport (mesh::raw_mesh_node_options_t{
@@ -750,7 +765,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
     const auto manifest = stateful::plan_relocation_payload (payload, 1024);
     const wire::relocation_prepare_t prepare{
       relocation,
-      to.lifecycle_generation,
+      stateful::first_target_attempt_generation,
       coordinator,
       {to.node_routing_id, to.lifecycle_generation, target_lease.owner_id,
        static_cast<std::uint64_t> (target_lease.lease_generation)},
@@ -772,9 +787,9 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
     for (std::uint32_t index = 0; index < manifest.chunk_count; ++index)
         (void) await_task (source.send_relocation_control (
-          to.node_routing_id,
-          stateful::make_relocation_state_chunk (relocation, to.lifecycle_generation, coordinator,
-                                                 object, payload, index, 1024)));
+          to.node_routing_id, stateful::make_relocation_state_chunk (
+                                relocation, stateful::first_target_attempt_generation, coordinator,
+                                object, payload, index, 1024)));
     const auto relay_ready = until ([&] { return ready.await_ready (); }) && ready.result ()
                              && ready.result ().value ().ready;
     test.require (relay_ready, "host must stage saved kind 14 work before becoming relay-ready");
@@ -810,23 +825,30 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       "requester must register its original reply route");
     const fw::test::scope_exit_t release_request (
       [&] { (void) requester.unregister_local_operation (slot); });
-    const wire::relocation_data_t data{relocation,  to.lifecycle_generation,
+    const wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
                                        coordinator, wire::relocation_role_t::source,
                                        object,      request};
-    stateful::relocation_crc32c_accumulator_t checksum;
-    checksum.update (relay_bytes (data));
+    stateful::relocation_boundary_checksum_t checksum;
+    checksum.add (data);
     const wire::relocation_cutover_t cutover{
-      relocation, to.lifecycle_generation, coordinator, wire::relocation_role_t::source, object,
-      1,          checksum.value ()};
-    const wire::relocation_data_t duplicate_send{relocation,  to.lifecycle_generation,
-                                                 coordinator, wire::relocation_role_t::source,
-                                                 object,      send};
-    stateful::relocation_crc32c_accumulator_t duplicate_checksum;
-    duplicate_checksum.update (relay_bytes (duplicate_send));
-    duplicate_checksum.update (relay_bytes (data));
-    const wire::relocation_cutover_t duplicate_cutover{
-      relocation, to.lifecycle_generation,    coordinator, wire::relocation_role_t::source, object,
-      2,          duplicate_checksum.value ()};
+      relocation,       stateful::first_target_attempt_generation,
+      coordinator,      wire::relocation_role_t::source,
+      object,           1,
+      checksum.value ()};
+    const wire::relocation_data_t duplicate_send{
+      relocation,  stateful::first_target_attempt_generation,
+      coordinator, wire::relocation_role_t::source,
+      object,      send};
+    stateful::relocation_boundary_checksum_t duplicate_checksum;
+    duplicate_checksum.add (duplicate_send);
+    duplicate_checksum.add (data);
+    const wire::relocation_cutover_t duplicate_cutover{relocation,
+                                                       stateful::first_target_attempt_generation,
+                                                       coordinator,
+                                                       wire::relocation_role_t::source,
+                                                       object,
+                                                       2,
+                                                       duplicate_checksum.value ()};
     const auto send_request = [&] {
         test.require (await_task (source.send_relocation_control (to.node_routing_id, data)),
                       "host replay must submit the request in Command 31");
@@ -943,14 +965,18 @@ int main (int argc, char **argv)
     fw::completion_owner_t completion_owner;
     test_context_t test;
     const auto selection = argc == 2 ? std::string_view (argv[1]) : std::string_view{};
-    if (selection != "--spot-ingress" && selection != "--relay")
-        test_handoff_native_reply (test);
-    if (selection != "--spot-ingress" && selection != "--handoff-terminal") {
-        test_instance_spot_relocation (test);
-        test_host_replay (test, false);
+    if (selection == "--boundary-check") {
+        check_boundary_values (test);
+    } else {
+        if (selection != "--spot-ingress" && selection != "--relay")
+            test_handoff_native_reply (test);
+        if (selection != "--spot-ingress" && selection != "--handoff-terminal") {
+            test_instance_spot_relocation (test);
+            test_host_replay (test, false);
+        }
+        if (selection != "--relay" && selection != "--handoff-terminal")
+            test_host_replay (test, true);
     }
-    if (selection != "--relay" && selection != "--handoff-terminal")
-        test_host_replay (test, true);
     std::cerr << "instance-spot-relocation failures=" << test.failures << '\n';
     return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

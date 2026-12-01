@@ -303,7 +303,10 @@ class authority_relocation_port_t
         co_return true;
     }
     virtual relocation_completion::repository_t *relocation_replies () noexcept { return nullptr; }
-    virtual bool cancel_source_capture (const relocation_authority_fence_t &) { return true; }
+    virtual task_t<bool> cancel_source_capture (const relocation_authority_fence_t &)
+    {
+        co_return true;
+    }
     virtual bool finish_relocation (const object_ref_t &, const protocol::relocation_prepare_t &)
     {
         return true;
@@ -394,6 +397,7 @@ struct eligible_relocation_unit_t
         std::function<bool (std::vector<frozen_object_state_t> &)> augment_frozen;
         std::function<task_t<std::optional<std::vector<relocation_session_binding_t>>> ()>
           capture_session_bindings;
+        std::function<task_t<void> ()> abort_session_routes;
         /* Sends the Restore request carrying the payload manifest. The
          * request frame must be enqueued on the ordered mesh connection
          * before the first suspension so the relocationState chunks the
@@ -749,6 +753,7 @@ class maintenance_runtime_t
                             relocation_reason_t &failure_reason) const;
     task_t<stateful_error_t>
     abort_relocation_before_cutover (std::shared_ptr<relocation_terminal_state_t> state,
+                                     bool before_ready,
                                      std::span<const object_ref_t> before_capture = {});
     task_t<stateful_error_t>
     resume_preserved_source (const std::shared_ptr<relocation_terminal_state_t> &state);

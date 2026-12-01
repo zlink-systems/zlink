@@ -1283,6 +1283,18 @@ in_memory_location_repository_t::read_relocation_inventory (aggregate_fence_t fe
       .get ();
 }
 
+task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (aggregate_fence_t fence)
+{
+    co_return co_await _lane.run_task ([&] {
+        const auto aggregate = _aggregates.find (aggregate_id_key (fence.aggregate_id));
+        if (aggregate != _aggregates.end ()
+            && aggregate->second.request.aggregate_generation == fence.aggregate_generation)
+            return completed (true);
+        _sealed_inventories.erase (aggregate_inventory::key_suffix (fence));
+        return completed (true);
+    });
+}
+
 task_t<std::int64_t>
 in_memory_location_repository_t::remove_all_by_owner (location_owner_token_t owner)
 {
