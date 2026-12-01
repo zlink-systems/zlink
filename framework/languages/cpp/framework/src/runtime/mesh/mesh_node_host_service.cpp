@@ -1140,10 +1140,12 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::vector<stateful::object_ref_t> &targets,
-                const std::function<void ()> &before_actor_join_completion) {
+                const std::function<void ()> &before_actor_join_completion,
+                const std::function<void ()> &actor_join_dispatch_open) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   return detail::spot_node_runtime_t (registration->spot_state)
-                    .commit_relocation_materialization (targets, before_actor_join_completion);
+                    .commit_relocation_materialization (targets, before_actor_join_completion,
+                                                        actor_join_dispatch_open);
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::vector<stateful::object_ref_t> &targets) {

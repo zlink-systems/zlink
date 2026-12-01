@@ -225,6 +225,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/mesh/service_liveness_registry.cpp
   framework/src/runtime/mesh/service_mailbox.cpp
   framework/src/runtime/mesh/service_topology_registry.cpp
+  framework/src/runtime/locations/relocation_completion_store.cpp
   framework/src/runtime/locations/location_store_format.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
   framework/src/runtime/locations/service_descriptor_registry.cpp
@@ -1757,9 +1758,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 30)
 
   add_executable(test_cpp_framework_instance_spot_relocation
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp
-    tests/support/m6c_memory_authority_fixture.cpp
-    tests/support/m6c_relocation_store_fixture.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp)
   target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_instance_spot_relocation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -2370,6 +2369,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_app_host
     tests/Zlink.Framework.UnitTests/test_cpp_framework_app_host.cpp
     "framework-unit;framework-host;framework-config;framework-http;framework-http-e2e")
+  add_zlink_framework_test(
+    test_cpp_framework_logging_async
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_logging_async.cpp
+    "framework-unit;framework-regression;framework-config"
+    unit)
+  target_use_zlink_gtest_main(test_cpp_framework_logging_async)
   add_zlink_framework_test(
     test_cpp_framework_http_startup
     tests/Zlink.Framework.UnitTests/test_cpp_framework_http_startup.cpp
@@ -3003,10 +3008,24 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
   target_compile_definitions(test_cpp_framework_authority_aggregate_relocation PRIVATE
-    ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/golden/authority-aggregate-relocation-v1.json")
+    ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/golden/authority-aggregate-relocation-v2.json")
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_authority_aggregate_relocation
     COMMAND test_cpp_framework_authority_aggregate_relocation
+    LABELS "framework-unit;framework-contract;framework-location"
+    TIER unit
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_relocation_completion
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_completion.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_relocation_completion)
+  target_link_libraries(test_cpp_framework_relocation_completion PRIVATE zlink::framework)
+  target_include_directories(test_cpp_framework_relocation_completion PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_relocation_completion
+    COMMAND test_cpp_framework_relocation_completion
     LABELS "framework-unit;framework-contract;framework-location"
     TIER unit
     TIMEOUT 30)

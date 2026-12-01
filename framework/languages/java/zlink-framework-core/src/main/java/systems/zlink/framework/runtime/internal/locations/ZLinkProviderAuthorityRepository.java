@@ -2925,7 +2925,12 @@ final class ZLinkProviderAuthorityRepository {
 
     CompletionStage<Void> deleteAggregateInventory(
             ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
-        return aggregateInventory.delete(fence, adapt(cancellation));
+        return provider.read(aggregateKey(fence), adapt(cancellation))
+                .thenCompose(
+                        aggregate ->
+                                aggregate instanceof ZLinkStoreReadFound
+                                        ? completed(null)
+                                        : aggregateInventory.delete(fence, adapt(cancellation)));
     }
 
     CompletionStage<Optional<ZLinkAggregateProgressSnapshot>> readAggregateProgress(
