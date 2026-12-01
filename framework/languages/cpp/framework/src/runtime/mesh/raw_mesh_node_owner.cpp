@@ -2401,8 +2401,9 @@ bool raw_mesh_node_owner_t::complete_relocated_request (
     const auto &id = owner->second;
     const auto &operations = owner->first;
     if (relay.terminal_result == 0 && reply)
-        return operations->complete (id, detail::backend::materialize_binding_part (
-                                           protocol::encode_application_payload (*reply)));
+        return operations->complete_relocated (id,
+                                               detail::backend::materialize_binding_part (
+                                                 protocol::encode_application_payload (*reply)));
     const protocol::reply_header_t failure{relay.reply_route_id, relay.terminal_result,
                                            static_cast<std::uint32_t> (relay.failure_code)};
     return operations->fail (
@@ -3088,10 +3089,23 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     parts.push_back (protocol::encode_application_payload (application_payload));
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
+    auto relocated_reply_packer = [correlation] (std::uint32_t terminal_result,
+                                                 std::uint32_t failure_code,
+                                                 std::optional<zlink::message_t> payload) {
+        std::vector<std::vector<std::uint8_t>> parts{
+          protocol::encode_reply_header (correlation, terminal_result, failure_code)};
+        if (payload) {
+            const auto payload_bytes = protocol::message_bytes (*payload);
+            parts.emplace_back (payload_bytes.begin (), payload_bytes.end ());
+        }
+        auto packed = protocol::pack_infrastructure_reply (parts);
+        return detail::backend::materialize_binding_part (std::move (packed));
+    };
     if (!_operations->register_operation (
           id, deadline, std::move (callback).with_admission (admitted), target_routing_id,
           mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot),
-          request_identity (request.operation), detail::current_wait_owner ())) {
+          request_identity (request.operation), detail::current_wait_owner (),
+          relocated_reply_packer)) {
         co_return false;
     }
     if (target_routing_id == local.node_routing_id) {
@@ -3106,8 +3120,8 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         co_return accepted;
     }
     const auto operations = _operations;
-    auto observe = [operations, id,
-                    correlation] (result_t<detail::backend::raw_request_completion_t> settled) {
+    auto observe = [operations, id, correlation, relocated_reply_packer] (
+                     result_t<detail::backend::raw_request_completion_t> settled) {
         if (!settled) {
             (void) operations->fail (id, foundation::operation_terminal_t::transport_failed);
             return;
@@ -3143,9 +3157,14 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
                   "failed Instance Spot activation reply carries a payload");
             if (reply_parts.size () == reply_with_payload_part_count)
                 (void) protocol::decode_application_payload (reply_parts[header_part_count], false);
+            std::optional<zlink::message_t> payload;
+            if (reply_parts.size () == reply_with_payload_part_count)
+                payload =
+                  detail::backend::materialize_binding_part (reply_parts[header_part_count]);
             (void) operations->complete (id,
-                                         detail::backend::materialize_binding_part (
-                                           protocol::pack_infrastructure_reply (reply_parts)),
+                                         relocated_reply_packer (reply.terminal_result,
+                                                                 reply.failure_code,
+                                                                 std::move (payload)),
                                          {}, request_metric_terminal (reply));
         }
         catch (const protocol::service_wire_error_t &) {
