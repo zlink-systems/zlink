@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -17,7 +18,7 @@ static std::vector<uint8_t> token(const char *path) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 64;
+    if (argc != 6) return 64;  // protocol client_id token ready_file go_file
     const auto protocol = std::stoull(argv[1], nullptr, 0);
     auto t = token(argv[3]);
     if (t.empty()) return 65;
@@ -68,8 +69,14 @@ int main(int argc, char **argv) {
     // Fill the queue again, then time the connection out by advancing client time.
     for (int i = 0; i < 5; ++i) if (zlink_udp_client_send(c, 0, reinterpret_cast<const uint8_t *>("f"), 1) != 0) return 74;
     if (!pump(0.5)) return 75;
-    const double later = now() + 60.0;
-    for (int i = 0; i < 10; ++i) zlink_udp_client_update(c, later + i * 0.1);
+    // Hand over to the harness: it kills the server, then creates the go file.
+    { std::ofstream ready(argv[4]); ready.put('1'); }
+    for (int i = 0; i < 5000 && !std::filesystem::exists(argv[5]); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!std::filesystem::exists(argv[5])) return 77;
+    if (!pump(0.2)) return 79;  // absorb packets the server sent before it died
+    const double later = now() + 60.0;  // past the 10 s token timeout; nothing can arrive now
+    for (int i = 0; i < 10; ++i) if (zlink_udp_client_update(c, later + i * 0.1) != 0) return 78;
     bool disconnected = false; int messages = 0;
     while (zlink_udp_client_poll(c, &e, 1)) {
         disconnected |= e.type == ZLINK_UDP_DISCONNECTED;

@@ -147,9 +147,15 @@ int server_main() {
                 server.ReleaseMessage(0, base);
             }
         }
+        // The server keeps running (and retransmitting echoes) until the client has received
+        // everything and disconnects; a fixed grace period raced the last echoes under 5% loss.
         if (reliable_received == ReliableCount && last_unreliable == UnreliableCount) {
             if (completion_started == std::chrono::steady_clock::time_point()) completion_started = std::chrono::steady_clock::now();
-            if (std::chrono::steady_clock::now() - completion_started > std::chrono::milliseconds(250)) break;
+            if (!server.IsClientConnected(0)) break;
+            if (std::chrono::steady_clock::now() - completion_started > std::chrono::seconds(15)) {
+                std::fprintf(stderr, "server: client did not finish within 15 s of server completion\n");
+                server.Stop(); return 6;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

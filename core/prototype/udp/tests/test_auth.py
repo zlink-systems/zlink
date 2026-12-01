@@ -75,9 +75,18 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
             result=subprocess.run([lifecycle,"127.0.0.1",str(port),hex(protocol),str(client_id+20),str(first),str(second)],timeout=8)
             assert_case("two-client process lifetime",result.returncode==0,f"pre-connect send rejected; second client echoed after first destroy; exit={result.returncode}")
         if backpressure:
-            bp=make_token(tmp,port,suffix="backpressure",ident=client_id+30)
-            result=subprocess.run([backpressure,hex(protocol),str(client_id+30),str(bp)],env=dict(os.environ,ZLINK_UDP_MAX_EVENTS="3"),timeout=10)
-            assert_case("full event queue keeps reliable messages and status events",result.returncode==0,f"exit={result.returncode}")
+            # A dedicated server, killed mid-test, so the client's timeout is deterministic.
+            bp_port=free_port(); bp_srv=launch(bp_port)
+            bp=make_token(tmp,bp_port,suffix="backpressure",ident=client_id+30)
+            ready=pathlib.Path(tmp)/"bp.ready"; go=pathlib.Path(tmp)/"bp.go"
+            bp_proc=subprocess.Popen([backpressure,hex(protocol),str(client_id+30),str(bp),str(ready),str(go)],
+                                     env=dict(os.environ,ZLINK_UDP_MAX_EVENTS="3"))
+            deadline=time.monotonic()+8
+            while not ready.exists() and bp_proc.poll() is None and time.monotonic()<deadline: time.sleep(.01)
+            bp_srv.kill(); bp_srv.wait(timeout=2); go.touch()
+            bp_rc=bp_proc.wait(timeout=8)
+            assert_case("full event queue keeps reliable messages and status events",ready.exists() and bp_rc==0,
+                        f"ready={ready.exists()} exit={bp_rc}")
 
         held_token = make_token(tmp, port, suffix="held", ident=client_id+4)
         held_ready = pathlib.Path(tmp)/"held.ready"
@@ -106,9 +115,14 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         before=echo_count(echo_file)
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
             for _ in range(200): sock.sendto(b"",("127.0.0.1",port)); sock.sendto(b"x"*1301,("127.0.0.1",port))
-        time.sleep(.4)
-        after=echo_count(echo_file)
-        assert_case("no normal-client delay during malformed burst",after>before,f"heartbeat echoes before={before} after={after}")
+        # Heartbeats go out every 100 ms. A drain that stalls on bad datagrams stays stuck for
+        # ~400 packets / 60 Hz = ~6.7 s; a healthy drain resumes as soon as a heartbeat (or its
+        # reliable resend, 100 ms) gets through, even if the kernel dropped some under the burst.
+        burst_end=time.monotonic(); after=before
+        while after<=before and time.monotonic()-burst_end<1.5:
+            time.sleep(.02); after=echo_count(echo_file)
+        resumed_ms=int((time.monotonic()-burst_end)*1000)
+        assert_case("no normal-client delay during malformed burst",after>before,f"heartbeat echoes before={before} after={after} resumed_after={resumed_ms}ms (limit 1500ms)")
 
         # A fresh, valid connect request is captured for a source that has not connected.
         capture=pathlib.Path(tmp)/"spoof-request.bin"
