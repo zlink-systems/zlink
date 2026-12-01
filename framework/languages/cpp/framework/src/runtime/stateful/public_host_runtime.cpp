@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -962,6 +963,20 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
 task_t<bool> public_host_runtime_t::notify_stateful_owner (const stateful::object_ref_t &object)
 {
     try {
+        if (object.kind == stateful::object_kind_t::instance_spot) {
+            return [] (std::shared_ptr<public_host_runtime_t> self,
+                       stateful::object_ref_t owner) -> task_t<bool> {
+                const auto [locate, resume] =
+                  co_await self->_lifecycle_configuration_lane.run_task (
+                    [&] { return std::pair{self->_relocation_gate, self->_relocation_resume}; });
+                if (!locate || !resume)
+                    co_return false; // Standalone dispatch claims the same queue on its next turn.
+                auto gate = co_await locate (owner);
+                if (!gate)
+                    co_return false;
+                co_return co_await self->dispatch_stateful_owner (owner, resume, std::move (gate));
+            }(shared_from_this (), object);
+        }
         if (object.kind != stateful::object_kind_t::actor)
             return task_t<bool> (result_t<bool>::success (false));
         return _transport->mailbox ().notify_stateful_ready (
@@ -1005,7 +1020,7 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
                                               std::move (claim.stable_type), dispatch);
     };
     try {
-        if (!restoring)
+        if (!gate)
             return continue_task<bool> (
               _stateful_dispatch->try_claim_async (object), [deliver] (claim_t claim) {
                   return task_t<bool> (result_t<bool>::success (deliver (claim)));
@@ -1014,7 +1029,7 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
     catch (...) {
         return task_t<bool> (detail::current_exception_result<bool> ());
     }
-    // Restoring: the prefix enters the FIFO before the seal is released.
+    // Import the ordered replay prefix into the Spot gate.
     return [] (public_host_runtime_t *self, const stateful::object_ref_t &object,
                decltype (deliver) deliver, std::shared_ptr<runtime::serial_execution_queue_t> gate,
                std::shared_ptr<stateful::relocation_seal_binding_t> restoring) -> task_t<bool> {
@@ -1022,7 +1037,8 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
         for (;;) {
             auto claim = co_await self->_stateful_dispatch->try_claim_async (object);
             if (claim.error != stateful::stateful_error_t::none || !claim.delivery) {
-                (void) co_await gate->release_relocation_seal (std::move (restoring));
+                if (restoring)
+                    (void) co_await gate->release_relocation_seal (std::move (restoring));
                 co_return dispatched;
             }
             dispatched = deliver (claim) || dispatched;
@@ -1090,6 +1106,11 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 owner.owner_kind = owner_kind_t::spot;
                 record.kind = record_kind_t::spot_request;
                 break;
+            case protocol::frozen_record_kind_t::instance_spot_activation:
+                owner.owner_kind = owner_kind_t::spot;
+                record.kind =
+                  delivery->request ? record_kind_t::spot_request : record_kind_t::spot_send;
+                break;
             default:
                 throw protocol::service_wire_error_t ("unsupported stateful application record");
         }
@@ -1100,14 +1121,9 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             owner.spot_id = object.key;
         }
         auto application_record = delivery->application_record;
-        auto parts = with_accepted_application (
-          delivery->turn,
-          [] (protocol::frozen_record_kind_t, const protocol::application_payload_t &application) {
-              return protocol::decode_application_parts (application);
-          },
-          capture_flow ());
         const auto sequence = delivery->turn.sequence;
-        {
+        const auto adopt = [&] (auto &&decode_parts, auto &&assign_payload) {
+            auto parts = decode_parts ();
             if (application_record && application_record->admission.durable ()) {
                 auto previous = std::move (application_record);
                 application_record = std::make_shared<runtime::serial_application_record_t> ();
@@ -1119,7 +1135,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 application_record = std::make_shared<runtime::serial_application_record_t> ();
             }
             application_record->admission.jobs = _options.mesh.application_jobs;
-            application_record->payload () = std::move (delivery->turn);
+            assign_payload (*application_record, parts);
             application_record->transferred = [weak = weak_from_this (), owner = delivery->owner,
                                                sequence] {
                 if (const auto host = weak.lock ()) {
@@ -1143,7 +1159,38 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 }
             };
             record.application_record = application_record;
-        }
+            return parts;
+        };
+        auto parts = with_accepted_application (
+          delivery->turn,
+          [&] (protocol::frozen_record_kind_t kind,
+               const protocol::application_payload_t &application) {
+              if (kind != protocol::frozen_record_kind_t::instance_spot_activation)
+                  return adopt ([&] { return protocol::decode_application_parts (application); },
+                                [&] (auto &accepted, const auto &) {
+                                    accepted.payload () = std::move (delivery->turn);
+                                });
+              return adopt (
+                [&] {
+                    auto payload = messaging::decode_instance_spot_application (
+                                     application,
+                                     delivery->request ? messaging::message_kind_t::request
+                                                       : messaging::message_kind_t::command,
+                                     capture_flow ())
+                                     .value ();
+                    for (const auto &entry : frozen.instance_metadata)
+                        payload.header.metadata.insert_or_assign (entry.key, entry.value);
+                    return messaging::envelope_codec_t{}
+                      .encode_raw_body_parts (payload.header, std::move (payload.body))
+                      .take_items ();
+                },
+                [&] (auto &accepted, const auto &parts) {
+                    accepted.set_frozen_invocation (std::move (delivery->turn),
+                                                    parts.front ().copy (),
+                                                    {parts.back ().copy (), {}});
+                });
+          },
+          capture_flow ());
         delivery->turn = {};
         delivery->turn.sequence = sequence;
         delivery->application_record.reset ();

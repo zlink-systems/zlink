@@ -72,6 +72,7 @@ import {
 } from '../foundation/service-relocation-runtime';
 import { decodeServiceReadySpotAuthority } from '../foundation/service-authority-payload-codec';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
+import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
 
 const MAX_GENERATION = 0x7fff_ffff_ffff_ffffn;
@@ -1043,15 +1044,7 @@ export class ZLinkInMemoryAuthorityStore {
         }
       }
       if (participant.ownerTransition === 'newOwner') {
-        if (
-          !this.validation.isTargetLive(
-            aggregate.request.targetDescriptor,
-            aggregate.request.targetDescriptorLifecycleGeneration,
-            aggregate.request.targetOwner
-          )
-        ) {
-          return { kind: 'stale' };
-        }
+        if (!this.validation.isOwnerLive(aggregate.request.targetOwner)) return { kind: 'stale' };
         ownersNeeded++;
       } else if (!this.isOwnerLive(row.snapshot)) {
         return { kind: 'stale' };
@@ -1077,7 +1070,15 @@ export class ZLinkInMemoryAuthorityStore {
         ...row.snapshot,
         storeVersion: version(++this.storeVersion),
         relocation,
-        payload: Buffer.from(participant.authorityPayload)
+        payload: Buffer.from(
+          projectRelocationAuthorityPayload(participant.authorityPayload, {
+            owner: aggregate.request.targetOwner,
+            descriptor: aggregate.request.targetDescriptor,
+            nodeGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
+            objectGeneration: row.snapshot.objectGeneration,
+            ownerTransition: participant.ownerTransition
+          })
+        )
       };
       if (!changesOwner) {
         row.snapshot = snapshot;

@@ -24,6 +24,181 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PreparedAggregateCommitAllowsTargetLivenessToEnd(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "liveness-source");
+        var targetOwner = await ClaimAsync(repository, "liveness-target");
+        var source = Descriptor("source", sourceOwner);
+        var target = Descriptor("target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("liveness-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(
+                reserved.Reservation,
+                ActorPayload("liveness-actor", source, sourceOwner, ZLinkActorAuthorityState.Ready)
+            )
+        );
+        var participant = new ZLinkAggregateParticipant(
+            create.Key,
+            created.Snapshot.StoreVersion,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            created.Snapshot.Payload.ToArray(),
+            new byte[] { 3 }
+        );
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(
+                AggregateRequest([participant], target, targetOwner)
+            )
+        );
+
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(
+                    target with
+                    {
+                        DescriptorRevision = target.DescriptorRevision + 1,
+                        State = ZLinkFrameworkRuntimeState.Stopped,
+                    },
+                    ZLinkLocationWriteIntent.Renew
+                )
+            ).Status
+        );
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(prepared.Fence)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedAggregateCommitAllowsDescriptorLifecycleChange(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "generation-source");
+        var targetOwner = await ClaimAsync(repository, "generation-target");
+        var source = Descriptor("source", sourceOwner);
+        var target = Descriptor("target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("generation-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(
+                reserved.Reservation,
+                ActorPayload(
+                    "generation-actor",
+                    source,
+                    sourceOwner,
+                    ZLinkActorAuthorityState.Ready
+                )
+            )
+        );
+        var participant = new ZLinkAggregateParticipant(
+            create.Key,
+            created.Snapshot.StoreVersion,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            created.Snapshot.Payload.ToArray(),
+            new byte[] { 3 }
+        );
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(
+                AggregateRequest([participant], target, targetOwner)
+            )
+        );
+        var targetKey = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await repository.RemoveMeshNodeAsync(targetKey, targetOwner)
+        );
+        var replacement = target with { LifecycleGeneration = target.LifecycleGeneration + 1 };
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(replacement, ZLinkLocationWriteIntent.NewClaim)
+            ).Status
+        );
+
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(prepared.Fence)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewOwnerAuthorityCommitAllowsDescriptorLifecycleChange(bool provider)
+    {
+        IZLinkLocationRepository repository = provider
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
+            : new ZLinkInMemoryLocationStore();
+        var sourceOwner = await ClaimAsync(repository, "direct-generation-source");
+        var targetOwner = await ClaimAsync(repository, "direct-generation-target");
+        var source = Descriptor("source", sourceOwner);
+        var target = Descriptor("target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("direct-generation-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reserved.Reservation, new byte[] { 1 })
+        );
+        var targetKey = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await repository.RemoveMeshNodeAsync(targetKey, targetOwner)
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(
+                    target with
+                    {
+                        LifecycleGeneration = target.LifecycleGeneration + 1,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+
+        var result = await repository.CompareExchangeAuthorityAsync(
+            create.Key,
+            created.Snapshot.StoreVersion,
+            new ZLinkAuthorityMutation.Put(
+                new byte[] { 2 },
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                targetOwner,
+                created.Snapshot.Allocation with
+                {
+                    Descriptor = targetKey,
+                    DescriptorLifecycleGeneration = target.LifecycleGeneration,
+                }
+            )
+        );
+
+        var moved = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(result);
+        Assert.Equal(targetOwner.OwnerId, moved.Snapshot.OwnerId);
+        Assert.Equal(targetKey, moved.Snapshot.Allocation.Descriptor);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NewOwnerCommitConflictsWhenTargetActorCapacityIsFull(bool provider)
     {
         IZLinkLocationRepository repository = provider
@@ -7558,7 +7733,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
-            await repository.CommitAggregateForRecoveryAsync(prepared.Fence)
+            await repository.CommitAggregateAsync(prepared.Fence)
         );
         var normalized = Assert
             .IsType<ZLinkAuthorityReadResult.Found>(

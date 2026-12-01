@@ -252,6 +252,8 @@ int main (int argc, char **argv)
 
     if (argc == 2 && std::string_view (argv[1]) == "--source-suffix-native-order")
         return verify_source_suffix_native_order_and_rollback () ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "--remote-actor-prepare-timeout")
+        return verify_remote_actor_prepare_is_idempotent () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "--aggregate-membership-pending")
         return verify_relocation_membership_pending_releases_root_turn () ? EXIT_SUCCESS
                                                                           : EXIT_FAILURE;

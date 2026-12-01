@@ -3,6 +3,7 @@ const test = require('node:test');
 const {
   ZLinkInMemoryAuthorityStore,
   ZLinkInMemoryProviderLocationStore,
+  ZLinkFrameworkRuntimeState,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
@@ -12,6 +13,10 @@ const {
   aggregateRequest,
   createReadyUserSpot
 } = require('./helpers/location-aggregate-fixture');
+const {
+  decodeServiceReadySpotAuthority,
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 async function prepareRelocation(store, sourceOwner, targetOwner, requestCount = 2) {
   const source = {
@@ -66,6 +71,9 @@ async function prepareRelocation(store, sourceOwner, targetOwner, requestCount =
   return {
     participants: request.participants,
     targetOwner,
+    target,
+    targetDescriptor: request.targetDescriptor,
+    targetDescriptorLifecycleGeneration: request.targetDescriptorLifecycleGeneration,
     fence: {
       ...prepared.fence,
       capturedRequests: Array.from({ length: requestCount }, (_, index) => ({
@@ -84,24 +92,29 @@ async function prepareRelocation(store, sourceOwner, targetOwner, requestCount =
   };
 }
 
-function assertCommitted(authority, participant, targetOwner) {
-  assert.equal(authority.ownerId, targetOwner.ownerId);
-  assert.equal(authority.ownerLeaseGeneration, targetOwner.leaseGeneration);
+function assertCommitted(authority, participant, prepared) {
+  const sourcePayload = decodeServiceReadySpotAuthority(participant.authorityPayload);
+  const expectedPayload = encodeServiceUserSpotAuthorityPayload({
+    ...sourcePayload,
+    ownerId: prepared.targetOwner.ownerId,
+    ownerLeaseGeneration: prepared.targetOwner.leaseGeneration,
+    ownerMeshName: prepared.targetDescriptor.meshName,
+    ownerNodeRid: prepared.targetDescriptor.rid,
+    ownerNodeGeneration: prepared.targetDescriptorLifecycleGeneration
+  });
+  assert.equal(authority.ownerId, prepared.targetOwner.ownerId);
+  assert.equal(authority.ownerLeaseGeneration, prepared.targetOwner.leaseGeneration);
   assert.equal(authority.relocation.phase, 'committed');
   assert.deepEqual(authority.relocation, {
     ...participant.relocation,
     phase: 'committed'
   });
-  assert.deepEqual(Buffer.from(authority.payload), participant.authorityPayload);
+  assert.deepEqual(Buffer.from(authority.payload), expectedPayload);
 }
 
 async function assertCommittedParticipants(store, prepared) {
   for (const participant of prepared.participants) {
-    assertCommitted(
-      await store.readAuthority(participant.authorityKey),
-      participant,
-      prepared.targetOwner
-    );
+    assertCommitted(await store.readAuthority(participant.authorityKey), participant, prepared);
   }
 }
 
@@ -115,6 +128,88 @@ test('in-memory relocation publishes the new owner and committed record together
     { ownerId: 'source-owner', leaseGeneration: 1n },
     { ownerId: 'target-owner', leaseGeneration: 2n }
   );
+  assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
+  await assertCommittedParticipants(store, prepared);
+});
+
+test('in-memory relocation commit allows target liveness to end after prepare', async () => {
+  let targetLive = true;
+  const store = new ZLinkInMemoryAuthorityStore({
+    isOwnerLive: () => true,
+    isTargetLive: () => targetLive
+  });
+  const prepared = await prepareRelocation(
+    store,
+    { ownerId: 'source-owner', leaseGeneration: 1n },
+    { ownerId: 'target-owner', leaseGeneration: 2n }
+  );
+
+  targetLive = false;
+
+  assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
+  await assertCommittedParticipants(store, prepared);
+});
+
+test('in-memory relocation commit allows the target descriptor generation to change after prepare', async () => {
+  let targetGeneration = 2n;
+  const store = new ZLinkInMemoryAuthorityStore({
+    isOwnerLive: () => true,
+    isTargetLive: (_descriptor, generation) => generation === 1n || generation === targetGeneration
+  });
+  const prepared = await prepareRelocation(
+    store,
+    { ownerId: 'source-owner', leaseGeneration: 1n },
+    { ownerId: 'target-owner', leaseGeneration: 2n }
+  );
+
+  targetGeneration += 1n;
+
+  assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
+  await assertCommittedParticipants(store, prepared);
+});
+
+test('provider relocation commit allows target liveness to end after prepare', async () => {
+  const store = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token);
+  const descriptor = aggregateDescriptor(prepared.target, 2);
+
+  const stopped = await store.updateMeshNode(
+    {
+      ...descriptor,
+      descriptorRevision: descriptor.descriptorRevision + 1n,
+      state: ZLinkFrameworkRuntimeState.Stopped
+    },
+    ZLinkLocationWriteIntent.Renew
+  );
+  assert.equal(stopped.status, ZLinkLocationWriteStatus.Stored);
+
+  assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
+  await assertCommittedParticipants(store, prepared);
+});
+
+test('provider relocation commit allows the target descriptor generation to change after prepare', async () => {
+  const store = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token);
+  const targetKey = { meshName: prepared.target.meshName, rid: prepared.target.nodeRid };
+  assert.equal(
+    await store.removeMeshNode(targetKey, prepared.target.owner),
+    ZLinkLocationWriteStatus.Stored
+  );
+  const replacementTarget = { ...prepared.target, nodeLifecycleGeneration: 3n };
+  assert.equal(
+    (
+      await store.updateMeshNode(
+        aggregateDescriptor(replacementTarget, 2),
+        ZLinkLocationWriteIntent.NewClaim
+      )
+    ).status,
+    ZLinkLocationWriteStatus.Stored
+  );
+
   assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
   await assertCommittedParticipants(store, prepared);
 });
@@ -167,7 +262,7 @@ test('provider relocation publishes the committed record before materialization'
   assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
   assert.equal(atPublish.length, prepared.participants.length);
   for (const [index, participant] of prepared.participants.entries()) {
-    assertCommitted(atPublish[index], participant, prepared.targetOwner);
+    assertCommitted(atPublish[index], participant, prepared);
   }
   const overlappingSnapshot = await overlapping;
   // A committed aggregate projects its prepared participant as committed.

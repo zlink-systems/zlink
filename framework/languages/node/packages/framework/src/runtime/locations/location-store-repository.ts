@@ -20,6 +20,7 @@ import {
 } from '../foundation/service-relocation-runtime';
 import { decodeServiceReadySpotAuthority } from '../foundation/service-authority-payload-codec';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
+import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1241,22 +1242,25 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           current,
           record,
           entry,
-          payload: entry.authorityPayload
+          payload: projectRelocationAuthorityPayload(entry.authorityPayload, {
+            owner: aggregate.targetOwner,
+            descriptor: aggregate.targetDescriptor,
+            nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+            objectGeneration: record.snapshot.objectGeneration,
+            ownerTransition: entry.ownerTransition
+          })
         });
       }
 
-      const targetDescriptorKey = meshKey(
-        aggregate.targetDescriptor.meshName,
-        aggregate.targetDescriptor.rid
-      );
       const targetLeaseKey = ownerKey(aggregate.targetOwner.ownerId);
-      const [descriptorRead, leaseRead] = await Promise.all([
-        this.provider.read(targetDescriptorKey, signal),
-        this.provider.read(targetLeaseKey, signal)
-      ]);
+      const leaseRead = await this.provider.read(targetLeaseKey, signal);
       if (
-        liveTargetDescriptor(descriptorRead, leaseRead, aggregateTargetFromRecord(aggregate)) ===
-        undefined
+        leaseRead.kind !== 'found' ||
+        !matchesLiveOwnerLease(
+          leaseRead,
+          aggregate.targetOwner.ownerId,
+          aggregate.targetOwner.leaseGeneration
+        )
       ) {
         return { kind: 'stale' };
       }
@@ -1334,7 +1338,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const publication: ZLinkStoreWriteRequest = {
         conditions: [
           { kind: 'version', key: rowKey, expected: aggregateRead.value.version },
-          versionCondition(targetDescriptorKey, descriptorRead),
           leaseValueCondition(targetLeaseKey, aggregate.targetOwner),
           ...membershipConditions,
           ...replyBatch.conditions,
@@ -1371,8 +1374,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         if (aggregateRead.kind === 'missing') return { kind: 'stale' };
         aggregate = decodeAggregateRecord(aggregateRead.value.bytes, fence);
         if (aggregate.state === 'prepared') {
-          // Re-read the prepared fence after a conflict with the target descriptor
-          // or lease. A changed aggregate or participant fence returns stale.
+          // Re-read the prepared fence after a conflict with the target lease. A changed
+          // aggregate or participant fence returns stale.
           continue;
         }
         if (aggregate.state !== 'committed') return { kind: 'stale' };
@@ -3628,12 +3631,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
-    const payload = await this.aggregateInventory.readAuthorityPayload(
+    const sealedPayload = await this.aggregateInventory.readAuthorityPayload(
       fence,
       marker.index,
       marker.authorityPayloadSha256,
       signal
     );
+    const payload = projectRelocationAuthorityPayload(sealedPayload, {
+      owner: aggregate.targetOwner,
+      descriptor: aggregate.targetDescriptor,
+      nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+      objectGeneration: record.snapshot.objectGeneration,
+      ownerTransition: marker.ownerTransition
+    });
     const projected: StoredAuthoritySnapshot =
       marker.ownerTransition === 'newOwner'
         ? {
@@ -3854,7 +3864,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           throw new Error('Committed aggregate participant authority is missing.');
         }
         const record = decodeAuthorityRecord(current.value.bytes);
-        const payload = entry.authorityPayload;
+        const payload = projectRelocationAuthorityPayload(entry.authorityPayload, {
+          owner: aggregate.targetOwner,
+          descriptor: aggregate.targetDescriptor,
+          nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+          objectGeneration: record.snapshot.objectGeneration,
+          ownerTransition: entry.ownerTransition
+        });
         if (record.aggregate === undefined) {
           if (!Buffer.from(record.snapshot.payload).equals(payload)) {
             throw new Error('Normalized aggregate participant payload changed.');
@@ -4225,15 +4241,6 @@ function aggregateTarget(
     nodeRid: request.targetDescriptor.rid,
     nodeLifecycleGeneration: request.targetDescriptorLifecycleGeneration,
     owner: { ...request.targetOwner }
-  };
-}
-
-function aggregateTargetFromRecord(record: AggregateRecord): ZLinkObjectCommitRequest['target'] {
-  return {
-    meshName: record.targetDescriptor.meshName,
-    nodeRid: record.targetDescriptor.rid,
-    nodeLifecycleGeneration: record.targetDescriptorLifecycleGeneration,
-    owner: { ...record.targetOwner }
   };
 }
 

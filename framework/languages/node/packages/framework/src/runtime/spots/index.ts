@@ -2473,25 +2473,16 @@ export class DefaultZLinkSpotManager {
     record: ReceiveRecord
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
-    const activation = spotId === null ? undefined : this.activations.resolve(meshName, spotId);
     const replyState = { targetCommitPublished: false };
     try {
-      if (
+      const canonical =
         record.kindData?.kind === 'actorControl' &&
-        record.kindData.canonicalActorJoin !== undefined
-      ) {
-        const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
-        if (
-          spotId !== null && entrySpotId !== undefined && String(spotId) === String(entrySpotId)
-            ? this.options.dispatchEntryActorJoin === undefined
-            : activation === undefined
-        ) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-            `Spot '${String(spotId)}' is not active on this node.`
-          );
-        }
-      }
+        record.kindData.canonicalActorJoin !== undefined;
+      const activation = canonical
+        ? this.requireActorJoinTarget(meshName, spotId)
+        : spotId === null
+          ? undefined
+          : this.activations.resolve(meshName, spotId);
       if (activation?.domain.kind === 'user') {
         await activation.serial.executeLifecycleOperation(() =>
           this.dispatchMeshActorJoinCore(meshName, owner, record, replyState)
@@ -3152,8 +3143,46 @@ export class DefaultZLinkSpotManager {
     );
   }
 
-  beginActorJoinRelocation(relocationId: string): () => void {
-    this.formalRemoteActorAdmissions.beginRestore(relocationId);
+  /** @internal Resolves the local target of canonical Join admission and Restore. */
+  requireActorJoinTarget(
+    meshName: string,
+    spotId: RoutingId | null
+  ): ZLinkSpotActivation | undefined {
+    if (spotId !== null) {
+      const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
+      if (routingIdsEqual(spotId, entrySpotId)) {
+        if (this.options.dispatchEntryActorJoin !== undefined) return undefined;
+      } else {
+        if (this.isSpotClosing(meshName, spotId)) {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.NotFound,
+            `Spot '${String(spotId)}' is closing.`
+          );
+        }
+        const activation = this.activations.resolve(meshName, spotId);
+        if (activation !== undefined) return activation;
+      }
+    }
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+      `Spot '${String(spotId)}' is not active on this node.`
+    );
+  }
+
+  beginActorJoinRelocation(meshName: string, spotId: RoutingId, relocationId: string): () => void {
+    const admission = this.formalRemoteActorAdmissions.beginRestore(relocationId);
+    try {
+      this.requireActorJoinTarget(meshName, admission?.admission.spotId ?? spotId);
+      if (admission === undefined) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Remote actor admission '${relocationId}' is not ready to restore.`
+        );
+      }
+    } catch (error) {
+      if (admission !== undefined) this.formalRemoteActorAdmissions.finishRestore(relocationId);
+      throw error;
+    }
     return () => this.formalRemoteActorAdmissions.finishRestore(relocationId);
   }
 

@@ -25,7 +25,7 @@ import java.util.UUID;
 final class ZLinkAggregateOwnerLocationGoldenTest {
     @Test
     void exportAggregateOwnerLocationGolden() throws Exception {
-        var golden = ZLinkAggregateInventoryStoreTest.golden().get("aggregateOwnerLocationCommit");
+        var golden = ZLinkLocationGolden.readAggregateStorage().get("aggregateOwnerLocationCommit");
         var input = golden.get("input");
         var fence =
                 ZLinkAggregateFence.markerlessRelocation(
