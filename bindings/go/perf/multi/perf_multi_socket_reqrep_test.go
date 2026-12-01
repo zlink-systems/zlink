@@ -64,14 +64,16 @@ func TestReqRepSocketsSubmitConcurrentlyAndExcludeLateReplies(t *testing.T) {
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
 	clients := make([]multiReqRepClient, count)
+	payloads := make([][]byte, count)
 	for i := range clients {
 		clients[i].request = func() zlink.RequestOp { return &barrierRequest{arrived: arrived, release: release} }
+		payloads[i] = perfcommon.PreparePayload(64)
 	}
 	cfg := multiConfig{pattern: "DEALER_ROUTER_REQREP", transport: "tcp", clients: count, msgSize: 64, duration: 100 * time.Millisecond}
 	window := activeDeadline(cfg.duration)
 	done := make(chan perfcommon.Result, 1)
 	go func() {
-		_, _, result := runMultiReqRepWindow(cfg, clients, window, time.Second, nil)
+		_, _, result := runMultiReqRepWindow(cfg, clients, payloads, window, time.Second, nil)
 		done <- result
 	}()
 	deadline := time.NewTimer(5 * time.Second)
