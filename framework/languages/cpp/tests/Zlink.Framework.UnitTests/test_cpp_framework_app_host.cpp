@@ -62,6 +62,13 @@ static_assert (
 namespace
 {
 
+struct observed_logs_t
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<zlink::framework::log_record_t> records;
+};
+
 struct failure_trace_t
 {
     const char *phase = "startup";
@@ -1750,14 +1757,19 @@ int main (int test_argc, char **test_argv)
         std::ofstream existing_rotating_log (rotating_log_path);
         existing_rotating_log << "old";
     }
-    auto observed_logs = std::make_shared<std::vector<zlink::framework::log_record_t>> ();
+    auto observed_logs = std::make_shared<observed_logs_t> ();
     app.logging ()
       .use_console ()
       .use_file (log_path.string ())
       .use_rotating_file (rotating_log_path.string (), {.max_file_size = 1, .max_files = 2})
       .use_callback_sink ([observed_logs] (const zlink::framework::log_record_t &record) {
-          if (record.category == "app-host-test" || record.category == "app-default-logger")
-              observed_logs->push_back (record);
+          if (record.category == "app-host-test" || record.category == "app-default-logger") {
+              {
+                  const std::lock_guard lock (observed_logs->mutex);
+                  observed_logs->records.push_back (record);
+              }
+              observed_logs->changed.notify_all ();
+          }
       })
       .use_async ({.queue_capacity = 128})
       .use_backend (zlink::framework::logging_backend_t::structured)
@@ -1769,13 +1781,27 @@ int main (int test_argc, char **test_argv)
     if (!app.logging ().console_enabled () || app.logging ().level () != "debug") {
         return 6;
     }
-    const auto app_host_log =
-      std::find_if (observed_logs->begin (), observed_logs->end (), [] (const auto &record) {
+    std::vector<zlink::framework::log_record_t> observed_log_snapshot;
+    {
+        std::unique_lock lock (observed_logs->mutex);
+        if (!observed_logs->changed.wait_for (lock, std::chrono::seconds (2), [&] {
+                return std::any_of (observed_logs->records.begin (), observed_logs->records.end (),
+                                    [] (const auto &record) {
+                                        return record.category == "app-host-test"
+                                               && record.message == "startup";
+                                    });
+            })) {
+            return 7;
+        }
+        observed_log_snapshot = observed_logs->records;
+    }
+    const auto app_host_log = std::find_if (
+      observed_log_snapshot.begin (), observed_log_snapshot.end (), [] (const auto &record) {
           return record.category == "app-host-test" && record.message == "startup";
       });
     if (!app.logging ().async_enabled ()
         || app.logging ().backend () != zlink::framework::logging_backend_t::structured
-        || app.logging ().file_paths ().empty () || app_host_log == observed_logs->end ()
+        || app.logging ().file_paths ().empty () || app_host_log == observed_log_snapshot.end ()
         || app_host_log->fields.empty () || app_host_log->fields.front ().key != "node"
         || app.logging ().captured_records ().empty ()) {
         return 7;
@@ -2357,9 +2383,17 @@ int main (int test_argc, char **test_argv)
     provider.get_required<zlink::framework::logger_factory_t> ()
       .create ("app-default-logger")
       .info ("resolved");
-    if (std::none_of (observed_logs->begin (), observed_logs->end (), [] (const auto &record) {
-            return record.category == "app-default-logger";
-        })) {
+    bool default_logger_observed = false;
+    {
+        std::unique_lock lock (observed_logs->mutex);
+        default_logger_observed =
+          observed_logs->changed.wait_for (lock, std::chrono::seconds (2), [&] {
+              return std::any_of (
+                observed_logs->records.begin (), observed_logs->records.end (),
+                [] (const auto &record) { return record.category == "app-default-logger"; });
+          });
+    }
+    if (!default_logger_observed) {
         return 42;
     }
 
