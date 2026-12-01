@@ -625,6 +625,17 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     interface RelocationStagingIngressHandler {
+        default boolean handleReadyInstanceSpot(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                Supplier<byte[]> acceptedJournalRecord,
+                Consumer<List<Message>> reply,
+                Consumer<Throwable> failure,
+                Runnable release,
+                Runnable admitted) {
+            return false;
+        }
+
         default boolean handleInstanceSpotFollow(
                 Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
                         sourceAuthority,

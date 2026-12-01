@@ -918,30 +918,41 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .ZLinkServiceM6BWireCodec
                                                                         .InstanceSpotMessage
                                                                 message,
-                                                        ZLinkBackendReceived received) {
-                                                    var existing =
-                                                            instanceSpotActivations.get(
-                                                                    message.route().targetSpotId());
-                                                    // Close can replace the incarnation after the
-                                                    // authority read.
-                                                    var current =
-                                                            existing != null
-                                                                            && existing.context
-                                                                                            .objectGeneration()
-                                                                                    > currentRoute
-                                                                                            .objectGeneration()
-                                                                    ? existing.authorityRouteFence()
-                                                                    : currentRoute;
+                                                        ZLinkBackendReceived received,
+                                                        java.util.function.Predicate<
+                                                                        InstanceRouteFence>
+                                                                stageIngress) {
+                                                    var requested =
+                                                            (InstanceRouteFence) message.route();
                                                     var rejection =
                                                             instanceApplicationAdmissionFailure(
-                                                                    current,
-                                                                    (systems.zlink.framework.runtime
-                                                                                    .internal
-                                                                                    .service
-                                                                                    .ZLinkServiceM6BWireCodec
-                                                                                    .InstanceRouteFence)
-                                                                            message.route(),
+                                                                    currentRoute,
+                                                                    requested,
                                                                     message.followed());
+                                                    if (rejection == null
+                                                            && stageIngress.test(currentRoute)) {
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
+                                                    }
+                                                    // Staging can stop accepting once the
+                                                    // activation is registered and owns the
+                                                    // backlog.
+                                                    var existing =
+                                                            instanceSpotActivations.get(
+                                                                    requested.targetSpotId());
+                                                    // Close can replace the incarnation after the
+                                                    // authority read.
+                                                    if (existing != null
+                                                            && existing.context.objectGeneration()
+                                                                    > currentRoute
+                                                                            .objectGeneration()) {
+                                                        rejection =
+                                                                instanceApplicationAdmissionFailure(
+                                                                        existing
+                                                                                .authorityRouteFence(),
+                                                                        requested,
+                                                                        message.followed());
+                                                    }
                                                     if (rejection != null) {
                                                         received.close();
                                                         return CompletableFuture.failedFuture(

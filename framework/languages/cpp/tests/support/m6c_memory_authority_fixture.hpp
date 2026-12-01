@@ -40,7 +40,8 @@ class memory_authority_store_t final : public authority_relocation_port_t
       zlink::framework::location_owner_token_t = {},
       const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
       const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
-      std::vector<std::byte> target_application_payload = {}) override;
+      std::vector<std::byte> target_application_payload = {},
+      std::span<const zlink::framework::store_put_t> = {}) override;
 
     std::optional<authority_relocation_reference_t> read (object_kind_t kind,
                                                           const std::string &key) override;

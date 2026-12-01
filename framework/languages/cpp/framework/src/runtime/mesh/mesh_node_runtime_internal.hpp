@@ -61,8 +61,6 @@ struct mesh_node_runtime_t::remote_actor_join_state_t
     std::optional<std::uint64_t> committed_actor_authority_owner_generation;
     std::vector<std::uint8_t> admission_payload;
     std::string admission_reply_content_type;
-    std::string completion_root_reference;
-    std::uint32_t completion_root_checksum = 0;
     session_relocation_seal_outcome_t session_seal;
     std::string relocation_content_type;
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now () + timeout;

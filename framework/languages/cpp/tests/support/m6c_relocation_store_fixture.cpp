@@ -66,7 +66,8 @@ memory_aggregate_authority_t::prepare (const std::vector<object_ref_t> &sources,
                                        std::string relocation_reference,
                                        std::uint32_t checksum_crc32c,
                                        inventory_digest_t inventory_digest,
-                                       relocation_authority_fence_t)
+                                       relocation_authority_fence_t,
+                                       std::span<const zlink::framework::store_put_t>)
 {
     std::lock_guard lock (mutex);
     ++prepare_count;
@@ -148,7 +149,8 @@ authority_publish_result_t settlement_authority_t::publish (
   zlink::framework::location_owner_token_t,
   const zlink::framework::runtime::protocol::relocation_prepare_t *,
   const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> &,
-  std::vector<std::byte>)
+  std::vector<std::byte>,
+  std::span<const zlink::framework::store_put_t>)
 {
     return {};
 }

@@ -241,17 +241,40 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         return result.Row;
     }
 
-    internal async ValueTask<(
+    internal ValueTask<(
         ZLinkResolvedSpotLocation? Row,
         ZLinkLocationResolutionKind Kind,
         ZLinkAuthoritySnapshot? Authority
     )> ResolveSpotRowWithStatusAsync(
         ZLinkSpotLocationKey key,
         CancellationToken cancellationToken = default
+    ) =>
+        ResolveSpotRowAsync<
+            (ZLinkStoreLocationResolvers Resolver, CancellationToken Token),
+            (ZLinkResolvedSpotLocation?, ZLinkLocationResolutionKind, ZLinkAuthoritySnapshot?)
+        >(
+            key,
+            (this, cancellationToken),
+            static (row, _) => (row, ZLinkLocationResolutionKind.Ready, null),
+            static (key, state) => state.Resolver.ReadSpotRowWithStatusAsync(key, state.Token)
+        );
+
+    internal async ValueTask<TResult> ResolveSpotRowAsync<TState, TResult>(
+        ZLinkSpotLocationKey key,
+        TState state,
+        Func<ZLinkResolvedSpotLocation, TState, TResult> onCacheHit,
+        Func<ZLinkSpotLocationKey, TState, ValueTask<TResult>> onCacheMiss
     )
     {
-        var result = await ResolveSpotRowCoreAsync(key, cancellationToken).ConfigureAwait(false);
-        return (result.Row, result.Kind, result.Authority);
+        var cached = await TryGetCachedAsync(_spotRoutes, key).ConfigureAwait(false);
+        if (cached.Row is not { } row)
+            return await onCacheMiss(key, state).ConfigureAwait(false);
+
+        if (ZLinkFrameworkDebugLog.SpotDiscoveryEnabled)
+            ZLinkFrameworkDebugLog.SpotDiscovery(
+                $"resolve_spot_row spot={key.SpotId} source=cache hit=true"
+            );
+        return onCacheHit(row, state);
     }
 
     internal async ValueTask<ZLinkResolvedActorLocation?> ResolveActorRowAsync(
@@ -292,23 +315,12 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         return (result.Row, result.LiveRowPresent);
     }
 
-    private async ValueTask<(
+    internal async ValueTask<(
         ZLinkResolvedSpotLocation? Row,
-        bool LiveRowPresent,
         ZLinkLocationResolutionKind Kind,
         ZLinkAuthoritySnapshot? Authority
-    )> ResolveSpotRowCoreAsync(ZLinkSpotLocationKey key, CancellationToken cancellationToken)
+    )> ReadSpotRowWithStatusAsync(ZLinkSpotLocationKey key, CancellationToken cancellationToken)
     {
-        var cached = await TryGetCachedAsync(_spotRoutes, key).ConfigureAwait(false);
-        if (cached.Found)
-        {
-            if (ZLinkFrameworkDebugLog.SpotDiscoveryEnabled)
-                ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"resolve_spot_row spot={key.SpotId} source=cache hit={cached.Row is not null}"
-                );
-            return (cached.Row, true, ZLinkLocationResolutionKind.Ready, null);
-        }
-
         var read = new SpotRouteRead(key);
         await _lane.RunAsync(() => _spotRouteReads[key] = read).ConfigureAwait(false);
         try
@@ -335,13 +347,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             var (row, lease) = await _liveRows
                 .ResolveWithPresenceAsync(raw, static row => row.OwnerId, cancellationToken)
                 .ConfigureAwait(false);
-            var liveRowPresent = lease is not null;
             if (row is null)
             {
                 await InvalidateSpotRouteAsync(key).ConfigureAwait(false);
                 return (
                     null,
-                    liveRowPresent,
                     raw is not null ? ZLinkLocationResolutionKind.KnownUnavailable
                     : IsClosingSpot(authority) ? ZLinkLocationResolutionKind.Closing
                     : ZLinkLocationResolutionKind.Missing,
@@ -357,23 +367,18 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
                 );
                 return admission is null
-                    ? (null, liveRowPresent, ZLinkLocationResolutionKind.KnownUnavailable, snapshot)
-                    : (row, liveRowPresent, ZLinkLocationResolutionKind.Closing, snapshot);
+                    ? (null, ZLinkLocationResolutionKind.KnownUnavailable, snapshot)
+                    : (row, ZLinkLocationResolutionKind.Closing, snapshot);
             }
 
             var readyAdmission = GetReadyRouteAdmission(authority, lease!);
             if (readyAdmission is not { } admitted)
             {
                 await InvalidateSpotRouteAsync(key).ConfigureAwait(false);
-                return (
-                    null,
-                    liveRowPresent,
-                    ZLinkLocationResolutionKind.KnownUnavailable,
-                    snapshot
-                );
+                return (null, ZLinkLocationResolutionKind.KnownUnavailable, snapshot);
             }
             await CacheReadyRouteAsync(_spotRoutes, key, row, admitted, read).ConfigureAwait(false);
-            return (row, liveRowPresent, ZLinkLocationResolutionKind.Ready, null);
+            return (row, ZLinkLocationResolutionKind.Ready, null);
         }
         finally
         {
