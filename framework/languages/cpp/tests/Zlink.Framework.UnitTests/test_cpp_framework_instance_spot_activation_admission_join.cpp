@@ -21,6 +21,7 @@
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/request_deadline.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <gtest/gtest.h>
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -54,7 +55,8 @@ static void verify_same_target_activation_order (
   bool retransmission_mismatch = false,
   bool close_during_terminal = false,
   bool read_after_delete = false,
-  retransmission_input_t mismatch_input = retransmission_input_t::unchanged)
+  retransmission_input_t mismatch_input = retransmission_input_t::unchanged,
+  bool reject_intervening_send = false)
 {
     using namespace std::chrono_literals;
     namespace fw = zlink::framework;
@@ -174,13 +176,21 @@ static void verify_same_target_activation_order (
     blob_store->read_after_delete = read_after_delete;
     auto blobs = std::make_shared<rt::provider_relocation_repository_t> (*blob_store);
     auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
-    auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+    auto options = host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "same-target",
                               .node_routing_id = zlink::routing_id_t::from ("target").to_bytes (),
                               .lifecycle_generation = 1,
                               .descriptor_revision = 1,
                               .advertised_endpoint = "tcp://127.0.0.1:0"},
-               .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+               .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}};
+    auto errors =
+      std::make_shared<fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>> ();
+    if (reject_intervening_send) {
+        options.mesh.dispatch.message_flow (fw::message_flow_log_mode_t::normal);
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          options.mesh.dispatch, [errors] (const auto &event) { errors->record (event); });
+    }
+    auto target = std::make_shared<host::public_host_runtime_t> (std::move (options));
     std::vector<std::uint64_t> queued;
     fw::task_completion_source_t<host::instance_spot_activation_result_t> first_handler;
     target->configure_instance_spot_operations (
@@ -191,7 +201,15 @@ static void verify_same_target_activation_order (
         },
         [&] (auto command, auto,
              auto accept_activation) -> fw::task_t<host::instance_spot_activation_result_t> {
-            queued.push_back (command->activation.operation.low);
+            const auto operation = command->activation.operation.low;
+            queued.push_back (operation);
+            if (reject_intervening_send && operation == 0) {
+                const auto failure =
+                  rt::messaging::request_failure_mapper_t{}.target_failure_reply (
+                    fw::framework_error_kind_t::not_found);
+                co_return host::instance_spot_activation_result_t{
+                  failure->terminal_result, failure->failure_code, std::nullopt};
+            }
             accept_activation ();
             if (read_after_delete && command->activation.operation.low == 1)
                 co_return co_await first_handler.task ();
@@ -230,6 +248,7 @@ static void verify_same_target_activation_order (
       0,
       false};
     const rt::protocol::application_payload_t payload{"probe", "application/json", {1}};
+    const std::string send_flow = "019fc5b9-9df3-786b-bb69-d55358f6d48b";
     ASSERT_TRUE (target
                    ->send_instance_spot_activation_remote (target->status ().routing_id (), event,
                                                            std::nullopt, payload)
@@ -269,6 +288,25 @@ static void verify_same_target_activation_order (
         request.target.owner_lease_generation = snapshot.owner.lease_generation;
         request.target.store_version = snapshot.store_version;
         request.target.instance_intent = true;
+    }
+    if (reject_intervening_send) {
+        // The Store has published Ready, but the creator has not queued its first message.
+        auto send = request;
+        send.request = false;
+        send.reply_route_id = 0;
+        send.operation = {};
+        const auto send_payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::command,
+           .message_name = "probe",
+           .content_type = "application/json",
+           .flow_id = send_flow,
+           .flow_origin = fw::flow_origin_t::application},
+          zlink::message_t::from (payload.payload_bytes ()));
+        ASSERT_TRUE (target
+                       ->send_instance_spot_activation_remote (target->status ().routing_id (),
+                                                               send, std::nullopt, send_payload)
+                       .result ());
+        pump ();
     }
     std::promise<rt::protocol::reply_header_t> reply;
     auto result = reply.get_future ();
@@ -324,13 +362,38 @@ static void verify_same_target_activation_order (
         EXPECT_TRUE (blob_store->deleted.task ().await_ready ());
         EXPECT_FALSE (blob_store->read_entered.load ());
     }
+    const auto header = result.get ();
     EXPECT_EQ (retransmission_mismatch
                  ? static_cast<std::uint32_t> (rt::protocol::request_terminal_result::protocolError)
                  : 0u,
-               result.get ().terminal_result);
-    EXPECT_EQ (retransmission_mismatch ? std::vector<std::uint64_t>{1}
-                                       : (std::vector<std::uint64_t>{1, 2}),
+               header.terminal_result)
+      << (header.terminal_result == 0
+            ? std::string{}
+            : rt::messaging::request_failure_mapper_t{}
+                .reply_header_exception (header.terminal_result, header.failure_code,
+                                         "Instance Spot activation request")
+                .what ());
+    EXPECT_EQ (retransmission_mismatch   ? std::vector<std::uint64_t>{1}
+               : reject_intervening_send ? (std::vector<std::uint64_t>{1, 0, 2})
+                                         : (std::vector<std::uint64_t>{1, 2}),
                queued);
+    if (reject_intervening_send) {
+        std::unique_lock lock (errors->mutex);
+        auto dropped = errors->events.end ();
+        ASSERT_TRUE (errors->changed.wait_for (lock, 1s, [&] {
+            dropped = std::find_if (
+              errors->events.begin (), errors->events.end (), [&] (const auto &event) {
+                  return event.flow_id == send_flow
+                         && event.action == fw::dispatch_error_action_t::drop
+                         && event.message_kind == fw::dispatch_message_kind_t::send;
+              });
+            return dropped != errors->events.end ();
+        }));
+        const auto error = fw::detail::framework_error (dropped->exception);
+        ASSERT_TRUE (error);
+        EXPECT_EQ (fw::framework_error_kind_t::not_found, error->kind ());
+        testing::Test::RecordProperty ("send_flow_error", send_flow + " " + error->what ());
+    }
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation, RawMeshOwnerRequiresRuntimeFailureCollector)
@@ -383,5 +446,10 @@ TEST (ZLinkFrameworkInstanceSpotActivation, HostCloseWaitsForAcceptedActivationS
 TEST (ZLinkFrameworkInstanceSpotActivation, ReadyOperationJoinsBeforeDurableFirstRecordAdmission)
 {
     verify_same_target_activation_order (true);
+}
+TEST (ZLinkFrameworkInstanceSpotActivation, ReadyWaiterKeepsCreationOutcomeAfterSendRefusal)
+{
+    verify_same_target_activation_order (true, false, false, false,
+                                         retransmission_input_t::unchanged, true);
 }
 } // namespace

@@ -348,15 +348,17 @@ namespace Zlink.Framework.UnitTests.Runtime
                 return HoldAsync<ZLinkAggregateCommitResult>(commitToken);
             if (
                 _hold is SpotStopHold.Replay or SpotStopHold.UncooperativeReplay
-                && method!.Name == nameof(IZLinkLocationRepository.PrepareAggregateAsync)
+                && method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
                 && args
                     is [
-                        ZLinkAggregatePrepareRequest { ClearRelocation: true },
+                        ZLinkAuthorityKey,
+                        string,
+                        ZLinkAuthorityMutation.Put { ClearRelocation: true },
                         CancellationToken normalizeToken,
                     ]
                 && Interlocked.Exchange(ref _held, 1) == 0
             )
-                return HoldAsync<ZLinkAggregatePrepareResult>(normalizeToken);
+                return HoldAsync<ZLinkAuthorityCompareExchangeResult>(normalizeToken);
             try
             {
                 return method!.Invoke(_inner, args);

@@ -1001,7 +1001,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::variant<instance_activation_ready_t, instance_spot_activation_result_t>;
     struct instance_activation_operation_t
     {
+        task_completion_source_t<instance_activation_admission_t> &creation_outcome () noexcept
+        {
+            return joined_creation ? *joined_creation : admission;
+        }
+
         task_completion_source_t<instance_activation_admission_t> admission;
+        std::optional<task_completion_source_t<instance_activation_admission_t>> joined_creation;
         task_completion_source_t<void> terminal;
     };
     task_t<void> dispatch_instance_spot_activation (
