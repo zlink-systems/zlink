@@ -197,8 +197,8 @@ export class ServiceRelocationObjectCaptureOwner {
         units
       );
     } catch (error) {
+      let clearAbortedProgress: void | (() => Promise<void>);
       try {
-        let clearAbortedProgress: void | (() => Promise<void>);
         try {
           clearAbortedProgress = await this.progress?.(
             'aborted',
@@ -209,11 +209,18 @@ export class ServiceRelocationObjectCaptureOwner {
         } finally {
           await abortSourceSeals(captured.map(({ unit }) => unit));
         }
-        await clearAbortedProgress?.();
       } catch (rollbackError) {
         throw new AggregateError(
           [error, rollbackError],
           'Relocation capture failed and source rollback was incomplete.'
+        );
+      }
+      try {
+        await clearAbortedProgress?.();
+      } catch (clearError) {
+        throw new AggregateError(
+          [error, clearError],
+          'Relocation capture failed and source progress could not be cleared.'
         );
       }
       throw error;

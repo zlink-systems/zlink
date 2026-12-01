@@ -353,6 +353,8 @@ for (const backend of ['InMemory', 'provider repository']) {
           (error) =>
             scenario === 'clear failure'
               ? error instanceof AggregateError &&
+                error.message ===
+                  'Relocation capture failed and source progress could not be cleared.' &&
                 error.errors[0] === captureFailure &&
                 error.errors[1] === clearFailure
               : error ===
