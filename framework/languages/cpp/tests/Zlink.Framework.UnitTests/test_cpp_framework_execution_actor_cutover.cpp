@@ -296,13 +296,14 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
                  location_owner_token_t source_owner,
                  const runtime::protocol::relocation_prepare_t *prepare,
                  const std::optional<stateful::actor_relocation_spot_t> &spot,
-                 std::vector<std::byte> payload) override
+                 std::vector<std::byte> payload,
+                 std::span<const zlink::framework::store_put_t> replies) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.publish (source, target, std::move (owner), std::move (placement),
                                      std::move (reference), checksum, digest, std::move (version),
                                      relocation, std::move (source_owner), prepare, spot,
-                                     std::move (payload));
+                                     std::move (payload), replies);
         }
         bool finish_relocation (const stateful::object_ref_t &target,
                                 const runtime::protocol::relocation_prepare_t &prepare) override
@@ -489,9 +490,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
                   .materialize_relocation_state (frozen, object, spot, cancellation);
             },
             [spot_state = state->spot_state] (const std::vector<stateful::object_ref_t> &objects,
-                                              const auto &before_join_completion) {
+                                              const auto &before_join_completion,
+                                              const auto &dispatch_open) {
                 return spot_node_runtime_t (spot_state)
-                  .commit_relocation_materialization (objects, before_join_completion);
+                  .commit_relocation_materialization (objects, before_join_completion,
+                                                      dispatch_open);
             },
             [spot_state = state->spot_state] (const std::vector<stateful::object_ref_t> &objects) {
                 return spot_node_runtime_t (spot_state)

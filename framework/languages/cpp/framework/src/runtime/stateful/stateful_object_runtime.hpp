@@ -347,8 +347,9 @@ class stateful_object_runtime_t
                                   const object_ref_t &,
                                   const std::optional<object_ref_t> &,
                                   std::stop_token)>;
-    using relocation_state_commit_t =
-      std::function<bool (const std::vector<object_ref_t> &, const std::function<void ()> &)>;
+    using relocation_state_commit_t = std::function<bool (const std::vector<object_ref_t> &,
+                                                          const std::function<void ()> &,
+                                                          const std::function<void ()> &)>;
     using relocation_state_abort_t =
       std::function<task_t<void> (const std::vector<object_ref_t> &)>;
     // Relocation flow §4.2 cut S of the participants' actual execution owner. In one producer
@@ -563,8 +564,7 @@ class stateful_object_runtime_t
     task_t<stateful_error_t> finalize_relocation_cutover (
       std::uint64_t token,
       std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver =
-        std::nullopt,
-      relocation_ingress_batch_t *committed = nullptr);
+        std::nullopt);
     task_t<stateful_error_t>
     restore_relocation (frozen_object_state_t frozen,
                         object_ref_t target,
@@ -579,7 +579,8 @@ class stateful_object_runtime_t
     stateful_error_t
     commit_relocation_restore (const object_ref_t &target,
                                const relocation_restore_identity_t &identity,
-                               const std::function<void ()> &before_actor_join_completion = {});
+                               const std::function<void ()> &before_actor_join_completion = {},
+                               const std::function<void ()> &actor_join_dispatch_open = {});
     stateful_error_t
     commit_relocation_restore_aggregate (const std::vector<object_ref_t> &targets,
                                          const relocation_restore_identity_t &identity);

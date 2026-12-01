@@ -269,7 +269,8 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
           location_owner_token_t = {},
           const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
           const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
-          std::vector<std::byte> = {}) override
+          std::vector<std::byte> = {},
+          std::span<const zlink::framework::store_put_t> = {}) override
         {
             return {};
         }
