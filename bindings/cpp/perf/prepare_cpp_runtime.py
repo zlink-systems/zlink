@@ -81,7 +81,6 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--suite", choices=("single", "multi"), required=True)
     parser.add_argument("--runtime-lib", required=True)
-    parser.add_argument("--runtime-root", type=Path, default=RUNTIME_ROOT)
     args = parser.parse_args()
 
     runtime_lib_source = Path(args.runtime_lib).resolve()
@@ -89,7 +88,7 @@ def main() -> int:
         raise SystemExit(f"runtime library not found: {runtime_lib_source}")
     runtime_lib_source_dir = runtime_lib_source.parent
 
-    runtime_dir = args.runtime_root / args.suite
+    runtime_dir = RUNTIME_ROOT / args.suite
     runtime_bin = runtime_dir / "bin"
     runtime_lib = runtime_dir / "lib"
     runtime_dir.mkdir(parents=True, exist_ok=True)

@@ -88,8 +88,11 @@ def base_cmd(args, lang, role, pattern, transport, size):
     argv = ['--pattern', pattern, '--transports', transport, '--msg-sizes', str(size),
             '--runs', '1', '--duration', str(args.duration), '--results-dir', str(out),
             '--results-tag', f'baseline-{lang}-{pattern}-{transport}-{size}']
-    if args.suite == 'multi' and target == 'c' and args.c_build_dir:
-        argv += ['--build-dir', str(args.c_build_dir)]
+    # One C build directory feeds both the C cells and the shared STREAM client
+    # handed to the C++ and Rust runners.
+    c_build = args.c_build_dir or root / f'bindings/c/build-release-{args.core_version}'
+    if args.suite == 'multi' and target == 'c':
+        argv += ['--build-dir', str(c_build)]
     if target == 'c':
         runner = root / f'bindings/c/perf/run_benchmarks{suite}.sh'
         if args.suite == 'multi':
@@ -97,8 +100,7 @@ def base_cmd(args, lang, role, pattern, transport, size):
             # The campaign changes patterns cell by cell, so reusing the first
             # pattern's build would leave later targets missing.
             return [str(runner), *argv, '--core-version', args.core_version]
-        build = args.c_build_dir or root / f'bindings/c/build-release-{args.core_version}'
-        return [str(runner), *argv, '--build-dir', str(build), '--reuse-build', '--core-version', args.core_version]
+        return [str(runner), *argv, '--build-dir', str(c_build), '--reuse-build', '--core-version', args.core_version]
     argv += ['--core-version', args.core_version]
     if args.suite == 'multi' and target in ('cpp', 'java', 'node', 'dotnet', 'python'):
         argv += ['--reuse-build']
@@ -112,7 +114,6 @@ def base_cmd(args, lang, role, pattern, transport, size):
         argv += ['--reuse-build']
     runner = root/f'bindings/{target}/perf/run_benchmarks{suite}.sh'
     if args.suite == 'multi' and target in ('cpp', 'rust') and pattern == 'STREAM':
-        c_build = args.c_build_dir or root/f'bindings/c/build-release-{args.core_version}'
         return ['env', f'PERF_STREAM_CLIENT={c_build}/perf/perf_stream_client', str(runner), *argv]
     return [str(runner), *argv]
 
