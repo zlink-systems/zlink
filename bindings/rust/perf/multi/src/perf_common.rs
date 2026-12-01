@@ -169,6 +169,12 @@ impl<F: Future> ConcurrentTasks<F> {
     }
 
     pub fn poll_ready(&mut self) -> Vec<(usize, F::Output)> {
+        let mut completed = Vec::new();
+        self.poll_ready_with(|slot, output| completed.push((slot, output)));
+        completed
+    }
+
+    pub fn poll_ready_with(&mut self, mut complete: impl FnMut(usize, F::Output)) -> usize {
         // Poll only the indexes that were newly inserted or explicitly woken
         // before this turn. A self-wake during poll remains queued for the next
         // turn, preventing one always-ready Future from monopolizing the loop.
@@ -181,7 +187,7 @@ impl<F: Future> ConcurrentTasks<F> {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             scheduled.append(&mut ready_queue);
         }
-        let mut completed = Vec::new();
+        let mut completed = 0;
         while let Some(ready_task) = scheduled.pop_front() {
             if ready_task.slot >= self.slots.len()
                 || self.slots[ready_task.slot].generation != ready_task.generation
@@ -198,7 +204,8 @@ impl<F: Future> ConcurrentTasks<F> {
             if let Poll::Ready(output) = task.future.as_mut().poll(&mut context) {
                 self.slots[ready_task.slot].task = None;
                 self.release_slot(ready_task.slot);
-                completed.push((ready_task.slot, output));
+                completed += 1;
+                complete(ready_task.slot, output);
             }
         }
         completed

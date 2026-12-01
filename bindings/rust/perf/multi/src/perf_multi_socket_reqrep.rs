@@ -8,6 +8,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
 use zlink::{
@@ -50,7 +51,19 @@ enum RequestClientSocket {
     },
 }
 
-type RequestTask = Pin<Box<dyn Future<Output = (usize, Result<Vec<Message>, ZlinkError>)> + Send>>;
+struct RequestTask {
+    reply: Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>,
+}
+
+impl Future for RequestTask {
+    type Output = Result<Vec<Message>, ZlinkError>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        this.reply.as_mut().poll(context)
+    }
+}
+
 type AdmissionTask = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
 
 impl RequestClientSocket {
@@ -323,9 +336,9 @@ pub fn run_client(config: ReqRepConfig) {
                     .submit_request(message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
-                requests.push(Box::pin(
-                    async move { (socket_index, submission.reply.await) },
-                ));
+                requests.push(RequestTask {
+                    reply: submission.reply,
+                });
                 progressed = true;
                 if result == SubmitResult::Backpressured {
                     pending_due[socket_index] = due;
@@ -347,12 +360,11 @@ pub fn run_client(config: ReqRepConfig) {
                 }
                 progressed = true;
             }
-            let ready = requests.poll_ready();
-            progressed |= !ready.is_empty();
-            for (_, (_, completion)) in ready {
+            let ready = requests.poll_ready_with(|_, completion| {
                 paced_received +=
                     process_completion(completion, args.msg_size, end, sample_start, &mut latency);
-            }
+            });
+            progressed |= ready > 0;
             if common::now_ns() < end {
                 let wait_ms = if progressed {
                     0
@@ -384,12 +396,11 @@ pub fn run_client(config: ReqRepConfig) {
                     schedule.admit(pending_due[*index], common::now_ns());
                 }
             }
-            let ready = requests.poll_ready();
-            let progressed = !ready.is_empty() || !admission_ready.is_empty();
-            for (_, (_, completion)) in ready {
+            let ready = requests.poll_ready_with(|_, completion| {
                 paced_received +=
                     process_completion(completion, args.msg_size, end, sample_start, &mut latency);
-            }
+            });
+            let progressed = ready > 0 || !admission_ready.is_empty();
             if requests.any_pending() || admissions.any_pending() {
                 let wait_ms = if progressed {
                     0
@@ -401,10 +412,10 @@ pub fn run_client(config: ReqRepConfig) {
                     .expect("request completion drain wait");
             }
         }
-        for (_, (_, completion)) in requests.poll_ready() {
+        requests.poll_ready_with(|_, completion| {
             paced_received +=
                 process_completion(completion, args.msg_size, end, sample_start, &mut latency);
-        }
+        });
         assert!(
             !requests.any_pending() && !admissions.any_pending(),
             "request completion drain timed out"
