@@ -1915,6 +1915,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_registration.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_route_owner_lease.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_shutdown_seal.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_source_id.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_startup.cpp
     tests/support/mesh_node_vertical_transport_fixture.cpp)
   target_include_directories(zlink_cpp_framework_mesh_node_vertical_test PRIVATE
