@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.MessageTesting;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -307,8 +308,7 @@ final class SpotPreReadyMulticastTest {
         spotQueue().awaitQuiescence().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
         for (Message part : parts) {
             // a consumed Message reads as empty (bindings/doc/spec/README.ko.md:1203)
-            assertEquals(0, part.size(), "retained native frame was not released");
-            assertEquals(0, part.refCount(), "retained native frame was not released");
+            MessageTesting.assertConsumed(part);
         }
     }
 

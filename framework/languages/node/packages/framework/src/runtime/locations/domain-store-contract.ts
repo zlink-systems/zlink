@@ -191,7 +191,9 @@ export interface ZLinkDomainLocationStore {
   ): Promise<ZLinkAggregatePrepareResult>;
   commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult>;
   abortAggregate(
     fence: ZLinkAggregateFence,

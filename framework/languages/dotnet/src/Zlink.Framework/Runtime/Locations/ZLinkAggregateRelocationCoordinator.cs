@@ -98,7 +98,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             );
         var relocation = new ZLinkAuthorityRelocation(
             envelope.AggregateId,
-            ServiceWireCodec.RelocationPhase.Committed,
+            ServiceWireCodec.RelocationPhase.Prepared,
             request.Source.Identity,
             new(
                 request.TargetDescriptor.Rid.ToHex(),

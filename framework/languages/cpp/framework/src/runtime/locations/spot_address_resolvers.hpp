@@ -10,12 +10,15 @@
 #include "../../../../../../runtime/protocol/generated/cpp/service_wire_constants.hpp"
 
 #include <cstdint>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace zlink::framework::runtime
 {
+
+inline constexpr auto creation_authority_poll_interval = std::chrono::milliseconds (10);
 
 /* Internal resolved address. Public direct messaging accepts only a global
  * SpotId; lifecycle and relocation code may retain this exact owner snapshot. */

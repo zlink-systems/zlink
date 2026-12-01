@@ -326,6 +326,82 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     EXPECT_EQ (lookup_counts.front (), lookup_counts.back ());
 }
 
+TEST (ZLinkFrameworkStoreLocationResolvers,
+      InstanceIntentResolvesReservedCreationWithoutDecodingPayload)
+{
+    namespace fw = zlink::framework;
+    namespace runtime = fw::runtime;
+    test_location_repository_t store;
+    (void) claim_test_owner (store, "owner-creating-instance");
+    const auto owner = live_owner_token (store, "owner-creating-instance");
+    const std::string marker = "zlink:instance-spot:creating:v1";
+    std::vector<std::byte> payload;
+    for (const auto ch : marker)
+        payload.push_back (static_cast<std::byte> (ch));
+    store.set_authority (
+      "zla1:s:17:instance-creating",
+      fw::authority_snapshot_t{
+        .store_version = "creating-1",
+        .payload = std::move (payload),
+        .object_generation = 9,
+        .authority_owner_generation = 3,
+        .owner = owner,
+        .allocation = {.state = fw::placement_allocation_state_t::reserved,
+                       .object_kind = fw::placement_object_kind_t::instance_spot,
+                       .stable_type = "cart",
+                       .target = {.mesh_name = "mesh-instance",
+                                  .node_rid = fw::node_rid_t::from_string ("node-instance"),
+                                  .node_lifecycle_generation = 7,
+                                  .owner = owner}},
+        .pending_creation = fw::pending_object_creation_t{.reservation_id = "reservation-1"}});
+
+    location_options_t options;
+    // A lease inside the Ready route fencing margin still protects its reservation.
+    options.owner_lease_fencing_margin = std::chrono::seconds (30);
+    store_location_resolvers_t resolvers (store, options);
+    const auto resolve = [&] {
+        return resolvers.resolve_spot_address ({}, "instance-creating", true).result ().value ();
+    };
+    EXPECT_FALSE (resolve ());
+    fw::mesh_node_descriptor_t descriptor{.mesh_name = "mesh-instance",
+                                          .rid = zlink::routing_id_t::from ("node-instance"),
+                                          .lifecycle_generation = 8,
+                                          .descriptor_revision = 1,
+                                          .endpoint = "tcp://127.0.0.1:7101",
+                                          .application_version = 1,
+                                          .object_role = fw::object_role_t::server,
+                                          .state = fw::framework_runtime_state_t::serving,
+                                          .security_identity = "node-instance",
+                                          .owner_id = owner.owner_id,
+                                          .lease_generation = owner.lease_generation};
+    const auto publish = [&] {
+        return store.update_mesh_node (descriptor, fw::location_write_intent_t::new_claim)
+          .result ()
+          .value ()
+          .status;
+    };
+    ASSERT_EQ (fw::location_write_status_t::stored, publish ());
+    EXPECT_FALSE (resolve ());
+    ASSERT_EQ (
+      fw::location_write_status_t::stored,
+      store.remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, owner).result ().value ());
+    descriptor.lifecycle_generation = 7;
+    ASSERT_EQ (fw::location_write_status_t::stored, publish ());
+    const auto address = resolve ();
+
+    ASSERT_TRUE (address);
+    EXPECT_EQ (runtime::user_spot_authority_state_t::creating, address->authority_state);
+    EXPECT_EQ ("mesh-instance", address->mesh_name);
+    EXPECT_EQ ("node-instance", address->node_rid.to_string ());
+    EXPECT_EQ ("cart", address->stable_type);
+    EXPECT_EQ ("creating-1", address->store_version);
+    ASSERT_TRUE (std::holds_alternative<fw::owner_lease_released_t> (
+      store.release_owner_lease (owner).result ().value ()));
+    const auto next_owner = claim_test_owner (store, owner.owner_id);
+    ASSERT_NE (owner.lease_generation, next_owner.lease_generation);
+    EXPECT_FALSE (resolve ());
+}
+
 TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
 {
     test_location_repository_t store;

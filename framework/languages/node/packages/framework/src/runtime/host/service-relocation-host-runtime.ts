@@ -105,6 +105,7 @@ import {
 } from '../foundation/service-maintenance-runtime';
 import {
   ServiceRelocationAggregateCommitter,
+  serviceRelocationRepresentativeAuthorityKey,
   type ServiceRelocationAggregateParticipantPlan,
   type ServiceRelocationAggregatePlan,
   type ServicePreparedRelocationAggregate
@@ -5425,7 +5426,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         const store = this.requireLocationStore();
         const result = await (
           commit.kind === 'aggregate'
-            ? store.commitAggregate(commit.fence, signal)
+            ? store.commitAggregate(
+                commit.fence,
+                signal,
+                stage.offer.prepare.targetAttemptGeneration,
+                { value: stage.staging.primaryAuthorityKey.value } as ZLinkAuthorityKey
+              )
             : store.compareExchangeAuthority(
                 commit.actor.key,
                 commit.actor.expected.storeVersion,
@@ -6618,10 +6624,7 @@ function actorMembershipTarget(
 }
 
 function primaryKey(envelope: ServiceRelocationEnvelope): string {
-  return (
-    envelope.participants.find((value) => value.objectKind !== 'actor')?.key ??
-    envelope.participants[0]!.key
-  );
+  return serviceRelocationRepresentativeAuthorityKey(envelope);
 }
 
 function relocationTargetRequirements(

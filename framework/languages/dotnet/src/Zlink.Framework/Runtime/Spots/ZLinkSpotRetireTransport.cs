@@ -1714,14 +1714,25 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 "SPOT authority changed before target dispatch opened."
             );
 
-        var snapshot = found.Snapshot;
+        await WriteTargetPhaseAsync(store, stage, found.Snapshot, phase, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async ValueTask<ZLinkAuthoritySnapshot> WriteTargetPhaseAsync(
+        IZLinkLocationRepository store,
+        TargetStage stage,
+        ZLinkAuthoritySnapshot snapshot,
+        ServiceWireCodec.RelocationPhase phase,
+        CancellationToken cancellationToken
+    )
+    {
         var relocation = snapshot.Relocation!;
         if (relocation.Phase >= phase)
-            return;
+            return snapshot;
 
         var result = await store
             .CompareExchangeAuthorityAsync(
-                spot.AuthorityKey,
+                stage.SpotParticipant.AuthorityKey,
                 snapshot.StoreVersion,
                 new ZLinkAuthorityMutation.Put(
                     snapshot.Payload,
@@ -1735,8 +1746,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (result is not ZLinkAuthorityCompareExchangeResult.Stored)
-            throw new ZLinkFrameworkException(
+        return result is ZLinkAuthorityCompareExchangeResult.Stored stored
+            ? stored.Snapshot
+            : throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"SPOT '{stage.Spot.Activation.SpotId}' dispatch phase update conflicted.",
                 ZLinkRetryAdvice.RetryAfterBackoff
@@ -1968,15 +1980,30 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         return await DiscardUnpublishedStageAsync(fence, stage).ConfigureAwait(false);
     }
 
-    private async ValueTask<bool> IsAuthorityNormalizedAsync(
+    private ValueTask NormalizeAuthorityAsync(
+        TargetStage stage,
+        CancellationToken cancellationToken
+    ) =>
+        ReleaseFinalRootAfterNormalizationAsync(
+            stage,
+            () => NormalizePublishedAuthoritiesAsync(stage, cancellationToken),
+            reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
+        );
+
+    private async ValueTask NormalizePublishedAuthoritiesAsync(
         TargetStage stage,
         CancellationToken cancellationToken
     )
     {
-        var authorityStore = registration.Locations.ResolveStore();
-        var localOwner = runtime.LocationLifecycle?.OwnerToken;
-        if (authorityStore is null || localOwner is not { } exactLocalOwner)
-            return false;
+        var authorityStore =
+            registration.Locations.ResolveStore()
+            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+        var targetOwner = StageOwner(stage);
+        var targetDescriptor = new ZLinkMeshNodeDescriptorKey(
+            stage.TargetMeshName,
+            stage.Node.Node.RoutingId
+        );
+        var inventory = Convert.ToHexString(stage.Envelope.InventoryDigest.Span).ToLowerInvariant();
         var reads = await Task.WhenAll(
                 stage.Envelope.Participants.Select(async participant =>
                     (
@@ -1991,182 +2018,81 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         foreach (var (participant, read) in reads)
         {
             if (
-                read is not ZLinkAuthorityReadResult.Found found
-                || found.Snapshot.ObjectGeneration != participant.ObjectGeneration
-                || participant.AuthorityOwnerGeneration is 0 or > long.MaxValue
-                || found.Snapshot.AuthorityOwnerGeneration is 0 or > long.MaxValue
-                || found.Snapshot.OwnerId != exactLocalOwner.OwnerId
-                || found.Snapshot.OwnerLeaseGeneration != exactLocalOwner.LeaseGeneration
-                || !ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
-                    found.Snapshot,
+                read is not ZLinkAuthorityReadResult.Found { Snapshot: var authority }
+                || authority.AuthorityOwnerGeneration
+                    != stage.TargetAuthorityOwnerGenerationFor(participant)
+            )
+                throw new ZLinkRelocationDataLostException(
+                    "Relocation authority differs from its staged publication."
+                );
+            if (
+                ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
+                    authority,
                     participant with
                     {
                         RecoveryPayload = stage.SourceRecoveries.GetValueOrDefault(
                             participant.AuthorityKey
                         ),
                     },
-                    new ZLinkMeshNodeDescriptorKey(stage.TargetMeshName, stage.Node.Node.RoutingId),
-                    stage.Node.Node.MeshStatus().LifecycleGeneration,
-                    exactLocalOwner,
-                    allowCurrentAuthorityGeneration: stage.TargetAuthorityOwnerGenerationFor(
-                        participant
-                    ) == participant.AuthorityOwnerGeneration
+                    targetDescriptor,
+                    stage.TargetNodeLifecycleGeneration,
+                    targetOwner,
+                    allowCurrentAuthorityGeneration: authority.AuthorityOwnerGeneration
+                        == participant.AuthorityOwnerGeneration
                 )
             )
-                return false;
-        }
-        stage.RememberAuthorityPublication(
-            reads.Select(static entry => new KeyValuePair<
-                ZLinkAuthorityKey,
-                ZLinkAuthoritySnapshot
-            >(
-                entry.Participant.AuthorityKey,
-                ((ZLinkAuthorityReadResult.Found)entry.Read).Snapshot
-            ))
-        );
-        return true;
-    }
+                continue;
+            if (!MatchesStageAuthority(stage, participant, authority, targetOwner, inventory))
+                throw new ZLinkRelocationDataLostException(
+                    "Relocation authority differs from its staged publication."
+                );
 
-    private async ValueTask NormalizeAuthorityAsync(
-        TargetStage stage,
-        CancellationToken cancellationToken
-    )
-    {
-        if (await IsAuthorityNormalizedAsync(stage, cancellationToken).ConfigureAwait(false))
-        {
-            await ReleaseFinalRootAfterNormalizationAsync(
-                    stage,
-                    authorityAlreadyNormalized: true,
-                    commitNormalization: null,
-                    reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
-                )
-                .ConfigureAwait(false);
-            return;
-        }
-        if (!stage.Envelope.CanonicalLogicalStream.IsEmpty)
-            await RecordTargetPhaseAsync(
-                    stage,
-                    ServiceWireCodec.RelocationPhase.Completed,
+            if (
+                participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
+                && !stage.Envelope.CanonicalLogicalStream.IsEmpty
+            )
+                authority = await WriteTargetPhaseAsync(
+                        authorityStore,
+                        stage,
+                        authority,
+                        ServiceWireCodec.RelocationPhase.Completed,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+            var result = await authorityStore
+                .CompareExchangeAuthorityAsync(
+                    participant.AuthorityKey,
+                    authority.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        BuildSteadyAuthorityPayload(participant.ObjectKind, authority.Payload),
+                        ZLinkAuthorityGenerationTransition.Preserve,
+                        TargetOwner: null,
+                        TargetAllocation: null
+                    )
+                    {
+                        ClearRelocation = true,
+                        Relocation = authority.Relocation,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        var authorityStore =
-            registration.Locations.ResolveStore()
-            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
-        var prepareRequest = stage.NormalizationPrepareRequest;
-        if (prepareRequest is null)
-        {
-            var localOwner =
-                runtime.LocationLifecycle?.OwnerToken
-                ?? throw new ZLinkConfigurationException("Location runtime is not registered.");
-            var participants = new List<ZLinkAggregateRelocationParticipant>(
-                stage.Envelope.Participants.Count
-            );
-            var authorities =
-                await ReadStagedAuthoritiesAsync(stage, cancellationToken).ConfigureAwait(false)
-                ?? throw new ZLinkRelocationDataLostException(
-                    "Relocation authorities differ from their staged publication."
+            if (result is not ZLinkAuthorityCompareExchangeResult.Stored)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"SPOT '{stage.Spot.Activation.SpotId}' steady authority normalization conflicted.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            foreach (var participant in stage.Envelope.Participants)
-            {
-                var authority = authorities[participant.AuthorityKey];
-                participants.Add(
-                    new ZLinkAggregateRelocationParticipant(
-                        participant,
-                        authority.StoreVersion,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        BuildSteadyAuthorityPayload(participant.ObjectKind, authority.Payload),
-                        ReadOnlyMemory<byte>.Empty
-                    )
-                );
-            }
-            var aggregateId = stage.Envelope.AggregateId;
-            var aggregateGeneration = checked(
-                stage.Envelope.AggregateGeneration
-                + (stage.Envelope.CanonicalLogicalStream.IsEmpty ? 1UL : 2UL)
-            );
-            var targetStatus = stage.Node.Node.MeshStatus();
-            const bool allowPreparingTarget = true;
-            prepareRequest = new ZLinkAggregatePrepareRequest(
-                aggregateId,
-                aggregateGeneration,
-                participants
-                    .Select(static participant => new ZLinkAggregateParticipant(
-                        participant.Envelope.AuthorityKey,
-                        participant.ExpectedStoreVersion,
-                        participant.OwnerTransition,
-                        participant.ApplicationAuthorityPayload,
-                        participant.MembershipMutation
-                    ))
-                    .ToArray(),
-                ZLinkAggregateInventoryDigest.Compute(participants),
-                new ZLinkMeshNodeDescriptorKey(stage.SourceMeshName, stage.Node.Node.RoutingId),
-                targetStatus.LifecycleGeneration,
-                new ZLinkCapacityVector(0, 0, null),
-                localOwner,
-                AllowPreparingTarget: allowPreparingTarget
-            )
-            {
-                ClearRelocation = true,
-            };
-            stage.SetNormalizationPrepareRequest(prepareRequest);
         }
-        var prepare = await authorityStore
-            .PrepareAggregateAsync(prepareRequest, cancellationToken)
-            .ConfigureAwait(false);
-        var fence = prepare switch
-        {
-            ZLinkAggregatePrepareResult.Prepared value => value.Fence,
-            ZLinkAggregatePrepareResult.AlreadyPrepared value => value.Fence,
-            ZLinkAggregatePrepareResult.GenerationExhausted =>
-                throw new ZLinkAuthorityGenerationExhaustedException(
-                    "preparing SPOT steady authority normalization"
-                ),
-            _ => throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"SPOT '{stage.Spot.Activation.SpotId}' steady authority normalization conflicted.",
-                ZLinkRetryAdvice.RetryAfterBackoff
-            ),
-        };
-        await ReleaseFinalRootAfterNormalizationAsync(
-                stage,
-                authorityAlreadyNormalized: false,
-                () => authorityStore.CommitAggregateAsync(fence, cancellationToken),
-                reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
-            )
-            .ConfigureAwait(false);
     }
 
     internal static async ValueTask ReleaseFinalRootAfterNormalizationAsync(
         TargetStage stage,
-        bool authorityAlreadyNormalized,
-        Func<ValueTask<ZLinkAggregateCommitResult>>? commitNormalization,
+        Func<ValueTask> normalizeAuthority,
         Func<string, ValueTask> deleteRoot
     )
     {
-        ArgumentNullException.ThrowIfNull(stage);
-        ArgumentNullException.ThrowIfNull(deleteRoot);
-        if (!authorityAlreadyNormalized)
-        {
-            ArgumentNullException.ThrowIfNull(commitNormalization);
-            var commit = await commitNormalization().ConfigureAwait(false);
-            if (commit == ZLinkAggregateCommitResult.GenerationExhausted)
-                throw new ZLinkAuthorityGenerationExhaustedException(
-                    "committing SPOT steady authority normalization"
-                );
-            if (
-                commit
-                is not (
-                    ZLinkAggregateCommitResult.Committed
-                    or ZLinkAggregateCommitResult.AlreadyCommitted
-                )
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    "SPOT steady authority normalization failed.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-        }
+        await normalizeAuthority().ConfigureAwait(false);
         // Wake the next Join when Store normalization is confirmed.
         stage.Terminal.TrySetResult();
         if (stage.GetFinalRoot() is { } root)
@@ -2665,14 +2591,7 @@ internal sealed record TargetStage(
         ulong
     > _preparedActorAuthorityOwnerGenerations = ActorTargetAuthorityOwnerGenerations;
     private FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>? _authorityPublication;
-    private ZLinkAggregatePrepareRequest? _normalizationPrepareRequest;
     internal bool HasAuthorityPublication => _authorityPublication is not null;
-    internal ZLinkAggregatePrepareRequest? NormalizationPrepareRequest =>
-        _normalizationPrepareRequest;
-
-    internal void SetNormalizationPrepareRequest(ZLinkAggregatePrepareRequest request) =>
-        _normalizationPrepareRequest = request;
-
     public ulong TargetAuthorityOwnerGeneration
     {
         get => ResolveAuthorityOwnerGeneration(SpotParticipant.AuthorityKey);
