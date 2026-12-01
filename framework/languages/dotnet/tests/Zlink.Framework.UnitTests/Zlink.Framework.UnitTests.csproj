@@ -202,6 +202,7 @@
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/AuthorityRelocationStateGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/AggregateInventoryGoldenConformanceTests.cs"/>
+        <Compile Include="Runtime/AggregateStorageAuthorityReadGoldenTests.cs"/>
         <Compile Include="Runtime/DeferredActorJoinContractTests.cs"/>
         <Compile Include="Runtime/ActorRelocationCompletionOrderingTests.cs"/>
         <Compile Include="Runtime/DirectReplyCompletionRegistryTests.cs"/>
@@ -286,6 +287,8 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
+        <!-- Generated with git archive framework-dotnet/v0.34.1 and verify.sh legacy-dump (DumpV0341FormatMigrationFixture). -->
+        <EmbeddedResource Include="Runtime/v0341-aggregate-rows.json" LogicalName="v0341-aggregate-rows.json"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
         <Compile Include="Runtime/ProviderRelocationRepositoryTests.cs"/>
         <Compile Include="Runtime/MessageFlowTracerTests.cs"/>
@@ -378,6 +381,7 @@
         <Compile Include="Runtime/RouteChangeProxy.cs"/>
         <Compile Include="Runtime/RelocationTargetShutdownTests.cs"/>
         <Compile Include="Runtime/ActorTargetForceStopIoTests.cs"/>
+        <Compile Include="Runtime/SpotTargetForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SpotRouteRecreateTests.cs"/>
         <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>

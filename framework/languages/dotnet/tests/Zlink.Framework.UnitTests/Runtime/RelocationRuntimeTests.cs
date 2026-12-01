@@ -1372,8 +1372,8 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .TryCleanupExpiredStageAsync(
                     stage,
-                    FailAuthorityRead,
-                    () =>
+                    _ => FailAuthorityRead(),
+                    _ =>
                     {
                         durableAbort = true;
                         return ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted);
@@ -1383,7 +1383,8 @@ public sealed partial class RelocationRuntimeTests
                     {
                         aborted = true;
                         return ValueTask.CompletedTask;
-                    }
+                    },
+                    static () => CancellationToken.None
                 )
                 .AsTask()
         );
@@ -1408,14 +1409,15 @@ public sealed partial class RelocationRuntimeTests
         var reads = 0;
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
-            () => ValueTask.FromResult(Interlocked.Increment(ref reads) > 1),
-            static () => ValueTask.FromResult(ZLinkAggregateAbortResult.Stale),
+            _ => ValueTask.FromResult(Interlocked.Increment(ref reads) > 1),
+            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Stale),
             () => removed = true,
             () =>
             {
                 aborted = true;
                 return ValueTask.CompletedTask;
-            }
+            },
+            static () => CancellationToken.None
         );
 
         Assert.False(cleaned);
@@ -1523,14 +1525,15 @@ public sealed partial class RelocationRuntimeTests
 
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
-            static () => ValueTask.FromResult(false),
-            static () => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+            static _ => ValueTask.FromResult(false),
+            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
             () => removed = true,
             () =>
             {
                 aborted = true;
                 return ValueTask.CompletedTask;
-            }
+            },
+            static () => CancellationToken.None
         );
 
         Assert.True(cleaned);
@@ -1548,10 +1551,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .TryCleanupExpiredStageAsync(
                     stage,
-                    static () => ValueTask.FromResult(false),
-                    static () => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+                    static _ => ValueTask.FromResult(false),
+                    static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
                     () => removed = true,
-                    static () => ValueTask.FromException(new IOException("child cleanup failed"))
+                    static () => ValueTask.FromException(new IOException("child cleanup failed")),
+                    static () => CancellationToken.None
                 )
                 .AsTask()
         );
@@ -1579,38 +1583,28 @@ public sealed partial class RelocationRuntimeTests
 
         await Assert.ThrowsAsync<IOException>(() =>
             stage
-                .RunAbortCleanupAsync(
-                    () =>
-                        Interlocked.Increment(ref attempts) == 1
-                            ? ValueTask.FromException(new IOException("actor rollback failed"))
-                            : ValueTask.CompletedTask,
-                    CancellationToken.None
+                .RunAbortCleanupAsync(() =>
+                    Interlocked.Increment(ref attempts) == 1
+                        ? ValueTask.FromException(new IOException("actor rollback failed"))
+                        : ValueTask.CompletedTask
                 )
                 .AsTask()
         );
 
         Assert.Equal(TargetStageAbortState.Aborting, stage.AbortState);
         Assert.True(
-            await stage.RunAbortCleanupAsync(
-                () =>
-                {
-                    Interlocked.Increment(ref attempts);
-                    return ValueTask.CompletedTask;
-                },
-                CancellationToken.None
-            )
+            await stage.RunAbortCleanupAsync(() =>
+            {
+                Interlocked.Increment(ref attempts);
+                return ValueTask.CompletedTask;
+            })
         );
         Assert.Equal(2, attempts);
         Assert.Equal(TargetStageAbortState.Aborted, stage.AbortState);
         target.CompleteStage(stage, TargetStageTerminalOutcome.Aborted);
         target.CompleteStage(stage, TargetStageTerminalOutcome.Aborted);
         Assert.Equal(1, target.TerminalTombstoneCount);
-        Assert.False(
-            await stage.RunAbortCleanupAsync(
-                static () => ValueTask.CompletedTask,
-                CancellationToken.None
-            )
-        );
+        Assert.False(await stage.RunAbortCleanupAsync(static () => ValueTask.CompletedTask));
     }
 
     [Fact]
@@ -1625,14 +1619,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     () =>
                     {
                         authorityNormalized = true;
-                        return new ValueTask<ZLinkAggregateCommitResult>(
-                            Task.FromException<ZLinkAggregateCommitResult>(
-                                new IOException("normalization response lost")
-                            )
+                        return ValueTask.FromException(
+                            new IOException("normalization response lost")
                         );
                     },
                     reference =>
@@ -1650,8 +1641,7 @@ public sealed partial class RelocationRuntimeTests
 
         await ZLinkSpotRetireTargetRuntime.ReleaseFinalRootAfterNormalizationAsync(
             stage,
-            authorityAlreadyNormalized: true,
-            commitNormalization: null,
+            static () => ValueTask.CompletedTask,
             reference =>
             {
                 Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
@@ -1686,9 +1676,10 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     static () =>
-                        ValueTask.FromResult(ZLinkAggregateCommitResult.GenerationExhausted),
+                        ValueTask.FromException(
+                            new ZLinkAuthorityGenerationExhaustedException("normalizing authority")
+                        ),
                     _ =>
                     {
                         deleted = true;
@@ -4987,7 +4978,7 @@ public sealed partial class RelocationRuntimeTests
                 DateTimeOffset.UtcNow
             )
             {
-                Relocation = request.ApplyRelocation(current: null),
+                Relocation = request.ApplyCommittedRelocation(current: null),
             };
         }
 

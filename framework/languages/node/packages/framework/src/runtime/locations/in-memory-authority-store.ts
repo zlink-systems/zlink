@@ -10,8 +10,10 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   commitAuthorityRelocation,
   encodeAuthorityAggregate,
+  replaceAuthorityRelocationAttempt,
   standaloneActorOwnerChange
 } from './authority-relocation-record';
+import { selectRelocationRepresentativeAuthorityKey } from './authority-key-codec';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { routingIdsEqual } from '../routing-id';
 import {
@@ -72,6 +74,7 @@ import {
 } from '../foundation/service-relocation-runtime';
 import { decodeServiceReadySpotAuthority } from '../foundation/service-authority-payload-codec';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
+import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
 
 const MAX_GENERATION = 0x7fff_ffff_ffff_ffffn;
@@ -934,10 +937,46 @@ export class ZLinkInMemoryAuthorityStore {
   ): Promise<ZLinkAggregatePrepareResult> {
     signal?.throwIfAborted();
     validateAggregateRequest(request);
+    if (
+      request.participants.some(({ relocation }) => relocation !== undefined) &&
+      request.representativeAuthorityKey?.value !==
+        selectRelocationRepresentativeAuthorityKey(
+          request.participants.map(({ authorityKey }) => authorityKey)
+        ).value
+    )
+      return { kind: 'conflict' };
     const aggregateKey = aggregateRecordKey(request.aggregateId.value, request.aggregateGeneration);
     const existing = this.aggregates.get(aggregateKey);
     if (existing !== undefined) {
       if (existing.state === 'prepared' && sameAggregateRequest(existing.request, request)) {
+        if (request.participants.every(({ relocation }) => relocation === undefined)) {
+          return { kind: 'alreadyPrepared', fence: existing.fence };
+        }
+        if (request.representativeAuthorityKey === undefined) return { kind: 'conflict' };
+        const representative = request.participants.find(
+          ({ authorityKey }) => authorityKey.value === request.representativeAuthorityKey!.value
+        );
+        if (representative === undefined) return { kind: 'conflict' };
+        const representativeRow = this.rows.get(representative.authorityKey.value);
+        if (representativeRow === undefined) return { kind: 'conflict' };
+        const currentRelocation = representativeRow.snapshot.relocation;
+        const replacement = replaceAuthorityRelocationAttempt(
+          currentRelocation,
+          representative.relocation
+        );
+        if (replacement !== undefined && replacement !== currentRelocation) {
+          if (this.storeVersion >= MAX_GENERATION) return { kind: 'generationExhausted' };
+          representativeRow.snapshot = {
+            ...representativeRow.snapshot,
+            storeVersion: version(++this.storeVersion),
+            relocation: replacement
+          };
+        } else if (
+          replacement === undefined &&
+          !(currentRelocation === undefined && representative.relocation === undefined)
+        ) {
+          return { kind: 'conflict' };
+        }
         return { kind: 'alreadyPrepared', fence: existing.fence };
       }
       return existing.state === 'committed' ? { kind: 'stale' } : { kind: 'conflict' };
@@ -993,7 +1032,9 @@ export class ZLinkInMemoryAuthorityStore {
 
   async commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
     signal?.throwIfAborted();
     const key = aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration);
@@ -1001,6 +1042,21 @@ export class ZLinkInMemoryAuthorityStore {
     if (aggregate === undefined) return { kind: 'stale' };
     if (aggregate.state === 'committed') return { kind: 'alreadyCommitted' };
     if (aggregate.state !== 'prepared') return { kind: 'stale' };
+    if (
+      aggregate.request.participants.some(
+        ({ relocation }) => relocation?.relocationId === fence.aggregateId.value
+      ) &&
+      (targetAttemptGeneration === undefined || representativeAuthorityKey === undefined)
+    )
+      return { kind: 'stale' };
+    if (
+      representativeAuthorityKey !== undefined &&
+      representativeAuthorityKey.value !==
+        selectRelocationRepresentativeAuthorityKey(
+          aggregate.request.participants.map(({ authorityKey }) => authorityKey)
+        ).value
+    )
+      return { kind: 'stale' };
     let versionsNeeded = 0n;
     let ownersNeeded = 0n;
     const rows: Array<{
@@ -1011,10 +1067,14 @@ export class ZLinkInMemoryAuthorityStore {
     }> = [];
     for (const participant of aggregate.request.participants) {
       const row = this.rows.get(participant.authorityKey.value);
+      const isRepresentative = participant.authorityKey.value === representativeAuthorityKey?.value;
+      const representativeAttemptChanged =
+        isRepresentative && row?.snapshot.relocation?.relocationId === fence.aggregateId.value;
       if (
         row === undefined ||
         row.snapshot.allocation.state !== 'active' ||
-        row.snapshot.storeVersion.value !== participant.expectedStoreVersion.value
+        (!representativeAttemptChanged &&
+          row.snapshot.storeVersion.value !== participant.expectedStoreVersion.value)
       ) {
         return { kind: 'stale' };
       }
@@ -1049,13 +1109,25 @@ export class ZLinkInMemoryAuthorityStore {
         return { kind: 'stale' };
       }
       versionsNeeded++;
+      const committedRelocation = commitAuthorityRelocation(
+        row.snapshot.relocation,
+        fence.aggregateId.value,
+        participant.authorityKey.value === representativeAuthorityKey?.value
+          ? targetAttemptGeneration
+          : undefined
+      );
+      if (
+        participant.authorityKey.value === representativeAuthorityKey?.value &&
+        row.snapshot.relocation !== undefined &&
+        (targetAttemptGeneration === undefined || committedRelocation === undefined)
+      ) {
+        return { kind: 'stale' };
+      }
       rows.push({
         participant,
         row,
         changesOwner: participant.ownerTransition === 'newOwner',
-        relocation:
-          commitAuthorityRelocation(row.snapshot.relocation, fence.aggregateId.value) ??
-          row.snapshot.relocation
+        relocation: committedRelocation ?? row.snapshot.relocation
       });
     }
     if (
@@ -1069,7 +1141,15 @@ export class ZLinkInMemoryAuthorityStore {
         ...row.snapshot,
         storeVersion: version(++this.storeVersion),
         relocation,
-        payload: Buffer.from(participant.authorityPayload)
+        payload: Buffer.from(
+          projectRelocationAuthorityPayload(participant.authorityPayload, {
+            owner: aggregate.request.targetOwner,
+            descriptor: aggregate.request.targetDescriptor,
+            nodeGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
+            objectGeneration: row.snapshot.objectGeneration,
+            ownerTransition: participant.ownerTransition
+          })
+        )
       };
       if (!changesOwner) {
         row.snapshot = snapshot;
@@ -1511,6 +1591,7 @@ function sameAggregateRequest(
   if (
     left.aggregateId.value !== right.aggregateId.value ||
     left.aggregateGeneration !== right.aggregateGeneration ||
+    left.representativeAuthorityKey?.value !== right.representativeAuthorityKey?.value ||
     !sameOwner(left.targetOwner, right.targetOwner) ||
     left.sealedInventoryDigest !== right.sealedInventoryDigest ||
     left.participants.length !== right.participants.length ||
@@ -1524,9 +1605,12 @@ function sameAggregateRequest(
     const other = right.participants[index]!;
     return (
       participant.authorityKey.value === other.authorityKey.value &&
-      participant.expectedStoreVersion.value === other.expectedStoreVersion.value &&
+      (participant.authorityKey.value === left.representativeAuthorityKey?.value ||
+        participant.expectedStoreVersion.value === other.expectedStoreVersion.value) &&
       participant.ownerTransition === other.ownerTransition &&
-      isDeepStrictEqual(participant.relocation, other.relocation) &&
+      (isDeepStrictEqual(participant.relocation, other.relocation) ||
+        replaceAuthorityRelocationAttempt(participant.relocation, other.relocation) !==
+          undefined) &&
       Buffer.from(participant.authorityPayload).equals(Buffer.from(other.authorityPayload)) &&
       Buffer.from(participant.membershipMutation).equals(Buffer.from(other.membershipMutation))
     );

@@ -69,7 +69,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     private int _reconciliationRunning;
     private TaskCompletionSource _reconciliationWake = NewReconciliationWake();
 
-    internal int ActiveStageCount => _staged.Values.OfType<TargetStage>().Count();
+    internal IReadOnlyList<TargetStage> ActiveStages =>
+        _staged.Values.OfType<TargetStage>().ToArray();
+
+    internal int ActiveStageCount => ActiveStages.Count;
 
     internal int TerminalTombstoneCount => _staged.Values.OfType<TargetStageTombstone>().Count();
 
@@ -758,15 +761,20 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare
     )
     {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+            runtime.ShutdownToken,
+            runtime.ForceStopToken
+        );
+        var cancellationToken = stop.Token;
         try
         {
             await Task.Delay(
                     registration.Locations.Options.RelocationCutoverWaitTimeout,
-                    runtime.ShutdownToken
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (runtime.ShutdownToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return;
         }
@@ -804,39 +812,29 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 //  The publish gate orders this read after any running target
                 //  commit of the same stage, so the target never reads its own
                 //  commit in progress as a moved fence.
-                await stage.PublishGate.WaitAsync(runtime.ShutdownToken).ConfigureAwait(false);
+                await stage.PublishGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
                     var settled =
                         Volatile.Read(ref stage.AuthorityPublished) == 0
                         && (
                             !IsStageOwnerLeaseValid(stage)
-                            || await ReadStageFenceAsync(
-                                    stage,
-                                    authorityStore,
-                                    runtime.ShutdownToken
-                                )
+                            || await ReadStageFenceAsync(stage, authorityStore, cancellationToken)
                                 .ConfigureAwait(false)
                                 == ZLinkRelocationTargetFenceReading.FenceChanged
                         );
-                    if (
-                        await EndUnverifiedTargetAsync(fence, stage, settled, runtime.ShutdownToken)
-                            .ConfigureAwait(false)
-                    )
+                    if (await EndUnverifiedTargetAsync(fence, stage, settled).ConfigureAwait(false))
                         return;
                 }
                 finally
                 {
                     stage.PublishGate.Release();
                 }
-                await Task.Delay(
-                        registration.Locations.Options.PollingInterval,
-                        runtime.ShutdownToken
-                    )
+                await Task.Delay(registration.Locations.Options.PollingInterval, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (runtime.ShutdownToken.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (ZLinkRelocationDataLostException exception)
         {
             ZLinkFrameworkDebugLog.TaskFailure("canonical-relocation-target-fence", exception);
@@ -871,8 +869,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                                 stage.Envelope.AggregateId,
                                 stage.Envelope.AggregateGeneration
                             ),
-                            stage,
-                            CancellationToken.None
+                            stage
                         )
                         .ConfigureAwait(false)
                 )
@@ -881,28 +878,33 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         }
     }
 
-    internal async ValueTask DrainTargetAttemptsAsync(CancellationToken cancellationToken)
+    internal async ValueTask DrainTargetAttemptsAsync(CancellationToken forceStopToken)
     {
         foreach (var pair in _staged.ToArray())
         {
             if (pair.Value is not TargetStage stage)
                 continue;
-            await stage.PublishGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await stage.PublishGate.WaitAsync().ConfigureAwait(false);
             try
             {
                 if (
-                    !await EndUnverifiedTargetAsync(
-                            pair.Key,
-                            stage,
-                            fenceSettled: false,
-                            cancellationToken
-                        )
+                    await EndUnverifiedTargetAsync(pair.Key, stage, fenceSettled: false)
                         .ConfigureAwait(false)
                 )
+                    continue;
+
+                try
                 {
-                    await stage.WaitForAdmittedWorkAsync(cancellationToken).ConfigureAwait(false);
-                    await CompleteInboundThenNormalizeCoreAsync(stage, cancellationToken)
+                    await stage.WaitForAdmittedWorkAsync(forceStopToken).ConfigureAwait(false);
+                    await CompleteInboundThenNormalizeCoreAsync(stage, forceStopToken)
                         .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (forceStopToken.IsCancellationRequested)
+                {
+                    // The activation owns published work and its bounded teardown.
+                    // Finish the local attempt without changing published authority.
+                    if (_staged.TryRemove(pair))
+                        stage.Terminal.TrySetCanceled(forceStopToken);
                 }
             }
             finally
@@ -917,8 +919,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     private async ValueTask<bool> EndUnverifiedTargetAsync(
         ZLinkAggregateFence fence,
         TargetStage stage,
-        bool fenceSettled,
-        CancellationToken cancellationToken
+        bool fenceSettled
     )
     {
         if (!_staged.TryGetValue(fence, out var current) || !ReferenceEquals(current, stage))
@@ -927,12 +928,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return false;
         if (runtime.DrainAdmission.IsSealedForShutdown)
         {
-            return await AbortLocalTargetStageAsync(fence, stage, cancellationToken)
-                .ConfigureAwait(false);
+            return await AbortLocalTargetStageAsync(fence, stage).ConfigureAwait(false);
         }
         return fenceSettled
-            && await DiscardUnpublishedStageAsync(fence, stage, cancellationToken)
-                .ConfigureAwait(false);
+            && await DiscardUnpublishedStageAsync(fence, stage).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -942,23 +941,32 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     /// </summary>
     private ValueTask<bool> DiscardUnpublishedStageAsync(
         ZLinkAggregateFence fence,
+        TargetStage stage
+    ) =>
+        RunStageAbortCleanupAsync(
+            fence,
+            stage,
+            () => TryCompleteStage(fence, stage, TargetStageTerminalOutcome.Aborted)
+        );
+
+    private ValueTask<bool> RunStageAbortCleanupAsync(
+        ZLinkAggregateFence fence,
         TargetStage stage,
-        CancellationToken cancellationToken
+        Func<bool> remove
     )
     {
         var authorityStore =
             registration.Locations.ResolveStore()
             ?? throw new ZLinkConfigurationException("Location Store is not registered.");
-        return stage.RunAbortCleanupAsync(
-            () =>
-                TryCleanupExpiredStageAsync(
-                    stage,
-                    () => ConfirmStageAuthorityAsync(stage, CancellationToken.None),
-                    () => authorityStore.AbortAggregateAsync(fence, CancellationToken.None),
-                    () => TryCompleteStage(fence, stage, TargetStageTerminalOutcome.Aborted),
-                    () => runtime.AbortInboundSpotAggregateAsync(stage)
-                ),
-            cancellationToken
+        return stage.RunAbortCleanupAsync(() =>
+            TryCleanupExpiredStageAsync(
+                stage,
+                forceStopToken => ConfirmStageAuthorityAsync(stage, forceStopToken),
+                forceStopToken => authorityStore.AbortAggregateAsync(fence, forceStopToken),
+                remove,
+                () => runtime.AbortInboundSpotAggregateAsync(stage),
+                () => runtime.ForceStopToken
+            )
         );
     }
 
@@ -1013,11 +1021,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             DecodeRelocationId(cutover.RelocationId),
             cutover.TargetAttemptGeneration
         );
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            runtime.ForceStopToken
+        );
+        cancellationToken = stop.Token;
         await stage.PublishGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (
-                await EndUnverifiedTargetAsync(fence, stage, fenceSettled: false, cancellationToken)
+                await EndUnverifiedTargetAsync(fence, stage, fenceSettled: false)
                     .ConfigureAwait(false)
             )
                 return;
@@ -1035,8 +1048,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                             or ZLinkRelocationReplyBatchLimitException
                 )
             {
-                _ = await DiscardUnpublishedStageAsync(fence, stage, cancellationToken)
-                    .ConfigureAwait(false);
+                _ = await DiscardUnpublishedStageAsync(fence, stage).ConfigureAwait(false);
                 if (error is ZLinkRelocationReplyBatchLimitException reservation)
                     throw reservation.ToFrameworkException();
                 throw;
@@ -1287,6 +1299,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         Action? dispatchOpened = null
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!await ConfirmStageAuthorityAsync(stage, cancellationToken).ConfigureAwait(false))
             return false;
 
@@ -1701,14 +1714,25 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 "SPOT authority changed before target dispatch opened."
             );
 
-        var snapshot = found.Snapshot;
+        await WriteTargetPhaseAsync(store, stage, found.Snapshot, phase, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async ValueTask<ZLinkAuthoritySnapshot> WriteTargetPhaseAsync(
+        IZLinkLocationRepository store,
+        TargetStage stage,
+        ZLinkAuthoritySnapshot snapshot,
+        ServiceWireCodec.RelocationPhase phase,
+        CancellationToken cancellationToken
+    )
+    {
         var relocation = snapshot.Relocation!;
         if (relocation.Phase >= phase)
-            return;
+            return snapshot;
 
         var result = await store
             .CompareExchangeAuthorityAsync(
-                spot.AuthorityKey,
+                stage.SpotParticipant.AuthorityKey,
                 snapshot.StoreVersion,
                 new ZLinkAuthorityMutation.Put(
                     snapshot.Payload,
@@ -1722,8 +1746,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (result is not ZLinkAuthorityCompareExchangeResult.Stored)
-            throw new ZLinkFrameworkException(
+        return result is ZLinkAuthorityCompareExchangeResult.Stored stored
+            ? stored.Snapshot
+            : throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"SPOT '{stage.Spot.Activation.SpotId}' dispatch phase update conflicted.",
                 ZLinkRetryAdvice.RetryAfterBackoff
@@ -1915,18 +1940,14 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
     private ValueTask<bool> AbortLocalTargetStageAsync(
         ZLinkAggregateFence fence,
-        TargetStage stage,
-        CancellationToken cancellationToken
+        TargetStage stage
     ) =>
-        stage.RunAbortCleanupAsync(
-            async () =>
-            {
-                // Local disposal neither changes Store authority nor resumes the source.
-                await AbortTargetStageAsync(stage).ConfigureAwait(false);
-                return TryCompleteStage(fence, stage, TargetStageTerminalOutcome.Aborted);
-            },
-            cancellationToken
-        );
+        stage.RunAbortCleanupAsync(async () =>
+        {
+            // Local disposal neither changes Store authority nor resumes the source.
+            await AbortTargetStageAsync(stage).ConfigureAwait(false);
+            return TryCompleteStage(fence, stage, TargetStageTerminalOutcome.Aborted);
+        });
 
     private async ValueTask AbortTargetStageAsync(TargetStage stage)
     {
@@ -1956,19 +1977,33 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             || Volatile.Read(ref stage.Published) != 0
         )
             return false;
-        return await DiscardUnpublishedStageAsync(fence, stage, cancellationToken)
-            .ConfigureAwait(false);
+        return await DiscardUnpublishedStageAsync(fence, stage).ConfigureAwait(false);
     }
 
-    private async ValueTask<bool> IsAuthorityNormalizedAsync(
+    private ValueTask NormalizeAuthorityAsync(
+        TargetStage stage,
+        CancellationToken cancellationToken
+    ) =>
+        ReleaseFinalRootAfterNormalizationAsync(
+            stage,
+            () => NormalizePublishedAuthoritiesAsync(stage, cancellationToken),
+            reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
+        );
+
+    private async ValueTask NormalizePublishedAuthoritiesAsync(
         TargetStage stage,
         CancellationToken cancellationToken
     )
     {
-        var authorityStore = registration.Locations.ResolveStore();
-        var localOwner = runtime.LocationLifecycle?.OwnerToken;
-        if (authorityStore is null || localOwner is not { } exactLocalOwner)
-            return false;
+        var authorityStore =
+            registration.Locations.ResolveStore()
+            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+        var targetOwner = StageOwner(stage);
+        var targetDescriptor = new ZLinkMeshNodeDescriptorKey(
+            stage.TargetMeshName,
+            stage.Node.Node.RoutingId
+        );
+        var inventory = Convert.ToHexString(stage.Envelope.InventoryDigest.Span).ToLowerInvariant();
         var reads = await Task.WhenAll(
                 stage.Envelope.Participants.Select(async participant =>
                     (
@@ -1983,182 +2018,81 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         foreach (var (participant, read) in reads)
         {
             if (
-                read is not ZLinkAuthorityReadResult.Found found
-                || found.Snapshot.ObjectGeneration != participant.ObjectGeneration
-                || participant.AuthorityOwnerGeneration is 0 or > long.MaxValue
-                || found.Snapshot.AuthorityOwnerGeneration is 0 or > long.MaxValue
-                || found.Snapshot.OwnerId != exactLocalOwner.OwnerId
-                || found.Snapshot.OwnerLeaseGeneration != exactLocalOwner.LeaseGeneration
-                || !ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
-                    found.Snapshot,
+                read is not ZLinkAuthorityReadResult.Found { Snapshot: var authority }
+                || authority.AuthorityOwnerGeneration
+                    != stage.TargetAuthorityOwnerGenerationFor(participant)
+            )
+                throw new ZLinkRelocationDataLostException(
+                    "Relocation authority differs from its staged publication."
+                );
+            if (
+                ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
+                    authority,
                     participant with
                     {
                         RecoveryPayload = stage.SourceRecoveries.GetValueOrDefault(
                             participant.AuthorityKey
                         ),
                     },
-                    new ZLinkMeshNodeDescriptorKey(stage.TargetMeshName, stage.Node.Node.RoutingId),
-                    stage.Node.Node.MeshStatus().LifecycleGeneration,
-                    exactLocalOwner,
-                    allowCurrentAuthorityGeneration: stage.TargetAuthorityOwnerGenerationFor(
-                        participant
-                    ) == participant.AuthorityOwnerGeneration
+                    targetDescriptor,
+                    stage.TargetNodeLifecycleGeneration,
+                    targetOwner,
+                    allowCurrentAuthorityGeneration: authority.AuthorityOwnerGeneration
+                        == participant.AuthorityOwnerGeneration
                 )
             )
-                return false;
-        }
-        stage.RememberAuthorityPublication(
-            reads.Select(static entry => new KeyValuePair<
-                ZLinkAuthorityKey,
-                ZLinkAuthoritySnapshot
-            >(
-                entry.Participant.AuthorityKey,
-                ((ZLinkAuthorityReadResult.Found)entry.Read).Snapshot
-            ))
-        );
-        return true;
-    }
+                continue;
+            if (!MatchesStageAuthority(stage, participant, authority, targetOwner, inventory))
+                throw new ZLinkRelocationDataLostException(
+                    "Relocation authority differs from its staged publication."
+                );
 
-    private async ValueTask NormalizeAuthorityAsync(
-        TargetStage stage,
-        CancellationToken cancellationToken
-    )
-    {
-        if (await IsAuthorityNormalizedAsync(stage, cancellationToken).ConfigureAwait(false))
-        {
-            await ReleaseFinalRootAfterNormalizationAsync(
-                    stage,
-                    authorityAlreadyNormalized: true,
-                    commitNormalization: null,
-                    reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
-                )
-                .ConfigureAwait(false);
-            return;
-        }
-        if (!stage.Envelope.CanonicalLogicalStream.IsEmpty)
-            await RecordTargetPhaseAsync(
-                    stage,
-                    ServiceWireCodec.RelocationPhase.Completed,
+            if (
+                participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
+                && !stage.Envelope.CanonicalLogicalStream.IsEmpty
+            )
+                authority = await WriteTargetPhaseAsync(
+                        authorityStore,
+                        stage,
+                        authority,
+                        ServiceWireCodec.RelocationPhase.Completed,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+            var result = await authorityStore
+                .CompareExchangeAuthorityAsync(
+                    participant.AuthorityKey,
+                    authority.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        BuildSteadyAuthorityPayload(participant.ObjectKind, authority.Payload),
+                        ZLinkAuthorityGenerationTransition.Preserve,
+                        TargetOwner: null,
+                        TargetAllocation: null
+                    )
+                    {
+                        ClearRelocation = true,
+                        Relocation = authority.Relocation,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        var authorityStore =
-            registration.Locations.ResolveStore()
-            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
-        var prepareRequest = stage.NormalizationPrepareRequest;
-        if (prepareRequest is null)
-        {
-            var localOwner =
-                runtime.LocationLifecycle?.OwnerToken
-                ?? throw new ZLinkConfigurationException("Location runtime is not registered.");
-            var participants = new List<ZLinkAggregateRelocationParticipant>(
-                stage.Envelope.Participants.Count
-            );
-            var authorities =
-                await ReadStagedAuthoritiesAsync(stage, cancellationToken).ConfigureAwait(false)
-                ?? throw new ZLinkRelocationDataLostException(
-                    "Relocation authorities differ from their staged publication."
+            if (result is not ZLinkAuthorityCompareExchangeResult.Stored)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"SPOT '{stage.Spot.Activation.SpotId}' steady authority normalization conflicted.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            foreach (var participant in stage.Envelope.Participants)
-            {
-                var authority = authorities[participant.AuthorityKey];
-                participants.Add(
-                    new ZLinkAggregateRelocationParticipant(
-                        participant,
-                        authority.StoreVersion,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        BuildSteadyAuthorityPayload(participant.ObjectKind, authority.Payload),
-                        ReadOnlyMemory<byte>.Empty
-                    )
-                );
-            }
-            var aggregateId = stage.Envelope.AggregateId;
-            var aggregateGeneration = checked(
-                stage.Envelope.AggregateGeneration
-                + (stage.Envelope.CanonicalLogicalStream.IsEmpty ? 1UL : 2UL)
-            );
-            var targetStatus = stage.Node.Node.MeshStatus();
-            const bool allowPreparingTarget = true;
-            prepareRequest = new ZLinkAggregatePrepareRequest(
-                aggregateId,
-                aggregateGeneration,
-                participants
-                    .Select(static participant => new ZLinkAggregateParticipant(
-                        participant.Envelope.AuthorityKey,
-                        participant.ExpectedStoreVersion,
-                        participant.OwnerTransition,
-                        participant.ApplicationAuthorityPayload,
-                        participant.MembershipMutation
-                    ))
-                    .ToArray(),
-                ZLinkAggregateInventoryDigest.Compute(participants),
-                new ZLinkMeshNodeDescriptorKey(stage.SourceMeshName, stage.Node.Node.RoutingId),
-                targetStatus.LifecycleGeneration,
-                new ZLinkCapacityVector(0, 0, null),
-                localOwner,
-                AllowPreparingTarget: allowPreparingTarget
-            )
-            {
-                ClearRelocation = true,
-            };
-            stage.SetNormalizationPrepareRequest(prepareRequest);
         }
-        var prepare = await authorityStore
-            .PrepareAggregateAsync(prepareRequest, cancellationToken)
-            .ConfigureAwait(false);
-        var fence = prepare switch
-        {
-            ZLinkAggregatePrepareResult.Prepared value => value.Fence,
-            ZLinkAggregatePrepareResult.AlreadyPrepared value => value.Fence,
-            ZLinkAggregatePrepareResult.GenerationExhausted =>
-                throw new ZLinkAuthorityGenerationExhaustedException(
-                    "preparing SPOT steady authority normalization"
-                ),
-            _ => throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"SPOT '{stage.Spot.Activation.SpotId}' steady authority normalization conflicted.",
-                ZLinkRetryAdvice.RetryAfterBackoff
-            ),
-        };
-        await ReleaseFinalRootAfterNormalizationAsync(
-                stage,
-                authorityAlreadyNormalized: false,
-                () => authorityStore.CommitAggregateAsync(fence, cancellationToken),
-                reference => DeleteFinalRootBestEffortAsync(reference, cancellationToken)
-            )
-            .ConfigureAwait(false);
     }
 
     internal static async ValueTask ReleaseFinalRootAfterNormalizationAsync(
         TargetStage stage,
-        bool authorityAlreadyNormalized,
-        Func<ValueTask<ZLinkAggregateCommitResult>>? commitNormalization,
+        Func<ValueTask> normalizeAuthority,
         Func<string, ValueTask> deleteRoot
     )
     {
-        ArgumentNullException.ThrowIfNull(stage);
-        ArgumentNullException.ThrowIfNull(deleteRoot);
-        if (!authorityAlreadyNormalized)
-        {
-            ArgumentNullException.ThrowIfNull(commitNormalization);
-            var commit = await commitNormalization().ConfigureAwait(false);
-            if (commit == ZLinkAggregateCommitResult.GenerationExhausted)
-                throw new ZLinkAuthorityGenerationExhaustedException(
-                    "committing SPOT steady authority normalization"
-                );
-            if (
-                commit
-                is not (
-                    ZLinkAggregateCommitResult.Committed
-                    or ZLinkAggregateCommitResult.AlreadyCommitted
-                )
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    "SPOT steady authority normalization failed.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-        }
+        await normalizeAuthority().ConfigureAwait(false);
         // Wake the next Join when Store normalization is confirmed.
         stage.Terminal.TrySetResult();
         if (stage.GetFinalRoot() is { } root)
@@ -2311,6 +2245,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
+        var forceStopToken = runtime?.ForceStopToken ?? CancellationToken.None;
+        using var forceStop = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            forceStopToken
+        );
+        cancellationToken = forceStop.Token;
         await stage.PublishGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -2334,6 +2274,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     {
         if (Volatile.Read(ref stage.AuthorityPublished) != 0)
             return true;
+        cancellationToken.ThrowIfCancellationRequested();
         var authorities = await ReadStagedAuthoritiesAsync(stage, cancellationToken)
             .ConfigureAwait(false);
         if (authorities is null)
@@ -2379,34 +2320,17 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 !_staged.TryGetValue(entry.Key, out var current) || !ReferenceEquals(current, stage)
             )
                 continue;
-            var authorityStore =
-                registration.Locations.ResolveStore()
-                ?? throw new ZLinkConfigurationException("Location Store is not registered.");
-            _ = await stage
-                .RunAbortCleanupAsync(
+            _ = await RunStageAbortCleanupAsync(
+                    entry.Key,
+                    stage,
                     () =>
-                        TryCleanupExpiredStageAsync(
+                        TryCompleteStage(
+                            entry.Key,
                             stage,
-                            () => ConfirmStageAuthorityAsync(stage, CancellationToken.None),
-                            () =>
-                                authorityStore.AbortAggregateAsync(
-                                    new ZLinkAggregateFence(
-                                        stage.Envelope.AggregateId,
-                                        stage.Envelope.AggregateGeneration
-                                    ),
-                                    CancellationToken.None
-                                ),
-                            () =>
-                                TryCompleteStage(
-                                    entry.Key,
-                                    stage,
-                                    Volatile.Read(ref stage.Published) == 0
-                                        ? TargetStageTerminalOutcome.Aborted
-                                        : TargetStageTerminalOutcome.Completed
-                                ),
-                            () => runtime.AbortInboundSpotAggregateAsync(stage)
-                        ),
-                    CancellationToken.None
+                            Volatile.Read(ref stage.Published) == 0
+                                ? TargetStageTerminalOutcome.Aborted
+                                : TargetStageTerminalOutcome.Completed
+                        )
                 )
                 .ConfigureAwait(false);
         }
@@ -2414,10 +2338,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
     internal static async ValueTask<bool> TryCleanupExpiredStageAsync(
         TargetStage stage,
-        Func<ValueTask<bool>> reconcileAuthority,
-        Func<ValueTask<ZLinkAggregateAbortResult>> abortAggregate,
+        Func<CancellationToken, ValueTask<bool>> reconcileAuthority,
+        Func<CancellationToken, ValueTask<ZLinkAggregateAbortResult>> abortAggregate,
         Func<bool> remove,
-        Func<ValueTask> abort
+        Func<ValueTask> abort,
+        Func<CancellationToken> getForceStopToken
     )
     {
         ArgumentNullException.ThrowIfNull(stage);
@@ -2425,25 +2350,36 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ArgumentNullException.ThrowIfNull(abortAggregate);
         ArgumentNullException.ThrowIfNull(remove);
         ArgumentNullException.ThrowIfNull(abort);
+        ArgumentNullException.ThrowIfNull(getForceStopToken);
         if (Volatile.Read(ref stage.Published) == 0)
         {
-            var published = await reconcileAuthority().ConfigureAwait(false);
-            if (published || Volatile.Read(ref stage.AuthorityPublished) != 0)
-                return false;
-            var durableAbort = await abortAggregate().ConfigureAwait(false);
-            if (durableAbort == ZLinkAggregateAbortResult.Stale)
+            var forceStopToken = getForceStopToken();
+            try
             {
-                _ = await reconcileAuthority().ConfigureAwait(false);
+                var published = await reconcileAuthority(forceStopToken).ConfigureAwait(false);
+                if (published || Volatile.Read(ref stage.AuthorityPublished) != 0)
+                    return false;
+                forceStopToken.ThrowIfCancellationRequested();
+                var durableAbort = await abortAggregate(forceStopToken).ConfigureAwait(false);
+                if (durableAbort == ZLinkAggregateAbortResult.Stale)
+                {
+                    _ = await reconcileAuthority(forceStopToken).ConfigureAwait(false);
+                    return false;
+                }
+                if (
+                    durableAbort
+                    is not (
+                        ZLinkAggregateAbortResult.Aborted
+                        or ZLinkAggregateAbortResult.AlreadyAborted
+                    )
+                )
+                    return false;
+            }
+            catch (OperationCanceledException) when (forceStopToken.IsCancellationRequested)
+            {
+                // Release the shared claim so shutdown can finish local cleanup.
                 return false;
             }
-            if (
-                durableAbort
-                is not (
-                    ZLinkAggregateAbortResult.Aborted
-                    or ZLinkAggregateAbortResult.AlreadyAborted
-                )
-            )
-                return false;
         }
         if (Volatile.Read(ref stage.Published) == 0)
             await abort().ConfigureAwait(false);
@@ -2655,14 +2591,7 @@ internal sealed record TargetStage(
         ulong
     > _preparedActorAuthorityOwnerGenerations = ActorTargetAuthorityOwnerGenerations;
     private FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>? _authorityPublication;
-    private ZLinkAggregatePrepareRequest? _normalizationPrepareRequest;
     internal bool HasAuthorityPublication => _authorityPublication is not null;
-    internal ZLinkAggregatePrepareRequest? NormalizationPrepareRequest =>
-        _normalizationPrepareRequest;
-
-    internal void SetNormalizationPrepareRequest(ZLinkAggregatePrepareRequest request) =>
-        _normalizationPrepareRequest = request;
-
     public ulong TargetAuthorityOwnerGeneration
     {
         get => ResolveAuthorityOwnerGeneration(SpotParticipant.AuthorityKey);
@@ -2831,32 +2760,22 @@ internal sealed record TargetStage(
         ZLinkRelocationParticipantEnvelope participant
     ) => ResolveAuthorityOwnerGeneration(participant.AuthorityKey);
 
-    internal async ValueTask<bool> RunAbortCleanupAsync(
-        Func<ValueTask> cleanup,
-        CancellationToken cancellationToken
-    )
+    internal async ValueTask<bool> RunAbortCleanupAsync(Func<ValueTask> cleanup)
     {
         ArgumentNullException.ThrowIfNull(cleanup);
-        return await RunAbortCleanupAsync(
-                async () =>
-                {
-                    await cleanup().ConfigureAwait(false);
-                    return true;
-                },
-                cancellationToken
-            )
+        return await RunAbortCleanupAsync(async () =>
+            {
+                await cleanup().ConfigureAwait(false);
+                return true;
+            })
             .ConfigureAwait(false);
     }
 
-    internal async ValueTask<bool> RunAbortCleanupAsync(
-        Func<ValueTask<bool>> cleanup,
-        CancellationToken cancellationToken
-    )
+    internal async ValueTask<bool> RunAbortCleanupAsync(Func<ValueTask<bool>> cleanup)
     {
         ArgumentNullException.ThrowIfNull(cleanup);
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             var preparation = await _lane.RunAsync(PrepareAbortCleanup).ConfigureAwait(false);
             if (preparation.Completed)
                 return false;

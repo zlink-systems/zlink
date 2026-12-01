@@ -58,6 +58,14 @@ internal sealed record ZLinkAuthorityRelocation(
         [property: JsonPropertyOrder(4)] string ExpectedStoreVersion
     ) : Fence(NodeRid, NodeGeneration, OwnerId, OwnerLeaseGeneration);
 
+    internal ZLinkAuthorityRelocation ProjectCommitted() =>
+        Phase == ServiceWireCodec.RelocationPhase.Prepared
+            ? this with
+            {
+                Phase = ServiceWireCodec.RelocationPhase.Committed,
+            }
+            : this;
+
     internal static ZLinkCanonicalRelocationAuthorityState? FinishingTarget(
         ZLinkAuthoritySnapshot snapshot
     ) =>
@@ -257,6 +265,80 @@ internal static class ZLinkAuthorityAggregateCodec
         "authorityPayloadSha256",
         "membershipMutationSha256",
     ];
+
+    internal sealed record ParticipantMarker(
+        ZLinkAggregateFence Fence,
+        int Index,
+        string ExpectedStoreVersion,
+        ZLinkAuthorityGenerationTransition OwnerTransition,
+        ulong TargetAuthorityOwnerGeneration,
+        string AuthorityPayloadSha256,
+        string MembershipMutationSha256
+    );
+
+    internal static ParticipantMarker? ReadParticipant(JsonElement aggregate)
+    {
+        if (!aggregate.TryGetProperty("aggregateId", out _))
+            return null;
+        var id = Text(aggregate, "aggregateId");
+        if (
+            !Guid.TryParseExact(id, "D", out var aggregateId)
+            || aggregateId == Guid.Empty
+            || aggregateId.ToString("D") != id
+            || !aggregate.TryGetProperty("index", out var indexValue)
+            || indexValue.ValueKind != JsonValueKind.Number
+            || !indexValue.TryGetInt32(out var index)
+            || index < 0
+        )
+            throw InvalidRecord();
+        return new(
+            new(aggregateId, NonZero(aggregate, "aggregateGeneration")),
+            index,
+            Text(aggregate, "expectedStoreVersion"),
+            Text(aggregate, "ownerTransition") switch
+            {
+                "preserve" => ZLinkAuthorityGenerationTransition.Preserve,
+                "newOwner" => ZLinkAuthorityGenerationTransition.NewOwner,
+                _ => throw InvalidRecord(),
+            },
+            NonZero(aggregate, "targetAuthorityOwnerGeneration"),
+            Hash(aggregate, "authorityPayloadSha256"),
+            Hash(aggregate, "membershipMutationSha256")
+        );
+    }
+
+    internal static JsonElement? WithParticipant(JsonElement? aggregate, ParticipantMarker? marker)
+    {
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (aggregate is { } current && current.TryGetProperty("relocation", out var relocation))
+            fields.Add("relocation", relocation);
+        if (marker is not null)
+        {
+            var properties = JsonSerializer.SerializeToElement(
+                new
+                {
+                    aggregateId = marker.Fence.AggregateId.ToString("D"),
+                    aggregateGeneration = marker.Fence.AggregateGeneration.ToString(
+                        CultureInfo.InvariantCulture
+                    ),
+                    index = marker.Index,
+                    expectedStoreVersion = marker.ExpectedStoreVersion,
+                    ownerTransition = marker.OwnerTransition
+                    == ZLinkAuthorityGenerationTransition.NewOwner
+                        ? "newOwner"
+                        : "preserve",
+                    targetAuthorityOwnerGeneration = marker.TargetAuthorityOwnerGeneration.ToString(
+                        CultureInfo.InvariantCulture
+                    ),
+                    authorityPayloadSha256 = marker.AuthorityPayloadSha256,
+                    membershipMutationSha256 = marker.MembershipMutationSha256,
+                }
+            );
+            foreach (var property in properties.EnumerateObject())
+                fields.Add(property.Name, property.Value);
+        }
+        return fields.Count == 0 ? null : JsonSerializer.SerializeToElement(fields);
+    }
 
     internal static ZLinkAuthorityRelocation? Read(JsonElement aggregate)
     {

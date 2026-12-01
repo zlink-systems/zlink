@@ -311,32 +311,19 @@ task_t<bool> settle_handoff_packet (std::shared_ptr<detail::spot_node_builder_st
                                     std::optional<handoff_terminal_route_t> route,
                                     result_t<zlink::message_t> completed)
 {
-    if (record && record->native_reply) {
-        // Native terminal shape belongs to the accepted wire record. A Session
-        // command relay can carry a request terminal without an application reply.
-        // The frozen identity keeps the accepted kind without restoring the body.
-        const auto *identity = record->identity ();
-        if (!identity)
-            throw runtime::protocol::service_wire_error_t (
-              "accepted record has no payload identity");
-        const bool native_request =
-          runtime::stateful::with_accepted_application (*identity, [] (auto kind, const auto &) {
-              return kind == runtime::protocol::frozen_record_kind_t::actor_request
-                     || kind == runtime::protocol::frozen_record_kind_t::spot_request;
-          });
-        if (!native_request)
-            co_return record->complete_native (std::nullopt);
-        auto header = detail::decode_actor_packet_header (
-          record->application_header (), detail::stream_message_kind_t::request, false);
-        if (!header)
-            std::rethrow_exception (header.exception ());
-        auto terminal = handoff_reply_envelope (header.value (), completed);
-        co_return record->complete_native (
-          runtime::protocol::application_payload_t::from_parts (terminal.items ()));
-    }
+    const auto has_native_terminal = record && record->native_reply;
+    // The admitted handoff packet determines whether completion carries an application reply.
     if (!request)
-        co_return true;
-    co_return co_await send_handoff_terminal (state, route, completed);
+        co_return !has_native_terminal || record->complete_native (std::nullopt);
+    if (!has_native_terminal)
+        co_return co_await send_handoff_terminal (state, route, completed);
+    auto header = detail::decode_actor_packet_header (
+      record->application_header (), detail::stream_message_kind_t::request, false);
+    if (!header)
+        std::rethrow_exception (header.exception ());
+    auto terminal = handoff_reply_envelope (header.value (), completed);
+    co_return record->complete_native (
+      runtime::protocol::application_payload_t::from_parts (terminal.items ()));
 }
 
 task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_state_t> state,
@@ -2234,9 +2221,11 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 using terminal_t = std::function<void (const result_t<zlink::message_t> &)>;
                 std::shared_ptr<terminal_t> terminal;
                 if (request
+                    || (record.application_record && record.application_record->native_reply)
                     || detail::message_flow_tracer_t (_state->dispatch).capture_enabled ()) {
                     terminal = std::make_shared<terminal_t> (
                       [state = _state, header, spot_id = owner.spot_id, message_kind,
+                       accepted = std::weak_ptr (record.application_record),
                        reply_token =
                          record.reply_token] (const result_t<zlink::message_t> &result) {
                           auto action = dispatch_error_action_t::drop;
@@ -2260,6 +2249,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                               if (service::reply (reply_token, reply.items ())
                                   == zlink::submit_result_t::ok)
                                   action = dispatch_error_action_t::reply_error;
+                          } else if (const auto application = accepted.lock ()) {
+                              (void) application->complete_native (std::nullopt);
                           }
                           if (!result) {
                               detail::dispatch_error_reporter_t (state->dispatch).report_lazy ([&] {
