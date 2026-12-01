@@ -120,7 +120,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         assertEquals(1, fixture.commits.get());
     }
 
-    @Test
+    @RepeatedTest(20)
     void completedSettlementWakesManagementObservationWithoutAnotherTurn() throws Exception {
         Fixture fixture = new Fixture(true);
         fixture.stage();
@@ -382,6 +382,86 @@ final class ZLinkCanonicalRelocationSettlementTest {
         assertFalse(fixture.endpoint.stageEntered.isDone());
         assertEquals(0, fixture.endpoint.aborted.get());
         assertEquals(0, fixture.commits.get());
+    }
+
+    @RepeatedTest(20)
+    void forceStopCancelsHeldPrepareAndDiscardsTarget() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.prepareCompletion = new CompletableFuture<>();
+        fixture.honorPrepareCancellation = true;
+        try (var runtime = fixture.startTargetHost()) {
+            var staging = fixture.startStage();
+            fixture.prepareEntered.get(3, TimeUnit.SECONDS);
+            CompletableFuture.delayedExecutor(900, TimeUnit.MILLISECONDS)
+                    .execute(() -> fixture.prepareCompletion.complete(null));
+            long started = System.nanoTime();
+            var result =
+                    runtime.shutdown(Duration.ofMillis(100))
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertTrue(elapsedMillis < 700, "shutdown must follow Store cancellation promptly");
+            assertTrue(fixture.targetStoreCancellation.get().isCancellationRequested());
+            staging.handle((ignored, failure) -> null).get(3, TimeUnit.SECONDS);
+            assertEquals(0, fixture.commits.get());
+            assertEquals(1, fixture.endpoint.aborted.get());
+        }
+    }
+
+    @RepeatedTest(20)
+    void forceStopCancelsHeldCasReconciliationWithoutRetryingOrPublishing() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.ambiguousCommit.set(true);
+        fixture.honorPrepareCancellation = true;
+        fixture.stageAndRelay(R1);
+        try (var runtime = fixture.startTargetHost()) {
+            var publication =
+                    fixture.source
+                            .publish(
+                                    fixture.targetRid,
+                                    fixture.request.fence(),
+                                    Duration.ofSeconds(2))
+                            .toCompletableFuture();
+            fixture.reconciliationEntered.get(3, TimeUnit.SECONDS);
+            CompletableFuture.delayedExecutor(900, TimeUnit.MILLISECONDS)
+                    .execute(() -> fixture.reconciliationRelease.complete(null));
+            long started = System.nanoTime();
+            var result =
+                    runtime.shutdown(Duration.ofMillis(100))
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertTrue(elapsedMillis < 700, "shutdown must follow Store cancellation promptly");
+            assertTrue(fixture.targetStoreCancellation.get().isCancellationRequested());
+            publication.handle((ignored, failure) -> null).get(3, TimeUnit.SECONDS);
+            assertEquals(1, fixture.commits.get());
+            assertEquals(0, fixture.endpoint.published.get());
+            assertEquals(1, fixture.endpoint.aborted.get());
+        }
+    }
+
+    @RepeatedTest(20)
+    void forceStopWaitsForCancellationIgnoringPrepareBeforeReturning() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.prepareCompletion = new CompletableFuture<>();
+        try (var runtime = fixture.startTargetHost()) {
+            var staging = fixture.startStage();
+            fixture.prepareEntered.get(3, TimeUnit.SECONDS);
+            var shutdown = runtime.shutdown(Duration.ofMillis(100)).toCompletableFuture();
+            Thread.sleep(200);
+            assertFalse(shutdown.isDone(), "ForceStopped must wait for the accepted Store call");
+            int callsBeforePrepareCompletes = fixture.storeCalls.get();
+            fixture.prepareCompletion.complete(null);
+            assertEquals(
+                    ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
+                    shutdown.get(3, TimeUnit.SECONDS).outcome());
+            staging.handle((ignored, failure) -> null).get(3, TimeUnit.SECONDS);
+            assertEquals(0, fixture.commits.get());
+            assertEquals(1, fixture.endpoint.aborted.get());
+            assertEquals(callsBeforePrepareCompletes, fixture.storeCalls.get());
+        }
     }
 
     @Test
