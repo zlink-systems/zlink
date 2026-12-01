@@ -498,7 +498,7 @@ internal static class ZLinkAggregateInventory
         CancellationToken cancellationToken
     )
     {
-        var plan = PlanPrepared(Prepare(participants));
+        var plan = PlanPrepared(PreparePublication(participants));
         try
         {
             await plan.SealAsync(store, prefix, fence, cancellationToken).ConfigureAwait(false);
