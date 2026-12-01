@@ -107,15 +107,22 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                         new ZLinkSpotRetireControl.ParticipantFence(
                                 "spot/room-a", 2, "room-a", "room", true, 5, 9));
         var stage = stage(relocationId, source, target, participants, true);
+        byte[] encoded =
+                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                        request, relocationId, 9, 9, participants);
         var decoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                        ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                request, relocationId, 9, participants),
+                        encoded,
                         target,
                         stableType -> stableType.equals("room") ? TestSpot.class : null,
                         stage);
 
         assertEquals("room-a", decoded.spotId());
+        assertEquals(
+                9,
+                systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec
+                        .decode(encoded)
+                        .applicationVersion());
         assertEquals(5, decoded.objectGeneration());
         assertArrayEquals(new byte[] {1, 2}, decoded.spotState());
         assertEquals(
@@ -156,7 +163,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         var stage = stage(relocationId, node, node, participants, false);
         byte[] encoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                        request, relocationId, 1, participants);
+                        request, relocationId, 1, 1, participants);
 
         assertThrows(
                 IllegalArgumentException.class,
