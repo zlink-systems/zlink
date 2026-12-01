@@ -28,15 +28,22 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             ZLinkUserSpotAggregateStagingOwner.Request request,
             UUID relocationId,
             long expectedAuthorityOwnerGeneration,
+            long applicationVersion,
             List<ZLinkSpotRetireControl.ParticipantFence> participants) {
         return encode(
-                request, relocationId, expectedAuthorityOwnerGeneration, participants, List.of());
+                request,
+                relocationId,
+                expectedAuthorityOwnerGeneration,
+                applicationVersion,
+                participants,
+                List.of());
     }
 
     static byte[] encode(
             ZLinkUserSpotAggregateStagingOwner.Request request,
             UUID relocationId,
             long expectedAuthorityOwnerGeneration,
+            long applicationVersion,
             List<ZLinkSpotRetireControl.ParticipantFence> participants,
             List<ServiceWirePilotCodec.RelocationSessionBinding> bindings) {
         Objects.requireNonNull(request, "request");
@@ -163,7 +170,7 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
                                             request.spotId(),
                                             request.objectGeneration(),
                                             expectedAuthorityOwnerGeneration),
-                            1,
+                            applicationVersion,
                             states,
                             work,
                             registrations,

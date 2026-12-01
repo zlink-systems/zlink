@@ -253,7 +253,11 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                 .CommitAggregateAsync(
                     publication.Fence,
                     publication.Request.AcceptedReplies,
-                    cancellationToken
+                    cancellationToken,
+                    new ZLinkAggregateCommitAttempt(
+                        RepresentativeKey(publication.Request),
+                        publication.Request.TargetAttemptGeneration
+                    )
                 )
                 .ConfigureAwait(false);
             if (commit == ZLinkAggregateCommitResult.GenerationExhausted)
@@ -357,6 +361,17 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         return snapshot.Payload.Span.SequenceEqual(expected.Span);
     }
 
+    private static ZLinkAuthorityKey RepresentativeKey(ZLinkAggregateRelocationRequest request) =>
+        request
+            .Participants[
+                ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(
+                    request.Participants,
+                    static participant => participant.Envelope.AuthorityKey
+                )
+            ]
+            .Envelope
+            .AuthorityKey;
+
     private async ValueTask<AggregatePublicationProbeResult> ProbePublicationAsync(
         ZLinkAggregateRelocationRequest request,
         ZLinkAuthorityRelocation relocation,
@@ -364,6 +379,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
     )
     {
         var participants = request.Participants;
+        var representative = RepresentativeKey(request);
         var results = new AggregatePublicationProbe[participants.Count];
         try
         {
@@ -381,14 +397,16 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                         var read = await authorityStore
                             .ReadAuthorityAsync(participant.Envelope.AuthorityKey, token)
                             .ConfigureAwait(false);
+                        var isRepresentative = participant.Envelope.AuthorityKey == representative;
                         if (
                             read is ZLinkAuthorityReadResult.Found found
                             && ZLinkAuthorityRelocation.MatchesCommittedTarget(
                                 found.Snapshot,
                                 relocation.RelocationId,
-                                relocation.Target!.AttemptGeneration
+                                isRepresentative ? relocation.Target!.AttemptGeneration : null
                             )
-                            && found.Snapshot.Relocation!.Target == relocation.Target
+                            && found.Snapshot.Relocation!.Target?.Identity
+                                == relocation.Target!.Identity
                             && found.Snapshot.Relocation.SourceInventorySha256
                                 == relocation.SourceInventorySha256
                             && found.Snapshot.Payload.Span.SequenceEqual(
@@ -404,6 +422,21 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                         )
                         {
                             results[index] = AggregatePublicationProbe.Published;
+                        }
+                        else if (
+                            isRepresentative
+                            && read
+                                is ZLinkAuthorityReadResult.Found
+                                {
+                                    Snapshot.Relocation:
+                                    { Phase: ServiceWireCodec.RelocationPhase.Prepared } prepared,
+                                }
+                            && prepared.RelocationId == relocation.RelocationId
+                            && prepared.Target is { } preparedTarget
+                            && preparedTarget.AttemptGeneration != request.TargetAttemptGeneration
+                        )
+                        {
+                            results[index] = AggregatePublicationProbe.Unknown;
                         }
                         else
                         {
