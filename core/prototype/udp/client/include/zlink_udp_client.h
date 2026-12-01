@@ -10,7 +10,7 @@ typedef struct zlink_udp_client zlink_udp_client;
 typedef enum zlink_udp_event_type { ZLINK_UDP_CONNECTED=1, ZLINK_UDP_DISCONNECTED=2, ZLINK_UDP_MESSAGE=3 } zlink_udp_event_type;
 typedef struct zlink_udp_event { zlink_udp_event_type type; int reason; int channel; uint8_t *data; size_t len; } zlink_udp_event;
 /* Calls are single-threaded and not reentrant. */
-zlink_udp_client *zlink_udp_client_create(const char *host, uint16_t port, uint64_t protocol_id, uint64_t client_id);
+zlink_udp_client *zlink_udp_client_create(uint64_t protocol_id, uint64_t client_id);
 void zlink_udp_client_destroy(zlink_udp_client *client);
 /* Copies token bytes immediately; token must be exactly ZLINK_UDP_CONNECT_TOKEN_BYTES. */
 int zlink_udp_client_connect(zlink_udp_client *client, const uint8_t *token, size_t token_len);

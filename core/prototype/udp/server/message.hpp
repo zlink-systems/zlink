@@ -31,6 +31,8 @@ YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
 YOJIMBO_MESSAGE_FACTORY_FINISH();
 class Adapter : public yojimbo::Adapter {
 public:
+    static constexpr size_t MaxQueuedPackets = 1024;
+    static constexpr size_t MaxDatagramBytes = yojimbo::MaxAdapterPacketBytes;
     using Send = std::function<void(const yojimbo::Address &, const uint8_t *, int)>;
     explicit Adapter(Send send) : send_(std::move(send)) {}
     yojimbo::MessageFactory *CreateMessageFactory(yojimbo::Allocator &a) override {
@@ -39,14 +41,20 @@ public:
     bool UseCustomPacketIO() const override { return true; }
     void SendPacket(const yojimbo::Address &to, const uint8_t *data, int size) override { send_(to, data, size); }
     int ReceivePacket(yojimbo::Address &from, uint8_t *data, int capacity) override {
-        if (received_.empty()) return 0;
-        auto packet = std::move(received_.front()); received_.pop_front();
-        if (static_cast<int>(packet.data.size()) > capacity) return 0;
-        from = packet.from; std::memcpy(data, packet.data.data(), packet.data.size());
-        return static_cast<int>(packet.data.size());
+        while (!received_.empty()) {
+            auto packet = std::move(received_.front()); received_.pop_front();
+            if (packet.data.empty() || packet.data.size() > static_cast<size_t>(capacity) ||
+                packet.data.size() > MaxDatagramBytes) continue;
+            from = packet.from; std::memcpy(data, packet.data.data(), packet.data.size());
+            return static_cast<int>(packet.data.size());
+        }
+        return 0;
     }
     void Push(const yojimbo::Address &from, const uint8_t *data, size_t size) {
-        Packet p{from, std::vector<uint8_t>(data, data + size)}; received_.push_back(std::move(p));
+        if (received_.size() >= MaxQueuedPackets) return;
+        Packet p; p.from=from;
+        if (size) p.data.assign(data, data + size);
+        received_.push_back(std::move(p));
     }
 private:
     struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };

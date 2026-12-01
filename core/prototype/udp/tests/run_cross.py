@@ -71,13 +71,15 @@ def main():
         run(["cmake", "-S", str(source), "-B", str(directory),
              f"-DZLINK_UDP_CRYPTO={backend}", "-DZLINK_UDP_CROSS_CHILD=ON",
              "-DCMAKE_BUILD_TYPE=Release"])
-    run(["cmake", "--build", str(dirs["openssl"]), "--target", "udp_crypto_probe", "udp_yjmb_server", "zlink_udp_server", "udp_token_issuer", "-j8"])
-    run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "-j8"])
+    run(["cmake", "--build", str(dirs["openssl"]), "--target", "udp_crypto_probe", "udp_crypto_tests", "udp_yjmb_server", "zlink_udp_server", "udp_token_issuer", "-j8"])
+    run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "udp_client_lifecycle_tests", "-j8"])
     cross_crypto(str(dirs["openssl"] / "udp_crypto_probe"), str(dirs["sodium"] / "udp_crypto_probe"))
+    run([str(dirs["openssl"] / "udp_crypto_tests")])
+    print("PASS OpenSSL udp_crypto_tests vectors, tamper rejection, and in-place decrypt")
     yojimbo_interop(str(dirs["openssl"] / "udp_yjmb_server"), str(dirs["sodium"] / "udp_yjmb_client"))
     result = run([sys.executable, str(source / "tests" / "test_auth.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
-                  str(dirs["sodium"] / "udp_auth_probe")], timeout=60)
+                  str(dirs["sodium"] / "udp_auth_probe"), str(dirs["sodium"] / "udp_client_lifecycle_tests")], timeout=60)
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_server_capacity.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
@@ -91,7 +93,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="udp-expiry-mutation-") as temp_source:
         temp_source = pathlib.Path(temp_source)
         mutated_source = temp_source / "source"
-        shutil.copytree(source, mutated_source)
+        shutil.copytree(source, mutated_source, ignore=shutil.ignore_patterns("build", "build-*", "cross", "CMakeFiles", "CMakeCache.txt"))
         netcode = mutated_source / "external/yojimbo/netcode/netcode.c"
         contents = netcode.read_text()
         original = "if ( packet_connect_token_expire_timestamp <= current_timestamp )"

@@ -3,10 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
-static int unhex(unsigned char *out, const char *hex)
+static int unhex(unsigned char *out, size_t capacity, const char *hex)
 {
     int n = 0; unsigned int value;
     while (hex[0] && hex[1]) {
+        if ((size_t)n >= capacity) return -1;
         if (sscanf(hex, "%2x", &value) != 1) return -1;
         out[n++] = (unsigned char)value;
         hex += 2;
@@ -43,7 +44,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(argv[1], "decrypt") == 0 && argc == 4) {
-        int n = unhex(buffer, argv[3]);
+        int n = unhex(buffer, sizeof buffer, argv[3]);
         if (n < 0) return 2;
         int rc = xchacha
             ? crypto_aead_xchacha20poly1305_ietf_decrypt(buffer, &length, NULL, buffer, (unsigned)n, aad, sizeof aad - 1, nonce, key)

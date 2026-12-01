@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <map>
+#include <limits>
 #include <vector>
 #include <cstring>
 #include <csignal>
@@ -28,7 +29,10 @@ public:
         (void)amplification_probe;
 #endif
     }
+    ~UdpServer() { Stop(); }
     void Stop() {
+        if (stopped_) return;
+        stopped_ = true;
         if (started_) { server_.Stop(); started_ = false; }
         boost::system::error_code ignored;
         timer_.cancel(ignored);
@@ -40,11 +44,12 @@ public:
 private:
     void Receive() {
         socket_.async_receive_from(boost::asio::buffer(buffer_), from_, [this](boost::system::error_code ec,size_t n){
-            if (!ec) { auto addr=from_.address().to_string(); auto key=addr+":"+std::to_string(from_.port()); traffic_[key].first += n; adapter_.Push(yojimbo::Address(addr.c_str(),from_.port()),buffer_.data(),n); }
+            if (!ec || ec == boost::asio::error::message_size) { auto addr=from_.address().to_string(); auto key=addr+":"+std::to_string(from_.port()); auto it=traffic_.find(key); if(it!=traffic_.end()||traffic_.size()<4096){auto &counts=traffic_[key]; counts.first=std::min<uint64_t>(std::numeric_limits<uint64_t>::max()-n,counts.first)+n;} adapter_.Push(yojimbo::Address(addr.c_str(),from_.port()),buffer_.data(),n); }
             Receive();
         });
     }
     void Send(const yojimbo::Address &to,const uint8_t *data,int size) {
+        try {
         auto endpoint=udp::endpoint(boost::asio::ip::address_v4(boost::asio::ip::address_v4::bytes_type{to.GetAddress4()[0],to.GetAddress4()[1],to.GetAddress4()[2],to.GetAddress4()[3]}),to.GetPort());
         auto addr=endpoint.address().to_string()+":"+std::to_string(endpoint.port());
 #ifdef ZLINK_UDP_AUTH_MUTATION_INFLATE
@@ -53,9 +58,10 @@ private:
         auto packet=std::make_shared<std::vector<uint8_t>>(data,data+size); const auto response_size=size;
 #endif
         socket_.async_send_to(boost::asio::buffer(*packet),endpoint,[this,packet,addr,response_size](boost::system::error_code ec,size_t){
-            if(ec)return; auto &counts=traffic_[addr]; counts.second += static_cast<uint64_t>(response_size);
+            if(ec)return; auto it=traffic_.find(addr); if(it==traffic_.end()&&traffic_.size()>=4096)return; auto &counts=traffic_[addr]; counts.second=std::min<uint64_t>(std::numeric_limits<uint64_t>::max()-response_size,counts.second)+response_size;
             if(counts.second>counts.first){std::fprintf(stderr,"AMPLIFICATION_FAIL %s request=%llu response=%llu\n",addr.c_str(),(unsigned long long)counts.first,(unsigned long long)counts.second); std::fflush(stderr);}
         });
+        } catch (...) { io_failed_ = true; }
     }
     void Tick() {
         timer_.expires_after(interval_); timer_.async_wait([this](boost::system::error_code ec){ if(ec)return;
@@ -67,8 +73,10 @@ private:
                 for(int ch=0;ch<2;ch++) while(auto *base=server_.ReceiveMessage(i,ch)) {
                     auto *message=static_cast<zlink_udp::PayloadMessage*>(base);
                     if(ch==0) {
-                        auto *reply=static_cast<zlink_udp::PayloadMessage*>(server_.CreateMessage(i,zlink_udp::PayloadMessageType));
-                        if(reply){reply->bytes=message->bytes; server_.SendMessage(i,ch,reply);}
+                        zlink_udp::PayloadMessage *reply=nullptr;
+                        try { reply=static_cast<zlink_udp::PayloadMessage*>(server_.CreateMessage(i,zlink_udp::PayloadMessageType));
+                            if(reply){reply->bytes=message->bytes; if(server_.CanSendMessage(i,ch)) server_.SendMessage(i,ch,reply); else server_.ReleaseMessage(i,reply);}
+                        } catch (...) { if(reply) server_.ReleaseMessage(i,reply); }
                     } else {
                         zlink_udp::UnreliableFrame frame;
                         if(incoming_[i]->ReceiveUnreliable(message->bytes.data(),message->bytes.size(),0,frame))
@@ -77,15 +85,19 @@ private:
                     server_.ReleaseMessage(i,base);
                 }
                 outgoing_[i]->SendPending([this,i](const std::vector<uint8_t> &wire){
-                    auto *reply=static_cast<zlink_udp::PayloadMessage*>(server_.CreateMessage(i,zlink_udp::PayloadMessageType));
-                    if(reply){reply->bytes=wire; server_.SendMessage(i,1,reply);}
+                    zlink_udp::PayloadMessage *reply=nullptr;
+                    try { reply=static_cast<zlink_udp::PayloadMessage*>(server_.CreateMessage(i,zlink_udp::PayloadMessageType));
+                        if(reply){reply->bytes=wire; if(server_.CanSendMessage(i,1)) server_.SendMessage(i,1,reply); else server_.ReleaseMessage(i,reply);}
+                    } catch (...) { if(reply) server_.ReleaseMessage(i,reply); }
                 });
             }
-            server_.SendPackets(); Tick(); });
+            server_.SendPackets();
+            if(io_failed_){std::fprintf(stderr,"server send adapter failed on port %u\n",port_); Stop(); io_.stop(); return;}
+            Tick(); });
     }
     boost::asio::io_context &io_; udp::socket socket_; boost::asio::steady_timer timer_; std::chrono::milliseconds interval_;
-    std::array<uint8_t,yojimbo::MaxAdapterPacketBytes> buffer_{}; udp::endpoint from_;
-    zlink_udp::Adapter adapter_; yojimbo::Server server_; uint16_t port_; bool started_=false;
+    std::array<uint8_t,yojimbo::MaxAdapterPacketBytes + 1> buffer_{}; udp::endpoint from_;
+    zlink_udp::Adapter adapter_; yojimbo::Server server_; uint16_t port_; bool started_=false, stopped_=false, io_failed_=false;
     std::array<std::unique_ptr<zlink_udp::ChannelLayer>,yojimbo::MaxClients> incoming_{}, outgoing_{};
     std::map<std::string,std::pair<uint64_t,uint64_t>> traffic_;
 };
