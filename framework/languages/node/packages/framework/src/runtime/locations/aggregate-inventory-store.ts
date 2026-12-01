@@ -136,7 +136,7 @@ export class ZLinkAggregateInventoryStore {
     const recordKey = this.hasLocalAggregate === undefined ? aggregateKey(fence) : undefined;
     if (recordKey !== undefined && (await this.provider.read(recordKey, signal)).kind !== 'missing')
       return;
-    if (this.hasLocalAggregate?.(fence)) return;
+    if (this.hasLocalAggregate?.(fence) === true) return;
     const conditions =
       recordKey === undefined ? [] : [{ kind: 'missing' as const, key: recordKey }];
     const prefix = aggregatePrefix(fence);
@@ -163,7 +163,7 @@ export class ZLinkAggregateInventoryStore {
     for (const records of [children, root === undefined ? [] : [root]]) {
       for (let offset = 0; offset < records.length; offset += 128) {
         // The in-memory provider applies each batch synchronously with this check.
-        if (this.hasLocalAggregate?.(fence)) return;
+        if (this.hasLocalAggregate?.(fence) === true) return;
         const result = await this.provider.write(
           deleteVersionedStoreItems(records.slice(offset, offset + 128), conditions),
           signal
