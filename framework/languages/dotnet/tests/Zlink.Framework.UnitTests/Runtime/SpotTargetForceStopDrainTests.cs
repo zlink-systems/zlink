@@ -342,6 +342,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                         ZLinkAggregateFence,
                         IReadOnlyList<ZLinkRelocationCompletionEntry>,
                         CancellationToken commitToken,
+                        ZLinkAggregateCommitAttempt,
                     ]
                 && Interlocked.Exchange(ref _held, 1) == 0
             )

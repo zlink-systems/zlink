@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 abstract class InstanceSpotHostRelocationFixture {
     static final String MESH = "instance-relocation";
@@ -68,6 +69,8 @@ abstract class InstanceSpotHostRelocationFixture {
         Room.releaseClose = CompletableFuture.completedFuture(null);
         Room.additionalHandlers = List.of();
         Room.restoreEntered = new CompletableFuture<>();
+        Room.targetCreations.set(0);
+        Room.targetClosings.set(0);
         Room.releaseRestore = CompletableFuture.completedFuture(null);
     }
 
@@ -174,6 +177,8 @@ abstract class InstanceSpotHostRelocationFixture {
     }
 
     public static final class Room implements ZLinkInstanceSpot {
+        static final AtomicInteger targetCreations = new AtomicInteger();
+        static final AtomicInteger targetClosings = new AtomicInteger();
         static List<Class<?>> additionalHandlers;
         static CompletableFuture<ZLinkInstanceSpotContext> sourceContext;
         static CompletableFuture<Void> closingEntered;
@@ -187,6 +192,7 @@ abstract class InstanceSpotHostRelocationFixture {
         public Room(ZLinkInstanceSpotContext context) {
             this.context = context;
             if (context.nodeRid().equals(SOURCE)) sourceContext.complete(context);
+            if (context.nodeRid().equals(TARGET)) targetCreations.incrementAndGet();
         }
 
         @Override
@@ -206,6 +212,7 @@ abstract class InstanceSpotHostRelocationFixture {
                 closingEntered.complete(null);
                 return releaseClose;
             }
+            if (context.nodeRid().equals(TARGET)) targetClosings.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
     }

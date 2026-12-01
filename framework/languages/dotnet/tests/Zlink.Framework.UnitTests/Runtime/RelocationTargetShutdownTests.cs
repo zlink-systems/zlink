@@ -470,10 +470,11 @@ public class ShutdownSettlementRepository : DispatchProxy
                     ZLinkAggregateFence fence,
                     IReadOnlyList<ZLinkRelocationCompletionEntry> replies,
                     CancellationToken cancellationToken,
+                    ZLinkAggregateCommitAttempt attempt,
                 ]
         )
             return CommitAsync(
-                () => _inner.CommitAggregateAsync(fence, replies, cancellationToken),
+                () => _inner.CommitAggregateAsync(fence, replies, cancellationToken, attempt),
                 cancellationToken
             );
         if (method.Name == nameof(IZLinkLocationRepository.ReadAuthorityAsync))

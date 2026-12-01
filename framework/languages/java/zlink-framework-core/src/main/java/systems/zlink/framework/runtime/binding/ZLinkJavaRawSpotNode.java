@@ -3774,7 +3774,27 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                             authority.stableType(),
                                             authority.route(),
                                             header,
-                                            received);
+                                            received,
+                                            current -> {
+                                                var staging = relocationStagingIngressHandler;
+                                                return staging != null
+                                                        && sourceAuthority != null
+                                                        && staging.handleReadyInstanceSpot(
+                                                                sourceAuthority,
+                                                                current,
+                                                                () ->
+                                                                        owner
+                                                                                .encodeAcceptedInstanceSpot(
+                                                                                        sourceAuthority,
+                                                                                        header,
+                                                                                        current,
+                                                                                        metadata,
+                                                                                        parts),
+                                                                header.request() ? reply : null,
+                                                                failure,
+                                                                received::close,
+                                                                reply.progress()::peerAdmitted);
+                                            });
                         } catch (RuntimeException | Error retainedFailure) {
                             received.close();
                             failure.accept(retainedFailure);
