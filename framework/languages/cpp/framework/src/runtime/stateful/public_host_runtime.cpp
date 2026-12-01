@@ -2274,11 +2274,11 @@ void public_host_runtime_t::admit_local_application (
     auto register_supply = waiter ? &application_job_queue_t::register_request_supply
                                   : &application_job_queue_t::register_supply;
     auto registration = (_options.mesh.application_jobs.get ()->*register_supply) (
-      [weak, waiter = pending, application, dispatch_options = _options.mesh.dispatch,
+      [weak, waiter = pending, application, dispatch_options = _local_drop_dispatch_options,
        admitted] (std::optional<application_job_queue_t::permit_t> reserved) mutable {
           auto waiting = std::move (waiter);
           if (!reserved) {
-              report_local_admission_drop (dispatch_options, *application,
+              report_local_admission_drop (*dispatch_options, *application,
                                            static_cast<bool> (admitted),
                                            "application queue stopped before admission");
               if (admitted)
@@ -2289,7 +2289,7 @@ void public_host_runtime_t::admit_local_application (
           }
           auto host = weak.lock ();
           if (!host) {
-              report_local_admission_drop (dispatch_options, *application,
+              report_local_admission_drop (*dispatch_options, *application,
                                            static_cast<bool> (admitted),
                                            "application owner closed before admission");
               if (admitted)
@@ -2302,7 +2302,7 @@ void public_host_runtime_t::admit_local_application (
           auto publish = [weak, waiting, application, admitted, dispatch_options] () mutable {
               auto host = weak.lock ();
               if (!host || !host->_transport->started ()) {
-                  report_local_admission_drop (dispatch_options, *application,
+                  report_local_admission_drop (*dispatch_options, *application,
                                                static_cast<bool> (admitted),
                                                "application owner closed before admission");
                   if (admitted)
@@ -2331,7 +2331,7 @@ void public_host_runtime_t::admit_local_application (
           if (host->_local_dispatch_completion_lane.is_on_lane ())
               publish ();
           else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))) {
-              report_local_admission_drop (dispatch_options, *application,
+              report_local_admission_drop (*dispatch_options, *application,
                                            static_cast<bool> (admitted),
                                            "application admission lane closed");
               if (admitted)
