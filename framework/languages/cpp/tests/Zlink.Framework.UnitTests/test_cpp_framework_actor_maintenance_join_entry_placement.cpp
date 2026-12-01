@@ -502,9 +502,12 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
           co_await evidence.join_completed.task ();
           {
               std::lock_guard lock (evidence.mutex);
-              ASSERT_FALSE (evidence.completions.empty ());
-              EXPECT_TRUE (
-                std::holds_alternative<fw::actor_join_accepted_t> (evidence.completions.back ()));
+              // ASSERT_* returns from the function, which a coroutine does not allow.
+              EXPECT_FALSE (evidence.completions.empty ());
+              if (!evidence.completions.empty ()) {
+                  EXPECT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (
+                    evidence.completions.back ()));
+              }
           }
           EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
       });
