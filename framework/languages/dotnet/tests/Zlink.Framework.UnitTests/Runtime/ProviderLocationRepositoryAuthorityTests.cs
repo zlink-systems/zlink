@@ -8518,6 +8518,91 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
     }
 
+    [Fact]
+    public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryRemovesChildrenThenRoot()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var aggregateKey = new ZLinkStoreKey(AggregatePrefix(fixture.Prepared.Fence));
+        var aggregate = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregateKey)
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Version(aggregateKey, aggregate.Value.Version)],
+                    [new ZLinkStoreMutation.Delete(aggregateKey)]
+                )
+            )
+        );
+
+        await fixture.Repository.DiscardUnclaimedAggregateInventoryAsync(
+            fixture.Prepared.Fence,
+            CancellationToken.None
+        );
+
+        Assert.Empty(
+            await ScanKeysAsync(fixture.Provider, AggregatePrefix(fixture.Prepared.Fence))
+        );
+    }
+
+    [Fact]
+    public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryLeavesRowsAfterDeleteConflict()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var aggregateKey = new ZLinkStoreKey(AggregatePrefix(fixture.Prepared.Fence));
+        var aggregate = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregateKey)
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Version(aggregateKey, aggregate.Value.Version)],
+                    [new ZLinkStoreMutation.Delete(aggregateKey)]
+                )
+            )
+        );
+        var store = new InventoryDeleteConflictLocationStore(fixture.Provider);
+        var repository = new ZLinkProviderLocationRepository(store);
+        var cleanupFailure = await Assert.ThrowsAsync<IOException>(async () =>
+            await repository.DiscardUnclaimedAggregateInventoryAsync(
+                fixture.Prepared.Fence,
+                CancellationToken.None
+            )
+        );
+        Assert.Equal(
+            "Aggregate inventory cleanup repeatedly expired or conflicted.",
+            cleanupFailure.Message
+        );
+        Assert.NotEmpty(
+            await ScanKeysAsync(fixture.Provider, AggregatePrefix(fixture.Prepared.Fence))
+        );
+        var sourceAcceptedWork = false;
+
+        await ZLinkSpotRetireScheduler.ExecutePrecommitAbortAsync(
+            null,
+            static () => ValueTask.CompletedTask,
+            static () => ValueTask.CompletedTask,
+            () =>
+            {
+                sourceAcceptedWork = true;
+                return ValueTask.CompletedTask;
+            },
+            static () => ValueTask.CompletedTask,
+            () =>
+                ZLinkSpotRetireScheduler.ClearAbortedSourceInventoryAsync(
+                    repository,
+                    fixture.Prepared.Fence,
+                    CancellationToken.None
+                )
+        );
+
+        Assert.True(sourceAcceptedWork);
+        Assert.True(store.DeleteAttempts > 0);
+        Assert.NotEmpty(
+            await ScanKeysAsync(fixture.Provider, AggregatePrefix(fixture.Prepared.Fence))
+        );
+    }
+
     [Theory]
     [InlineData("root")]
     [InlineData("participant-meta")]
@@ -9160,6 +9245,46 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         )
             keys.Add(prefix);
         return keys;
+    }
+
+    private sealed class InventoryDeleteConflictLocationStore(IZLinkLocationStore inner)
+        : IZLinkLocationStore
+    {
+        internal int DeleteAttempts { get; private set; }
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                request
+                    .Mutations.OfType<ZLinkStoreMutation.Delete>()
+                    .Any(mutation =>
+                        mutation.Key.Value.StartsWith(
+                            "zlink:v11:aggregate-inventory:",
+                            StringComparison.Ordinal
+                        )
+                    )
+            )
+            {
+                DeleteAttempts++;
+                return ValueTask.FromResult<ZLinkStoreWriteResult>(
+                    new ZLinkStoreWriteResult.Conflict(DateTimeOffset.UtcNow)
+                );
+            }
+            return inner.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
     }
 
     private sealed class ApplyThenThrowLocationStore(IZLinkLocationStore inner)

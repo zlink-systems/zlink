@@ -83,13 +83,14 @@ export class ServiceCapturedObjectRelocation {
 export class ServiceRelocationObjectCaptureOwner {
   constructor(
     private readonly maxConcurrentCallbacks: number = DEFAULT_RELOCATION_CALLBACK_CONCURRENCY,
+    // Aborted progress can return the Store cleanup to run after the source seals reopen.
     private readonly progress?: (
       phase: 'preparing' | 'captured' | 'aborted',
       units: readonly ServiceRelocationCaptureUnit[],
       memberships: readonly ServiceRelocationMembership[],
       aggregateGeneration: bigint,
       signal?: AbortSignal
-    ) => Promise<void>
+    ) => Promise<void | (() => Promise<void>)>
   ) {
     requireCallbackConcurrency(maxConcurrentCallbacks);
   }
@@ -196,9 +197,15 @@ export class ServiceRelocationObjectCaptureOwner {
         units
       );
     } catch (error) {
+      let clearAbortedProgress: void | (() => Promise<void>);
       try {
         try {
-          await this.progress?.('aborted', units, memberships, aggregateGeneration);
+          clearAbortedProgress = await this.progress?.(
+            'aborted',
+            units,
+            memberships,
+            aggregateGeneration
+          );
         } finally {
           await abortSourceSeals(captured.map(({ unit }) => unit));
         }
@@ -206,6 +213,14 @@ export class ServiceRelocationObjectCaptureOwner {
         throw new AggregateError(
           [error, rollbackError],
           'Relocation capture failed and source rollback was incomplete.'
+        );
+      }
+      try {
+        await clearAbortedProgress?.();
+      } catch (clearError) {
+        throw new AggregateError(
+          [error, clearError],
+          'Relocation capture failed and source progress could not be cleared.'
         );
       }
       throw error;

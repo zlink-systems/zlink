@@ -1273,7 +1273,32 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         return ZLinkRelocationTargetFence.ReadAsync(
             authorityStore,
             spot.AuthorityKey,
-            current => current.StoreVersion == expectedVersion,
+            current =>
+                current.Relocation is { } capture
+                    ? capture.SourceInventorySha256 == inventory
+                        && capture.HoldsRestoreSource(
+                            stage.Envelope.AggregateId,
+                            current,
+                            new(
+                                stage.SourceNodeRid.ToHex(),
+                                stage.SourceNodeLifecycleGeneration,
+                                stage.SourceOwner.OwnerId,
+                                checked((ulong)stage.SourceOwner.LeaseGeneration)
+                            ),
+                            expectedVersion
+                        )
+                        && (
+                            capture.Target is null
+                            || capture.Target
+                                == new ZLinkAuthorityRelocation.TargetFence(
+                                    stage.Node.Node.RoutingId.ToHex(),
+                                    stage.TargetNodeLifecycleGeneration,
+                                    targetOwner.OwnerId,
+                                    checked((ulong)targetOwner.LeaseGeneration),
+                                    stage.TargetAttemptGeneration
+                                )
+                        )
+                    : current.StoreVersion == expectedVersion,
             current => MatchesStageAuthority(stage, spot, current, targetOwner, inventory),
             cancellationToken
         );
@@ -1507,49 +1532,79 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             .Keys.Append(spotKey)
             .OrderBy(static key => key.Value, StringComparer.Ordinal)
             .ToArray();
+        var representative = await ReadAuthorityAsync(spotKey).ConfigureAwait(false);
+        var capture =
+            representative.Relocation
+                is {
+                    Phase: ServiceWireCodec.RelocationPhase.Captured
+                        or ServiceWireCodec.RelocationPhase.Prepared,
+                } progress
+            && progress.RelocationId == request.AggregateId
+                ? progress
+                : null;
+        var inventory = capture is null
+            ? null
+            : await authorityStore
+                .ReadAggregateInventoryAsync(
+                    new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration),
+                    capture.SourceInventorySha256,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        if (inventory is not null && inventory.Count != keys.Length)
+            throw new ZLinkRelocationDataLostException(
+                "Canonical relocation state count does not match its sealed inventory."
+            );
+
         var bound = new ZLinkRelocationParticipantEnvelope[orderedStates.Length];
         var sourceRecoveries = new Dictionary<ZLinkAuthorityKey, ReadOnlyMemory<byte>>();
         for (var index = 0; index < keys.Length; index++)
         {
-            var read = await authorityStore
-                .ReadAuthorityAsync(keys[index], cancellationToken)
-                .ConfigureAwait(false);
-            if (read is not ZLinkAuthorityReadResult.Found found)
+            var key = keys[index];
+            var snapshot =
+                key == spotKey
+                    ? representative
+                    : await ReadAuthorityAsync(key).ConfigureAwait(false);
+            var expectedVersion =
+                key == spotKey && capture is not null
+                    ? capture.Coordinator.ExpectedStoreVersion
+                    : snapshot.StoreVersion;
+            var sealedParticipant = inventory?[index];
+            if (
+                sealedParticipant is not null
+                && (
+                    sealedParticipant.Entry.AuthorityKey != key.Value
+                    || sealedParticipant.Entry.ExpectedStoreVersion != expectedVersion
+                )
+            )
                 throw new ZLinkRelocationDataLostException(
-                    $"Canonical relocation authority '{keys[index].Value}' is unavailable."
+                    $"Authority '{key.Value}' differs from the sealed relocation inventory."
                 );
             var state = orderedStates[index];
-            var objectKind =
-                keys[index] == spotKey
-                    ? request.InstanceSpot
-                        ? ZLinkPlacementObjectKind.InstanceSpot
-                        : ZLinkPlacementObjectKind.UserSpot
-                    : ZLinkPlacementObjectKind.Actor;
-            var stableType =
-                keys[index] == spotKey ? request.StableType : actorsByKey[keys[index]].StableType;
+            var objectKind = snapshot.Allocation.ObjectKind;
+            var stableType = key == spotKey ? request.StableType : actorsByKey[key].StableType;
             var authorityPayload =
-                keys[index] == spotKey
-                    ? found.Snapshot.Payload
-                    : actorsByKey[keys[index]].AuthorityPayload;
+                sealedParticipant?.Payload
+                ?? (key == spotKey ? snapshot.Payload : actorsByKey[key].AuthorityPayload);
             bound[index] = state with
             {
-                AuthorityKey = keys[index],
+                AuthorityKey = key,
                 ObjectKind = objectKind,
-                ObjectGeneration = found.Snapshot.ObjectGeneration,
-                AuthorityOwnerGeneration = found.Snapshot.AuthorityOwnerGeneration,
+                ObjectGeneration = snapshot.ObjectGeneration,
+                AuthorityOwnerGeneration = snapshot.AuthorityOwnerGeneration,
             };
             sourceRecoveries.Add(
-                keys[index],
+                key,
                 ZLinkCanonicalParticipantRecoveryCodec.Encode(
                     new ZLinkCanonicalParticipantRecovery(
-                        keys[index],
+                        key,
                         objectKind,
-                        found.Snapshot.ObjectGeneration,
-                        found.Snapshot.AuthorityOwnerGeneration,
-                        found.Snapshot.StoreVersion,
+                        snapshot.ObjectGeneration,
+                        snapshot.AuthorityOwnerGeneration,
+                        expectedVersion,
                         stableType,
                         authorityPayload,
-                        ReadOnlyMemory<byte>.Empty
+                        sealedParticipant?.Mutation ?? ReadOnlyMemory<byte>.Empty
                     )
                 )
             );
@@ -1559,9 +1614,24 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             {
                 AggregateGeneration = request.AggregateGeneration,
                 Participants = bound,
+                InventoryDigest = capture is null
+                    ? envelope.InventoryDigest
+                    : Convert.FromHexString(capture.SourceInventorySha256),
             },
             sourceRecoveries
         );
+
+        async ValueTask<ZLinkAuthoritySnapshot> ReadAuthorityAsync(ZLinkAuthorityKey key)
+        {
+            var read = await authorityStore
+                .ReadAuthorityAsync(key, cancellationToken)
+                .ConfigureAwait(false);
+            return read is ZLinkAuthorityReadResult.Found found
+                ? found.Snapshot
+                : throw new ZLinkRelocationDataLostException(
+                    $"Canonical relocation authority '{key.Value}' is unavailable."
+                );
+        }
     }
 
     private static async ValueTask<ZLinkAuthoritySnapshot?> ReadRestoreSourceAsync(

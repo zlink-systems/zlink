@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -25,6 +26,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32C;
 
@@ -878,8 +881,26 @@ public final class ZLinkAggregateRelocationCoordinator {
                         ownerLeaseGeneration,
                         null,
                         cancellation)
+                .thenCompose(ignored -> deleteSourceInventory(fence, cancellation));
+    }
+
+    private CompletionStage<Void> deleteSourceInventory(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(fence)
                 .thenCompose(
-                        ignored -> authorityStore.deleteAggregateInventory(fence, cancellation));
+                        inventory ->
+                                authorityStore.deleteAggregateInventory(inventory, cancellation))
+                .exceptionally(
+                        failure -> {
+                            ZLinkTelemetryOwner.log(
+                                    null,
+                                    Logger.getLogger(
+                                            ZLinkAggregateRelocationCoordinator.class.getName()),
+                                    Level.WARNING,
+                                    () -> "Source relocation inventory cleanup failed for " + fence,
+                                    unwrap(failure));
+                            return null;
+                        });
     }
 
     public CompletionStage<Void> clearStandaloneSourceProgress(

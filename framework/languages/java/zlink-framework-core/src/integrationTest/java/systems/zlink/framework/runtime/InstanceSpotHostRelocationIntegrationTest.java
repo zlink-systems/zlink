@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome;
@@ -15,9 +18,12 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
+import systems.zlink.framework.testsupport.ZLinkProgressClearGate;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRelocationFixture {
     @Test
@@ -146,6 +152,48 @@ final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRe
                 assertEquals(TARGET, moved.allocation().descriptor().rid());
                 assertEquals(original.objectGeneration(), moved.objectGeneration());
                 assertEquals("room:state-before-move", readState(client));
+            }
+        }
+    }
+
+    @RepeatedTest(20)
+    void abortKeepsRelocationAndShutdownPendingUntilProgressIsCleared() throws Exception {
+        var gate = new ZLinkProgressClearGate(store, AUTHORITY);
+        store = gate;
+        Room.releaseRestore = new CompletableFuture<>();
+        try (var source = start(SOURCE);
+                var caller = start(CLIENT)) {
+            var client = activateFrom(caller);
+            try (var target = start(TARGET)) {
+                awaitPeer(source, TARGET);
+                awaitPeer(caller, TARGET);
+                var move = relocate(source).toCompletableFuture();
+                try {
+                    await(Room.restoreEntered);
+                    Room.releaseRestore.completeExceptionally(
+                            new IllegalStateException("test rejects target restore"));
+                    await(gate.entered());
+                    assertEquals("room:state-before-move", readState(client));
+
+                    var shutdown = source.shutdown().toCompletableFuture();
+                    assertAll(
+                            () ->
+                                    assertThrows(
+                                            TimeoutException.class,
+                                            () -> move.get(100, TimeUnit.MILLISECONDS),
+                                            "relocation result must await the progress CAS"),
+                            () ->
+                                    assertThrows(
+                                            TimeoutException.class,
+                                            () -> shutdown.get(100, TimeUnit.MILLISECONDS),
+                                            "host shutdown must await the progress CAS"));
+                    gate.release();
+                    await(move);
+                    await(shutdown);
+                } finally {
+                    Room.releaseRestore.complete(null);
+                    gate.release();
+                }
             }
         }
     }

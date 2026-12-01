@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
@@ -121,6 +122,46 @@ final class ZLinkAggregateInventoryStoreTest {
         assertInstanceOf(
                 ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
                 failure.getCause());
+    }
+
+    @Test
+    void legacyInventoryCleanupDeletesRecordsBeforeAggregateMarker() {
+        JsonNode vector = nodes(GOLDEN.get("cases")).findFirst().orElseThrow();
+        var request = goldenRequest(vector);
+        var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkAggregateInventoryStore(provider);
+        store.store(fence, request.participants(), () -> false).toCompletableFuture().join();
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStorePut(
+                                                ZLinkProviderAuthorityRepository.aggregateKey(
+                                                        fence),
+                                                new byte[] {1},
+                                                null))),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+
+        store.delete(fence, () -> false).toCompletableFuture().join();
+
+        var scan =
+                (ZLinkStoreScanPageResult)
+                        provider.scan(
+                                        new ZLinkStoreScanRequest(
+                                                "zlink:v11:aggregate-inventory:"
+                                                        + fence.aggregateId()
+                                                        + ":"
+                                                        + fence.aggregateGeneration()
+                                                        + ":",
+                                                null,
+                                                1_000),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .join();
+        assertTrue(scan.value().items().isEmpty());
     }
 
     static Stream<String> acceptedCases() {

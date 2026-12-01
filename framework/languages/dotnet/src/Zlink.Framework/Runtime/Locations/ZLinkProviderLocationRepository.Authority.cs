@@ -1376,6 +1376,37 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
     }
 
+    public ValueTask<string> SealAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        IReadOnlyList<ZLinkAggregateParticipant> participants,
+        CancellationToken cancellationToken
+    ) =>
+        ZLinkAggregateInventory.SealAsync(
+            _provider,
+            Prefix,
+            fence,
+            participants,
+            cancellationToken
+        );
+
+    public ValueTask<
+        IReadOnlyList<ZLinkAggregateInventory.Participant>
+    > ReadAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        string digest,
+        CancellationToken cancellationToken
+    ) => ZLinkAggregateInventory.ReadAsync(_provider, Prefix, fence, digest, cancellationToken);
+
+    public ValueTask DiscardUnclaimedAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    ) =>
+        CleanupAggregateChildrenAsync(
+            fence,
+            new ZLinkStoreCondition.Missing(AggregateKey(Prefix, fence)),
+            cancellationToken
+        );
+
     public async ValueTask<ZLinkAggregatePrepareResult> PrepareAggregateAsync(
         ZLinkAggregatePrepareRequest request,
         CancellationToken cancellationToken = default
@@ -1472,9 +1503,10 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (
                 authority is null
                 || !ownsExistingFence
-                    && (
-                        authority.Version.Value != participant.ExpectedStoreVersion
-                        || authority.Meta.AggregateFence is not null
+                    && !CanInstallAggregateParticipantFence(
+                        authority,
+                        participant,
+                        request.Relocation
                     )
                 || participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner
                     && !IsEligible(target.Descriptor, authority.Snapshot.Allocation)
@@ -2201,9 +2233,22 @@ internal sealed partial class ZLinkProviderLocationRepository
             .ConfigureAwait(false);
         if (terminal?.Record.State is not ("aborted" or "committed"))
             return;
+        await CleanupAggregateChildrenAsync(
+                fence,
+                new ZLinkStoreCondition.Version(aggregateKey, terminal.Version),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask CleanupAggregateChildrenAsync(
+        ZLinkAggregateFence fence,
+        ZLinkStoreCondition fenceCondition,
+        CancellationToken cancellationToken
+    )
+    {
         var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
         var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
-        var fenceCondition = new ZLinkStoreCondition.Version(aggregateKey, terminal.Version);
         ZLinkStoreScanCursor? cursor = null;
         for (var restart = 0; ; )
         {
@@ -2671,6 +2716,34 @@ internal sealed partial class ZLinkProviderLocationRepository
             participant.Mutation
         );
 
+    // Capture changes the representative's physical version. Its relocation
+    // record retains the sealed version, while the write still conditions on
+    // the current physical version.
+    private static bool CanInstallAggregateParticipantFence(
+        StoredAuthority authority,
+        ZLinkAggregateParticipant participant,
+        ZLinkAuthorityRelocation? requested
+    )
+    {
+        if (authority.Meta.AggregateFence is not null)
+            return false;
+        if (
+            requested is null
+            || authority.Snapshot.Relocation is not { } recorded
+            || recorded == requested
+        )
+            return authority.Version.Value == participant.ExpectedStoreVersion;
+
+        return recorded.Phase == ServiceWireCodec.RelocationPhase.Captured
+            && recorded with { Phase = requested.Phase, Target = requested.Target } == requested
+            && recorded.HoldsRestoreSource(
+                requested.RelocationId,
+                authority.Snapshot,
+                requested.Coordinator,
+                participant.ExpectedStoreVersion
+            );
+    }
+
     private async ValueTask<ulong[]> InstallAggregateParticipantFencesAsync(
         ZLinkAggregateFence fence,
         ZLinkAggregatePrepareRequest request,
@@ -2718,11 +2791,10 @@ internal sealed partial class ZLinkProviderLocationRepository
                             return;
                         }
                         if (
-                            authority.Meta.AggregateFence is not null
-                            || !string.Equals(
-                                authority.Version.Value,
-                                participant.ExpectedStoreVersion,
-                                StringComparison.Ordinal
+                            !CanInstallAggregateParticipantFence(
+                                authority,
+                                participant,
+                                request.Relocation
                             )
                         )
                             return;
@@ -2923,7 +2995,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     current,
                     fence,
                     aggregate,
-                    expectedStoreVersion,
+                    entries[index].ExpectedStoreVersion,
                     relocation,
                     cancellationToken
                 )
@@ -2952,8 +3024,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             return true;
         if (
             aggregate.Record.State != "prepared"
-            || current.Meta.AggregateFence != fence
-            || current.Meta.VisibleStoreVersion != expectedVersion
+            || current.Meta.Participant is not { } marker
+            || marker.Fence != fence
+            || marker.ExpectedStoreVersion != expectedVersion
         )
             return false;
 

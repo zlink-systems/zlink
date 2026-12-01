@@ -6,8 +6,10 @@
 #include <zlink/framework.hpp>
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
 
 #include <nlohmann/json.hpp>
@@ -19,6 +21,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdint>
 #include <exception>
 #include <fstream>
 #include <functional>
@@ -82,10 +85,23 @@ struct stateful_object_runtime_test_access_t
 };
 }
 
+namespace zlink::framework::runtime::mesh
+{
+struct raw_mesh_node_owner_test_access_t
+{
+    static std::uint64_t next_reply_route_id (raw_mesh_node_owner_t &owner)
+    {
+        std::lock_guard lock (owner._lifecycle_mutex);
+        return owner._next_reply_route_id;
+    }
+};
+}
+
 namespace
 {
 namespace fw = zlink::framework;
 constexpr auto operation_timeout = std::chrono::seconds (5);
+constexpr auto deadline_actor_id = "6065-reservation-actor";
 
 // Keeps a fixture operation in flight (`hold`) until the scenario's expectations are checked.
 class hold_t
@@ -369,6 +385,47 @@ class conflict_counting_store_t final : public fw::location_store_t
     }
     fw::runtime::in_memory_location_store_t inner;
     std::atomic<int> conflicts{0};
+};
+
+class reservation_response_gate_store_t final : public fw::location_store_t
+{
+  public:
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        return inner.read (std::move (key));
+    }
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        return inner.scan (std::move (request));
+    }
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        bool wrote_authority = false;
+        for (const auto &mutation : request.mutations) {
+            const auto *put = std::get_if<fw::store_put_t> (&mutation);
+            const auto *deleted = std::get_if<fw::store_delete_t> (&mutation);
+            if ((put && put->key.value == tracked_authority_key)
+                || (deleted && deleted->key.value == tracked_authority_key)) {
+                ++authority_writes;
+                wrote_authority = true;
+            }
+        }
+        auto result = co_await inner.write (std::move (request));
+        if (wrote_authority && std::holds_alternative<fw::store_write_applied_t> (result)
+            && hold_next.exchange (false, std::memory_order_acq_rel)) {
+            entered.set_value ();
+            co_await release.task ();
+        }
+        co_return result;
+    }
+
+    fw::runtime::in_memory_location_store_t inner;
+    std::atomic<bool> hold_next{false};
+    const std::string tracked_authority_key =
+      std::string ("authority") + '\0' + "actor" + '\0' + deadline_actor_id;
+    std::atomic<int> authority_writes{0};
+    std::promise<void> entered;
+    fw::task_completion_source_t<void> release;
 };
 
 bool wait_for_host_ready (host_t &host, std::chrono::milliseconds timeout)
@@ -1152,6 +1209,92 @@ bool concurrent_actor_creation (const nlohmann::json &lease)
     return created_count == actor_count && actor_factory_calls == actor_count;
 }
 
+bool actor_reservation_deadline (const nlohmann::json &lease)
+{
+    hold.reset ({});
+    actor_factory_calls = 0;
+    const auto nodes = nlohmann::json::array ({{{"meshName", "reservation-deadline"},
+                                                {"actorLimit", 1},
+                                                {"spotLimit", 0},
+                                                {"activationConcurrency", 4},
+                                                {"actorFactory", true},
+                                                {"instanceSpotFactory", false}}});
+    host_t host;
+    auto store = std::make_shared<reservation_response_gate_store_t> ();
+    host.store = store;
+    configure_host (host, lease, nodes, "6065-reservation-deadline");
+    start_host (host);
+    if (!wait_for_host_ready (host, operation_timeout)) {
+        stop_host (host);
+        return false;
+    }
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
+    auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
+    if (!wait_for_route_status (
+          routes, "reservation-deadline",
+          [&] { return routes.snapshot ("reservation-deadline").placement.is_available; },
+          operation_timeout)) {
+        stop_host (host);
+        return false;
+    }
+
+    auto gate_entered = store->entered.get_future ();
+    const auto registrations =
+      fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ());
+    const auto native =
+      fw::detail::spot_node_runtime_t (registrations.front ()->spot_state).native_node ();
+    if (!native) {
+        stop_host (host);
+        return false;
+    }
+    auto &transport = native->transport ();
+    using transport_test_access_t = fw::runtime::mesh::raw_mesh_node_owner_test_access_t;
+    const auto submissions_before = transport_test_access_t::next_reply_route_id (transport);
+    store->hold_next.store (true, std::memory_order_release);
+    auto call = actors.create (fw::actor_id_t (deadline_actor_id), "placement-actor")
+                  .in_mesh ("reservation-deadline")
+                  .timeout (std::chrono::milliseconds (250))
+                  .async ();
+    const bool reservation_held =
+      gate_entered.wait_for (operation_timeout) == std::future_status::ready;
+    const auto caller = call.result_for (std::chrono::seconds (2));
+    const bool caller_timed_out =
+      caller && !*caller && caller->error_kind () == fw::framework_error_kind_t::deadline_exceeded;
+    const auto writes_before_release = store->authority_writes.load (std::memory_order_acquire);
+    store->release.complete (fw::result_t<void>::success ());
+
+    const auto authority_key = fw::runtime::actor_authority_key (deadline_actor_id);
+    const auto abort_deadline = std::chrono::steady_clock::now () + operation_timeout;
+    bool authority_missing = false;
+    while (std::chrono::steady_clock::now () < abort_deadline) {
+        const auto authority =
+          reader.read_authority (authority_key).result_for (std::chrono::milliseconds (100));
+        if (authority && *authority
+            && std::holds_alternative<fw::authority_missing_t> (authority->value ())) {
+            authority_missing = true;
+            break;
+        }
+        std::this_thread::yield ();
+    }
+    const bool factory_not_started = actor_factory_calls.load () == 0;
+    const auto abort_writes =
+      store->authority_writes.load (std::memory_order_acquire) - writes_before_release;
+    const auto remote_submissions =
+      transport_test_access_t::next_reply_route_id (transport) - submissions_before;
+    stop_host (host);
+    const bool ok = reservation_held && caller_timed_out && authority_missing && factory_not_started
+                    && remote_submissions == 0 && abort_writes == 1;
+    std::cout << "[6065] reservation held=" << reservation_held
+              << " caller deadline=" << caller_timed_out
+              << " authority missing=" << authority_missing
+              << " remote submissions=" << remote_submissions
+              << " factory calls=" << actor_factory_calls << " abort writes=" << abort_writes
+              << '\n';
+    return ok;
+}
+
 } // namespace
 
 int main (int argc, char **argv)
@@ -1171,6 +1314,8 @@ int main (int argc, char **argv)
         return concurrent_actor_handle_lookup (fixture.at ("ownerLease")) ? 0 : 1;
     if (argc == 2 && std::string_view (argv[1]) == "--2610-completion-progress")
         return actor_creation_releases_completion_workers (fixture.at ("ownerLease")) ? 0 : 1;
+    if (argc == 2 && std::string_view (argv[1]) == "--6065-reservation-deadline")
+        return actor_reservation_deadline (fixture.at ("ownerLease")) ? 0 : 1;
     if (argc == 2 && std::string_view (argv[1]) == "--discovery")
         return discovery_transitions (fixture.at ("discoveryTransitions")) ? 0 : 1;
     int index = 0;
@@ -1191,6 +1336,8 @@ int main (int argc, char **argv)
     if (!concurrent_actor_creation (fixture.at ("ownerLease")))
         ++failures;
     if (!concurrent_actor_handle_lookup (fixture.at ("ownerLease")))
+        ++failures;
+    if (!actor_reservation_deadline (fixture.at ("ownerLease")))
         ++failures;
     return failures == 0 ? 0 : 1;
 }

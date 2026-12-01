@@ -192,6 +192,7 @@ int main (int argc, char **argv)
     verify_relocation_data_duplicates_are_distinct_arrivals ();
     verify_relocation_ingress_boundary_owns_saved_and_follow_only_work ();
     verify_durable_reply_relay_single_winner ();
+    verify_reply_relay_rechecks_source_lease_on_retry ();
     verify_public_host_dispatches_durable_reply_relay ();
     verify_remote_user_spot_create_close_terminal_once ();
     verify_relocation_assembly_rejects_mismatched_identity_chunk ();

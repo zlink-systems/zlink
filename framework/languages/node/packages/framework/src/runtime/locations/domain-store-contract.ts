@@ -178,6 +178,10 @@ export interface ZLinkDomainLocationStore {
     },
     signal?: AbortSignal
   ): Promise<string>;
+  deleteAggregateInventoryIfUnclaimed?(
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<void>;
   readAggregateInventory?(
     fence: ZLinkAggregateFence,
     digest: string,

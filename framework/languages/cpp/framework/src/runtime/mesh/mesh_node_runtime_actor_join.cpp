@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -10,6 +11,26 @@
 
 namespace zlink::framework::detail
 {
+task_t<std::chrono::milliseconds> mesh_node_runtime_t::await_actor_relocation_publication (
+  const actor_ref_t &actor, std::chrono::steady_clock::time_point deadline)
+{
+    if (_node && _user_spot_store) {
+        const auto read = co_await runtime::observe_until (
+          _user_spot_store->read_authority (
+            runtime::actor_authority_key (actor.actor_id ().value ())),
+          deadline);
+        const auto *current = std::get_if<authority_snapshot_t> (&read.value ());
+        if (current && current->object_generation == actor.object_generation ()
+            && current->allocation.target.node_rid.value () == actor.node_rid ().value ())
+            co_await _node->await_relocation_publication (*current, deadline);
+    }
+    const auto remaining = deadline - std::chrono::steady_clock::now ();
+    if (remaining <= std::chrono::steady_clock::duration::zero ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "Actor Join deadline expired");
+    co_return std::chrono::ceil<std::chrono::milliseconds> (remaining);
+}
+
 task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_spot (
   actor_ref_t actor,
   mesh_node_descriptor_t target,
@@ -45,6 +66,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
           observed_spot_authority_t{target.lifecycle_generation, target.lifecycle_generation,
                                     static_cast<std::uint64_t> (target.lease_generation)});
     }
+    timeout = co_await await_actor_relocation_publication (actor, std::chrono::steady_clock::now ()
+                                                                    + timeout);
     auto joined = std::make_shared<task_completion_source_t<result_t<actor_join_reply_t>>> ();
     host::pending_operation_t operation;
     const auto submitted = co_await submit_application_actor_entry_spot_join (
@@ -134,11 +157,10 @@ mesh_node_runtime_t::request_actor_join_spot_route (const runtime::spot_address_
                                                     std::chrono::milliseconds timeout)
 {
     const auto origin_rid = co_await routing_id_async ();
-    auto origin =
-      co_await get_or_create_spot_async ("__zlink-route-origin-" + origin_rid->to_hex ());
+    const auto origin_spot_id = "__zlink-route-origin-" + origin_rid->to_hex ();
     host::pending_operation_t operation;
-    const auto submitted = co_await origin.request_to_spot (
-      target.node_rid, spot_id_t (target.spot_id), target.object_generation, encoded.items (),
+    const auto submitted = co_await _node->request_to_spot_from (
+      origin_spot_id, target.node_rid, target.spot_id, target.object_generation, encoded.items (),
       operation, zlink::send_flags_t::none, timeout);
     if (submitted != zlink::submit_result_t::ok) {
         co_return result_t<runtime::messaging::message_parts_t>::failure (
@@ -197,6 +219,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
     const bool remote =
       local_routing_id && local_routing_id->to_hex () != target.node_rid.to_hex ();
     if (remote == false) {
+        timeout = co_await await_actor_relocation_publication (actor, deadline);
         /* A canonical remote Join materializes the Actor in the target public
          * host. Rebind a handle to its current object so a later same-node
          * User-Spot Join uses the ordinary local membership lane. */
