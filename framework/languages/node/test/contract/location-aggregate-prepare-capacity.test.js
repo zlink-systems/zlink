@@ -241,6 +241,7 @@ test('source Preserve observes NewOwner if target commits before the pending cap
     ownerLeaseGeneration: node.owner.leaseGeneration
   });
   const participant = request.participants[0];
+  request.representativeAuthorityKey = participant.authorityKey;
   participant.relocation = {
     relocationId: request.aggregateId.value,
     phase: 'prepared',
@@ -302,7 +303,12 @@ test('source Preserve observes NewOwner if target commits before the pending cap
           mutation.key.value === 'zlink:v12:capacity\0play\x00746172676574\0spots\0pending'
       )
     ) {
-      targetCommit = repository.commitAggregate(prepared.fence);
+      targetCommit = repository.commitAggregate(
+        prepared.fence,
+        undefined,
+        1n,
+        request.representativeAuthorityKey
+      );
       assert.equal((await targetCommit).kind, 'committed');
     }
     return write(batch, signal);

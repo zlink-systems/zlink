@@ -8,17 +8,7 @@ start_login_host() {
   local args=("${mode}" --stream-endpoint "${endpoint}" --event-file "${ZLINK_LOGIN_DIR}/${role}.events")
   case "${language}" in
     cpp) start_cpp "${name}" "${args[@]}" --ready-file "${RUN_DIR}/${name}.ready" ;;
-    dotnet)
-      local dll="${ZLINK_DOTNET_TEST_HOST_DLL:-${DOTNET_TEST_HOST%/*}/bin/Debug/net8.0/Zlink.Framework.TestHost.dll}"
-      if [[ ! -f "${dll}" ]]; then
-        echo "Build ${DOTNET_TEST_HOST} or set ZLINK_DOTNET_TEST_HOST_DLL" >&2
-        return 1
-      fi
-      dotnet "${dll}" "${args[@]}" \
-        --ready-file "${RUN_DIR}/${name}.ready" --stop-file "${RUN_DIR}/${name}.stop" \
-        >"${RUN_DIR}/${name}.log" 2>&1 &
-      PIDS+=("$!")
-      ;;
+    dotnet) start_login_dotnet_host "${name}" "${args[@]}" ;;
     java) start_java "${name}" "${args[@]}" ;;
     node) start_node "${name}" "${args[@]}" ;;
     *) echo "Unknown login admission role language ${language}" >&2; return 1 ;;

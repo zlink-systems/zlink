@@ -5,8 +5,10 @@ import {
   decodeAuthorityAggregate,
   commitAuthorityRelocation,
   isPreparedAuthorityRelocation,
+  replaceAuthorityRelocationAttempt,
   standaloneActorOwnerChange
 } from './authority-relocation-record';
+import { selectRelocationRepresentativeAuthorityKey } from './authority-key-codec';
 import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
@@ -81,7 +83,8 @@ import {
 import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryError,
-  ZLinkAggregateInventoryStore
+  ZLinkAggregateInventoryStore,
+  type StoredAggregateInventoryEntry
 } from './aggregate-inventory-store';
 import { GENERATION_FLOOR_KEY, ZLinkLocationStoreFormat } from './location-store-format';
 import {
@@ -862,6 +865,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     deadlineUnixMs?: bigint
   ): Promise<ZLinkAggregatePrepareResult> {
     validateProviderAggregateRequest(request);
+    if (
+      request.participants.some(({ relocation }) => relocation !== undefined) &&
+      request.representativeAuthorityKey?.value !==
+        selectRelocationRepresentativeAuthorityKey(
+          request.participants.map(({ authorityKey }) => authorityKey)
+        ).value
+    )
+      return { kind: 'conflict' };
     const fence = aggregateFence(request.aggregateId, request.aggregateGeneration);
     const rowKey = aggregateKey(fence);
     const inventory =
@@ -878,7 +889,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         existing,
         preparingBytes,
         fence,
-        signal
+        signal,
+        request
       );
       if (reconciled !== undefined) return reconciled;
     } else {
@@ -897,7 +909,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           existing,
           preparingBytes,
           fence,
-          signal
+          signal,
+          request
         );
         if (reconciled !== undefined) return reconciled;
       }
@@ -1055,7 +1068,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           latest,
           preparingBytes,
           fence,
-          signal
+          signal,
+          request
         );
         if (reconciled !== undefined) return reconciled;
 
@@ -1108,7 +1122,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             existing,
             preparingBytes,
             fence,
-            signal
+            signal,
+            request
           );
           if (reconciled !== undefined) return reconciled;
         }
@@ -1125,20 +1140,78 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     record: AggregateRecord,
     preparingBytes: Uint8Array,
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal: AbortSignal | undefined,
+    request: ZLinkAggregatePrepareRequest
   ): Promise<ZLinkAggregatePrepareResult | undefined> {
     if (!sameAggregatePrepare(record, preparingBytes)) return { kind: 'conflict' };
     if (record.state === 'prepared') {
-      await this.aggregateInventory.read(
+      const entries = await this.aggregateInventory.read(
         fence,
         Buffer.from(record.inventoryDigestSha256, 'hex'),
         signal
       );
+      if (!(await this.replaceRepresentativeAttempt(request, fence, entries, signal))) {
+        return { kind: 'conflict' };
+      }
       return { kind: 'alreadyPrepared', fence };
     }
     if (record.state === 'committed') return { kind: 'stale' };
     if (record.state === 'aborted') return { kind: 'conflict' };
     return undefined;
+  }
+
+  private async replaceRepresentativeAttempt(
+    request: ZLinkAggregatePrepareRequest,
+    fence: ZLinkAggregateFence,
+    entries: readonly StoredAggregateInventoryEntry[],
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    if (request.participants.every(({ relocation }) => relocation === undefined)) return true;
+    const representativeKey = request.representativeAuthorityKey?.value;
+    const representativeIndex =
+      representativeKey === undefined
+        ? -1
+        : request.participants.findIndex(
+            ({ authorityKey }) => authorityKey.value === representativeKey
+          );
+    if (representativeIndex < 0) return false;
+    const entry = entries[representativeIndex]!;
+    const participant = request.participants[representativeIndex]!;
+    if (entry.authorityKey !== participant.authorityKey.value) return false;
+    const key = authorityKey(entry.authorityKey);
+    for (;;) {
+      const current = await this.provider.read(key, signal);
+      if (current.kind !== 'found') return false;
+      const record = decodeAuthorityRecord(current.value.bytes);
+      if (!sameAggregateMarkerEntry(record.aggregate, fence, representativeIndex, entry)) {
+        return false;
+      }
+      const replacement = replaceAuthorityRelocationAttempt(
+        record.snapshot.relocation,
+        participant.relocation
+      );
+      if (replacement === undefined) {
+        return false;
+      }
+      if (replacement === record.snapshot.relocation) return true;
+      const stored = await this.provider.write(
+        {
+          conditions: [{ kind: 'version', key, expected: current.value.version }],
+          mutations: [
+            {
+              kind: 'put',
+              key,
+              bytes: encodeAuthorityRecord({
+                ...record,
+                snapshot: { ...record.snapshot, relocation: replacement }
+              })
+            }
+          ]
+        },
+        signal
+      );
+      if (stored.kind === 'applied') return true;
+    }
   }
 
   private async readTargetCapacity(
@@ -1179,22 +1252,40 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
 
   override async commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
-    return this.observeStore('compare_exchange', () => this.commitAggregateRequest(fence, signal));
+    return this.observeStore('compare_exchange', () =>
+      this.commitAggregateRequest(
+        fence,
+        signal,
+        targetAttemptGeneration,
+        representativeAuthorityKey
+      )
+    );
   }
 
   private async commitAggregateRequest(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal: AbortSignal | undefined,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
     validateAggregateFence(fence);
-    return await this.commitAggregateCore(fence, signal);
+    return await this.commitAggregateCore(
+      fence,
+      signal,
+      targetAttemptGeneration,
+      representativeAuthorityKey
+    );
   }
 
   private async commitAggregateCore(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal: AbortSignal | undefined,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
     for (;;) {
       signal?.throwIfAborted();
@@ -1215,6 +1306,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (entries.length !== aggregate.participantCount) {
         throw new Error('Aggregate inventory count differs from its authority record.');
       }
+      const representativeKey = representativeAuthorityKey?.value;
+      const representativeIndex =
+        representativeKey === undefined
+          ? -1
+          : entries.findIndex(({ authorityKey: key }) => key === representativeKey);
+      if (
+        representativeIndex >= 0 &&
+        representativeKey !==
+          selectRelocationRepresentativeAuthorityKey(
+            entries.map(({ authorityKey: key }) => ({ value: key }) as ZLinkAuthorityKey)
+          ).value
+      )
+        return { kind: 'stale' };
       const authorityRows = [];
       for (let index = 0; index < entries.length; index++) {
         const entry = entries[index]!;
@@ -1238,6 +1342,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           return { kind: 'stale' };
         }
         authorityRows.push({
+          index,
           key: rowKeyForParticipant,
           current,
           record,
@@ -1317,10 +1422,18 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       const relocationMutations: ZLinkStoreMutation[] = [];
       for (const row of authorityRows) {
+        const isRepresentative = row.index === representativeIndex;
         const relocation = commitAuthorityRelocation(
           row.record.snapshot.relocation,
-          fence.aggregateId.value
+          fence.aggregateId.value,
+          isRepresentative ? targetAttemptGeneration : undefined
         );
+        if (
+          isRepresentative &&
+          row.record.snapshot.relocation?.phase === 'prepared' &&
+          (targetAttemptGeneration === undefined || relocation === undefined)
+        )
+          return { kind: 'stale' };
         if (relocation === undefined) continue;
         relocationMutations.push({
           kind: 'put',
@@ -1331,6 +1444,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           })
         });
       }
+      if (
+        authorityRows.some(
+          (row) =>
+            row.record.snapshot.relocation?.relocationId === fence.aggregateId.value &&
+            row.record.snapshot.relocation.phase === 'prepared'
+        ) &&
+        (representativeIndex < 0 || targetAttemptGeneration === undefined)
+      )
+        return { kind: 'stale' };
       const replyBatch = RelocationReplyStore.acceptedBatch(
         fence.capturedRequests ?? [],
         aggregate.targetOwner

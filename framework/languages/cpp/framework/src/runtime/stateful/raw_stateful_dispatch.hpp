@@ -29,6 +29,8 @@
 namespace zlink::framework::runtime::stateful
 {
 
+bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+                                            const protocol::relocation_object_t &participant);
 void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
                                        const protocol::instance_spot_activation_header_t &header,
                                        const zlink::message_t &payload);
@@ -259,7 +261,7 @@ class raw_stateful_dispatch_t
         bool inserted_sequence = false;
         bool trace_admitted = false;
         std::optional<protocol::application_payload_t> admitted_application;
-        protocol::frozen_record_kind_t admitted_kind{};
+        bool admitted_request = false;
         protocol::wire_operation_id_t admitted_operation{};
         // The pending entry of a taken original this admission did not accept.
         std::optional<pending_delivery_t> rejected;

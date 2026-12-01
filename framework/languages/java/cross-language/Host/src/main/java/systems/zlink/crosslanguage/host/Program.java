@@ -85,6 +85,11 @@ public final class Program {
 
     public static void main(String[] args) throws Exception {
         HostArgs parsed = new HostArgs(args);
+        if ("login-admission-queue-connector".equals(parsed.mode())) {
+            LoginAdmissionQueue.connect(
+                parsed.require("stream-endpoint"), parsed.require("peer-stream-endpoint"));
+            return;
+        }
         if ("login-admission-connector".equals(parsed.mode())) {
             LoginAdmission.connect(parsed.require("stream-endpoint"));
             return;
@@ -210,6 +215,10 @@ public final class Program {
                     .authenticationPacketName(LoginAdmission.setting("ZLINK_LOGIN_PACKET"))
                     .maxConcurrentAuthentications(LoginAdmission.number("ZLINK_LOGIN_LIMIT"))
                     .authenticationRetryDelay(Duration.ofMillis(LoginAdmission.number("ZLINK_LOGIN_RETRY_MS")));
+                return;
+            }
+            if ("login-admission-queue-server".equals(mode)) {
+                LoginAdmissionQueue.configure(options, args, locationStore, relocationStore);
                 return;
             }
             if ("entry-spot-source".equals(mode) || "entry-spot-target".equals(mode)) {

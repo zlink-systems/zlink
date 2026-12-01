@@ -12,6 +12,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include <algorithm>
@@ -1693,10 +1694,15 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>
           saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
-            if (!_stateful_dispatch
-                && staging->targets[index].kind != stateful::object_kind_t::actor)
+            const auto &target = staging->targets[index];
+            if (!_stateful_dispatch && target.kind != stateful::object_kind_t::actor)
                 continue;
-            for (auto &turn : restored_state[index].pending_application)
+            for (auto &turn : restored_state[index].pending_application) {
+                if (target.kind == stateful::object_kind_t::instance_spot
+                    && !stateful::frozen_matches_relocation_participant (
+                      *turn.frozen_record, staging->wire_objects[index]))
+                    throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                                 "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
                   staging->targets[index],
                   protocol::relocation_data_t{
@@ -1704,6 +1710,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                     pending->prepare.coordinator, protocol::relocation_role_t::source,
                     staging->wire_objects[index], std::move (turn.frozen_record.value ())},
                   index + 1);
+            }
             restored_state[index].pending_application.clear ();
         }
         restored = co_await (
@@ -2168,7 +2175,8 @@ void public_host_runtime_t::complete_relocation_assembly (
             reply_failure ();
             return;
         }
-        if (envelope->object != pending.prepare.object
+        if (protocol::relocation_wire_object::canonical_identity (envelope->object)
+              != protocol::relocation_wire_object::canonical_identity (pending.prepare.object)
             || envelope->application_version != pending.prepare.application_version) {
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");
@@ -2342,7 +2350,10 @@ void public_host_runtime_t::complete_relocation_assembly (
             protocol::relocation_object_t wire_object{kind, saved.stable_type, saved.owner.key,
                                                       saved.owner.object_generation,
                                                       saved.owner.authority_owner_generation};
-            principal_found = principal_found || wire_object == pending.prepare.object;
+            principal_found =
+              principal_found
+              || protocol::relocation_wire_object::canonical_identity (wire_object)
+                   == protocol::relocation_wire_object::canonical_identity (pending.prepare.object);
             auto target = saved.owner;
             target.node_id = local.routing_id ().to_string ();
             // Hidden staging has no target-issued generation until Store CAS.
