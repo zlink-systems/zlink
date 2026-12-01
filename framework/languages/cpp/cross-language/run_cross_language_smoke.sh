@@ -133,7 +133,7 @@ REDIS_CONTAINERS=()
 RESULTS=()
 
 stop_all() {
-  local container pid
+  local container pid keep_redis="${1:-no}"
   # Location Store must remain available until every role has finished teardown.
   for pid in "${PIDS[@]}"; do
     kill "$pid" >/dev/null 2>&1 || true
@@ -142,6 +142,7 @@ stop_all() {
     wait "$pid" >/dev/null 2>&1 || true
   done
   PIDS=()
+  [[ "${keep_redis}" == "keep-redis" ]] && return 0
   for container in "${REDIS_CONTAINERS[@]}"; do
     docker rm -f "${container}" >/dev/null 2>&1 || true
   done
@@ -308,18 +309,27 @@ wait_for_ready() {
   local file="$1"
   local timeout_seconds="${2:-60}"
   local pid="${3:-}"
+  local started=$SECONDS state exit_code pid_entry
+  local -a remaining_pids=()
   local deadline=$((SECONDS + timeout_seconds))
   while ((SECONDS < deadline)); do
     if [[ -f "${file}" ]]; then
       return 0
     fi
-    if [[ -n "${pid}" ]] && ! kill -0 "${pid}" 2>/dev/null; then
-      echo "host exited before writing ready file ${file}" >&2
+    state="$(ps -o stat= -p "${pid}" 2>/dev/null || true)"
+    if [[ -n "${pid}" ]] && { ! kill -0 "${pid}" 2>/dev/null || [[ "${state}" == Z* ]]; }; then
+      exit_code=0
+      wait "${pid}" >/dev/null 2>&1 || exit_code=$?
+      for pid_entry in "${PIDS[@]}"; do
+        [[ "${pid_entry}" == "${pid}" ]] || remaining_pids+=("${pid_entry}")
+      done
+      PIDS=("${remaining_pids[@]}")
+      echo "host exited before writing ready file ${file} pid=${pid} exit=${exit_code} elapsed=$((SECONDS - started))s" >&2
       return 1
     fi
     sleep 0.2
   done
-  echo "timed out waiting for ready file ${file}" >&2
+  echo "timed out waiting for ready file ${file} pid=${pid:-unknown} elapsed=$((SECONDS - started))s" >&2
   return 1
 }
 

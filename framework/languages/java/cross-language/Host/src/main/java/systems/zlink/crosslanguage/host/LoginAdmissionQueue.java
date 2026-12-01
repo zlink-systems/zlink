@@ -1,7 +1,6 @@
 package systems.zlink.crosslanguage.host;
 
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
-import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -29,7 +28,8 @@ import java.util.concurrent.TimeUnit;
 
 final class LoginAdmissionQueue {
     private static final String PACKET = LoginAdmission.setting("ZLINK_LOGIN_QUEUE_PACKET");
-    private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration TIMEOUT = Duration.ofMillis(
+            LoginAdmission.number("ZLINK_LOGIN_QUEUE_TIMEOUT_MS"));
 
     private LoginAdmissionQueue() {}
 
@@ -40,7 +40,6 @@ final class LoginAdmissionQueue {
             ZLinkRedisRelocationStore relocationStore) {
         options.addLocationStore(Objects.requireNonNull(locationStore));
         options.addRelocationStore(Objects.requireNonNull(relocationStore));
-        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var role = LoginAdmission.setting("ZLINK_LOGIN_QUEUE_ROLE");
         var objects =
                 options.addRouteMesh(args.require("mesh-name"))
@@ -49,8 +48,10 @@ final class LoginAdmissionQueue {
                         .objects();
         if (role.equals("object-server")) {
             objects.server();
-        } else {
+        } else if (role.equals("object-client")) {
             objects.client();
+        } else {
+            throw new IllegalArgumentException("Unexpected login queue role: " + role);
         }
         options.addStreamNode("login")
                 .bind(args.require("stream-endpoint"))
@@ -71,6 +72,8 @@ final class LoginAdmissionQueue {
             for (var client : List.of(held, second, third)) {
                 client.connect().submit().toCompletableFuture().join();
             }
+            observeQueued(second, "second");
+            observeQueued(third, "third");
             observePosition(second, "second");
             observePosition(third, "third");
             var first = request(held, "held");
@@ -105,12 +108,18 @@ final class LoginAdmissionQueue {
                         defaults.reconnectBackoffFactor()));
     }
 
+    private static void observeQueued(ZLinkStreamConnector client, String value) {
+        client.onAdmissionQueued(
+                () -> {
+                    append(value + ".callbacks", value + "|OnAdmissionQueued\n");
+                    return CompletableFuture.completedFuture(null);
+                });
+    }
+
     private static void observePosition(ZLinkStreamConnector client, String value) {
         client.onAdmissionPosition(
                 (position, estimatedWaitMs) -> {
-                    if (position < 1 || estimatedWaitMs < 0) {
-                        throw new IllegalStateException("Invalid admission position for " + value);
-                    }
+                    append(value + ".callbacks", value + "|OnAdmissionPosition\n");
                     append(value + ".position", position + "|" + estimatedWaitMs + "\n");
                     return CompletableFuture.completedFuture(null);
                 });

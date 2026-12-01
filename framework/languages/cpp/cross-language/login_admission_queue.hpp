@@ -7,6 +7,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace login_admission_queue
 {
@@ -15,7 +16,10 @@ namespace connector = zlink::stream_connector;
 using namespace std::chrono_literals;
 using login_admission::setting;
 
-inline constexpr auto timeout = 30s;
+inline std::chrono::milliseconds timeout ()
+{
+    return std::chrono::milliseconds (std::stoi (setting ("ZLINK_LOGIN_QUEUE_TIMEOUT_MS")));
+}
 inline constexpr auto poll_interval = 10ms;
 
 inline std::filesystem::path marker (const std::string &name)
@@ -100,7 +104,7 @@ inline int run_server (fw::app_t &app, server_markers_t &markers, int argc, char
                 markers.released.complete (fw::result_t<void>::success ());
                 release_observed = true;
             } else if (!release_deadline && std::filesystem::exists (held)) {
-                release_deadline = std::chrono::steady_clock::now () + timeout;
+                release_deadline = std::chrono::steady_clock::now () + timeout ();
             } else if (release_deadline && std::chrono::steady_clock::now () >= *release_deadline) {
                 throw std::runtime_error ("Timed out waiting for release");
             }
@@ -123,7 +127,7 @@ inline int run_connector (const std::string &first_endpoint, const std::string &
 {
     connector::connector_options_t options;
     options.endpoint = first_endpoint;
-    options.request_timeout = timeout;
+    options.request_timeout = timeout ();
     options.dispatch_mode = connector::dispatch_mode_t::immediate;
     options.heartbeat.enabled = false;
     options.reconnect.enabled = false;
@@ -134,14 +138,16 @@ inline int run_connector (const std::string &first_endpoint, const std::string &
     if (!held.connect () || !second.connect () || !third.connect ())
         throw std::runtime_error ("Login queue connect failed");
 
-    const auto observe_position = [] (auto &client, const std::string &name) {
-        return client.on_admission_position (
-          [path = marker (name + ".position")] (auto position, auto estimated_wait) {
-              if (position < 1 || estimated_wait.count () < 0)
-                  throw std::runtime_error ("Invalid admission position: " + path.string ());
-              append (path, std::to_string (position) + "|"
-                              + std::to_string (estimated_wait.count ()) + "\n");
-          });
+    std::vector<connector::subscription_t> queued_subscriptions;
+    const auto observe_position = [&queued_subscriptions] (auto &client, const std::string &name) {
+        queued_subscriptions.push_back (client.on_admission_queued (
+          [name] { append (marker (name + ".callbacks"), name + "|OnAdmissionQueued\n"); }));
+        return client.on_admission_position ([name] (auto position, auto estimated_wait) {
+            append (marker (name + ".callbacks"), name + "|OnAdmissionPosition\n");
+            append (marker (name + ".position"), std::to_string (position) + "|"
+                                                   + std::to_string (estimated_wait.count ())
+                                                   + "\n");
+        });
     };
     auto second_position = observe_position (second, "second");
     auto third_position = observe_position (third, "third");
@@ -164,7 +170,7 @@ inline int run_connector (const std::string &first_endpoint, const std::string &
     };
 
     auto first = request (held, "held");
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    const auto deadline = std::chrono::steady_clock::now () + timeout ();
     const auto held_marker = marker ("held");
     while (!std::filesystem::exists (held_marker)) {
         if (first.wait_for (poll_interval) == std::future_status::ready) {

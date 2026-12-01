@@ -7,21 +7,17 @@ using Zlink.Framework.Contracts.Messaging;
 internal static class LoginAdmissionQueue
 {
     public const string StreamName = "login";
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(
+        LoginAdmission.Number("ZLINK_LOGIN_QUEUE_TIMEOUT_MS")
+    );
 
     private static string PacketName => LoginAdmission.Setting("ZLINK_LOGIN_QUEUE_PACKET");
     private static string Role => LoginAdmission.Setting("ZLINK_LOGIN_QUEUE_ROLE");
 
     public static void Configure(IServiceCollection services, TestHostOptions options)
     {
-        if (!string.IsNullOrWhiteSpace(options.EventFilePath))
-            services.AddSingleton(new TestHostMessageFlowListener(options.EventFilePath + ".flow"));
-
         services.AddZLinkFramework(framework =>
         {
-            if (!string.IsNullOrWhiteSpace(options.EventFilePath))
-                framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-
             var endpoint = Require(options.RedisEndpoint, "--redis-endpoint");
             var prefix = Require(options.RedisKeyPrefix, "--redis-key-prefix");
             framework.AddLocationStore(
@@ -81,6 +77,8 @@ internal static class LoginAdmissionQueue
         await held.Connect.Async();
         await second.Connect.Async();
         await third.Connect.Async();
+        using var secondQueued = ObserveQueued(second, "second");
+        using var thirdQueued = ObserveQueued(third, "third");
         using var secondPosition = ObservePosition(second, "second");
         using var thirdPosition = ObservePosition(third, "third");
 
@@ -101,12 +99,18 @@ internal static class LoginAdmissionQueue
             }
         );
 
+    private static IDisposable ObserveQueued(IZlinkStreamConnector client, string name) =>
+        client.OnAdmissionQueued(_ =>
+        {
+            Append($"{name}.callbacks", $"{name}|OnAdmissionQueued\n");
+            return ValueTask.CompletedTask;
+        });
+
     private static IDisposable ObservePosition(IZlinkStreamConnector client, string name) =>
         client.OnAdmissionPosition(
             (value, _) =>
             {
-                if (value.Position < 1 || value.EstimatedWaitMs < 0)
-                    throw new InvalidOperationException($"Invalid admission position for {name}.");
+                Append($"{name}.callbacks", $"{name}|OnAdmissionPosition\n");
                 Append(
                     $"{name}.position",
                     FormattableString.Invariant($"{value.Position}|{value.EstimatedWaitMs}\n")

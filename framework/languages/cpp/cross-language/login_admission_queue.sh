@@ -1,29 +1,6 @@
 #!/usr/bin/env bash
 # Sourced from run_cross_language_smoke.sh.
 
-wait_login_queue_role() {
-  local file="$1" pid="$2" started=$SECONDS deadline=$((SECONDS + 60)) state exit_code pid_entry
-  local -a remaining_pids=()
-  while [[ ! -f "${file}" ]]; do
-    state="$(ps -o stat= -p "${pid}" 2>/dev/null || true)"
-    if ! kill -0 "${pid}" 2>/dev/null || [[ "${state}" == Z* ]]; then
-      exit_code=0
-      wait "${pid}" >/dev/null 2>&1 || exit_code=$?
-      for pid_entry in "${PIDS[@]}"; do
-        [[ "${pid_entry}" == "${pid}" ]] || remaining_pids+=("${pid_entry}")
-      done
-      PIDS=("${remaining_pids[@]}")
-      echo "Host PID exited before marker: ${file} pid=${pid} exit=${exit_code} elapsed=$((SECONDS - started))s" >&2
-      return 1
-    fi
-    if (( SECONDS >= deadline )); then
-      echo "Timed out waiting for marker: ${file} pid=${pid} still-running elapsed=$((SECONDS - started))s" >&2
-      return 1
-    fi
-    sleep 0.05
-  done
-}
-
 check_login_queue_dispatches() {
   "${PYTHON_BIN[@]}" - "${ZLINK_LOGIN_QUEUE_DIR}/handlers.events" <<'PYTHON'
 from pathlib import Path
@@ -51,7 +28,29 @@ for line in Path(sys.argv[1]).read_text().splitlines():
 if active or finished != expected.keys() or peak != 1:
     sys.exit(f"Incomplete handlers: active={active}, finished={finished}, peak={peak}")
 print("Handler peak=1; all three connectors and the ticket owner entered; replay did not enter")
+for name in ("second", "third"):
+    events = [line.split("|", 1)[1] for line in
+              Path(sys.argv[1]).with_name(f"{name}.callbacks").read_text().splitlines()]
+    if not events or events[0] != "OnAdmissionQueued" or "OnAdmissionPosition" not in events[1:]:
+        sys.exit(f"Unexpected admission callback order for {name}: {events}")
+    for row in Path(sys.argv[1]).with_name(f"{name}.position").read_text().splitlines():
+        position, wait_ms = map(int, row.split("|"))
+        if position < 1 or wait_ms < 0:
+            sys.exit(f"Invalid admission position for {name}: {row}")
+print("OnAdmissionQueued precedes OnAdmissionPosition for second and third")
 PYTHON
+}
+
+start_login_queue_dotnet() {
+  local name="$1"; shift
+  local dll="${ZLINK_DOTNET_TEST_HOST_DLL:-${DOTNET_TEST_HOST%/*}/bin/Debug/net8.0/Zlink.Framework.TestHost.dll}"
+  if [[ ! -f "${dll}" ]]; then
+    echo "Build ${DOTNET_TEST_HOST} or set ZLINK_DOTNET_TEST_HOST_DLL" >&2
+    return 1
+  fi
+  dotnet "${dll}" "$@" --ready-file "${RUN_DIR}/${name}.ready" \
+    --stop-file "${RUN_DIR}/${name}.stop" >"${RUN_DIR}/${name}.log" 2>&1 &
+  PIDS+=("$!")
 }
 
 run_login_queue_cell() {
@@ -68,20 +67,29 @@ run_login_queue_cell() {
   for launch in "${spot}:object-server:${mesh_a}:${stream_a}" "${stream}:object-client:${mesh_b}:${stream_b}"; do
     local language role mesh_port stream_port
     IFS=: read -r language role mesh_port stream_port <<<"${launch}"
-    ZLINK_LOGIN_QUEUE_ROLE="${role}" "start_${language}" "${role}" login-admission-queue-server "${common[@]}" \
+    if [[ "${language}" == dotnet ]]; then
+      ZLINK_LOGIN_QUEUE_ROLE="${role}" start_login_queue_dotnet "${role}" login-admission-queue-server "${common[@]}" \
+        --bind-endpoint "tcp://127.0.0.1:${mesh_port}" --stream-endpoint "ws://127.0.0.1:${stream_port}" || return
+    else
+      ZLINK_LOGIN_QUEUE_ROLE="${role}" "start_${language}" "${role}" login-admission-queue-server "${common[@]}" \
       --bind-endpoint "tcp://127.0.0.1:${mesh_port}" \
-      --stream-endpoint "ws://127.0.0.1:${stream_port}" \
-      --event-file "${ZLINK_LOGIN_QUEUE_DIR}/${role}.events" || return
+      --stream-endpoint "ws://127.0.0.1:${stream_port}" || return
+    fi
   done
   pid_a="${PIDS[-2]}"
   pid_b="${PIDS[-1]}"
-  wait_login_queue_role "${RUN_DIR}/object-server.ready" "${pid_a}" || return
-  wait_login_queue_role "${RUN_DIR}/object-client.ready" "${pid_b}" || return
-  "start_${connector}" queue-connector login-admission-queue-connector \
-    --stream-endpoint "${endpoint_a}" --peer-stream-endpoint "${endpoint_b}" || return
+  wait_for_ready "${RUN_DIR}/object-server.ready" 60 "${pid_a}" || return
+  wait_for_ready "${RUN_DIR}/object-client.ready" 60 "${pid_b}" || return
+  if [[ "${connector}" == dotnet ]]; then
+    start_login_queue_dotnet queue-connector login-admission-queue-connector \
+      --stream-endpoint "${endpoint_a}" --peer-stream-endpoint "${endpoint_b}" || return
+  else
+    "start_${connector}" queue-connector login-admission-queue-connector \
+      --stream-endpoint "${endpoint_a}" --peer-stream-endpoint "${endpoint_b}" || return
+  fi
   connector_pid="${PIDS[-1]}"
-  wait_login_queue_role "${ZLINK_LOGIN_QUEUE_DIR}/second.position" "${connector_pid}" || return
-  wait_login_queue_role "${ZLINK_LOGIN_QUEUE_DIR}/third.position" "${connector_pid}" || return
+  wait_for_ready "${ZLINK_LOGIN_QUEUE_DIR}/second.position" 60 "${connector_pid}" || return
+  wait_for_ready "${ZLINK_LOGIN_QUEUE_DIR}/third.position" 60 "${connector_pid}" || return
   touch "${ZLINK_LOGIN_QUEUE_DIR}/release" || return
   local result=0
   wait "${connector_pid}" || result=$?
@@ -96,21 +104,11 @@ run_login_queue_cell() {
   check_login_queue_dispatches
 }
 
-stop_login_queue_roles() {
-  local pid
-  for pid in "${PIDS[@]}"; do
-    kill "${pid}" >/dev/null 2>&1 || true
-  done
-  for pid in "${PIDS[@]}"; do
-    wait "${pid}" >/dev/null 2>&1 || true
-  done
-  PIDS=()
-}
-
 stage_login_admission_queue() {
   export ZLINK_LOGIN_QUEUE_PACKET=Login
   export ZLINK_LOGIN_QUEUE_KEY=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
   export ZLINK_LOGIN_QUEUE_LOCAL_LIMIT=8 ZLINK_LOGIN_QUEUE_GLOBAL_LIMIT=1
+  export ZLINK_LOGIN_QUEUE_TIMEOUT_MS=30000
   local redis="${ZLINK_REDIS_TEST_ENDPOINT:-}" result=0 spot stream connector server label cell log
   if [[ -z "${redis}" ]]; then
     local redis_port
@@ -142,7 +140,7 @@ stage_login_admission_queue() {
     fi
     echo "${label} login-admission-queue ${server} ${connector} ${ZLINK_LOGIN_QUEUE_DIR}"
     touch "${ZLINK_LOGIN_QUEUE_DIR}/release"       "${ZLINK_LOGIN_QUEUE_DIR}/object-server.stop" "${ZLINK_LOGIN_QUEUE_DIR}/object-client.stop"
-    stop_login_queue_roles
+    stop_all keep-redis
   done <<'MATRIX'
 java java java
 java java node

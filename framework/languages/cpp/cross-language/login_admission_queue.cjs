@@ -6,7 +6,7 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
 const packet = process.env.ZLINK_LOGIN_QUEUE_PACKET;
-const timeoutMs = 30_000;
+const timeoutMs = Number(process.env.ZLINK_LOGIN_QUEUE_TIMEOUT_MS);
 const marker = (name) => path.join(process.env.ZLINK_LOGIN_QUEUE_DIR, name);
 const append = (name, value) => fs.appendFileSync(marker(name), value);
 
@@ -65,14 +65,14 @@ async function serve({
       keyPrefix: `${prefix}:relocation`,
     }),
   );
-  builder.configureDispatch().messageFlow("normal");
   const objects = builder
     .addRouteMesh(settings["mesh-name"])
     .listen(settings["bind-endpoint"])
     .setRoutingIdPrefix(role)
     .objects();
   if (role === "object-server") objects.server();
-  else objects.client();
+  else if (role === "object-client") objects.client();
+  else throw new Error(`Unexpected login queue role '${role}'`);
   builder
     .addStreamNode("login")
     .bind(settings["stream-endpoint"])
@@ -126,11 +126,11 @@ async function connect(firstEndpoint, secondEndpoint, connector) {
       [second, "second"],
       [third, "third"],
     ]) {
+      client.onAdmissionQueued(() => {
+        append(`${value}.callbacks`, `${value}|OnAdmissionQueued\n`);
+      });
       client.onAdmissionPosition((position, estimatedWaitMs) => {
-        assert.ok(
-          position >= 1 && estimatedWaitMs >= 0,
-          `Invalid admission position for ${value}`,
-        );
+        append(`${value}.callbacks`, `${value}|OnAdmissionPosition\n`);
         append(`${value}.position`, `${position}|${estimatedWaitMs}\n`);
       });
     }
@@ -271,6 +271,12 @@ async function probe(endpoint, wire) {
         responded = true;
       } else {
         assert.equal(header.kind, kinds.Send);
+        if (
+          ticket !== undefined &&
+          [ticketName, positionName].includes(header.name)
+        ) {
+          continue;
+        }
         assert.ok([ticketName, positionName].includes(header.name));
       }
       if (
@@ -280,7 +286,7 @@ async function probe(endpoint, wire) {
         assert.match(body.ticket, /^[A-Za-z0-9_-]{66}$/);
         assert.ok(Number.isInteger(body.expiresInMs) && body.expiresInMs > 0);
         ticket = body.ticket;
-      } else {
+      } else if (ticket === undefined) {
         assertPosition(body);
       }
     }

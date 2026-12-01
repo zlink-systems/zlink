@@ -1992,9 +1992,6 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool ta
 int run_login_queue_server (int argc, char **argv)
 {
     auto app = fw::app_t::create ();
-    const auto event_file = option ("event-file");
-    if (!event_file.empty ())
-        app.logging ().use_file (event_file + ".flow").set_min_level (fw::log_level_t::info);
 
     auto markers = std::make_unique<login_admission_queue::server_markers_t> ();
     auto &files = *markers;
@@ -2008,8 +2005,6 @@ int run_login_queue_server (int argc, char **argv)
 
     auto &options = app.add_zlink_framework ();
     configure_user_spot_stores (options, false);
-    if (!event_file.empty ())
-        options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
     options.add_route_mesh (require ("mesh-name"))
       .listen (require ("bind-endpoint"))
       .set_automatic_routing_id_prefix (files.role)
