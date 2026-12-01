@@ -238,6 +238,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 docker rm -f zlink-tutorial-redis 2>$null | Out-Null
+# Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
+$global:LASTEXITCODE = 0
 ```
 
 ## Running from an IDE
@@ -337,14 +339,14 @@ names the node's routing id. Operations commands only.
 
 ```console
 $ curl http://127.0.0.1:5180/ops/nodes/game-server-1/status
-{"calledBy":"game-388cbafe-f139-4e61-9c0a-361168e3e822","channelName":"","meshName":"game","uptime":"10s"}
+{"calledBy":"game-client-1","channelName":"","meshName":"game","uptime":"10s"}
 
 $ curl -i http://127.0.0.1:5180/ops/nodes/no-such-node/status
 HTTP/1.1 404 Not Found
 {"correlationId":"http-6","error":"not_found","message":"MeshNode request target was not found"}
 ```
 
-An empty `channelName` indicates a direct call. The Framework generates a new Client RID on each run.
+An empty `channelName` indicates a direct call. The Client uses the fixed RID `game-client-1`.
 The receiver must fix its id with `set_routing_id`, and the caller must map that id to an endpoint
 with `peer_connections().connect(routing_id, endpoint)`.
 

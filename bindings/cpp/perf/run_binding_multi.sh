@@ -59,7 +59,7 @@ MAKE_BIN="$(command -v gmake || command -v make)"
 PERF_COMPARISON_SCRIPT="${ROOT_DIR}/bindings/cpp/perf/multi/run_comparison.py"
 PATTERNS="DEALER_DEALER,DEALER_ROUTER_SENDSEND,DEALER_ROUTER_REQREP,ROUTER_ROUTER_SENDSEND,ROUTER_ROUTER_REQREP,PUBSUB,STREAM"
 TRANSPORTS="tcp,tls,ws,wss"
-DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,65536,131072"
+DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,16384,65536"
 PART_COUNT="${PERF_PART_COUNT:-2}"
 IFS=',' read -r -a PATTERN_LIST <<< "${PATTERNS}"
 
@@ -257,7 +257,7 @@ Options:
   --client-io-threads N  Set PERF_MULTI_CLIENT_IO_THREADS
                          (default: non-stream=4, stream=4).
   --msg-sizes LIST       Comma-separated message sizes
-                         (default: 64,256,1024,4096,65536,131072).
+                         (default: 64,256,1024,4096,16384,65536).
   --part-count N         Application frame count per measured message (1 or 2; default: 2).
                          STREAM uses 64,256,1024,65536 by default;
                          override it with PERF_MULTI_STREAM_MSG_SIZES.

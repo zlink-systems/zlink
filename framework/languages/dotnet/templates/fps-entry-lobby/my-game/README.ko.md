@@ -187,6 +187,10 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 20 Hz로 전체 snapshot을 보냅니다. match Room에는 relocation을 적용하지 않습니다.
 클라이언트는 이동 방향과 사격할 때의 조준 방향을 입력으로 보냅니다.
 서버는 시뮬레이션 틱에서 이동과 사격을 적용합니다.
+명중 판정은 화면에서 본 시점으로 다른 플레이어의 몸 상자를 되감습니다(랙 보상).
+사격자 위치와 벽은 현재 상태를 사용합니다. 위치 기록과 되감기는
+`server/MyGame.Match/Infrastructure/ZLink/NetworkSyncRoom.cs`, 대상 상자 판정은
+`server/MyGame.Match/Domain/RoomState.cs`에 있습니다.
 
 격리 시나리오는 `./run-e2e.sh --local --scenario network-sync` 또는
 `pwsh -NoProfile -File ./run-e2e.ps1 -Local -Scenario network-sync`로 실행합니다.

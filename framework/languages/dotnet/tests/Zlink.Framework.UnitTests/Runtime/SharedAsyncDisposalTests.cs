@@ -733,7 +733,7 @@ public sealed class SharedAsyncDisposalTests
         }
     }
 
-    private class BlockingContextProxy : DispatchProxy
+    internal class BlockingContextProxy : DispatchProxy
     {
         private int _disposeCount;
         internal TaskCompletionSource Started { get; } =

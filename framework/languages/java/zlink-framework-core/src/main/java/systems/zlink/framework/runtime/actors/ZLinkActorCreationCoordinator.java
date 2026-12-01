@@ -21,6 +21,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDea
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -55,6 +57,7 @@ public final class ZLinkActorCreationCoordinator
 
     private final String meshName;
     private final ZLinkInternalMeshNode node;
+    private final ZLinkServiceOperationRegistry operations;
     private final ZLinkLocationRepository locations;
     private final ZLinkStoreLocationResolvers locationResolvers;
     private final ZLinkActorRuntime actors;
@@ -71,6 +74,7 @@ public final class ZLinkActorCreationCoordinator
     public ZLinkActorCreationCoordinator(
             String meshName,
             ZLinkInternalMeshNode node,
+            ZLinkServiceOperationRegistry operations,
             ZLinkLocationRepository locations,
             ZLinkStoreLocationResolvers locationResolvers,
             ZLinkActorRuntime actors,
@@ -79,6 +83,7 @@ public final class ZLinkActorCreationCoordinator
             Predicate<String> acceptsNewActor) {
         this.meshName = Objects.requireNonNull(meshName, "meshName");
         this.node = Objects.requireNonNull(node, "node");
+        this.operations = Objects.requireNonNull(operations, "operations");
         this.locations = Objects.requireNonNull(locations, "locations");
         this.locationResolvers = Objects.requireNonNull(locationResolvers, "locationResolvers");
         this.actors = Objects.requireNonNull(actors, "actors");
@@ -98,16 +103,25 @@ public final class ZLinkActorCreationCoordinator
         var operation = newOperation();
         long deadline = Math.addExact(System.currentTimeMillis(), timeout.toMillis());
         byte[] requestEnvelope = encodeCreateRequest(createRequest);
-        return ZLinkObjectCreationDeadline.classify(
-                resumeOrCreate(
-                        operation,
-                        actorId,
-                        actorType,
-                        requestEnvelope,
-                        getOrCreate,
-                        deadline,
-                        Set.of()),
-                deadline);
+        var caller =
+                ZLinkServiceOperationRegistry.<ZLinkActorCreateResult>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        return operations.submit(
+                caller,
+                timeout,
+                () ->
+                        ZLinkObjectCreationDeadline.classify(
+                                resumeOrCreate(
+                                        operation,
+                                        actorId,
+                                        actorType,
+                                        requestEnvelope,
+                                        getOrCreate,
+                                        deadline,
+                                        Set.of(),
+                                        caller.completion()),
+                                deadline),
+                ignored -> {});
     }
 
     private ZLinkCreationOperationIdentity newOperation() {
@@ -128,7 +142,8 @@ public final class ZLinkActorCreationCoordinator
             byte[] requestEnvelope,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets) {
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            CompletableFuture<?> terminal) {
         return locations
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
@@ -148,7 +163,8 @@ public final class ZLinkActorCreationCoordinator
                                         requestEnvelope,
                                         false,
                                         deadline,
-                                        excludedTargets);
+                                        excludedTargets,
+                                        terminal);
                             }
                             return locations
                                     .read(ZLinkAuthorityKeyCodec.actor(actorId), OPEN)
@@ -186,7 +202,8 @@ public final class ZLinkActorCreationCoordinator
                                                                                                                 requestEnvelope,
                                                                                                                 true,
                                                                                                                 deadline,
-                                                                                                                excludedTargets))
+                                                                                                                excludedTargets,
+                                                                                                                terminal))
                                                                                         : createOnNewTarget(
                                                                                                 operation,
                                                                                                 actorId,
@@ -194,7 +211,8 @@ public final class ZLinkActorCreationCoordinator
                                                                                                 requestEnvelope,
                                                                                                 true,
                                                                                                 deadline,
-                                                                                                excludedTargets));
+                                                                                                excludedTargets,
+                                                                                                terminal));
                                                     }
                                                 }
                                                 return createOnNewTarget(
@@ -204,7 +222,8 @@ public final class ZLinkActorCreationCoordinator
                                                         requestEnvelope,
                                                         true,
                                                         deadline,
-                                                        excludedTargets);
+                                                        excludedTargets,
+                                                        terminal);
                                             });
                         });
     }
@@ -216,8 +235,9 @@ public final class ZLinkActorCreationCoordinator
             byte[] requestEnvelope,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets) {
-        return selectTarget(actorType, deadline, excludedTargets, true)
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            CompletableFuture<?> terminal) {
+        return selectTarget(actorType, excludedTargets, true, terminal)
                 .thenCompose(
                         target ->
                                 resolveEntrySpot(target)
@@ -232,7 +252,8 @@ public final class ZLinkActorCreationCoordinator
                                                                 deadline,
                                                                 target,
                                                                 entry,
-                                                                excludedTargets)));
+                                                                excludedTargets,
+                                                                terminal)));
     }
 
     private CompletionStage<ZLinkActorCreateResult> reserveAndSubmit(
@@ -244,7 +265,8 @@ public final class ZLinkActorCreationCoordinator
             long deadline,
             ZLinkMeshNodeDescriptor target,
             EntrySpot entry,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets) {
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            CompletableFuture<?> terminal) {
         String key = ZLinkAuthorityKeyCodec.actor(actorId);
         byte[] creating =
                 authorities.encode(
@@ -290,7 +312,8 @@ public final class ZLinkActorCreationCoordinator
                                                         requestEnvelope,
                                                         true,
                                                         deadline,
-                                                        excludedTargets));
+                                                        excludedTargets,
+                                                        terminal));
                             }
                             if (result instanceof ZLinkObjectTypeMismatch) {
                                 return CompletableFuture.failedFuture(
@@ -313,7 +336,8 @@ public final class ZLinkActorCreationCoordinator
                                                                 requestEnvelope,
                                                                 getOrCreate,
                                                                 deadline,
-                                                                retryTargets));
+                                                                retryTargets,
+                                                                terminal));
                             }
                             if (result instanceof ZLinkPlacementCapacityExhausted) {
                                 return resumeOrCreate(
@@ -323,7 +347,8 @@ public final class ZLinkActorCreationCoordinator
                                         requestEnvelope,
                                         getOrCreate,
                                         deadline,
-                                        excluding(excludedTargets, target));
+                                        excluding(excludedTargets, target),
+                                        terminal);
                             }
                             if (!(result instanceof ZLinkObjectReserved reserved)) {
                                 return failed(
@@ -331,6 +356,15 @@ public final class ZLinkActorCreationCoordinator
                                                 + result.getClass().getSimpleName());
                             }
                             ZLinkObjectReservation reservation = reserved.reservation();
+                            if (terminal.isDone()) {
+                                return locations
+                                        .abort(reservation, OPEN)
+                                        .thenCompose(
+                                                ignored ->
+                                                        CompletableFuture.failedFuture(
+                                                                ZLinkObjectCreationDeadline
+                                                                        .exceeded(null)));
+                            }
                             var fence = reservationFence(reservation);
                             var intent =
                                     new ZLinkInternalMeshNode.ActorCreateIntent(
@@ -357,7 +391,8 @@ public final class ZLinkActorCreationCoordinator
                                                                             deadline,
                                                                             excluding(
                                                                                     excludedTargets,
-                                                                                    target))))
+                                                                                    target),
+                                                                            terminal)))
                                     .exceptionallyCompose(
                                             failure -> {
                                                 return locations
@@ -382,7 +417,8 @@ public final class ZLinkActorCreationCoordinator
                                                                                                         deadline,
                                                                                                         excluding(
                                                                                                                 excludedTargets,
-                                                                                                                target)))
+                                                                                                                target),
+                                                                                                        terminal))
                                                                                 : CompletableFuture
                                                                                         .failedFuture(
                                                                                                 unwrap(
@@ -905,9 +941,9 @@ public final class ZLinkActorCreationCoordinator
 
     CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
             String actorType,
-            long deadline,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            boolean newActor) {
+            boolean newActor,
+            CompletableFuture<?> terminal) {
         return locationResolvers.selectPlacement(
                 meshName,
                 ZLinkPlacementObjectKind.ACTOR,
@@ -915,7 +951,7 @@ public final class ZLinkActorCreationCoordinator
                 newActor,
                 node,
                 excludedTargets,
-                deadline);
+                terminal);
     }
 
     public CompletionStage<ZLinkActorRuntime.EntrySpotTarget> selectEntrySpotTarget(
@@ -926,54 +962,67 @@ public final class ZLinkActorCreationCoordinator
         if (timeout == null || timeout.isZero() || timeout.isNegative()) {
             return failed("Entry Spot selection timeout must be positive");
         }
-        long deadline;
-        try {
-            deadline = Math.addExact(System.currentTimeMillis(), timeout.toMillis());
-        } catch (ArithmeticException overflow) {
-            deadline = Long.MAX_VALUE;
-        }
-        long selectionDeadline = deadline;
+        var caller =
+                ZLinkServiceOperationRegistry.<ZLinkActorRuntime.EntrySpotTarget>prepareOperation(
+                        ZLinkServiceOperationIds.next());
         // Entry Spot join resolves a route for an existing Actor; it is not logical creation.
-        return locationResolvers
-                .listPeers(ZLinkAutoConnectType.ROUTE_MESH, meshName, null)
-                .toCompletableFuture()
-                .orTimeout(
-                        Math.max(1L, selectionDeadline - System.currentTimeMillis()),
-                        TimeUnit.MILLISECONDS)
-                .thenCompose(ignored -> selectTarget(actorType, selectionDeadline, Set.of(), false))
-                .thenCompose(
-                        target ->
-                                target.entrySpotId()
-                                        .<CompletionStage<ZLinkActorRuntime.EntrySpotTarget>>map(
-                                                spotId ->
-                                                        CompletableFuture.completedFuture(
-                                                                new ZLinkActorRuntime
-                                                                        .EntrySpotTarget(
-                                                                        new systems.zlink.framework
-                                                                                .runtime.internal
-                                                                                .spots
-                                                                                .SpotTransportAddress(
-                                                                                target.meshName(),
-                                                                                target.rid(),
-                                                                                spotId,
-                                                                                target
-                                                                                        .lifecycleGeneration(),
-                                                                                target
-                                                                                        .lifecycleGeneration(),
-                                                                                target
-                                                                                        .lifecycleGeneration(),
-                                                                                target
-                                                                                        .leaseGeneration(),
-                                                                                systems.zlink
-                                                                                        .framework
-                                                                                        .spots
-                                                                                        .ZLinkSpotKind
-                                                                                        .ENTRY))))
-                                        .orElseGet(
-                                                () ->
-                                                        failed(
-                                                                "Target descriptor has no Entry"
-                                                                        + " Spot identity")));
+        return operations.submit(
+                caller,
+                timeout,
+                () ->
+                        locationResolvers
+                                .listPeers(ZLinkAutoConnectType.ROUTE_MESH, meshName, null)
+                                .thenCompose(
+                                        ignored ->
+                                                selectTarget(
+                                                        actorType,
+                                                        Set.of(),
+                                                        false,
+                                                        caller.completion()))
+                                .thenCompose(
+                                        target ->
+                                                target.entrySpotId()
+                                                        .<CompletionStage<
+                                                                        ZLinkActorRuntime
+                                                                                .EntrySpotTarget>>
+                                                                map(
+                                                                        spotId ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                new ZLinkActorRuntime
+                                                                                                        .EntrySpotTarget(
+                                                                                                        new systems
+                                                                                                                .zlink
+                                                                                                                .framework
+                                                                                                                .runtime
+                                                                                                                .internal
+                                                                                                                .spots
+                                                                                                                .SpotTransportAddress(
+                                                                                                                target
+                                                                                                                        .meshName(),
+                                                                                                                target
+                                                                                                                        .rid(),
+                                                                                                                spotId,
+                                                                                                                target
+                                                                                                                        .lifecycleGeneration(),
+                                                                                                                target
+                                                                                                                        .lifecycleGeneration(),
+                                                                                                                target
+                                                                                                                        .lifecycleGeneration(),
+                                                                                                                target
+                                                                                                                        .leaseGeneration(),
+                                                                                                                systems
+                                                                                                                        .zlink
+                                                                                                                        .framework
+                                                                                                                        .spots
+                                                                                                                        .ZLinkSpotKind
+                                                                                                                        .ENTRY))))
+                                                        .orElseGet(
+                                                                () ->
+                                                                        failed(
+                                                                                "Target descriptor has no Entry"
+                                                                                        + " Spot identity"))),
+                ignored -> {});
     }
 
     private static ZLinkMeshNodeDescriptorKey descriptorKey(ZLinkMeshNodeDescriptor descriptor) {

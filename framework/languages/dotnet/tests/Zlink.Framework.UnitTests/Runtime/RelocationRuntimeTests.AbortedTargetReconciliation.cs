@@ -40,14 +40,11 @@ public sealed partial class RelocationRuntimeTests
 
             // The in-flight publication discards the local stage after an initialization failure.
             Assert.True(
-                await stage.RunAbortCleanupAsync(
-                    () =>
-                    {
-                        target.CompleteStage(stage, TargetStageTerminalOutcome.Aborted);
-                        return ValueTask.CompletedTask;
-                    },
-                    CancellationToken.None
-                )
+                await stage.RunAbortCleanupAsync(() =>
+                {
+                    target.CompleteStage(stage, TargetStageTerminalOutcome.Aborted);
+                    return ValueTask.CompletedTask;
+                })
             );
         }
         finally

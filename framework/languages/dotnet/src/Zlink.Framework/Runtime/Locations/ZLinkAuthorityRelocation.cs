@@ -19,9 +19,7 @@ internal sealed record ZLinkAuthorityRelocation(
     ZLinkAuthorityRelocation.CoordinatorFence Coordinator,
     string SourceInventorySha256,
     [property: JsonConverter(typeof(ZLinkJsonSerializerOptions.FrameworkUnsigned64JsonConverter))]
-        ulong ApplicationVersion,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        ZLinkRelocationCompletionProgress? Completion = null
+        ulong ApplicationVersion
 )
 {
     internal record Fence(
@@ -60,6 +58,14 @@ internal sealed record ZLinkAuthorityRelocation(
         [property: JsonPropertyOrder(4)] string ExpectedStoreVersion
     ) : Fence(NodeRid, NodeGeneration, OwnerId, OwnerLeaseGeneration);
 
+    internal ZLinkAuthorityRelocation ProjectCommitted() =>
+        Phase == ServiceWireCodec.RelocationPhase.Prepared
+            ? this with
+            {
+                Phase = ServiceWireCodec.RelocationPhase.Committed,
+            }
+            : this;
+
     internal static ZLinkCanonicalRelocationAuthorityState? FinishingTarget(
         ZLinkAuthoritySnapshot snapshot
     ) =>
@@ -74,14 +80,6 @@ internal sealed record ZLinkAuthorityRelocation(
         )
             ? state.State
             : null;
-
-    internal ZLinkAuthorityRelocation WithAcceptedRequests(ulong? acceptedRequests) =>
-        acceptedRequests is { } count
-            ? this with
-            {
-                Completion = ZLinkRelocationCompletionProgress.Start(count),
-            }
-            : this;
 
     internal static bool MatchesCommittedTarget(
         ZLinkAuthoritySnapshot authority,
@@ -123,8 +121,27 @@ internal sealed record ZLinkAuthorityRelocation(
         Fence coordinator,
         string originalStoreVersion
     ) =>
+        Phase == ServiceWireCodec.RelocationPhase.Captured
+        && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
+
+    internal bool HoldsRestoreSource(
+        Guid relocationId,
+        ZLinkAuthoritySnapshot authority,
+        Fence coordinator,
+        string originalStoreVersion
+    ) =>
+        Phase
+            is ServiceWireCodec.RelocationPhase.Captured
+                or ServiceWireCodec.RelocationPhase.Prepared
+        && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
+
+    private bool HoldsSourceFence(
+        Guid relocationId,
+        ZLinkAuthoritySnapshot authority,
+        Fence coordinator,
+        string originalStoreVersion
+    ) =>
         RelocationId == relocationId
-        && Phase == ServiceWireCodec.RelocationPhase.Captured
         && Source.NodeRid == authority.Allocation.Descriptor.Rid.ToHex()
         && Source.NodeGeneration == authority.Allocation.DescriptorLifecycleGeneration
         && Source.OwnerId == authority.OwnerId
@@ -136,11 +153,23 @@ internal sealed record ZLinkAuthorityRelocation(
         && Coordinator.OwnerLeaseGeneration == coordinator.OwnerLeaseGeneration
         && Coordinator.ExpectedStoreVersion == originalStoreVersion;
 
+    internal bool AcceptsAttempt(TargetFence target) =>
+        (
+            Phase == ServiceWireCodec.RelocationPhase.Captured
+            || Phase == ServiceWireCodec.RelocationPhase.Prepared
+                && Target?.Identity == target.Identity
+        )
+        && (
+            Target?.AttemptGeneration is { } current
+                ? target.AttemptGeneration == current
+                    || current < long.MaxValue && target.AttemptGeneration == current + 1
+                : target.AttemptGeneration == 1
+        );
+
     internal static ZLinkAuthorityRelocation FromState(
         Guid id,
         ZLinkCanonicalRelocationAuthorityState state,
-        string inventorySha256,
-        ZLinkRelocationCompletionProgress? completion = null
+        string inventorySha256
     ) =>
         new(
             id,
@@ -168,8 +197,7 @@ internal sealed record ZLinkAuthorityRelocation(
                 state.CoordinatorExpectedAuthorityStoreVersion
             ),
             inventorySha256,
-            checked((ulong)state.ApplicationVersion),
-            completion
+            checked((ulong)state.ApplicationVersion)
         );
 
     internal ZLinkCanonicalRelocationAuthorityProjection Project(
@@ -238,6 +266,80 @@ internal static class ZLinkAuthorityAggregateCodec
         "membershipMutationSha256",
     ];
 
+    internal sealed record ParticipantMarker(
+        ZLinkAggregateFence Fence,
+        int Index,
+        string ExpectedStoreVersion,
+        ZLinkAuthorityGenerationTransition OwnerTransition,
+        ulong TargetAuthorityOwnerGeneration,
+        string AuthorityPayloadSha256,
+        string MembershipMutationSha256
+    );
+
+    internal static ParticipantMarker? ReadParticipant(JsonElement aggregate)
+    {
+        if (!aggregate.TryGetProperty("aggregateId", out _))
+            return null;
+        var id = Text(aggregate, "aggregateId");
+        if (
+            !Guid.TryParseExact(id, "D", out var aggregateId)
+            || aggregateId == Guid.Empty
+            || aggregateId.ToString("D") != id
+            || !aggregate.TryGetProperty("index", out var indexValue)
+            || indexValue.ValueKind != JsonValueKind.Number
+            || !indexValue.TryGetInt32(out var index)
+            || index < 0
+        )
+            throw InvalidRecord();
+        return new(
+            new(aggregateId, NonZero(aggregate, "aggregateGeneration")),
+            index,
+            Text(aggregate, "expectedStoreVersion"),
+            Text(aggregate, "ownerTransition") switch
+            {
+                "preserve" => ZLinkAuthorityGenerationTransition.Preserve,
+                "newOwner" => ZLinkAuthorityGenerationTransition.NewOwner,
+                _ => throw InvalidRecord(),
+            },
+            NonZero(aggregate, "targetAuthorityOwnerGeneration"),
+            Hash(aggregate, "authorityPayloadSha256"),
+            Hash(aggregate, "membershipMutationSha256")
+        );
+    }
+
+    internal static JsonElement? WithParticipant(JsonElement? aggregate, ParticipantMarker? marker)
+    {
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (aggregate is { } current && current.TryGetProperty("relocation", out var relocation))
+            fields.Add("relocation", relocation);
+        if (marker is not null)
+        {
+            var properties = JsonSerializer.SerializeToElement(
+                new
+                {
+                    aggregateId = marker.Fence.AggregateId.ToString("D"),
+                    aggregateGeneration = marker.Fence.AggregateGeneration.ToString(
+                        CultureInfo.InvariantCulture
+                    ),
+                    index = marker.Index,
+                    expectedStoreVersion = marker.ExpectedStoreVersion,
+                    ownerTransition = marker.OwnerTransition
+                    == ZLinkAuthorityGenerationTransition.NewOwner
+                        ? "newOwner"
+                        : "preserve",
+                    targetAuthorityOwnerGeneration = marker.TargetAuthorityOwnerGeneration.ToString(
+                        CultureInfo.InvariantCulture
+                    ),
+                    authorityPayloadSha256 = marker.AuthorityPayloadSha256,
+                    membershipMutationSha256 = marker.MembershipMutationSha256,
+                }
+            );
+            foreach (var property in properties.EnumerateObject())
+                fields.Add(property.Name, property.Value);
+        }
+        return fields.Count == 0 ? null : JsonSerializer.SerializeToElement(fields);
+    }
+
     internal static ZLinkAuthorityRelocation? Read(JsonElement aggregate)
     {
         if (aggregate.ValueKind != JsonValueKind.Object)
@@ -248,6 +350,10 @@ internal static class ZLinkAuthorityAggregateCodec
             throw InvalidRecord();
         if (!hasRelocation)
             return null;
+        // Every relocation field is required below, so extra or duplicate
+        // fields violate the closed Location Store record shape.
+        if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 7)
+            throw InvalidRecord();
         var id = Text(value, "relocationId");
         if (!Guid.TryParseExact(id, "D", out var relocationId) || relocationId.ToString("D") != id)
             throw InvalidRecord();
@@ -266,9 +372,12 @@ internal static class ZLinkAuthorityAggregateCodec
             || !value.TryGetProperty("coordinator", out var coordinatorValue)
         )
             throw InvalidRecord();
-        var source = ReadFence(sourceValue);
-        var coordinator = ReadFence(coordinatorValue);
-        var target = targetValue.ValueKind == JsonValueKind.Null ? null : ReadFence(targetValue);
+        var source = ReadFence(sourceValue, fieldCount: 4);
+        var coordinator = ReadFence(coordinatorValue, fieldCount: 5);
+        var target =
+            targetValue.ValueKind == JsonValueKind.Null
+                ? null
+                : ReadFence(targetValue, fieldCount: 5);
         if (
             (
                 phase
@@ -284,34 +393,6 @@ internal static class ZLinkAuthorityAggregateCodec
             )
         )
             throw InvalidRecord();
-        ZLinkRelocationCompletionProgress? completion = null;
-        if (value.TryGetProperty("completion", out var progress))
-        {
-            var accepted = Number(progress, "acceptedRequests");
-            var completed = Number(progress, "completedResults");
-            var pending = Number(progress, "pendingDeliveries");
-            if (
-                pending > completed
-                || completed > accepted
-                || !progress.TryGetProperty("reference", out var reference)
-                || !progress.TryGetProperty("sha256", out var sha)
-                || (
-                    completed == 0
-                        ? reference.ValueKind != JsonValueKind.Null
-                            || sha.ValueKind != JsonValueKind.Null
-                        : Text(progress, "reference").Length == 0
-                            || Hash(progress, "sha256").Length == 0
-                )
-            )
-                throw InvalidRecord();
-            completion = new(
-                accepted,
-                completed,
-                pending,
-                completed == 0 ? null : reference.GetString(),
-                completed == 0 ? null : sha.GetString()
-            );
-        }
         return new(
             relocationId,
             phase,
@@ -333,8 +414,7 @@ internal static class ZLinkAuthorityAggregateCodec
                 Text(coordinatorValue, "expectedStoreVersion")
             ),
             Hash(value, "sourceInventorySha256"),
-            Number(value, "applicationVersion"),
-            completion
+            Number(value, "applicationVersion")
         );
     }
 
@@ -362,8 +442,13 @@ internal static class ZLinkAuthorityAggregateCodec
         return fields.Count == 0 ? null : JsonSerializer.SerializeToElement(fields);
     }
 
-    private static ZLinkAuthorityRelocation.Fence ReadFence(JsonElement value)
+    private static ZLinkAuthorityRelocation.Fence ReadFence(JsonElement value, int fieldCount)
     {
+        if (
+            value.ValueKind != JsonValueKind.Object
+            || value.EnumerateObject().Count() != fieldCount
+        )
+            throw InvalidRecord();
         var rid = Text(value, "nodeRid");
         if (rid.Length % 2 != 0 || rid.Length > 510 || !IsLowerHex(rid))
             throw InvalidRecord();

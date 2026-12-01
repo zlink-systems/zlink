@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -216,7 +217,12 @@ class ZLinkMeshNodeRuntimeTest {
                         String sourceSpotId,
                         byte[] metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
-                        java.time.Duration timeout,
+                        ZLinkServiceOperationRegistry operationOwner,
+                        ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<
+                                        java.util.List<systems.zlink.contracts.messaging.Message>,
+                                        ?>
+                                replyDecoder,
                         java.util.concurrent.CompletableFuture<Void> requestAdmission) {
             return systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory.acceptedRequest(
                     java.util.concurrent.CompletableFuture.failedFuture(

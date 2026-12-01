@@ -18,6 +18,8 @@ namespace
 using namespace zlink::framework::test::opaque_store;
 using namespace zlink::framework::runtime::stateful;
 using stateful_relocation_reason_t = zlink::framework::runtime::stateful::relocation_reason_t;
+using stateful_relocation_prepare_result_t =
+  zlink::framework::runtime::stateful::relocation_prepare_result_t;
 
 nlohmann::ordered_json golden_records ()
 {
@@ -25,13 +27,32 @@ nlohmann::ordered_json golden_records ()
     return nlohmann::ordered_json::parse (fixture);
 }
 
-TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
+nlohmann::json storage_golden ()
 {
     const auto fixture_path =
       std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
       / "aggregate-storage-v1.json";
     std::ifstream fixture (fixture_path);
-    const auto golden = nlohmann::json::parse (fixture);
+    return nlohmann::json::parse (fixture);
+}
+
+TEST (AuthorityAggregateRelocation, StandaloneActorInventoryMatchesAggregateStorageGolden)
+{
+    const auto fixture = storage_golden ();
+    const auto &vector = fixture.at ("standaloneActorCommit");
+    const auto &input = vector.at ("input");
+    const auto &expected = vector.at ("expected");
+    const auto key = actor_authority_key (input.at ("actorId").get<std::string> ());
+    const auto source_payload = zlink::framework::tests::from_hex (
+      expected.at ("sourceAuthorityPayloadHex").get<std::string> ());
+    EXPECT_EQ (aggregate_inventory::standalone_actor_digest (
+                 key, input.at ("expectedStoreVersion").get<std::string> (), source_payload),
+               expected.at ("digestSha256").get<std::string> ());
+}
+
+TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
+{
+    const auto golden = storage_golden ();
     for (const auto &item : golden.at ("cases")) {
         SCOPED_TRACE (item.at ("name").get<std::string> ());
         in_memory_location_store_t provider;
@@ -80,6 +101,61 @@ TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
         EXPECT_EQ (read->size (), participants.size ());
         EXPECT_FALSE (
           repository.read_relocation_inventory (fence, std::string (64, '0')).result ().value ());
+    }
+}
+
+TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAuthority)
+{
+    const auto golden = storage_golden ();
+    const auto &cases = golden.at ("authorityReadCases");
+    ASSERT_FALSE (cases.empty ()) << "authorityReadCases must exercise the repository reader";
+
+    for (const auto &item : cases) {
+        SCOPED_TRACE (item.at ("name").get<std::string> ());
+        in_memory_location_store_t provider;
+        provider_location_repository_t repository (provider);
+
+        const authority_key_t authority_key{item.at ("authorityKey").get<std::string> ()};
+        const auto &participant_row = item.at ("participantRow");
+        const auto original_key = participant_row.at ("originalKey").get<std::string> ();
+
+        store_write_request_t seed;
+        seed.mutations = {
+          store_put_t{{original_key}, bytes (participant_row.at ("record").dump ()), {}},
+          store_put_t{{item.at ("aggregateRow").at ("key").get<std::string> ()},
+                      zlink::framework::tests::from_hex (
+                        item.at ("aggregateRow").at ("jcsHex").get<std::string> ()),
+                      {}},
+          store_put_t{{item.at ("participantPayloadRow").at ("key").get<std::string> ()},
+                      zlink::framework::tests::from_hex (
+                        item.at ("participantPayloadRow").at ("hex").get<std::string> ()),
+                      {}}};
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.write (std::move (seed)).result ().value ()))
+          << "could not seed the authority read case";
+
+        const auto read = repository.read_authority (authority_key).result ().value ();
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
+        ASSERT_NE (snapshot, nullptr) << "authority read returned a missing row";
+
+        const auto &expected = item.at ("expected");
+        EXPECT_EQ (snapshot->owner.owner_id, expected.at ("ownerId").get<std::string> ());
+        EXPECT_EQ (snapshot->owner.lease_generation,
+                   std::stoll (expected.at ("ownerLeaseGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->authority_owner_generation,
+                   std::stoull (expected.at ("authorityOwnerGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->allocation.target.mesh_name,
+                   expected.at ("descriptor").at ("meshName").get<std::string> ());
+        EXPECT_EQ (
+          zlink::routing_id_t::from (std::string (snapshot->allocation.target.node_rid.value ()))
+            .to_hex (),
+          expected.at ("descriptor").at ("routingIdHex").get<std::string> ());
+        EXPECT_EQ (snapshot->allocation.target.node_lifecycle_generation,
+                   std::stoull (expected.at ("descriptorLifecycleGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->object_generation,
+                   std::stoull (expected.at ("objectGeneration").get<std::string> ()));
+        EXPECT_EQ (snapshot->payload,
+                   zlink::framework::tests::from_hex (expected.at ("payload").get<std::string> ()));
     }
 }
 
@@ -364,8 +440,8 @@ class ActorAuthorityRelocation : public ::testing::Test
                 .target_node_routing_id = {'t'},
                 .target_node_generation = 4,
                 .application_version = 1,
-                .prepare_target = [this] (const auto &,
-                                          const auto &) -> task_t<stateful_relocation_reason_t> {
+                .prepare_target = [this] (const auto &, const auto &)
+                  -> task_t<stateful_relocation_prepare_result_t> {
                     ++prepares;
                     co_return stateful_relocation_reason_t::none;
                 },
@@ -398,8 +474,8 @@ class ActorAuthorityRelocation : public ::testing::Test
         auto placed = actor;
         placed.node_id = "t";
         return authority->publish (actor, placed, target.owner, target, "direct-test", 0, {},
-                                   payload_for (target), original.store_version, attempt.relocation,
-                                   source.owner, &attempt);
+                                   original.store_version, attempt.relocation, source.owner,
+                                   &attempt, {}, payload_for (target));
     }
 
     void capture_until (bool fail)
@@ -715,7 +791,7 @@ TEST_F (ActorAuthorityRelocation, PreparedTargetFenceControlsCommit)
     auto context = wire ();
     const auto prepare = target_prepare (context);
     context.prepare_target = [&] (const auto &,
-                                  const auto &) -> task_t<stateful_relocation_reason_t> {
+                                  const auto &) -> task_t<stateful_relocation_prepare_result_t> {
         ++prepares;
         const auto captured = read ();
         if (!captured.aggregate || !captured.aggregate->relocation) {
@@ -795,7 +871,7 @@ TEST_F (ActorAuthorityRelocation, FailedReadyPreservesPreparedSource)
     auto context = wire ();
     const auto prepare = target_prepare (context);
     context.prepare_target = [&] (const auto &,
-                                  const auto &) -> task_t<stateful_relocation_reason_t> {
+                                  const auto &) -> task_t<stateful_relocation_prepare_result_t> {
         ++prepares;
         const auto written = co_await authority->record_target_prepared (actor, prepare);
         EXPECT_TRUE (written);
@@ -831,16 +907,25 @@ TEST_F (ActorAuthorityRelocation, ForeignPreparedTargetCanCommit)
                         {"ownerId", target.owner.owner_id},
                         {"ownerLeaseGeneration", std::to_string (target.owner.lease_generation)},
                         {"attemptGeneration", "1"}};
-    authority_put_t put{original.payload};
-    put.replace_aggregate = authority_aggregate_codec::read (std::move (aggregate));
-    const auto exchanged =
-      repository.compare_exchange_authority (key, original.store_version, std::move (put))
-        .result ()
-        .value ();
-    ASSERT_TRUE (std::holds_alternative<authority_stored_t> (exchanged));
     auto context = wire ();
     context.application_version = 42;
-    EXPECT_EQ (publish (target_prepare (context)).status, authority_publish_status_t::published);
+    const auto prepare = target_prepare (context);
+    for (const bool use_source_payload : {false, true}) {
+        SCOPED_TRACE (use_source_payload);
+        record["sourceInventorySha256"] = aggregate_inventory::standalone_actor_digest (
+          key, original.store_version,
+          use_source_payload ? original.payload : payload_for (target));
+        authority_put_t put{original.payload};
+        put.replace_aggregate = authority_aggregate_codec::read (aggregate);
+        const auto exchanged =
+          repository.compare_exchange_authority (key, read ().store_version, std::move (put))
+            .result ()
+            .value ();
+        ASSERT_TRUE (std::holds_alternative<authority_stored_t> (exchanged));
+        EXPECT_EQ (publish (prepare).status, use_source_payload
+                                               ? authority_publish_status_t::published
+                                               : authority_publish_status_t::conflict);
+    }
 }
 
 TEST (AuthorityAggregateRelocation, SpotWideCommitConsumesForeignCapture)

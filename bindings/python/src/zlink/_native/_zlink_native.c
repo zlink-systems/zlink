@@ -20,6 +20,8 @@ static PyObject *Py_NewRef (PyObject *object)
 
 static int copy_routing_id (Py_buffer *view, zlink_routing_id_t *rid);
 
+#define RECEIVED_INLINE_PARTS 2
+
 typedef struct prepared_parts_t
 {
     zlink_msg_t *parts;
@@ -30,7 +32,8 @@ typedef struct prepared_parts_t
 typedef struct received_parts_t
 {
     zlink_msg_t *parts;
-    zlink_msg_t inline_part;
+    /* The benchmark wire shape and common routed messages use two parts. */
+    zlink_msg_t inline_parts[RECEIVED_INLINE_PARTS];
     Py_ssize_t count;
     Py_ssize_t capacity;
 } received_parts_t;
@@ -67,9 +70,9 @@ typedef struct publisher_send_op_t
 typedef struct native_parts_owner_t
 {
     PyObject_HEAD zlink_msg_t *parts;
-    zlink_msg_t inline_part;
+    zlink_msg_t inline_parts[RECEIVED_INLINE_PARTS];
     char *open_parts;
-    char inline_open_part;
+    char inline_open_parts[RECEIVED_INLINE_PARTS];
     Py_ssize_t part_count;
     int closed;
 } native_parts_owner_t;
@@ -199,7 +202,7 @@ static void native_parts_owner_close_all (native_parts_owner_t *owner)
                 owner->open_parts[i] = 0;
             }
         }
-        if (owner->parts != &owner->inline_part)
+        if (owner->parts != owner->inline_parts)
             free (owner->parts);
         owner->parts = NULL;
     }
@@ -208,7 +211,7 @@ static void native_parts_owner_close_all (native_parts_owner_t *owner)
 static void native_parts_owner_dealloc (native_parts_owner_t *owner)
 {
     native_parts_owner_close_all (owner);
-    if (owner->open_parts != &owner->inline_open_part)
+    if (owner->open_parts != owner->inline_open_parts)
         PyMem_Free (owner->open_parts);
     Py_TYPE (owner)->tp_free ((PyObject *) owner);
 }
@@ -384,7 +387,7 @@ static PyObject *native_parts_owner_close_part (native_parts_owner_t *owner, PyO
         }
     }
     if (!any_open) {
-        if (owner->parts != &owner->inline_part)
+        if (owner->parts != owner->inline_parts)
             free (owner->parts);
         owner->parts = NULL;
         owner->closed = 1;
@@ -437,12 +440,14 @@ static PyObject *build_native_parts_owner (received_parts_t *received)
     owner->closed = 0;
     owner->parts = NULL;
     owner->open_parts = NULL;
-    owner->inline_open_part = 0;
-    if (received->count == 1) {
-        owner->inline_part = received->parts[0];
-        owner->parts = &owner->inline_part;
-        owner->inline_open_part = 1;
-        owner->open_parts = &owner->inline_open_part;
+    memset (owner->inline_open_parts, 0, sizeof (owner->inline_open_parts));
+    if (received->count <= RECEIVED_INLINE_PARTS) {
+        for (Py_ssize_t i = 0; i < received->count; ++i) {
+            owner->inline_parts[i] = received->parts[i];
+            owner->inline_open_parts[i] = 1;
+        }
+        owner->parts = owner->inline_parts;
+        owner->open_parts = owner->inline_open_parts;
     } else {
         owner->open_parts = PyMem_Calloc ((size_t) received->count, sizeof (char));
         if (!owner->open_parts) {
@@ -1059,7 +1064,7 @@ static void close_received_parts (received_parts_t *received)
     if (received->parts) {
         for (Py_ssize_t i = 0; i < received->count; ++i)
             zlink_msg_close (&received->parts[i]);
-        if (received->parts != &received->inline_part)
+        if (received->parts != received->inline_parts)
             free (received->parts);
     }
     received->parts = NULL;
@@ -1077,12 +1082,12 @@ static int ensure_received_capacity (received_parts_t *received, size_t required
     }
     if ((size_t) received->capacity >= required)
         return 0;
-    if (received->capacity == 0 && required == 1) {
-        received->parts = &received->inline_part;
-        received->capacity = 1;
+    if (received->capacity == 0 && required <= RECEIVED_INLINE_PARTS) {
+        received->parts = received->inline_parts;
+        received->capacity = RECEIVED_INLINE_PARTS;
         return 0;
     }
-    zlink_msg_t *next = received->parts == &received->inline_part
+    zlink_msg_t *next = received->parts == received->inline_parts
                           ? malloc (required * sizeof (zlink_msg_t))
                           : realloc (received->parts, required * sizeof (zlink_msg_t));
     if (!next)
@@ -1228,7 +1233,7 @@ static int recv_owner (unsigned long long handle_value, int flags,
     received_parts_t received = {0};
 
     memset (&routing_copy, 0, sizeof (routing_copy));
-    if (ensure_received_capacity (&received, 1) != 0) {
+    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
         PyErr_NoMemory ();
         return -1;
     }
@@ -1320,7 +1325,7 @@ static PyObject *router_recv_owner (unsigned long long handle_value, int flags)
     received_parts_t received = {0};
 
     memset (&routing_copy, 0, sizeof (routing_copy));
-    if (ensure_received_capacity (&received, 1) != 0) {
+    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
         PyErr_NoMemory ();
         return NULL;
     }
@@ -1463,7 +1468,7 @@ static PyObject *subscribe_owner (unsigned long long handle_value, int flags)
 
     memset (&routing_copy, 0, sizeof (routing_copy));
     memset (topic, 0, sizeof (topic));
-    if (ensure_received_capacity (&received, 1) != 0) {
+    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
         PyErr_NoMemory ();
         return NULL;
     }

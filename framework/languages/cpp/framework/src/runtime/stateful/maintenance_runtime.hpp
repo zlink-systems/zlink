@@ -132,6 +132,13 @@ struct relocation_participant_identity_t
                             const relocation_participant_identity_t &) = default;
 };
 
+struct actor_relocation_spot_t
+{
+    std::string id;
+    std::uint64_t generation;
+    actor_authority_spot_kind_t kind;
+};
+
 /* The authority fence of one relocation unit (01 §6.1, §10): the primary
  * authority row, the StoreVersion the target NewOwner CAS expects, and the
  * two owner tokens. Source settlement and target CAS both read this row. */
@@ -177,6 +184,7 @@ enum class relocation_authority_t
     unsettled,
     target_committed,
     source_preserved,
+    closed_before_relocation,
     source_lease_expired,
     data_lost
 };
@@ -257,25 +265,32 @@ class authority_relocation_port_t
              std::string relocation_reference,
              std::uint32_t checksum_crc32c,
              inventory_digest_t inventory_digest,
-             std::vector<std::byte> target_application_payload = {},
              /* The StoreVersion the relocation NewOwner CAS expects (the source
               * fence); empty for a publish that is not a relocation CAS. */
              std::string expected_store_version = {},
              protocol::relocation_id_t relocation = {},
              location_owner_token_t source_owner = {},
-             const protocol::relocation_prepare_t *prepare = nullptr) = 0;
+             const protocol::relocation_prepare_t *prepare = nullptr,
+             const std::optional<actor_relocation_spot_t> &target_spot = {},
+             std::vector<std::byte> target_application_payload = {}) = 0;
     virtual task_t<std::optional<std::string>>
     begin_source_capture (const std::vector<object_ref_t> &,
                           const relocation_authority_fence_t &fence,
                           const std::string &,
                           std::uint64_t,
-                          std::uint64_t)
+                          std::uint64_t,
+                          const std::optional<actor_relocation_spot_t> & = {})
     {
         co_return std::optional{fence.expected_store_version};
     }
     virtual task_t<bool> capture_source (const object_ref_t &, const std::string &)
     {
         co_return true;
+    }
+    virtual task_t<void> verify_actor_target_inventory (const object_ref_t &,
+                                                        const protocol::relocation_prepare_t &)
+    {
+        co_return;
     }
     virtual task_t<bool> record_target_prepared (const object_ref_t &,
                                                  const protocol::relocation_prepare_t &)
@@ -362,6 +377,16 @@ struct relocation_unit_t
 
 enum class relocation_reason_t;
 
+struct relocation_prepare_result_t
+{
+    relocation_reason_t reason;
+    std::optional<protocol::framework_error_code> failure_code;
+
+    relocation_prepare_result_t (
+      relocation_reason_t reason,
+      std::optional<protocol::framework_error_code> failure_code = std::nullopt) noexcept;
+};
+
 struct eligible_relocation_unit_t
 {
     relocation_unit_t unit;
@@ -377,6 +402,7 @@ struct eligible_relocation_unit_t
         std::vector<std::uint8_t> target_node_routing_id;
         std::uint64_t target_node_generation = 0;
         std::uint64_t application_version = 0;
+        std::optional<actor_relocation_spot_t> actor_target_spot{};
         std::vector<relocation_session_binding_t> session_bindings;
         /* Join relocation appends its canonical ZLJR saved-work record to
          * the sealed Actor snapshot before the immutable envelope is
@@ -391,8 +417,8 @@ struct eligible_relocation_unit_t
          * once the target's relay-ready reply arrives (after the target
          * assembled, verified, and restored the payload). Sealed Session
          * identities are carried in the canonical envelope. */
-        std::function<task_t<relocation_reason_t> (const std::vector<frozen_object_state_t> &,
-                                                   const relocation_payload_manifest_t &)>
+        std::function<task_t<relocation_prepare_result_t> (
+          const std::vector<frozen_object_state_t> &, const relocation_payload_manifest_t &)>
           prepare_target;
         /* Sends one relocationState chunk on the same ordered mesh
          * connection as the Restore request and the relay lane. */
@@ -465,6 +491,7 @@ struct relocation_gate_snapshot_t
 enum class relocation_terminal_t
 {
     completed,
+    closed_before_relocation,
     blocked,
     conflict,
     store_failed,
@@ -494,6 +521,13 @@ enum class relocation_reason_t
     authority_missing
 };
 
+inline relocation_prepare_result_t::relocation_prepare_result_t (
+  relocation_reason_t reason_value,
+  std::optional<protocol::framework_error_code> failure_code_value) noexcept :
+    reason (reason_value), failure_code (failure_code_value)
+{
+}
+
 struct target_only_cas_t
 {
     std::vector<object_ref_t> sources;
@@ -516,6 +550,7 @@ struct relocation_result_t
      * source clock. Zero when the unit never reached the seal. */
     std::chrono::steady_clock::duration source_stall{};
     source_relocation_settlement_t settlement;
+    std::optional<protocol::framework_error_code> target_failure_code;
 };
 
 // Readiness transfers Join completion; the continuation owns source settlement only.
@@ -742,7 +777,7 @@ class maintenance_runtime_t
                                      std::span<const object_ref_t> before_capture = {});
     task_t<stateful_error_t>
     resume_preserved_source (const std::shared_ptr<relocation_terminal_state_t> &state);
-    task_t<relocation_reason_t>
+    task_t<relocation_prepare_result_t>
     prepare_target (const eligible_relocation_unit_t::canonical_wire_context_t &context,
                     const std::vector<frozen_object_state_t> &participants,
                     const relocation_payload_manifest_t &manifest);

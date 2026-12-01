@@ -24,6 +24,49 @@ namespace Zlink.Framework.UnitTests;
 public sealed partial class RelocationRuntimeTests
 {
     [Fact]
+    public void Aggregate_spot_authority_is_projected_to_target_after_source_payload_is_sealed()
+    {
+        var sourceNode = RoutingId.FromHex("0a0b");
+        var targetNode = RoutingId.FromHex("0c0d");
+        var sourceBytes = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+            new ZLinkUserSpotAuthorityPayload(
+                ZLinkUserSpotAuthorityState.Ready,
+                "Game.Room",
+                "spot",
+                "source-owner",
+                3,
+                "mesh",
+                sourceNode,
+                4
+            )
+        );
+        var sealedBytes = sourceBytes.ToArray();
+
+        var committedBytes = ZLinkAggregateParticipantPayload.Commit(
+            ZLinkPlacementObjectKind.UserSpot,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            sealedBytes,
+            new ZLinkLocationOwnerToken("target-owner", 5),
+            new ZLinkMeshNodeDescriptorKey("mesh", targetNode),
+            8
+        );
+
+        Assert.Equal(sourceBytes, sealedBytes);
+        Assert.True(
+            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(sealedBytes, out var sealedAuthority)
+        );
+        Assert.Equal("source-owner", sealedAuthority.OwnerId);
+        Assert.Equal(sourceNode, sealedAuthority.NodeRid);
+        Assert.True(
+            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(committedBytes, out var committedAuthority)
+        );
+        Assert.Equal("target-owner", committedAuthority.OwnerId);
+        Assert.Equal(5UL, committedAuthority.OwnerLeaseGeneration);
+        Assert.Equal(targetNode, committedAuthority.NodeRid);
+        Assert.Equal(8UL, committedAuthority.NodeGeneration);
+    }
+
+    [Fact]
     public void Target_generation_is_the_first_store_publication_result()
     {
         var stage = CreateTargetStageForHeldJournal();
@@ -176,13 +219,13 @@ public sealed partial class RelocationRuntimeTests
         var target = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("target"));
         var owner = new ZLinkLocationOwnerToken("target-owner", 1);
         var authorityPayload = CanonicalFixtureAuthorityPayload();
-        var payload = ZLinkSpotRetireTargetRuntime.BuildTargetReadyPayload(
+        var payload = ZLinkAggregateParticipantPayload.Commit(
             participant.ObjectKind,
+            ZLinkAuthorityGenerationTransition.NewOwner,
             authorityPayload,
-            target.Rid,
-            1,
             owner,
-            stage.Envelope.AggregateId
+            target,
+            1
         );
         var snapshot = new ZLinkAuthoritySnapshot(
             "v-steady",
@@ -207,7 +250,6 @@ public sealed partial class RelocationRuntimeTests
             ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
                 snapshot,
                 participant,
-                stage.Envelope.AggregateId,
                 target,
                 1,
                 owner
@@ -226,16 +268,14 @@ public sealed partial class RelocationRuntimeTests
         var target = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("target"));
         var owner = new ZLinkLocationOwnerToken("target-owner", 1);
         var authorityPayload = CanonicalFixtureAuthorityPayload();
-        var payload = ZLinkSpotRetireTargetRuntime
-            .BuildTargetReadyPayload(
-                participant.ObjectKind,
-                authorityPayload,
-                target.Rid,
-                1,
-                owner,
-                stage.Envelope.AggregateId
-            )
-            .ToArray();
+        var payload = ZLinkAggregateParticipantPayload.Commit(
+            participant.ObjectKind,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            authorityPayload,
+            owner,
+            target,
+            1
+        );
         payload[^1] ^= 0x01;
         var snapshot = new ZLinkAuthoritySnapshot(
             "v-corrupt",
@@ -260,7 +300,6 @@ public sealed partial class RelocationRuntimeTests
             ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
                 snapshot,
                 participant,
-                stage.Envelope.AggregateId,
                 target,
                 1,
                 owner
@@ -1171,13 +1210,13 @@ public sealed partial class RelocationRuntimeTests
             snapshot = snapshot with
             {
                 Relocation = null,
-                Payload = ZLinkSpotRetireTargetRuntime.BuildTargetReadyPayload(
+                Payload = ZLinkAggregateParticipantPayload.Commit(
                     participant.ObjectKind,
+                    ZLinkAuthorityGenerationTransition.NewOwner,
                     CanonicalFixtureAuthorityPayload(),
-                    descriptor.Rid,
-                    1,
                     owner,
-                    stage.Envelope.AggregateId
+                    descriptor,
+                    1
                 ),
             };
         var store = new RecordingAuthorityStore();
@@ -1333,8 +1372,8 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .TryCleanupExpiredStageAsync(
                     stage,
-                    FailAuthorityRead,
-                    () =>
+                    _ => FailAuthorityRead(),
+                    _ =>
                     {
                         durableAbort = true;
                         return ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted);
@@ -1344,7 +1383,8 @@ public sealed partial class RelocationRuntimeTests
                     {
                         aborted = true;
                         return ValueTask.CompletedTask;
-                    }
+                    },
+                    static () => CancellationToken.None
                 )
                 .AsTask()
         );
@@ -1369,14 +1409,15 @@ public sealed partial class RelocationRuntimeTests
         var reads = 0;
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
-            () => ValueTask.FromResult(Interlocked.Increment(ref reads) > 1),
-            static () => ValueTask.FromResult(ZLinkAggregateAbortResult.Stale),
+            _ => ValueTask.FromResult(Interlocked.Increment(ref reads) > 1),
+            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Stale),
             () => removed = true,
             () =>
             {
                 aborted = true;
                 return ValueTask.CompletedTask;
-            }
+            },
+            static () => CancellationToken.None
         );
 
         Assert.False(cleaned);
@@ -1404,7 +1445,6 @@ public sealed partial class RelocationRuntimeTests
         );
         Assert.True(target.TryTrackStage(fence, stage));
 
-        // Host relocation §14: accepted cutover must settle before Spot teardown.
         var drain = target.DrainTargetAttemptsAsync(CancellationToken.None).AsTask();
         try
         {
@@ -1485,14 +1525,15 @@ public sealed partial class RelocationRuntimeTests
 
         var cleaned = await ZLinkSpotRetireTargetRuntime.TryCleanupExpiredStageAsync(
             stage,
-            static () => ValueTask.FromResult(false),
-            static () => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+            static _ => ValueTask.FromResult(false),
+            static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
             () => removed = true,
             () =>
             {
                 aborted = true;
                 return ValueTask.CompletedTask;
-            }
+            },
+            static () => CancellationToken.None
         );
 
         Assert.True(cleaned);
@@ -1510,10 +1551,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .TryCleanupExpiredStageAsync(
                     stage,
-                    static () => ValueTask.FromResult(false),
-                    static () => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
+                    static _ => ValueTask.FromResult(false),
+                    static _ => ValueTask.FromResult(ZLinkAggregateAbortResult.Aborted),
                     () => removed = true,
-                    static () => ValueTask.FromException(new IOException("child cleanup failed"))
+                    static () => ValueTask.FromException(new IOException("child cleanup failed")),
+                    static () => CancellationToken.None
                 )
                 .AsTask()
         );
@@ -1541,38 +1583,28 @@ public sealed partial class RelocationRuntimeTests
 
         await Assert.ThrowsAsync<IOException>(() =>
             stage
-                .RunAbortCleanupAsync(
-                    () =>
-                        Interlocked.Increment(ref attempts) == 1
-                            ? ValueTask.FromException(new IOException("actor rollback failed"))
-                            : ValueTask.CompletedTask,
-                    CancellationToken.None
+                .RunAbortCleanupAsync(() =>
+                    Interlocked.Increment(ref attempts) == 1
+                        ? ValueTask.FromException(new IOException("actor rollback failed"))
+                        : ValueTask.CompletedTask
                 )
                 .AsTask()
         );
 
         Assert.Equal(TargetStageAbortState.Aborting, stage.AbortState);
         Assert.True(
-            await stage.RunAbortCleanupAsync(
-                () =>
-                {
-                    Interlocked.Increment(ref attempts);
-                    return ValueTask.CompletedTask;
-                },
-                CancellationToken.None
-            )
+            await stage.RunAbortCleanupAsync(() =>
+            {
+                Interlocked.Increment(ref attempts);
+                return ValueTask.CompletedTask;
+            })
         );
         Assert.Equal(2, attempts);
         Assert.Equal(TargetStageAbortState.Aborted, stage.AbortState);
         target.CompleteStage(stage, TargetStageTerminalOutcome.Aborted);
         target.CompleteStage(stage, TargetStageTerminalOutcome.Aborted);
         Assert.Equal(1, target.TerminalTombstoneCount);
-        Assert.False(
-            await stage.RunAbortCleanupAsync(
-                static () => ValueTask.CompletedTask,
-                CancellationToken.None
-            )
-        );
+        Assert.False(await stage.RunAbortCleanupAsync(static () => ValueTask.CompletedTask));
     }
 
     [Fact]
@@ -1587,14 +1619,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     () =>
                     {
                         authorityNormalized = true;
-                        return new ValueTask<ZLinkAggregateCommitResult>(
-                            Task.FromException<ZLinkAggregateCommitResult>(
-                                new IOException("normalization response lost")
-                            )
+                        return ValueTask.FromException(
+                            new IOException("normalization response lost")
                         );
                     },
                     reference =>
@@ -1612,8 +1641,7 @@ public sealed partial class RelocationRuntimeTests
 
         await ZLinkSpotRetireTargetRuntime.ReleaseFinalRootAfterNormalizationAsync(
             stage,
-            authorityAlreadyNormalized: true,
-            commitNormalization: null,
+            static () => ValueTask.CompletedTask,
             reference =>
             {
                 Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
@@ -1648,9 +1676,10 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     static () =>
-                        ValueTask.FromResult(ZLinkAggregateCommitResult.GenerationExhausted),
+                        ValueTask.FromException(
+                            new ZLinkAuthorityGenerationExhaustedException("normalizing authority")
+                        ),
                     _ =>
                     {
                         deleted = true;
@@ -1853,28 +1882,26 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task SourceCleanupRacingAlreadyOpenAdmissionDoesNotReopenAdmission()
+    public async Task FirstAdmissionOpeningCreatesStableDrain()
     {
-        using var services = CreateRuntimeServices();
-        var runtime = CreateBareRuntime(services);
         var stage = CreateTargetStageForHeldJournal();
         Volatile.Write(ref stage.AuthorityPublished, 1);
         Volatile.Write(ref stage.Published, 1);
-        Volatile.Write(ref stage.AdmissionOpened, 1);
 
-        // Target publication re-enters admission idempotently: racing an
-        // already-open admission never re-opens the seal.
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(stage, UnexpectedOpening);
+        // The first opening installs the drain for admitted target work.
+        await ZLinkFrameworkRuntime.OpenTargetAdmissionOnceAsync(stage, OpenAdmission);
         var drain = Assert.IsAssignableFrom<Task>(stage.AdmissionDrainTask);
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(stage, UnexpectedOpening);
+        await ZLinkFrameworkRuntime.OpenTargetAdmissionOnceAsync(stage, UnexpectedOpening);
 
         Assert.Same(drain, stage.AdmissionDrainTask);
         Assert.Equal(1, Volatile.Read(ref stage.AdmissionOpened));
 
-        static ValueTask UnexpectedOpening() =>
+        static ValueTask<bool> UnexpectedOpening() =>
             throw new InvalidOperationException(
                 "Already-open admission cannot record another opening."
             );
+
+        static ValueTask<bool> OpenAdmission() => ValueTask.FromResult(true);
     }
 
     private static ServiceProvider CreateRuntimeServices()
@@ -2805,7 +2832,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("source")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2815,7 +2841,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("target")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2868,7 +2893,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("source")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2877,7 +2901,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("target")),
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2906,7 +2929,6 @@ public sealed partial class RelocationRuntimeTests
             (1L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2918,7 +2940,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2936,7 +2957,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -2952,9 +2972,94 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
+            )
+        );
+    }
+
+    [Fact]
+    public async Task Placement_capacity_usage_continues_across_descriptor_lifecycle()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+        var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+            await store.ClaimOwnerLeaseAsync("lifecycle-capacity-owner", TimeSpan.FromMinutes(1))
+        );
+        var descriptor = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("lifecycle-node"));
+        await store.UpdateMeshNodeAsync(
+            AuthorityDescriptor("lifecycle-node", owner.Token, activeLimit: 1),
+            ZLinkLocationWriteIntent.NewClaim
+        );
+
+        var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await store.ReserveAsync(
+                ObjectReservation("actor:mesh:lifecycle-capacity", descriptor, owner.Token)
+            )
+        );
+        var committed = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await store.CommitAsync(reservation.Reservation, new byte[] { 0x55 })
+        );
+
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await store.RemoveMeshNodeAsync(descriptor, owner.Token)
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await store.UpdateMeshNodeAsync(
+                    AuthorityDescriptor("lifecycle-node", owner.Token, activeLimit: 1) with
+                    {
+                        LifecycleGeneration = 2,
+                        DescriptorRevision = 2,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+
+        Assert.Equal(
+            (0L, 1L),
+            await store.GetPlacementCapacityUsageAsync(
+                descriptor,
+                ZLinkPlacementObjectKind.Actor,
+                "Game.Actor"
+            )
+        );
+        Assert.IsType<ZLinkObjectReserveResult.PlacementCapacityExhausted>(
+            await store.ReserveAsync(
+                ObjectReservation(
+                    "actor:mesh:lifecycle-capacity-next",
+                    descriptor,
+                    owner.Token,
+                    lifecycleGeneration: 2
+                )
+            )
+        );
+
+        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+            await store.CompareExchangeAuthorityAsync(
+                reservation.Reservation.Key,
+                committed.Snapshot.StoreVersion,
+                new ZLinkAuthorityMutation.Delete()
+            )
+        );
+        Assert.Equal(
+            (0L, 0L),
+            await store.GetPlacementCapacityUsageAsync(
+                descriptor,
+                ZLinkPlacementObjectKind.Actor,
+                "Game.Actor"
+            )
+        );
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await store.ReserveAsync(
+                ObjectReservation(
+                    "actor:mesh:lifecycle-capacity-next",
+                    descriptor,
+                    owner.Token,
+                    lifecycleGeneration: 2
+                )
             )
         );
     }
@@ -3102,19 +3207,33 @@ public sealed partial class RelocationRuntimeTests
         );
 
         var key = new ZLinkAuthorityKey("actor:mesh:aggregate-1");
+        var actor = new ZLinkActorAuthorityPayload(
+            ZLinkActorAuthorityState.Ready,
+            "Game.Actor",
+            "aggregate-1",
+            "entry-source",
+            1,
+            ZLinkSpotKind.Entry,
+            source.Token.OwnerId,
+            (ulong)source.Token.LeaseGeneration,
+            sourceDescriptor.MeshName,
+            sourceDescriptor.Rid,
+            1
+        );
+        var sourcePayload = ZLinkActorAuthorityPayloadCodec.Encode(actor);
         var creation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await store.ReserveAsync(
                 ObjectReservation(key.Value, sourceDescriptor, source.Token, capacityDelta: 1)
             )
         );
         var ready = Assert.IsType<ZLinkObjectCommitResult.Committed>(
-            await store.CommitAsync(creation.Reservation, new byte[] { 0x01 })
+            await store.CommitAsync(creation.Reservation, sourcePayload)
         );
         var participant = new ZLinkAggregateParticipant(
             key,
             ready.Snapshot.StoreVersion,
             ZLinkAuthorityGenerationTransition.NewOwner,
-            new byte[] { 0x02 },
+            sourcePayload,
             new byte[] { 0x03 }
         );
         var request = new ZLinkAggregatePrepareRequest(
@@ -3158,14 +3277,65 @@ public sealed partial class RelocationRuntimeTests
             await store.PrepareAggregateAsync(
                 request with
                 {
-                    Participants = [participant with { AuthorityPayload = new byte[] { 0xff } }],
+                    Participants =
+                    [
+                        participant with
+                        {
+                            AuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(
+                                actor with
+                                {
+                                    State = ZLinkActorAuthorityState.Closing,
+                                }
+                            ),
+                        },
+                    ],
                 }
             )
         );
 
+        var acceptedReply = new ZLinkRelocationCompletionEntry(
+            key.Value,
+            "00000000000000010000000000000002",
+            2,
+            "",
+            new(
+                source.Token.OwnerId,
+                checked((ulong)source.Token.LeaseGeneration),
+                sourceDescriptor.Rid.ToHex(),
+                1
+            ),
+            ZLinkRelocationCompletionDelivery.Accepted
+        );
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
-            await store.CommitAggregateAsync(prepared.Fence)
+            await store.CommitAggregateAsync(prepared.Fence, [acceptedReply], default)
+        );
+        var acceptedRow = Assert.Single(
+            await store.ReadRelocationRepliesAsync(request.AggregateId, default)
+        );
+        Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, acceptedRow.Entry.Delivery);
+        var pendingRow = acceptedRow with
+        {
+            Entry = acceptedRow.Entry with
+            {
+                Delivery = ZLinkRelocationCompletionDelivery.Pending,
+                Reply = "AQID",
+            },
+        };
+        Assert.Equal(
+            pendingRow,
+            await store.UpdateRelocationReplyAsync(acceptedRow, pendingRow, default)
+        );
+        var terminalRow = pendingRow with
+        {
+            Entry = pendingRow.Entry with
+            {
+                Delivery = ZLinkRelocationCompletionDelivery.TerminalReceived,
+            },
+        };
+        Assert.Equal(
+            terminalRow,
+            await store.UpdateRelocationReplyAsync(pendingRow, terminalRow, default)
         );
         var recovered = Assert.IsType<ZLinkAggregatePrepareResult.AlreadyPrepared>(
             await store.PrepareAggregateAsync(request)
@@ -3182,7 +3352,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 0L),
             await store.GetPlacementCapacityUsageAsync(
                 sourceDescriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -3191,7 +3360,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 targetDescriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -3272,7 +3440,6 @@ public sealed partial class RelocationRuntimeTests
             (0L, 1L),
             await store.GetPlacementCapacityUsageAsync(
                 descriptor,
-                1,
                 ZLinkPlacementObjectKind.Actor,
                 "Game.Actor"
             )
@@ -3770,12 +3937,6 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public void RelocationReplyRouteRetentionCoversLateCompletionRecovery()
-    {
-        Assert.Equal(TimeSpan.FromHours(24), ZLinkRelocationReplyLifetime.TerminalRetention);
-    }
-
-    [Fact]
     public async Task AggregateRelocationPublishesWholeSpotParticipantsWithOneCommit()
     {
         var relocation = new RecordingRelocationStore();
@@ -3795,7 +3956,7 @@ public sealed partial class RelocationRuntimeTests
                     participant,
                     $"v-{participant.AuthorityKey.Value}",
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    new byte[] { 6 },
+                    AggregateFixturePayload(participant, AggregateSourceFence()),
                     new byte[] { 7 }
                 ))
                 .ToArray(),
@@ -3814,14 +3975,31 @@ public sealed partial class RelocationRuntimeTests
 
         Assert.Equal(envelope.AggregateId, published.Fence.AggregateId);
         Assert.Equal(2, authority.PublishedCount);
+        var prepared = Assert.IsType<ZLinkAggregatePrepareRequest>(authority.PreparedRequest);
         foreach (var participant in request.Participants)
         {
+            var preparedParticipant = Assert.Single(
+                prepared.Participants,
+                candidate => candidate.Key == participant.Envelope.AuthorityKey
+            );
+            Assert.Equal(
+                participant.ApplicationAuthorityPayload.ToArray(),
+                preparedParticipant.AuthorityPayload.ToArray()
+            );
             var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await authority.ReadAuthorityAsync(participant.Envelope.AuthorityKey)
             );
             Assert.Equal(envelope.AggregateId, read.Snapshot.Relocation?.RelocationId);
             Assert.Equal(
-                participant.ApplicationAuthorityPayload.ToArray(),
+                AggregateFixturePayload(
+                    participant.Envelope,
+                    new ZLinkAuthorityRelocation.Fence(
+                        request.TargetDescriptor.Rid.ToHex(),
+                        request.TargetDescriptorLifecycleGeneration,
+                        request.TargetOwner.OwnerId,
+                        (ulong)request.TargetOwner.LeaseGeneration
+                    )
+                ),
                 read.Snapshot.Payload.ToArray()
             );
         }
@@ -3863,7 +4041,7 @@ public sealed partial class RelocationRuntimeTests
                     participant,
                     $"v-{participant.AuthorityKey.Value}",
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    ReadOnlyMemory<byte>.Empty,
+                    AggregateFixturePayload(participant, AggregateSourceFence()),
                     ReadOnlyMemory<byte>.Empty
                 ))
                 .ToArray(),
@@ -4177,7 +4355,8 @@ public sealed partial class RelocationRuntimeTests
         ZLinkMeshNodeDescriptorKey descriptor,
         ZLinkLocationOwnerToken owner,
         int capacityDelta = 1,
-        string stableType = "Game.Actor"
+        string stableType = "Game.Actor",
+        ulong lifecycleGeneration = 1
     ) =>
         new(
             ZLinkPlacementObjectKind.Actor,
@@ -4187,7 +4366,7 @@ public sealed partial class RelocationRuntimeTests
             SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(authorityKey)),
             System.Text.Encoding.UTF8.GetByteCount(authorityKey),
             descriptor,
-            1,
+            lifecycleGeneration,
             owner,
             new byte[] { 0x10 },
             new ZLinkCapacityVector(capacityDelta, 0, null)
@@ -4580,6 +4759,7 @@ public sealed partial class RelocationRuntimeTests
             _snapshots[key.Value] = snapshot;
 
         internal int PublishedCount => _snapshots.Count;
+        internal ZLinkAggregatePrepareRequest? PreparedRequest => _prepared;
         internal Func<CancellationToken, Task>? BeforeRead { get; init; }
         internal int ReadFailuresRemaining { get; set; }
         private int _activeReads;
@@ -4771,15 +4951,26 @@ public sealed partial class RelocationRuntimeTests
             ulong ownerGeneration
         )
         {
+            var kind = participant.Key.Value.StartsWith("spot:", StringComparison.Ordinal)
+                ? ZLinkPlacementObjectKind.UserSpot
+                : ZLinkPlacementObjectKind.Actor;
             _snapshots[participant.Key.Value] = new ZLinkAuthoritySnapshot(
                 $"v-{participant.Key.Value}-published",
-                participant.AuthorityPayload,
+                ZLinkAggregateParticipantPayload.Commit(
+                    kind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    request.TargetOwner,
+                    request.TargetDescriptor,
+                    request.TargetDescriptorLifecycleGeneration
+                ),
                 1,
                 ownerGeneration,
                 request.TargetOwner.OwnerId,
                 request.TargetOwner.LeaseGeneration,
                 TestAllocation() with
                 {
+                    ObjectKind = kind,
                     Descriptor = request.TargetDescriptor,
                     DescriptorLifecycleGeneration = request.TargetDescriptorLifecycleGeneration,
                 },
@@ -4787,7 +4978,7 @@ public sealed partial class RelocationRuntimeTests
                 DateTimeOffset.UtcNow
             )
             {
-                Relocation = request.ApplyRelocation(current: null, participant),
+                Relocation = request.ApplyCommittedRelocation(current: null),
             };
         }
 
@@ -4901,7 +5092,7 @@ public sealed partial class RelocationRuntimeTests
                     participant,
                     $"v-{participant.AuthorityKey.Value}",
                     ZLinkAuthorityGenerationTransition.NewOwner,
-                    ReadOnlyMemory<byte>.Empty,
+                    AggregateFixturePayload(participant, AggregateSourceFence()),
                     ReadOnlyMemory<byte>.Empty
                 ))
                 .ToArray(),
@@ -4911,6 +5102,42 @@ public sealed partial class RelocationRuntimeTests
             new ZLinkLocationOwnerToken("aggregate-target", 17),
             AggregateSourceFence()
         );
+
+    private static byte[] AggregateFixturePayload(
+        ZLinkRelocationParticipantEnvelope participant,
+        ZLinkAuthorityRelocation.Fence owner
+    )
+    {
+        var node = RoutingId.FromHex(owner.NodeRid);
+        return participant.ObjectKind == ZLinkPlacementObjectKind.UserSpot
+            ? ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                new ZLinkUserSpotAuthorityPayload(
+                    ZLinkUserSpotAuthorityState.Ready,
+                    "room",
+                    participant.AuthorityKey.Value,
+                    owner.OwnerId,
+                    owner.OwnerLeaseGeneration,
+                    "mesh",
+                    node,
+                    owner.NodeGeneration
+                )
+            )
+            : ZLinkActorAuthorityPayloadCodec.Encode(
+                new ZLinkActorAuthorityPayload(
+                    ZLinkActorAuthorityState.Ready,
+                    "player",
+                    participant.AuthorityKey.Value,
+                    "room",
+                    5,
+                    ZLinkSpotKind.User,
+                    owner.OwnerId,
+                    owner.OwnerLeaseGeneration,
+                    "mesh",
+                    node,
+                    owner.NodeGeneration
+                )
+            );
+    }
 
     private static TargetStage CreateTargetStageForHeldJournal() =>
         new(

@@ -8,6 +8,25 @@ internal sealed partial class ZLinkFrameworkRuntime
 {
     internal ZLinkSpotNodeRuntime ResolveActorCreationSource(string? meshName)
     {
+        var source = FindActorCreationSource(meshName, out var candidateCount);
+        if (source is not null)
+            return source;
+        throw new ZLinkFrameworkException(
+            candidateCount == 0
+                ? meshName is null
+                    ? ZLinkFrameworkErrorKind.NotConfigured
+                    : ZLinkFrameworkErrorKind.NotFound
+                : ZLinkFrameworkErrorKind.InvalidOperation,
+            candidateCount == 0
+                ? meshName is null
+                    ? "No object client MeshNode is registered."
+                    : $"Object MeshNode '{meshName}' is not registered."
+                : "More than one object client MeshNode is registered; InMesh is required."
+        );
+    }
+
+    internal ZLinkSpotNodeRuntime? FindActorCreationSource(string? meshName, out int candidateCount)
+    {
         var state = GetOrStartState();
         var candidates = AwaitStateLane(
             state.RunStateAsync(() =>
@@ -27,20 +46,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     .ToArray()
             )
         );
-        if (candidates.Length == 1)
-            return candidates[0];
-        throw new ZLinkFrameworkException(
-            candidates.Length == 0
-                ? meshName is null
-                    ? ZLinkFrameworkErrorKind.NotConfigured
-                    : ZLinkFrameworkErrorKind.NotFound
-                : ZLinkFrameworkErrorKind.InvalidOperation,
-            candidates.Length == 0
-                ? meshName is null
-                    ? "No object client MeshNode is registered."
-                    : $"Object MeshNode '{meshName}' is not registered."
-                : "More than one object client MeshNode is registered; InMesh is required."
-        );
+        candidateCount = candidates.Length;
+        return candidateCount == 1 ? candidates[0] : null;
     }
 
     public IZLinkSpotCreateCall Create(string spotType)
@@ -303,7 +310,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             if (completion.State != ZLinkRelocationReplyCompletionState.NotFound)
                 return completion;
         }
-        return default;
+        // The receiving MeshNode supplies its current fence when no registry owns the operation.
+        return physicalSource.Node.RequestOperations.TryCompleteRelocationReply(relay, payload);
     }
 
     internal ValueTask<ZLinkSpotNodeRuntime> GetMeshNodeRuntimeAsync(string meshName)

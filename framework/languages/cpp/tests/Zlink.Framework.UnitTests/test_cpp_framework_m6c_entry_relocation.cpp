@@ -229,11 +229,7 @@ void test_entry_spot_actor_relocation_restore_resolves_local_entry_spot (test_co
     runtime.release_native_handles ();
 }
 
-/* A->B->A can return before B's one-way OnLeave notification has cleaned A's
- * retained source instance. The exact A->B Message Follow fence proves that
- * the local instance is the departed source remnant; a newer Store-confirmed
- * target authority may replace it, while the old leave is sealed so it cannot
- * run against the newly materialized Actor. */
+// A returning Actor restores after the previous source's leave and teardown.
 void test_return_actor_relocation_replaces_departed_spot_instance (test_context_t &test,
                                                                    bool source_leave_fails,
                                                                    bool delayed_source_completion)
@@ -324,41 +320,37 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
     const auto returned_source = zlink::framework::detail::actor_ref_access_t::make (
       zlink::framework::node_rid_t::from_string ("node-b"), "entry-relocation-test-actor",
       "returning-entry-actor", 1);
-    const auto source_fence = zlink::framework::runtime::protocol::actor_route_fence_t{
-      "returning-entry-actor", 1, zlink::routing_id_t::from ("node-a").to_bytes (), 1, 2, 4};
+    const auto source_fence =
+      state->lane.run ([&] { return state->actor_authority_fences.at (key); }).get ();
     const auto target_fence = zlink::framework::runtime::protocol::actor_route_fence_t{
       "returning-entry-actor", 1, zlink::routing_id_t::from ("node-b").to_bytes (), 1, 3, 5};
     const auto entry_id = state->spot_ids_by_name.at ("entry");
-    state->actor_authority_fences.erase (key);
-    if (delayed_source_completion) {
-        test.require (state->actor_transfer_coordinator->try_begin_source_remote (key, "return-a-b")
-                        .has_value (),
-                      "fixture must retain the previous source Join until publication");
-    } else {
-        zlink::framework::detail::record_actor_route_unlocked (
-          *state, key,
-          zlink::framework::spot_route_t{zlink::framework::node_rid_t::from_string ("node-b"),
-                                         zlink::framework::spot_id_t ("spot-b"), "entry"},
-          1);
-        state->actor_transfer_coordinator->activate_message_follow (
-          key, source_fence, returned_source,
-          zlink::framework::spot_route_t{zlink::framework::node_rid_t::from_string ("node-b"),
-                                         zlink::framework::spot_id_t ("spot-b"), "entry"},
-          target_fence, std::chrono::steady_clock::now () + std::chrono::seconds (30),
-          "return-a-b");
-        state->pending_remote_source_cleanups.push_back (
-          zlink::framework::detail::spot_node_builder_state_t::pending_remote_source_cleanup_t{
-            .source_actor = source_actor,
-            .source_fence = source_fence,
-            .transfer_id = "return-a-b",
-            .source_spot_id = entry_id,
-            .source_spot_generation = 1,
-            .target_spot_id = zlink::framework::spot_id_t ("spot-b"),
-            .not_before = std::chrono::steady_clock::now () + std::chrono::seconds (30),
-            .leave_submitted = false,
-            .leave_completed = false,
-            .leave_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (30)});
-    }
+    const auto entry_state =
+      zlink::framework::detail::spot_context_access_t::state (entry_created.context);
+    auto native_entry = std::make_shared<zlink::framework::detail::service::spot_t> (
+      nullptr,
+      object_ref_t{object_kind_t::user_spot, std::string (entry_id), 1, 0, "mesh", "node-a"});
+    entry_state->native_spot = native_entry;
+    test.require (
+      state->actor_transfer_coordinator->try_begin_source_remote (key, "return-a-b").has_value (),
+      "fixture must retain the previous source Join until publication");
+    const auto publish_source = [&] {
+        runtime
+          .complete_remote_actor_transfer (
+            source_actor, returned_source,
+            zlink::framework::spot_route_t{zlink::framework::node_rid_t::from_string ("node-b"),
+                                           zlink::framework::spot_id_t ("spot-b"), "entry"},
+            source_fence,
+            {target_fence.target_node_routing_id,
+             target_fence.target_node_generation,
+             {},
+             target_fence.owner_lease_generation},
+            target_fence.authority_owner_generation, "return-a-b")
+          .result ()
+          .value ();
+    };
+    if (!delayed_source_completion)
+        publish_source ();
 
     const object_ref_t returning_source{.kind = object_kind_t::actor,
                                         .key = "returning-entry-actor",
@@ -366,56 +358,63 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
                                         .authority_owner_generation = 3,
                                         .mesh_name = "mesh",
                                         .node_id = "node-b"};
-    const frozen_object_state_t returning_frozen{.owner = returning_source,
-                                                 .stable_type = "entry-relocation-test-actor",
-                                                 .application_state = {},
-                                                 .pending_application = {},
-                                                 .timers = {}};
+    frozen_object_state_t returning_frozen{.owner = returning_source,
+                                           .stable_type = "entry-relocation-test-actor",
+                                           .application_state = {},
+                                           .pending_application = {},
+                                           .timers = {}};
     auto returning_target = first_target;
     returning_target.authority_owner_generation = 4;
-    auto returning =
-      runtime.materialize_relocation_state (returning_frozen, returning_target, std::nullopt, {});
-    if (delayed_source_completion) {
-        test.require (
-          !returning.await_ready () && state->actor_instances.at (key) == old_instance,
-          "return must await the previous source Join terminal before replacing its instance");
-        auto source_completion = runtime.complete_remote_actor_transfer (
-          source_actor, returned_source,
-          zlink::framework::spot_route_t{zlink::framework::node_rid_t::from_string ("node-b"),
-                                         zlink::framework::spot_id_t ("spot-b"), "entry"},
-          source_fence,
-          {target_fence.target_node_routing_id,
-           target_fence.target_node_generation,
-           {},
-           target_fence.owner_lease_generation},
-          target_fence.authority_owner_generation, "return-a-b");
-        source_completion.result ().value ();
-    }
-    const auto returned = returning.result ().value ();
-    if (delayed_source_completion) {
-        (void) runtime
+    namespace protocol = zlink::framework::runtime::protocol;
+    protocol::relocation_prepare_t prepare;
+    prepare.relocation = {1, 2};
+    prepare.object.kind = protocol::relocation_object_kind_t::actor;
+    auto prepared = runtime.consume_actor_join_recovery_async (
+      returning_frozen, returning_target, prepare,
+      std::chrono::steady_clock::now () + std::chrono::seconds (5), {});
+    test.require (!prepared.await_ready () && state->actor_instances.at (key) == old_instance
+                    && entry_relocation_test_actor_t::create_count == 1,
+                  "the Restore boundary must retain the source before its terminal");
+    if (delayed_source_completion)
+        publish_source ();
+    const auto submit_leave = [&] {
+        return runtime
           .submit_remote_actor_leave_async ("return-a-b", source_actor, entry_id, 1,
                                             zlink::framework::spot_id_t ("spot-b"), target_fence)
           .result ()
           .value ();
-        zlink::framework::detail::spot_context_access_t::state (entry_created.context)
-          ->run_serial_task ("after-late-source-leave",
-                             [] () -> zlink::framework::task_t<void> { co_return; })
-          .result ()
-          .value ();
-    }
+    };
+    test.require (static_cast<bool> (submit_leave ()), "source leave must be submitted");
+    entry_state
+      ->run_serial_task ("after-source-leave",
+                         [] () -> zlink::framework::task_t<void> { co_return; })
+      .result ()
+      .value ();
 
     const auto cleanup = std::find_if (
       state->pending_remote_source_cleanups.begin (), state->pending_remote_source_cleanups.end (),
       [] (const auto &candidate) { return candidate.transfer_id == "return-a-b"; });
+    test.require (cleanup != state->pending_remote_source_cleanups.end ()
+                    && cleanup->leave_submitted && cleanup->leave_completed
+                    && !prepared.await_ready (),
+                  "Restore must still wait after OnLeave until the source sweep ends");
+    if (cleanup == state->pending_remote_source_cleanups.end ())
+        return;
+    const auto cleanup_at = cleanup->not_before;
+    runtime.cleanup_expired_actor_admissions_at (cleanup_at);
+    const auto ready = !prepared.result ().value ();
+    const auto returned =
+      ready
+      && runtime.materialize_relocation_state (returning_frozen, returning_target, std::nullopt, {})
+           .result ()
+           .value ();
     test.require (returned && state->actor_instances.at (key) != old_instance
                     && entry_relocation_test_actor_t::create_count == 2
                     && entry_relocation_test_entry_spot_t::joined_count == 0
                     && entry_relocation_test_entry_spot_t::leave_count == 1
-                    && cleanup != state->pending_remote_source_cleanups.end ()
-                    && cleanup->leave_submitted && cleanup->leave_completed,
-                  "a newer exact-fenced return must retire the old source lifecycle, "
-                  "suppress its late leave, and install a fresh local Actor");
+                    && state->pending_remote_source_cleanups.empty (),
+                  "Restore must install a fresh Actor once the source membership has retired");
+    test.require (static_cast<bool> (submit_leave ()), "a late leave must settle once");
     zlink::framework::test::acknowledge_delivery ();
     const auto leave_records = leave_logs->snapshot ();
     test.require (
@@ -440,9 +439,7 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
       "source OnLeave failure must be diagnosed once while return restores a fresh Actor");
     test.require (state->actor_generations.at (key) == first_source.object_generation,
                   "fresh return instance must retain ObjectGeneration");
-    if (cleanup == state->pending_remote_source_cleanups.end ())
-        return;
-    runtime.cleanup_expired_actor_admissions_at (cleanup->not_before);
+    runtime.cleanup_expired_actor_admissions_at (cleanup_at);
     zlink::framework::test::acknowledge_delivery ();
     test.require (entry_relocation_test_entry_spot_t::leave_count == 1
                     && *failed_leave_diagnostics == (source_leave_fails ? 1 : 0)

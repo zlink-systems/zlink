@@ -31,15 +31,18 @@ public sealed record MatchSettings(int TickRate, TestClock Clock)
     public Channel<bool> Barriers { get; } = Channel.CreateUnbounded<bool>();
 }
 
-public sealed class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogger<TestMatch> logger)
+public class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogger<TestMatch> logger)
     : NetworkSyncSpot<TestMatch, TestPlayer, int, int, int>(
-        context, logger, settings.TickRate, MatchSettings.SnapshotRate, clock: settings.Clock)
+        context, logger, static actor => actor.Context.BoundSession, settings.Clock)
 {
     private int _actions;
     private MatchSettings Settings { get; } = settings;
 
-    protected override void ConfigureMatch() =>
+    protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+    {
+        match.TickRate(Settings.TickRate).SnapshotRate(MatchSettings.SnapshotRate);
         Context.Handlers.AddActorPacket<BarrierHandler, TestPlayer>(nameof(SpotBarrier));
+    }
     protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
         string actorId, ZLinkMessage request, CancellationToken ct) =>
         ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());

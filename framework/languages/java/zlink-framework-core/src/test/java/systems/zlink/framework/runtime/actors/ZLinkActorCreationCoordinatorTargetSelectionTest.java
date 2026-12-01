@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +33,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerSource;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -52,6 +54,13 @@ import java.util.function.Function;
 final class ZLinkActorCreationCoordinatorTargetSelectionTest {
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
 
+    private final ZLinkServiceOperationRegistry operations = new ZLinkServiceOperationRegistry();
+
+    @AfterEach
+    void closeOperations() {
+        operations.close();
+    }
+
     @RepeatedTest(40)
     void emptyStoreRefreshIsImmediatelyUnavailable() throws Exception {
         var reads = new AtomicInteger();
@@ -70,7 +79,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                         null)
                 .toCompletableFuture()
                 .join();
-        var selected = creationTarget(fixture, Duration.ofMillis(100)).toCompletableFuture();
+        var selected = creationTarget(fixture).toCompletableFuture();
         assertTrue(selected.isDone(), "empty discovery must not wait for the deadline");
         var failure = assertThrows(CompletionException.class, selected::join);
         assertEquals(
@@ -103,7 +112,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                         null)
                 .toCompletableFuture()
                 .join();
-        var selected = creationTarget(fixture, Duration.ofSeconds(1)).toCompletableFuture();
+        var selected = creationTarget(fixture).toCompletableFuture();
         assertFalse(selected.isDone());
         assertEquals(1, reads.get(), "waiting requests must not re-list the Store");
         rows.set(List.of(descriptor(RoutingId.from("local-node"), 100)));
@@ -119,13 +128,8 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
     }
 
     private static java.util.concurrent.CompletionStage<ZLinkMeshNodeDescriptor> creationTarget(
-            Fixture fixture, Duration timeout) {
-        return fixture.coordinator()
-                .selectTarget(
-                        "player",
-                        System.currentTimeMillis() + timeout.toMillis(),
-                        java.util.Set.of(),
-                        true);
+            Fixture fixture) {
+        return fixture.coordinator().selectTarget("player", java.util.Set.of(), true, null);
     }
 
     private record Fixture(
@@ -256,7 +260,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
             return;
         }
         refreshed.join();
-        var selection = creationTarget(fixture, Duration.ofSeconds(1)).toCompletableFuture();
+        var selection = creationTarget(fixture).toCompletableFuture();
         if (lease == Lease.LIVE) {
             assertEquals(RoutingId.from("local-node"), selection.join().rid());
         } else {
@@ -296,7 +300,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
         }
     }
 
-    private static Fixture fixture(
+    private Fixture fixture(
             Function<
                             ZLinkPageRequest,
                             CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
@@ -304,7 +308,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
         return fixture(pages, Lease.LIVE);
     }
 
-    private static Fixture fixture(
+    private Fixture fixture(
             Function<
                             ZLinkPageRequest,
                             CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
@@ -313,7 +317,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
         return fixture(pages, lease, new AtomicInteger());
     }
 
-    private static Fixture fixture(
+    private Fixture fixture(
             Function<
                             ZLinkPageRequest,
                             CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
@@ -377,6 +381,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                 new ZLinkActorCreationCoordinator(
                         "mesh",
                         node,
+                        operations,
                         repository,
                         discovery,
                         actors,
@@ -464,7 +469,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                 });
     }
 
-    private static MeshNodeStatus status(
+    static MeshNodeStatus status(
             RoutingId routingId, MeshNodeState state, long lifecycleGeneration) {
         return new MeshNodeStatus(
                 state,
@@ -499,7 +504,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                 0);
     }
 
-    private static ZLinkMeshNodeDescriptor descriptor(RoutingId rid, int placementWeight) {
+    static ZLinkMeshNodeDescriptor descriptor(RoutingId rid, int placementWeight) {
         return descriptor(rid, placementWeight, 1);
     }
 

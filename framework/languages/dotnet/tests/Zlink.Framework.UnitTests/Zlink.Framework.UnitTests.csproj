@@ -66,6 +66,7 @@
         <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
+        <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
@@ -76,6 +77,7 @@
         <Compile Include="Runtime/PrestartCallTests.cs"/>
         <Compile Include="Runtime/InstanceReadyAdmissionTests.cs"/>
         <Compile Include="Runtime/InstanceSpotReadyFollowTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotCreatingFollowTests.cs"/>
         <Compile Include="Runtime/InstanceIntentAuthorityFollowTests.cs"/>
         <Compile Include="Runtime/SessionFailureClassificationTests.cs"/>
         <Compile Include="Runtime/SpotShutdownExecutionTests.cs"/>
@@ -84,6 +86,7 @@
         <Compile Include="Runtime/MeshLivenessPhysicalCloseTests.cs"/>
         <Compile Include="Runtime/MeshLivenessDisconnectContractTests.cs"/>
         <Compile Include="Runtime/RequestAdmissionStageTests.cs"/>
+        <Compile Include="Runtime/RestoreAdmissionTests.cs"/>
         <Compile Include="Runtime/RequestCompletionCancellationTests.cs"/>
         <Compile Include="Runtime/NodeRequestReceiverTests.cs"/>
         <Compile Include="Runtime/RequestReplyBoundaryTests.cs"/>
@@ -144,7 +147,6 @@
         <Compile Include="Runtime/ActorRemoteJoinRecoveryCodecBoundaryTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTests.cs"/>
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
-        <Compile Include="Runtime/ActorDrainCompletionPreflightTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
         <Compile Include="Runtime/JoinCommitGenerationTests.cs"/>
         <Compile Include="Runtime/RemoteActorSourceLeaveTests.cs"/>
@@ -200,6 +202,7 @@
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/AuthorityRelocationStateGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/AggregateInventoryGoldenConformanceTests.cs"/>
+        <Compile Include="Runtime/AggregateStorageAuthorityReadGoldenTests.cs"/>
         <Compile Include="Runtime/DeferredActorJoinContractTests.cs"/>
         <Compile Include="Runtime/ActorRelocationCompletionOrderingTests.cs"/>
         <Compile Include="Runtime/DirectReplyCompletionRegistryTests.cs"/>
@@ -265,6 +268,7 @@
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
         <Compile Include="Runtime/SharedAsyncDisposalTests.cs"/>
+        <Compile Include="Runtime/FrameworkRuntimeForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SubmitAdmissionRuntimeTests.cs"/>
         <Compile Include="Runtime/DirectRequestWaitCostTests.cs"/>
         <Compile Include="Runtime/RequestSubmissionTurnTests.cs"/>
@@ -283,6 +287,8 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
+        <!-- Generated with git archive framework-dotnet/v0.34.1 and verify.sh legacy-dump (DumpV0341FormatMigrationFixture). -->
+        <EmbeddedResource Include="Runtime/v0341-aggregate-rows.json" LogicalName="v0341-aggregate-rows.json"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
         <Compile Include="Runtime/ProviderRelocationRepositoryTests.cs"/>
         <Compile Include="Runtime/MessageFlowTracerTests.cs"/>
@@ -363,10 +369,10 @@
         <Compile Include="Runtime/ReconciliationRunnerTests.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.AggregatePublicationProbe.cs"/>
-        <Compile Include="Runtime/RelocationRuntimeTests.AggregateCompletion.cs"/>
         <Compile Include="Runtime/AuditRuntimeFailureReporter.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorPreflight.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SpotPreflight.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.JoinPublication.cs"/>
@@ -374,6 +380,8 @@
         <Compile Include="Runtime/ActorHandoffTestRestoration.cs"/>
         <Compile Include="Runtime/RouteChangeProxy.cs"/>
         <Compile Include="Runtime/RelocationTargetShutdownTests.cs"/>
+        <Compile Include="Runtime/ActorTargetForceStopIoTests.cs"/>
+        <Compile Include="Runtime/SpotTargetForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SpotRouteRecreateTests.cs"/>
         <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>
@@ -386,7 +394,6 @@
         <Compile Include="Runtime/StandaloneActorRelocationRuntimeTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationPrecommitTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationPrecommitTests.StopDeadline.cs"/>
-        <Compile Include="Runtime/RelocationCompletionRecordTests.cs"/>
         <Compile Include="Runtime/RelocationCompletionStoreTests.cs"/>
         <Compile Include="Runtime/AuthorityAggregateRelocationTests.cs"/>
         <Compile Include="Runtime/CanonicalActorAcceptedJournalTests.cs"/>

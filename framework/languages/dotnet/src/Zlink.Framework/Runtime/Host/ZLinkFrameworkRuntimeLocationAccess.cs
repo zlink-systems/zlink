@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -33,7 +34,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )> ResolveInstanceSpotAsync(
         InstanceSpotIntentAddress address,
         CancellationToken cancellationToken,
-        bool instanceIntent = false
+        TimeSpan? deadlineAt
     )
     {
         ZLinkSpotId.RequireCallerProvided(address.SpotId, nameof(address.SpotId));
@@ -41,16 +42,102 @@ internal sealed partial class ZLinkFrameworkRuntime
             Services.GetService(typeof(ZLinkStoreLocationResolvers)) as ZLinkStoreLocationResolvers;
         if (rows is null)
             return (address, null);
-        var resolution = await rows.ResolveSpotRowWithStatusAsync(
-                new ZLinkSpotLocationKey(address.SpotId),
-                cancellationToken
+        CancellationTokenSource? deadlineCancellation = null;
+        var resolutionToken = cancellationToken;
+        var key = new ZLinkSpotLocationKey(address.SpotId);
+        var resolution = (
+            Row: (ZLinkResolvedSpotLocation?)null,
+            Kind: ZLinkLocationResolutionKind.Missing,
+            Authority: (ZLinkAuthoritySnapshot?)null
+        );
+        try
+        {
+            resolution = await rows.ResolveSpotRowWithStatusAsync(key, resolutionToken)
+                .ConfigureAwait(false);
+            while (IsCreatingInstanceSpot(resolution.Authority))
+            {
+                var authority = resolution.Authority!;
+                ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                    authority.Payload.Span,
+                    out var creating
+                );
+                if (
+                    !string.IsNullOrEmpty(address.InstanceSpotType)
+                    && !string.Equals(
+                        creating.StableType,
+                        address.InstanceSpotType,
+                        StringComparison.Ordinal
+                    )
+                )
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.TypeMismatch,
+                        $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
+                    );
+
+                // Normal stop seals admission before waiting for this operation to finish.
+                ThrowIfSpotResolutionShuttingDown();
+
+                if (deadlineAt is { } requestDeadline && deadlineCancellation is null)
+                {
+                    deadlineCancellation = CreateResolutionDeadlineCancellation(
+                        address.SpotId,
+                        requestDeadline,
+                        cancellationToken
+                    );
+                    resolutionToken = deadlineCancellation.Token;
+                }
+
+                var liveNodes = await rows.ListLiveMeshNodesAsync(
+                        creating.MeshName,
+                        resolutionToken
+                    )
+                    .ConfigureAwait(false);
+                var pendingTarget = liveNodes.FirstOrDefault(candidate =>
+                    candidate.Rid == authority.Allocation.Descriptor.Rid
+                    && candidate.LifecycleGeneration
+                        == authority.Allocation.DescriptorLifecycleGeneration
+                );
+                if (pendingTarget is not null)
+                {
+                    address = address with
+                    {
+                        MeshName = creating.MeshName,
+                        InstanceSpotType = creating.StableType,
+                        PendingCreationTarget = pendingTarget,
+                    };
+                    break;
+                }
+
+                await Task.Delay(
+                        ZLinkSpotRuntimeManager.LocationConvergencePollInterval,
+                        resolutionToken
+                    )
+                    .ConfigureAwait(false);
+                resolution = await rows.ResolveSpotRowWithStatusAsync(key, resolutionToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException error)
+        {
+            ThrowIfSpotResolutionShuttingDown(error);
+            if (
+                deadlineCancellation?.IsCancellationRequested == true
+                && !cancellationToken.IsCancellationRequested
             )
-            .ConfigureAwait(false);
-        if (resolution.Kind == ZLinkLocationResolutionKind.KnownUnavailable)
+                throw InstanceSpotResolutionDeadlineElapsed(address.SpotId);
+            throw;
+        }
+        finally
+        {
+            deadlineCancellation?.Dispose();
+        }
+        if (
+            resolution.Kind == ZLinkLocationResolutionKind.KnownUnavailable
+            && address.PendingCreationTarget is null
+        )
         {
             if (
-                instanceIntent
-                && resolution.Authority is { } authority
+                resolution.Authority is { } authority
                 && authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
                 && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
                     authority.Payload.Span,
@@ -71,7 +158,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 $"Instance Spot '{address.SpotId}' is currently unavailable."
             );
         }
-        if (instanceIntent)
+        if (address.PendingCreationTarget is null)
         {
             var source = ResolveActorCreationSource(
                 string.IsNullOrEmpty(address.MeshName) ? null : address.MeshName
@@ -113,6 +200,47 @@ internal sealed partial class ZLinkFrameworkRuntime
             )
         );
     }
+
+    private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
+    {
+        if (DrainAdmission.IsSealedForShutdown)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "ZLink framework runtime is shutting down.",
+                innerException: cancellation
+            );
+    }
+
+    private CancellationTokenSource CreateResolutionDeadlineCancellation(
+        string spotId,
+        TimeSpan deadlineAt,
+        CancellationToken cancellationToken
+    )
+    {
+        var remaining = deadlineAt - Registration.TimeProvider.GetElapsedTime(0);
+        if (remaining <= TimeSpan.Zero)
+            throw InstanceSpotResolutionDeadlineElapsed(spotId);
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cancellation.CancelAfter(remaining);
+        return cancellation;
+    }
+
+    private static bool IsCreatingInstanceSpot(ZLinkAuthoritySnapshot? authority) =>
+        authority is not null
+        && authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+        && authority.Allocation.State == ZLinkPlacementAllocationState.Reserved
+        && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+            authority.Payload.Span,
+            out var creating
+        )
+        && creating.State == ZLinkInstanceSpotAuthorityState.Creating;
+
+    private static ZLinkFrameworkException InstanceSpotResolutionDeadlineElapsed(string spotId) =>
+        new(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            $"Instance Spot '{spotId}' deadline elapsed while resolving authority.",
+            ZLinkRetryAdvice.RetryAfterBackoff
+        );
 
     internal async ValueTask<IReadOnlyList<Message>> ActivateInstanceSpotAsync(
         InstanceSpotIntentAddress address,
@@ -165,7 +293,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 );
             stableType = types.SingleOrDefault() ?? string.Empty;
         }
-        if (!types.Contains(stableType, StringComparer.Ordinal))
+        if (
+            address.PendingCreationTarget is null
+            && !types.Contains(stableType, StringComparer.Ordinal)
+        )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.NotFound,
                 $"Mesh '{address.MeshName}' does not serve Instance Spot type '{stableType}'."
@@ -176,7 +307,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
             .ToArray();
         var selected =
-            ZLinkWeightedSelector.Select(
+            address.PendingCreationTarget
+            ?? ZLinkWeightedSelector.Select(
                 eligible,
                 static candidate => candidate.PlacementWeight,
                 ref _nextInstanceActivationSelection

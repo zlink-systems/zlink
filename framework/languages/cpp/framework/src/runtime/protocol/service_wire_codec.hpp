@@ -19,7 +19,9 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -372,12 +374,28 @@ struct relocation_object_t
     friend bool operator== (const relocation_object_t &left,
                             const relocation_object_t &right) noexcept
     {
-        return left.kind == right.kind && left.object_id == right.object_id
-               && left.object_generation == right.object_generation
-               && left.expected_authority_owner_generation
-                    == right.expected_authority_owner_generation
-               && (left.kind != relocation_object_kind_t::instance_spot
-                   || left.stable_type == right.stable_type);
+        return left.wire_identity () == right.wire_identity ();
+    }
+
+    friend bool operator< (const relocation_object_t &left,
+                           const relocation_object_t &right) noexcept
+    {
+        return left.wire_identity () < right.wire_identity ();
+    }
+
+  private:
+    using wire_identity_t = std::tuple<relocation_object_kind_t,
+                                       std::string_view,
+                                       std::uint64_t,
+                                       std::string_view,
+                                       std::uint64_t>;
+
+    wire_identity_t wire_identity () const noexcept
+    {
+        const bool instance = kind == relocation_object_kind_t::instance_spot;
+        return {kind, object_id, object_generation,
+                instance ? std::string_view{stable_type} : std::string_view{},
+                instance ? 0 : expected_authority_owner_generation};
     }
 };
 
@@ -474,6 +492,44 @@ struct frozen_target_identity_t
                             const frozen_target_identity_t &) = default;
 };
 
+struct instance_spot_activation_target_t
+{
+    std::vector<std::uint8_t> target_node_routing_id;
+    std::uint64_t target_node_generation = 0;
+    std::string spot_id;
+    std::string mesh_name;
+    std::string stable_type;
+    std::string descriptor_version;
+    std::uint64_t deadline_unix_ms = 0;
+    // authorityOwnerGeneration > 0은 기존 instance-route-v1 Ready variant이다.
+    std::uint64_t object_generation = 0;
+    std::uint64_t authority_owner_generation = 0;
+    std::string owner_id;
+    std::uint64_t owner_lease_generation = 0;
+    std::string store_version;
+    bool instance_intent = false;
+
+    friend bool operator== (const instance_spot_activation_target_t &,
+                            const instance_spot_activation_target_t &) = default;
+};
+
+struct frozen_instance_spot_route_t
+{
+    instance_spot_activation_target_t target;
+    std::uint64_t source_node_generation = 0;
+
+    friend bool operator== (const frozen_instance_spot_route_t &,
+                            const frozen_instance_spot_route_t &) = default;
+};
+
+struct frozen_metadata_entry_t
+{
+    std::string key;
+    std::string value;
+    friend bool operator== (const frozen_metadata_entry_t &,
+                            const frozen_metadata_entry_t &) = default;
+};
+
 struct frozen_record_t
 {
     frozen_record_kind_t kind = frozen_record_kind_t::node_send;
@@ -490,17 +546,11 @@ struct frozen_record_t
     std::uint32_t operation_kind = 0;
     std::optional<std::uint64_t> reply_route_id;
     std::optional<frozen_target_identity_t> target;
+    std::optional<frozen_instance_spot_route_t> instance_route;
+    std::vector<frozen_metadata_entry_t> instance_metadata;
     std::optional<application_payload_t> application;
     std::vector<std::uint8_t> canonical_bytes;
     friend bool operator== (const frozen_record_t &, const frozen_record_t &) = default;
-};
-
-struct frozen_metadata_entry_t
-{
-    std::string key;
-    std::string value;
-    friend bool operator== (const frozen_metadata_entry_t &,
-                            const frozen_metadata_entry_t &) = default;
 };
 
 struct frozen_spot_application_body_t
@@ -522,6 +572,16 @@ struct frozen_actor_application_body_t
                             const frozen_actor_application_body_t &) = default;
 };
 
+struct frozen_instance_spot_application_body_t
+{
+    frozen_instance_spot_route_t route;
+    bool request = false;
+    application_payload_t application;
+
+    friend bool operator== (const frozen_instance_spot_application_body_t &,
+                            const frozen_instance_spot_application_body_t &) = default;
+};
+
 // Typed capture input for the application records that can be admitted to an
 // Actor or Spot mailbox. Infrastructure records use their dedicated writers.
 struct frozen_application_record_t
@@ -539,7 +599,10 @@ struct frozen_application_record_t
     wire_operation_id_t operation;
     std::uint32_t operation_kind = 0;
     std::optional<std::uint64_t> reply_route_id;
-    std::variant<frozen_spot_application_body_t, frozen_actor_application_body_t> body;
+    std::variant<frozen_spot_application_body_t,
+                 frozen_actor_application_body_t,
+                 frozen_instance_spot_application_body_t>
+      body;
 
     friend bool operator== (const frozen_application_record_t &,
                             const frozen_application_record_t &) = default;
@@ -761,27 +824,6 @@ struct actor_create_header_t
     std::uint64_t deadline_unix_ms = 0;
 
     friend bool operator== (const actor_create_header_t &, const actor_create_header_t &) = default;
-};
-
-struct instance_spot_activation_target_t
-{
-    std::vector<std::uint8_t> target_node_routing_id;
-    std::uint64_t target_node_generation = 0;
-    std::string spot_id;
-    std::string mesh_name;
-    std::string stable_type;
-    std::string descriptor_version;
-    std::uint64_t deadline_unix_ms = 0;
-    // authorityOwnerGeneration > 0은 기존 instance-route-v1 Ready variant이다.
-    std::uint64_t object_generation = 0;
-    std::uint64_t authority_owner_generation = 0;
-    std::string owner_id;
-    std::uint64_t owner_lease_generation = 0;
-    std::string store_version;
-    bool instance_intent = false;
-
-    friend bool operator== (const instance_spot_activation_target_t &,
-                            const instance_spot_activation_target_t &) = default;
 };
 
 struct instance_spot_activation_header_t

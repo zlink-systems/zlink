@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptio
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 
 import java.util.ArrayDeque;
@@ -273,7 +274,8 @@ final class ZLinkSpotOutboundFailureTest {
         var adapterOptions =
                 new ZLinkBackendAdapterOptions(options.registration().defaultRequestTimeout());
         var serializer = new ZLinkStringMessageSerializer();
-        try (var context = backend.createChannelAdapter(adapterOptions).createContext();
+        try (var operations = new ZLinkServiceOperationRegistry();
+                var context = backend.createChannelAdapter(adapterOptions).createContext();
                 var mesh =
                         backend.createMeshAdapter(adapterOptions).createMeshNode(context, "mesh")) {
             var runtime =
@@ -298,6 +300,7 @@ final class ZLinkSpotOutboundFailureTest {
                             null,
                             null,
                             null,
+                            operations,
                             false,
                             options.registration().defaultRequestTimeout(),
                             () -> null,

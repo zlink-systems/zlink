@@ -16,6 +16,7 @@ namespace Zlink.NetworkSync.FpsDemo
         private DemoClient? client;
         private Task operation = Task.CompletedTask;
         private Point? queuedShot;
+        private double nextInputAt;
         private Point? origin;
         private Vector2? aimOrigin;
 
@@ -42,7 +43,19 @@ namespace Zlink.NetworkSync.FpsDemo
             var move = new Point(Axis(KeyCode.D, KeyCode.A), 0, Axis(KeyCode.W, KeyCode.S));
             var shot = queuedShot;
             queuedShot = null;
-            operation = ObserveAsync(client.UpdateAsync(move, shot, lifetime.Token));
+            operation = ObserveAsync(PumpAsync(client, move, shot));
+        }
+
+        private async Task PumpAsync(DemoClient active, Point move, Point? shot)
+        {
+            await active.UpdateAsync(move, shot, lifetime.Token);
+            if (!active.TryGetPredictionTickInterval(out _, out var interval)) return;
+            var now = Time.realtimeSinceStartupAsDouble;
+            if (nextInputAt == 0)
+                nextInputAt = now + interval.TotalSeconds;
+            if (now < nextInputAt) return;
+            await active.SendTickAsync(move, lifetime.Token);
+            nextInputAt = now + interval.TotalSeconds;
         }
 
         private static int Axis(KeyCode positive, KeyCode negative) =>
@@ -108,13 +121,15 @@ namespace Zlink.NetworkSync.FpsDemo
             GUI.BeginGroup(PlayArea);
             foreach (var player in pair.To.Players)
             {
+                var isSelf = player.PlayerId == active.PlayerId;
                 var from = pair.From.Players.FirstOrDefault(candidate => candidate.PlayerId == player.PlayerId);
                 var before = Project(from?.Position ?? player.Position);
-                var after = Project(player.Position);
-                var center = Vector2.Lerp(before, after, (float)pair.Ratio) - PlayArea.position;
-                if (player.PlayerId == active.PlayerId)
+                var center = (isSelf && active.PredictedPosition is { } predicted
+                    ? Project(predicted)
+                    : Vector2.Lerp(before, Project(player.Position), (float)pair.Ratio)) - PlayArea.position;
+                if (isSelf)
                     aimOrigin = center + PlayArea.position;
-                GUI.Box(new Rect(center.x - 10, center.y - 10, 20, 20), player.PlayerId == active.PlayerId ? "+" : "");
+                GUI.Box(new Rect(center.x - 10, center.y - 10, 20, 20), isSelf ? "+" : "");
                 GUI.Label(new Rect(center.x + 12, center.y - 10, 194, 20), $"{player.PlayerId}  {player.Hp} HP");
             }
             GUI.EndGroup();

@@ -192,6 +192,13 @@ public:
 };
 ```
 
+The task returned by `stream_t::close()` completes after that connection has finished closing, including the records
+the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)). When it is called
+inside a callback turn of that connection (`on_connected`, `on_packet`, and so on), or inside asynchronous work started by
+such a turn, the close finishes after that turn, so waiting would wait for its own turn. In that case it only starts the
+close and completes the task immediately (it does not fail — closing one's own connection from a callback is a normal
+use). The close records are written by the close work after that turn.
+
 The defaults, validation, and idle closing rule of the heartbeat interval, heartbeat timeout, and idle timeout are owned by [STREAM session §7](../../../04-session/01-stream-session.en.md#7-error-boundary).
 
 `configure_socket().max_message_size` is the StreamNode's Core STREAM

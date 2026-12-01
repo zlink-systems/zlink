@@ -731,21 +731,24 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void configure_actor_destroy (actor_destroy_target_t target);
     void configure_actor_create_operations (actor_create_operation_target_t target);
     void configure_actor_join_operations (actor_join_operation_target_t target);
+    void cancel_actor_join_relocation (std::string handoff_id);
     using actor_join_relocation_prepare_validator_t =
       std::function<std::optional<bool> (const protocol::relocation_prepare_t &)>;
     using actor_join_recovery_consumer_t =
       std::function<task_t<bool> (stateful::frozen_object_state_t &,
                                   const stateful::object_ref_t &,
-                                  const protocol::relocation_prepare_t &)>;
+                                  const protocol::relocation_prepare_t &,
+                                  std::chrono::steady_clock::time_point,
+                                  std::stop_token)>;
     /* Cleanup symmetry for the consumer above (15 §4.2: each Actor is
      * admitted independently). Any staging failure after the consumer took
      * the ZLJR record must give the entry back, or every later attempt for
      * that Actor on this node is refused by the leftover. */
-    using actor_join_recovery_rollback_t =
-      std::function<task_t<void> (const std::string &, const stateful::object_ref_t &)>;
+    using actor_join_recovery_rollback_t = std::function<task_t<void> (
+      const std::string &, const stateful::object_ref_t &, const std::string &)>;
     using actor_relocation_authority_resolver_t =
-      std::function<std::optional<runtime::actor_authority_payload_t> (
-        const stateful::object_ref_t &)>;
+      std::function<std::optional<stateful::actor_relocation_spot_t> (
+        const stateful::object_ref_t &, const protocol::relocation_prepare_t &)>;
     using actor_join_committed_authority_adopter_t =
       std::function<bool (const stateful::object_ref_t &, std::uint64_t, std::uint64_t)>;
     void configure_actor_join_relocation (
@@ -823,7 +826,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     // timeout, transport failure, or malformed/mismatched reply, so a
     // caller that wants to distinguish "target explicitly rejected this"
     // from "no usable reply arrived" can.
-    task_t<stateful::relocation_reason_t>
+    task_t<stateful::relocation_prepare_result_t>
     prepare_relocation_remote (const zlink::routing_id_t &target_node,
                                protocol::relocation_prepare_t prepare,
                                std::chrono::milliseconds timeout);
@@ -848,6 +851,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     spot_handle_t entry_spot ();
     spot_handle_t get_or_create_spot (std::string spot_id);
     task_t<spot_handle_t> get_or_create_spot_async (std::string spot_id);
+    task_t<spot_handle_t> get_or_create_spot_async (std::string spot_id,
+                                                    std::optional<stateful::object_ref_t> reserved,
+                                                    std::string stable_type);
     actor_handle_t create_actor (std::string actor_type, std::string actor_id);
     task_t<actor_handle_t> create_reserved_actor_async (std::string actor_type,
                                                         stateful::object_ref_t reserved);
@@ -995,7 +1001,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::variant<instance_activation_ready_t, instance_spot_activation_result_t>;
     struct instance_activation_operation_t
     {
+        task_completion_source_t<instance_activation_admission_t> &creation_outcome () noexcept
+        {
+            return joined_creation ? *joined_creation : admission;
+        }
+
         task_completion_source_t<instance_activation_admission_t> admission;
+        std::optional<task_completion_source_t<instance_activation_admission_t>> joined_creation;
         task_completion_source_t<void> terminal;
     };
     task_t<void> dispatch_instance_spot_activation (
@@ -1291,6 +1303,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<stateful::object_ref_t> targets;
         std::vector<std::optional<authority_snapshot_t>> ready;
         std::vector<protocol::relocation_object_t> wire_objects;
+        std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
         std::optional<stateful::aggregate_relocation_fence_t> authority_fence;
         std::vector<session_route_state_t> session_routes;
         relocation_target_phase_t phase = relocation_target_phase_t::waiting_cutover;
@@ -1340,6 +1353,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<protocol::relocation_object_t> wire_objects;
         std::vector<protocol::session_relocation_route_t> session_routes;
         stateful::relocation_restore_identity_t restore_identity;
+        std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
     };
     std::map<relocation_attempt_key_t, pending_relocation_assembly_t> _relocation_assemblies;
     static constexpr auto relocation_assembly_retention = std::chrono::seconds (10);
@@ -1353,7 +1367,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       const pending_relocation_assembly_t &pending,
       protocol::framework_error_code code = protocol::framework_error_code::relocationDataLost);
     task_t<void> rollback_actor_join_recoveries (
-      const std::vector<std::pair<std::string, stateful::object_ref_t>> &consumed);
+      const std::vector<std::pair<std::string, stateful::object_ref_t>> &consumed,
+      const protocol::relocation_prepare_t &prepare);
     void
     discard_relocation_assembly_staging (const pending_relocation_assembly_t &pending,
                                          const relocation_assembly_staging_t &staging) noexcept;
@@ -1361,9 +1376,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       const protocol::relocation_id_t &relocation,
       std::uint64_t target_attempt_generation,
       const std::vector<protocol::relocation_object_t> &wire_objects) noexcept;
+    std::optional<stateful::actor_relocation_spot_t>
+    actor_relocation_target_spot (const stateful::object_ref_t &target,
+                                  const protocol::relocation_prepare_t &prepare) const;
     task_t<bool>
     restore_relocation_assembly (std::shared_ptr<const pending_relocation_assembly_t> pending,
-                                 std::shared_ptr<const relocation_assembly_staging_t> staging);
+                                 std::shared_ptr<const relocation_assembly_staging_t> staging,
+                                 const std::optional<stateful::actor_relocation_spot_t> &spot);
     void request_peer_reconcile (
       const std::vector<std::uint8_t> &target,
       std::uint64_t generation,

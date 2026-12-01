@@ -389,10 +389,20 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
             ZLinkAggregateFence fence,
             List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
-                () -> authority.commitAggregate(fence, acceptedReplies, cancellation));
+                () ->
+                        authority.commitAggregate(
+                                fence,
+                                acceptedReplies,
+                                cancellation,
+                                representativeKey,
+                                targetAttemptGeneration,
+                                representativeStoreVersion));
     }
 
     @Override

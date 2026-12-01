@@ -9829,12 +9829,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var resolved = Assert.IsType<ZLinkResolvedSpotHandle>(
-                (
-                    await runtime.ResolveInstanceSpotAsync(
-                        new InstanceSpotIntentAddress(string.Empty, string.Empty, "spot-ready"),
-                        CancellationToken.None
-                    )
-                ).Handle
+                await runtime.ResolveSpotHandleAsync("spot-ready", CancellationToken.None)
             );
             var invalidations = 0;
             var refreshes = 0;

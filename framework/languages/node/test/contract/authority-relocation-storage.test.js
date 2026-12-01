@@ -222,3 +222,46 @@ for (const vector of aggregateGolden.filter(
     assert.equal(raw.payload, envelope.payload);
   });
 }
+
+const storageGolden = require('../../../../runtime/protocol/golden/aggregate-storage-v1.json');
+assert.ok(
+  storageGolden.authorityReadCases.length > 0,
+  'golden fixture must contain authority read cases'
+);
+for (const vector of storageGolden.authorityReadCases) {
+  test(`authority read projects common golden ${vector.name}`, async () => {
+    const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const store = new internal.ZLinkLocationStoreRepository(provider, () => new Date(100));
+    const key = storeKey(vector.participantRow.originalKey);
+    const aggregateKey = storeKey(vector.aggregateRow.key);
+    const payloadKey = storeKey(vector.participantPayloadRow.key);
+    await provider.write({
+      conditions: [key, aggregateKey, payloadKey].map((item) => ({
+        kind: 'missing',
+        key: item
+      })),
+      mutations: [
+        { kind: 'put', key, bytes: Buffer.from(JSON.stringify(vector.participantRow.record)) },
+        { kind: 'put', key: aggregateKey, bytes: Buffer.from(vector.aggregateRow.jcsHex, 'hex') },
+        {
+          kind: 'put',
+          key: payloadKey,
+          bytes: Buffer.from(vector.participantPayloadRow.hex, 'hex')
+        }
+      ]
+    });
+    const result = await store.readAuthority({ value: vector.authorityKey });
+    const expected = vector.expected;
+    assert.equal(result.ownerId, expected.ownerId);
+    assert.equal(result.ownerLeaseGeneration, BigInt(expected.ownerLeaseGeneration));
+    assert.equal(result.authorityOwnerGeneration, BigInt(expected.authorityOwnerGeneration));
+    assert.equal(result.allocation.descriptor.meshName, expected.descriptor.meshName);
+    assert.equal(result.allocation.descriptor.rid.toHex(), expected.descriptor.routingIdHex);
+    assert.equal(
+      result.allocation.descriptorLifecycleGeneration,
+      BigInt(expected.descriptorLifecycleGeneration)
+    );
+    assert.equal(result.objectGeneration, BigInt(expected.objectGeneration));
+    assert.equal(Buffer.from(result.payload).toString('hex'), expected.payload);
+  });
+}

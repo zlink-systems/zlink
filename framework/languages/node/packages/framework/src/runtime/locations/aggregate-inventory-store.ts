@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
 import type { ZLinkLocationStore, ZLinkStoreKey } from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -13,6 +14,7 @@ const MAX_PAGE_BYTES = 1_024 * 1_024;
 const MAX_MEMBERSHIP_MUTATION_BYTES = 1_024 * 1_024;
 const MAX_COUNT = 0x7fff_ffff;
 const IO_CONCURRENCY = 64;
+const EMPTY_MEMBERSHIP_MUTATION = Buffer.from('[]');
 
 interface InventoryEntry {
   readonly index: number;
@@ -60,6 +62,66 @@ type InventoryRequest = ZLinkAggregateFence & {
 
 export class ZLinkAggregateInventoryError extends Error {}
 
+export function standaloneActorInventoryDigest(
+  authorityKey: ZLinkAggregateParticipant['authorityKey'],
+  expectedStoreVersion: ZLinkAggregateParticipant['expectedStoreVersion'],
+  authorityPayload: Uint8Array
+): string {
+  return planAggregateInventory([
+    {
+      authorityKey,
+      expectedStoreVersion,
+      ownerTransition: 'newOwner',
+      authorityPayload,
+      membershipMutation: encodeMembershipMutation(undefined)
+    }
+  ]).tree.root.digestSha256;
+}
+
+export function encodeMembershipMutation(
+  membership: ServiceRelocationMembership | undefined
+): Buffer {
+  if (membership === undefined) return EMPTY_MEMBERSHIP_MUTATION;
+  return Buffer.from(
+    JSON.stringify([
+      {
+        ...membership,
+        spotObjectGeneration: membership.spotObjectGeneration.toString(),
+        membershipEpoch: membership.membershipEpoch.toString()
+      }
+    ])
+  );
+}
+
+function planAggregateInventory(inputs: readonly ZLinkAggregateParticipant[]) {
+  const participants = inputs.map((participant, index) => {
+    const authorityPayload = Buffer.from(participant.authorityPayload);
+    const membershipMutation = Buffer.from(participant.membershipMutation);
+    if (!validMembershipMutationLength(membershipMutation)) {
+      throw new RangeError(
+        'Aggregate inventory participant membership mutation length is invalid.'
+      );
+    }
+    return {
+      authorityPayload,
+      membershipMutation,
+      entry: {
+        index,
+        authorityKey: participant.authorityKey.value,
+        expectedStoreVersion: participant.expectedStoreVersion.value,
+        ownerTransition: participant.ownerTransition,
+        authorityPayloadSha256: sha256(authorityPayload),
+        membershipMutationSha256: sha256(membershipMutation)
+      }
+    };
+  });
+  const entries = participants.map(({ entry }) => entry);
+  const entryError = invalidEntry(entries);
+  if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
+  const tree = buildTree(entries);
+  return { participants, entries, tree };
+}
+
 /** Owns §8.3 inventory records above the opaque Location Store provider. */
 export class ZLinkAggregateInventoryStore {
   constructor(private readonly provider: ZLinkLocationStore) {}
@@ -72,31 +134,7 @@ export class ZLinkAggregateInventoryStore {
 
   plan(request: InventoryRequest) {
     validateFence(request);
-    const participants = request.participants.map((participant, index) => {
-      const authorityPayload = Buffer.from(participant.authorityPayload);
-      const membershipMutation = Buffer.from(participant.membershipMutation);
-      if (!validMembershipMutationLength(membershipMutation)) {
-        throw new RangeError(
-          'Aggregate inventory participant membership mutation length is invalid.'
-        );
-      }
-      return {
-        authorityPayload,
-        membershipMutation,
-        entry: {
-          index,
-          authorityKey: participant.authorityKey.value,
-          expectedStoreVersion: participant.expectedStoreVersion.value,
-          ownerTransition: participant.ownerTransition,
-          authorityPayloadSha256: sha256(authorityPayload),
-          membershipMutationSha256: sha256(membershipMutation)
-        }
-      };
-    });
-    const entries = participants.map(({ entry }) => entry);
-    const entryError = invalidEntry(entries);
-    if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
-    const tree = buildTree(entries);
+    const { participants, entries, tree } = planAggregateInventory(request.participants);
     return {
       digest: tree.root.digestSha256,
       entries,
@@ -121,7 +159,12 @@ export class ZLinkAggregateInventoryStore {
         await parallelForEach(tree.pages, async ({ position, bytes }) => {
           await this.putImmutable(request, pageKey(request, position), bytes, writeSignal);
         });
-        await this.putImmutable(request, rootKey(request), encode(tree.root), writeSignal);
+        await this.putImmutable(
+          request,
+          rootKey(request),
+          encodeAggregateStorageJson(tree.root),
+          writeSignal
+        );
       }
     };
   }
@@ -205,7 +248,7 @@ export class ZLinkAggregateInventoryStore {
     for (const reference of root.topPages) await readPage(reference, root.topLevel);
     const entryError = invalidEntry(entries);
     if (entryError !== undefined) throw dataLost(fence, entryError);
-    if (!encode(buildTree(entries).root).equals(Buffer.from(rootBytes))) {
+    if (!encodeAggregateStorageJson(buildTree(entries).root).equals(Buffer.from(rootBytes))) {
       throw dataLost(fence, 'root checksum or canonical page partition is invalid');
     }
     const participants: StoredAggregateInventoryEntry[] = [];
@@ -301,7 +344,7 @@ function buildTree(entries: readonly InventoryEntry[]) {
     );
   }
   const body: InventoryRootBody = { totalCount: entries.length, topLevel, topPages };
-  return { root: { ...body, digestSha256: sha256(encode(body)) }, pages };
+  return { root: { ...body, digestSha256: sha256(encodeAggregateStorageJson(body)) }, pages };
 
   function pack<T extends InventoryEntry | InventoryReference>(
     level: number,
@@ -310,7 +353,7 @@ function buildTree(entries: readonly InventoryEntry[]) {
     end: (value: T) => number
   ): InventoryReference[] {
     const references: InventoryReference[] = [];
-    const serialized = values.map(encode);
+    const serialized = values.map(encodeAggregateStorageJson);
     for (let offset = 0; offset < values.length;) {
       const index = references.length;
       const startIndex = start(values[offset]!);
@@ -415,7 +458,7 @@ function isCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0 && value <= MAX_COUNT;
 }
 
-function encode(value: unknown): Buffer {
+export function encodeAggregateStorageJson(value: unknown): Buffer {
   return Buffer.from(
     JSON.stringify(value, (_, item: unknown) => {
       if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;

@@ -8,7 +8,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -46,13 +45,8 @@ public class ZLinkServiceRequestProgress {
         return admission;
     }
 
-    public InstanceReply localReply(ZLinkServiceOperationRegistry registry, UUID id) {
-        return parts -> completeLocal(registry, id, parts);
-    }
-
-    private static void completeLocal(
-            ZLinkServiceOperationRegistry registry, UUID id, List<Message> parts) {
-        if (!registry.complete(id, parts)) parts.forEach(Message::close);
+    public InstanceReply localReply(InstanceReply complete) {
+        return complete;
     }
 
     public CompletableFuture<Void> bindingAdmission(CompletableFuture<Void> admission) {
@@ -156,12 +150,12 @@ public class ZLinkServiceRequestProgress {
         }
 
         @Override
-        public InstanceReply localReply(ZLinkServiceOperationRegistry registry, UUID id) {
+        public InstanceReply localReply(InstanceReply complete) {
             return new InstanceReply() {
                 @Override
                 public void accept(List<Message> parts) {
                     replyReceived();
-                    completeLocal(registry, id, parts);
+                    complete.accept(parts);
                 }
 
                 @Override

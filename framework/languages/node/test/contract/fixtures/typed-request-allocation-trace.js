@@ -38,26 +38,27 @@ async function trace({ registryOnly = false } = {}) {
     return nextControlId++;
   }
   const requestRegistry = new OperationRegistry();
-  const pair = registryOnly
-    ? {
-        submit() {
-          const id = requestRegistry.registerObserved(30000, observer, 1);
-          requestRegistry.complete(id, undefined);
-          return { reply: Promise.resolve() };
-        },
-        validate() {},
-        async close() {
-          requestRegistry.close();
-        }
-      }
-    : await require('../../../perf/request-backpressure.cjs').frameworkPair();
+  let pair;
   const session = new Session();
-  session.connect();
-  const post = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      session.post(method, params, (error, result) => (error ? reject(error) : resolve(result)));
-    });
   try {
+    pair = registryOnly
+      ? {
+          submit() {
+            const id = requestRegistry.registerObserved(30000, observer, 1);
+            requestRegistry.complete(id, undefined);
+            return { reply: Promise.resolve() };
+          },
+          validate() {},
+          async close() {
+            requestRegistry.close();
+          }
+        }
+      : await require('../../../perf/request-backpressure.cjs').frameworkPair();
+    session.connect();
+    const post = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        session.post(method, params, (error, result) => (error ? reject(error) : resolve(result)));
+      });
     for (let i = 0; i < count; i++) {
       const request = pair.submit();
       pair.validate(await request.reply);
@@ -131,7 +132,13 @@ async function trace({ registryOnly = false } = {}) {
           ) {
             // Index maintenance belongs to the full turn,
             // not the entry/id/clock/deadline registration reference.
-            const target = ['registerPending', 'scheduleDeadline', 'siftDeadlineUp', 'removeDeadline', 'reserveDeadlineVisit'].includes(name)
+            const target = [
+              'registerPending',
+              'scheduleDeadline',
+              'siftDeadlineUp',
+              'removeDeadline',
+              'reserveDeadlineVisit'
+            ].includes(name)
               ? registrationIndex
               : requiredRegistration;
             target.objects += objects;
@@ -223,7 +230,7 @@ async function trace({ registryOnly = false } = {}) {
   } finally {
     session.disconnect();
     registrationRegistry.close();
-    await pair.close();
+    await pair?.close();
   }
 }
 module.exports = { trace };

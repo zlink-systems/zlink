@@ -38,6 +38,8 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#include <process.h>
 #endif
 
 #ifndef ZLINK_FRAMEWORK_HTTP_TEST_HTTP_ENDPOINT
@@ -80,6 +82,43 @@ struct failure_trace_t
             std::cerr << "app host test failed during phase: " << phase << '\n';
         }
     }
+};
+
+class app_host_test_temp_directory_t
+{
+  public:
+    app_host_test_temp_directory_t ()
+    {
+#ifdef _WIN32
+        const auto process_id = static_cast<std::uint64_t> (::_getpid ());
+#else
+        const auto process_id = static_cast<std::uint64_t> (::getpid ());
+#endif
+        const auto root = std::filesystem::temp_directory_path ();
+        const auto timestamp = std::chrono::steady_clock::now ().time_since_epoch ().count ();
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            const auto suffix = std::to_string (process_id) + "_" + std::to_string (timestamp) + "_"
+                                + std::to_string (attempt);
+            _path = root / ("zlink_cpp_framework_app_host_" + suffix);
+            if (std::filesystem::create_directory (_path)) {
+                return;
+            }
+        }
+        throw std::filesystem::filesystem_error (
+          "cannot create unique app host test temp directory", root,
+          std::make_error_code (std::errc::file_exists));
+    }
+
+    ~app_host_test_temp_directory_t ()
+    {
+        std::error_code error;
+        std::filesystem::remove_all (_path, error);
+    }
+
+    const std::filesystem::path &path () const noexcept { return _path; }
+
+  private:
+    std::filesystem::path _path;
 };
 
 class blocking_stop_service_t final : public zlink::framework::hosted_service_t
@@ -1705,9 +1744,9 @@ int main (int test_argc, char **test_argv)
         }
     }
 
+    const app_host_test_temp_directory_t app_host_temp_directory;
     auto app = zlink::framework::app_t::create ();
-    const auto config_path =
-      std::filesystem::temp_directory_path () / "zlink_cpp_framework_app.json";
+    const auto config_path = app_host_temp_directory.path () / "zlink_cpp_framework_app.json";
     {
         std::ofstream config (config_path);
         config
@@ -1745,9 +1784,9 @@ int main (int test_argc, char **test_argv)
     if (!missing_required_json_rejected) {
         return 40;
     }
-    const auto log_path = std::filesystem::temp_directory_path () / "zlink_cpp_framework_app.log";
+    const auto log_path = app_host_temp_directory.path () / "zlink_cpp_framework_app.log";
     const auto rotating_log_path =
-      std::filesystem::temp_directory_path () / "zlink_cpp_framework_app_rotating.log";
+      app_host_temp_directory.path () / "zlink_cpp_framework_app_rotating.log";
     std::error_code log_cleanup_error;
     std::filesystem::remove (log_path, log_cleanup_error);
     if (log_cleanup_error) {
