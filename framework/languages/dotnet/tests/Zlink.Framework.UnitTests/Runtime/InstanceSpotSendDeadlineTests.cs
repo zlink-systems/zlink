@@ -375,6 +375,38 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task Instance_request_deadline_cancels_initial_authority_read()
+    {
+        const string spotId = "held-instance-authority-deadline";
+        HeldInstanceResolveStore? store = null;
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            includeActorFactory: false,
+            includeInstanceSpotRoute: true,
+            locationStoreWrapper: inner => store = new(inner, spotId)
+        );
+        try
+        {
+            var request = new ZLinkSpotClient(runtime)
+                .RequestToSpot(spotId, new ProbeRouteMessage("request"))
+                .InstanceSpot("Tests.InstanceSpot")
+                .InMesh("entry")
+                .Timeout(TimeSpan.FromMilliseconds(100))
+                .Async<ProbeReply>(CancellationToken.None);
+            await store!.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                request.AsTask().WaitAsync(TimeSpan.FromSeconds(1))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        }
+        finally
+        {
+            store?.Release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task LocalInstanceActivation_PublicRequest_AdmitsBeforeReply()
     {
         var probe = new ColdSendProbe();
