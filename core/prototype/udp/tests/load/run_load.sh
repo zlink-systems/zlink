@@ -152,7 +152,7 @@ def udp_stats(pid):
         return sockets,rxq,drops
     except OSError: return 0,0,0
 with open(path, 'w', newline='') as f:
-    w=csv.writer(f); w.writerow(['phase','elapsed_s','pid','role','cpu_pct_one_core','cpu_pct_machine','rss_kib','memavailable_kib','load1','cc1plus','ctest','udp_load_client','udp_sockets','udp_rx_queue_bytes','udp_socket_drops','udp_server_processes','other_hot_processes','build_processes','cpu'])
+    w=csv.writer(f); w.writerow(['phase','elapsed_s','monotonic_s','pid','role','cpu_pct_one_core','cpu_pct_machine','rss_kib','memavailable_kib','load1','cc1plus','ctest','udp_load_client','udp_sockets','udp_rx_queue_bytes','udp_socket_drops','udp_server_processes','other_hot_processes','build_processes','cpu'])
     prev={p:cpu_ticks(p) for p in pids}; all_prev=all_process_ticks(); last=time.monotonic(); start=last
     while any(os.path.exists(f'/proc/{p}') for p in pids):
         time.sleep(1); now=time.monotonic(); dt=now-last
@@ -183,7 +183,7 @@ with open(path, 'w', newline='') as f:
             sockets,rxq,drops=udp_stats(p) if idx < server_count else (0,0,0)
             try: assigned_cpu=int(open(f'/proc/{p}/status').read().split('Cpus_allowed_list:')[1].splitlines()[0].strip().split(',')[0].split('-')[0])
             except (OSError,IndexError,ValueError): assigned_cpu=-1
-            w.writerow([label,round(now-start,3),p,role,round(cpu,3),round(cpu/cpus,3),rss_kib(p),mem,load,cc,ct,lc,sockets,rxq,drops,us,hot,builds,assigned_cpu])
+            w.writerow([label,round(now-start,3),round(now,9),p,role,round(cpu,3),round(cpu/cpus,3),rss_kib(p),mem,load,cc,ct,lc,sockets,rxq,drops,us,hot,builds,assigned_cpu])
         f.flush(); prev={p:cpu_ticks(p) for p in pids}; all_prev=all_now; last=now
 PY
 }
@@ -226,6 +226,7 @@ run_phase_once() {
             echo "server failed to start pid=$p phase=$suffix" >&2
             for q in "${server_pids[@]}"; do kill -INT "$q" 2>/dev/null || true; done
             for q in "${server_pids[@]}"; do wait "$q" 2>/dev/null || true; done
+            for q in "${server_pids[@]}"; do forget_pid "$q"; done
             return 2
         fi
     done
@@ -252,23 +253,41 @@ run_phase_once() {
     done
     local client_status=0
     for p in "${client_pids[@]}"; do wait "$p" || client_status=$?; forget_pid "$p"; done
+    local client_end; client_end="$(python3 -c 'import time; print(f"{time.monotonic():.9f}")')"
     kill -INT "${server_pids[@]}" 2>/dev/null || true
     local server_status=0
     for p in "${server_pids[@]}"; do wait "$p" || server_status=$?; forget_pid "$p"; done
     wait "$sampler_pid" || true; forget_pid "$sampler_pid"
     host_state "${suffix}-after" "$JOB/logs/state-${suffix}-after.log"
     if ((stopped)); then echo "STOPPED_MEMAVAILABLE_BELOW_6G phase=$suffix" | tee -a "$JOB/logs/stop-$suffix.log"; fi
-    if ! python3 "$ROOT/tests/load/summarize.py" "$JOB" "$suffix" "$label" "$clients"; then
+    if ! python3 "$ROOT/tests/load/summarize.py" "$JOB" "$suffix" "$label" "$clients" "$client_end"; then
         echo "AGGREGATION_OR_TARGET_FAILED phase=$suffix" >&2
         return 12
     fi
     local overlap high_cpu
-    overlap="$(awk -F, -v n="$GENERATOR_PROCESSES" -v s="$processes" 'NR>1 && ($10>0 || $11>0 || $12>n || $16!=s || $17>3 || $18>0){bad++} END{print bad+0}' "$JOB/csv/process-${suffix}.csv")"
-    if ! high_cpu="$(python3 - "$JOB/csv/process-${suffix}.csv" <<'PYCPU'
-import csv,sys
+    overlap="$(python3 - "$JOB/csv/process-${suffix}.csv" "$JOB/csv/client-${suffix}-*.csv" "$clients" "$client_end" "$GENERATOR_PROCESSES" "$processes" <<'PYOVERLAP'
+import csv,glob,sys
+path,pattern,expected,end,generators,servers=sys.argv[1:]
+end=float(end); expected=int(expected); generators=int(generators); servers=int(servers)
+rows=list(csv.DictReader(open(path)))
+groups=[list(csv.DictReader(open(p))) for p in sorted(glob.glob(pattern))]
+starts=[max(float(group[i]['monotonic_s']) for group in groups) for i in range(min(map(len,groups)))
+        if sum(int(float(group[i]['clients'])) for group in groups)==expected and sum(int(float(group[i]['connected'])) for group in groups)==expected]
+if not starts: print(1); raise SystemExit
+start=min(starts)
+print(sum(1 for r in rows if start<=float(r['monotonic_s'])<end and (int(r['cc1plus'])>0 or int(r['ctest'])>0 or int(r['udp_load_client'])>generators or int(r['udp_server_processes'])!=servers or int(r['other_hot_processes'])>3 or int(r['build_processes'])>0)))
+PYOVERLAP
+)"
+    if ! high_cpu="$(python3 - "$JOB/csv/process-${suffix}.csv" "$JOB/csv/client-${suffix}-*.csv" "$clients" "$client_end" <<'PYCPU'
+import csv,glob,sys
 groups={}
-for r in csv.DictReader(open(sys.argv[1])):
-    if r['role'].startswith('client') and 20 <= float(r['elapsed_s']) <= 80:
+path,pattern,expected,end=sys.argv[1:]
+clients=[list(csv.DictReader(open(p))) for p in sorted(glob.glob(pattern))]
+starts=[max(float(group[i]['monotonic_s']) for group in clients) for i in range(min(map(len,clients)))
+        if sum(int(float(group[i]['clients'])) for group in clients)==int(expected) and sum(int(float(group[i]['connected'])) for group in clients)==int(expected)]
+start=min(starts) if starts else float('inf')
+for r in csv.DictReader(open(path)):
+    if r['role'].startswith('client') and start <= float(r['monotonic_s']) < float(end):
         key=(r['elapsed_s'],r['cpu']); groups[key]=groups.get(key,0)+float(r['cpu_pct_one_core'])
 print(sum(v>=80 for v in groups.values()))
 PYCPU
@@ -352,7 +371,12 @@ if [[ "$RUN_AGE" == 1 ]]; then
                 wait "$age_sampler" || true; forget_pid "$age_sampler"
                 ((client_status==0)) || exit "$client_status"
                 ((server_status==0 || server_status==130 || server_status==143)) || { echo "age server exit status=$server_status phase=$suffix" >&2; exit 11; }
-                overlap="$(awk -F, 'NR>1 && ($12!=1 || $16!=1){bad++} END{print bad+0}' "$JOB/csv/process-${suffix}.csv")"
+                overlap="$(python3 - "$JOB/csv/process-${suffix}.csv" "$client_end" <<'PYAGE'
+import csv,sys
+end=float(sys.argv[2]); rows=list(csv.DictReader(open(sys.argv[1])))
+print(sum(1 for r in rows if float(r['monotonic_s'])<end and (int(r['cc1plus'])>0 or int(r['ctest'])>0 or int(r['udp_load_client'])!=1 or int(r['udp_server_processes'])!=1 or int(r['other_hot_processes'])>3 or int(r['build_processes'])>0)))
+PYAGE
+)"
                 if ((overlap>0)); then
                     echo "INVALID_AGE_OVERLAP phase=$label attempt=$age_attempt; retrying" | tee -a "$JOB/logs/retries.log"
                     ((age_attempt+=1)); ((age_attempt<=3)) || exit 9

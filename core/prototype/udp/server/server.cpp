@@ -16,6 +16,7 @@
 #include <csignal>
 #include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <boost/asio/signal_set.hpp>
 
 using boost::asio::ip::udp;
@@ -168,14 +169,15 @@ private:
                     std::chrono::steady_clock::now().time_since_epoch()).count());
                 const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-metrics_origin).count();
                 for (int i=0;i<yojimbo::MaxClients;i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
-                    age_metrics_file << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
+                age_metrics_file << std::setprecision(12) << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
             }
             server_.SendPackets();
             if (metrics_file) {
                 const auto now = std::chrono::steady_clock::now();
                 const auto elapsed = std::chrono::duration<double>(now - metrics_origin).count();
                 const auto tick_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - tick_start).count();
-                metrics_file << elapsed << ',' << port_ << ',' << tick_ns << ',' << rx_packets_ << ',' << tx_packets_ << ',' << server_.GetNumConnectedClients() << ',' << request_packets_rx_ << ',' << challenge_packets_tx_ << ',' << response_packets_rx_ << ',' << adapter_.ConnectedEvents() << ',' << adapter_.DroppedPackets() << ',' << adapter_.PeakQueueDepth() << ',' << receive_errors_ << ',' << send_errors_ << '\n';
+                const auto monotonic_s = std::chrono::duration<double>(now.time_since_epoch()).count();
+                metrics_file << std::setprecision(12) << elapsed << ',' << monotonic_s << ',' << port_ << ',' << tick_ns << ',' << rx_packets_ << ',' << tx_packets_ << ',' << server_.GetNumConnectedClients() << ',' << request_packets_rx_ << ',' << challenge_packets_tx_ << ',' << response_packets_rx_ << ',' << adapter_.ConnectedEvents() << ',' << adapter_.DroppedPackets() << ',' << adapter_.PeakQueueDepth() << ',' << receive_errors_ << ',' << send_errors_ << '\n';
                 rx_packets_ = tx_packets_ = 0;
             }
             if(io_failed_){std::fprintf(stderr,"server send adapter failed on port %u\n",port_); Stop(); io_.stop(); return;}
@@ -205,7 +207,7 @@ int main(int argc,char **argv) {
     if(std::getenv("ZLINK_UDP_AUTH_TRACE")) netcode_log_level(NETCODE_LOG_LEVEL_DEBUG);
     if(!InitializeYojimbo())return 2;
     metrics_origin = std::chrono::steady_clock::now();
-    if (const char *path=std::getenv("ZLINK_UDP_SERVER_METRICS")) { metrics_file.open(path, std::ios::out | std::ios::trunc); metrics_file << "elapsed_s,port,tick_ns,rx_packets,tx_packets,connections,request_rx,challenge_tx,response_rx,connected_events,adapter_drops,adapter_peak_queue,receive_errors,send_errors\n"; }
+    if (const char *path=std::getenv("ZLINK_UDP_SERVER_METRICS")) { metrics_file.open(path, std::ios::out | std::ios::trunc); metrics_file << "elapsed_s,monotonic_s,port,tick_ns,rx_packets,tx_packets,connections,request_rx,challenge_tx,response_rx,connected_events,adapter_drops,adapter_peak_queue,receive_errors,send_errors\n"; }
     if (const char *path=std::getenv("ZLINK_UDP_SERVER_AGE_CSV")) { age_metrics_file.open(path, std::ios::out | std::ios::trunc); age_metrics_file << "elapsed_s,monotonic_s,port,client_index,state_age_us\n"; }
     boost::asio::io_context io;
     boost::asio::signal_set signals(io, SIGINT, SIGTERM);
