@@ -18,6 +18,12 @@ const {
   decodeAuthorityKey,
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  decodeServiceReadySpotAuthority
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 // Mirrors location-store-repository.ts's authorityKey(): the public opaque
 // record preimage is `authority\0{actor|spot}\0{Id}`
@@ -707,9 +713,20 @@ test('redis-backed aggregate prepare commit and abort converge across repository
       assert.equal(moved.objectGeneration, snapshots[index].objectGeneration);
       assert.ok(moved.authorityOwnerGeneration > snapshots[index].authorityOwnerGeneration);
       assert.equal(moved.authorityOwnerGeneration, 2n);
-      assert.equal(
-        Buffer.from(moved.payload).toString(),
-        `relocated-room-${index.toString().padStart(2, '0')}`
+      assert.deepEqual(
+        decodeServiceReadySpotAuthority(moved.payload),
+        {
+          kind: 'user_spot',
+          state: 'ready',
+          operationKind: 0,
+          stableType: 'lobby',
+          spotId: `room-${index.toString().padStart(2, '0')}`,
+          ownerId: targetOwner.token.ownerId,
+          ownerLeaseGeneration: targetOwner.token.leaseGeneration,
+          ownerMeshName: 'play',
+          ownerNodeRid: 'target-node',
+          ownerNodeGeneration: 1n
+        }
       );
     }
     for (let index = 0; index < request.participants.length; index++) {
@@ -1749,7 +1766,16 @@ function aggregateCommitterPlan(aggregateId, snapshot, spotId, target) {
         key,
         expected: snapshot,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from(`relocated-${spotId}`),
+        authorityPayload: encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: 'lobby',
+          spotId,
+          ownerId: snapshot.ownerId,
+          ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+          ownerMeshName: snapshot.allocation.descriptor.meshName,
+          ownerNodeRid: snapshot.allocation.descriptor.rid,
+          ownerNodeGeneration: snapshot.allocation.descriptorLifecycleGeneration
+        }),
         membershipMutation: Buffer.from('[]')
       }
     ],
@@ -2178,7 +2204,18 @@ for (const transition of ['preserve', 'newOwner']) {
       assert.equal(visible.storeVersion.value, finalized.value.version.value);
       assert.deepEqual(
         visible.payload,
-        outcome === 'abort' ? ready.payload : request.participants[0].authorityPayload
+        outcome === 'abort'
+          ? ready.payload
+          : transition === 'preserve'
+            ? request.participants[0].authorityPayload
+            : encodeServiceUserSpotAuthorityPayload({
+                ...decodeServiceReadySpotAuthority(request.participants[0].authorityPayload),
+                ownerId: request.targetOwner.ownerId,
+                ownerLeaseGeneration: request.targetOwner.leaseGeneration,
+                ownerMeshName: request.targetDescriptor.meshName,
+                ownerNodeRid: request.targetDescriptor.rid,
+                ownerNodeGeneration: request.targetDescriptorLifecycleGeneration
+              })
       );
       assert.equal(
         visible.ownerId,
@@ -2308,7 +2345,8 @@ test('committed aggregate projects target and physical version with prepared rel
     target,
     ['projection-room']
   );
-  assert.equal((await repository.prepareAggregate(request)).kind, 'prepared');
+  const prepared = await repository.prepareAggregate(request);
+  assert.equal(prepared.kind, 'prepared');
   const rowKey = { value: authorityPreimage(key) };
   const row = await provider.read(rowKey);
   const record = JSON.parse(Buffer.from(row.value.bytes).toString());
@@ -2351,4 +2389,20 @@ test('committed aggregate projects target and physical version with prepared rel
   assert.equal(snapshot.ownerId, targetOwner.token.ownerId);
   assert.equal(snapshot.relocation.phase, 'committed');
   assert.equal(snapshot.relocation.target.ownerId, targetOwner.token.ownerId);
+  const sourceAuthority = decodeServiceReadySpotAuthority(request.participants[0].authorityPayload);
+  const projectedPayload = encodeServiceUserSpotAuthorityPayload({
+    ...sourceAuthority,
+    ownerId: request.targetOwner.ownerId,
+    ownerLeaseGeneration: request.targetOwner.leaseGeneration,
+    ownerMeshName: request.targetDescriptor.meshName,
+    ownerNodeRid: request.targetDescriptor.rid,
+    ownerNodeGeneration: request.targetDescriptorLifecycleGeneration
+  });
+  assert.deepEqual(snapshot.payload, projectedPayload);
+  assert.equal((await repository.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
+  const normalized = await provider.read(rowKey);
+  const normalizedRecord = JSON.parse(Buffer.from(normalized.value.bytes).toString());
+  assert.equal(normalizedRecord.aggregate.aggregateId, undefined);
+  assert.equal(normalizedRecord.aggregate.relocation.phase, 'prepared');
+  assert.deepEqual(Buffer.from(normalizedRecord.payload, 'base64'), projectedPayload);
 });
