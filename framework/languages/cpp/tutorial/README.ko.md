@@ -239,6 +239,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 docker rm -f zlink-tutorial-redis 2>$null | Out-Null
+# Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
+$global:LASTEXITCODE = 0
 ```
 
 ## IDE에서 실행
@@ -336,7 +338,7 @@ channel을 거치지 않는 경로다. 받는 쪽은 `mesh.add_route_request_han
 
 ```console
 $ curl http://127.0.0.1:5180/ops/nodes/game-server-1/status
-{"calledBy":"game-388cbafe-f139-4e61-9c0a-361168e3e822","channelName":"","meshName":"game","uptime":"10s"}
+{"calledBy":"game-client-1","channelName":"","meshName":"game","uptime":"10s"}
 
 $ curl -i http://127.0.0.1:5180/ops/nodes/no-such-node/status
 HTTP/1.1 404 Not Found
@@ -344,7 +346,7 @@ HTTP/1.1 404 Not Found
 ```
 
 `channelName`이 비어 있으면 node 직접 호출이다. `calledBy`는 부른 쪽 node의 routing id이고,
-`uptime`은 답한 process 하나의 것이다. Framework는 Client를 실행할 때마다 새 RID를 만든다.
+`uptime`은 답한 process 하나의 것이다. Client는 고정 RID `game-client-1`을 사용한다.
 직접 호출에서 존재하지 않는 node를 지정하면 `not_found`를 반환한다.
 
 이 호출에는 등록 조건이 더 있다. 받는 node는 `set_routing_id`로 id를 고정해야 하고

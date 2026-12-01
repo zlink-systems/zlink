@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
@@ -82,17 +83,16 @@ final class InstanceSpotPlacementDeadlineTest {
         }
     }
 
-    @Test
+    @RepeatedTest(20)
     void requestDeadlineEndsPlacementWhileStoreRefreshIsPending() throws Exception {
-        try (var fixture = new Fixture();
-                var payload = Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
+        try (var fixture = new Fixture()) {
             var request =
                     ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
                                     fixture.runtime,
                                     SPOT,
                                     TYPE,
                                     MESH,
-                                    payload,
+                                    Message.from("{}".getBytes(StandardCharsets.UTF_8)),
                                     Optional.empty(),
                                     "application/json",
                                     Map.of(),
@@ -111,7 +111,14 @@ final class InstanceSpotPlacementDeadlineTest {
             assertFalse(fixture.page.isDone(), "Placement must time out with the Store page held");
             assertFalse(
                     fixture.received.isDone(), "The request must expire before target admission");
-            fixture.releasePlacement();
+            assertTrue(
+                    fixture.page.complete(
+                            new ZLinkLocationPage<>(List.of(fixture.target), "next")));
+            assertEquals(
+                    2,
+                    fixture.placement.lists.get(),
+                    "The expired request must not scan another discovery page");
+            assertFalse(fixture.received.isDone());
         }
     }
 

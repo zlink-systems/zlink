@@ -59,6 +59,7 @@ export type ZLinkMeshNodeWriteIntent = ZLinkLocationWriteIntent | ZLinkInternalM
  * implement this interface; the framework maps it to the opaque Store SPI.
  */
 export interface ZLinkDomainLocationStore {
+  ensureStoreFormat?(signal?: AbortSignal): Promise<void>;
   readonly relocationReplies?: RelocationReplyStore;
   confirmedCapacity?(
     key: ZLinkMeshNodeDescriptorKey,
@@ -190,7 +191,9 @@ export interface ZLinkDomainLocationStore {
   ): Promise<ZLinkAggregatePrepareResult>;
   commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult>;
   abortAggregate(
     fence: ZLinkAggregateFence,

@@ -34,18 +34,36 @@ public sealed class PredictionTests
     }
 
     [Fact]
-    public void MissingRecordResetsToServerAndCanRestartFromTheNewLeadTarget()
+    public void SnapshotBeforePredictionStartIsIgnoredWithoutClearingRecords()
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 200_000, interpolationUs: 100_000);
         prediction.BeginPrediction(5, 50);
-        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(1, 50));
+        prediction.Run(8, 1);
+        prediction.Run(9, 1);
+        var restores = sim.Restores;
+
+        Assert.Equal(PredictionReconcileResult.Ignored, prediction.Reconcile(6, 100));
+        Assert.Equal(2, prediction.BufferedTickCount);
+        Assert.Equal(restores, sim.Restores);
+    }
+
+    [Fact]
+    public void MissingRetainedRecordResetsToServerAndCanRestartFromTheNewLeadTarget()
+    {
+        var sim = new FakeSimulation();
+        var prediction = sim.Create(tickUs: 100_000, leadUs: 200_000, interpolationUs: 100_000, maxBytes: 5);
+        prediction.BeginPrediction(5, 50);
+        prediction.Run(8, 1);
+        prediction.Run(9, 2);
+
+        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(8, 50));
         Assert.Equal(50, sim.State);
         Assert.Equal(0, prediction.BufferedTickCount);
 
-        prediction.Run(8, 2);
-        Assert.Equal(8UL, prediction.CurrentTick);
-        Assert.Equal(8UL, sim.Ticks[^1].Item1);
+        prediction.Run(9, 2);
+        Assert.Equal(9UL, prediction.CurrentTick);
+        Assert.Equal(9UL, sim.Ticks[^1].Item1);
     }
 
     [Fact]

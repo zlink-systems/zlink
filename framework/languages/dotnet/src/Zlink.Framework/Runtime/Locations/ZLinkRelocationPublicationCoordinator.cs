@@ -489,6 +489,15 @@ internal static class ZLinkRelocationAuthorityPayloadCodec
         return stream.ToArray();
     }
 
+    internal static ReadOnlySpan<byte> ApplicationPayloadOrOriginal(ReadOnlySpan<byte> encoded)
+    {
+        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(encoded, out var canonical))
+            encoded = canonical.SteadyAuthorityPayload.Span;
+        return TryDecode(encoded, out var publication)
+            ? publication.ApplicationPayload.Span
+            : encoded;
+    }
+
     internal static bool TryDecode(
         ReadOnlySpan<byte> encoded,
         out ZLinkRelocationAuthorityPayload payload
@@ -518,11 +527,26 @@ internal static class ZLinkRelocationAuthorityPayloadCodec
             };
             return true;
         }
+        return TryDecodeLegacyPublication(encoded, out payload);
+    }
+
+    private static bool TryDecodeLegacyPublication(
+        ReadOnlySpan<byte> encoded,
+        out ZLinkRelocationAuthorityPayload payload
+    )
+    {
+        payload = null!;
+        if (
+            encoded.Length < sizeof(uint)
+            || BinaryPrimitives.ReadUInt32LittleEndian(encoded) != Magic
+        )
+            return false;
         try
         {
             using var stream = new MemoryStream(encoded.ToArray(), writable: false);
             using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-            if (reader.ReadUInt32() != Magic || reader.ReadUInt16() != Version)
+            _ = reader.ReadUInt32();
+            if (reader.ReadUInt16() != Version)
                 return false;
             var reference = ReadString(reader);
             var checksum = reader.ReadUInt32();

@@ -414,6 +414,13 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 ZLinkFrameworkErrorKind.Unavailable,
                 Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion).Kind
             );
+            if (flowListener is not null)
+                Assert.Contains(
+                    flowListener.ReadLines(),
+                    line =>
+                        line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+                        && line.Contains("reason=handler_exception", StringComparison.Ordinal)
+                );
             Assert.Equal(callsBeforeStop, sourceStore.Calls);
             var unsettled = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(key)

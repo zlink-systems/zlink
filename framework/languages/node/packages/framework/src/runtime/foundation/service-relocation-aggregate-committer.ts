@@ -11,6 +11,7 @@ import type {
 } from '../locations/internal-location-contracts';
 import type { ZLinkObjectCreationStore } from '../locations/internal-store-contracts';
 import { compareInventoryAuthorityKeys } from '../locations/aggregate-inventory-store';
+import { selectRelocationRepresentativeAuthorityKey } from '../locations/authority-key-codec';
 import type { ServiceRelocationEnvelope } from './service-relocation-runtime';
 
 export interface ServiceRelocationAggregateParticipantPlan {
@@ -55,6 +56,9 @@ export class ServiceRelocationAggregateCommitter {
       aggregateId,
       aggregateGeneration: plan.envelope.aggregateGeneration,
       participants,
+      representativeAuthorityKey: selectRelocationRepresentativeAuthorityKey(
+        plan.envelope.participants.map(({ key }) => ({ value: key }) as ZLinkAuthorityKey)
+      ),
       sealedInventoryDigest: plan.sealedInventoryDigest,
       targetDescriptor: plan.targetDescriptor,
       targetDescriptorLifecycleGeneration: plan.targetDescriptorLifecycleGeneration,
@@ -80,6 +84,14 @@ export class ServiceRelocationAggregateCommitter {
       throw new Error(`Location Store rejected relocation aggregate abort: ${result.kind}.`);
     }
   }
+}
+
+export function serviceRelocationRepresentativeAuthorityKey(
+  envelope: ServiceRelocationEnvelope
+): string {
+  return selectRelocationRepresentativeAuthorityKey(
+    envelope.participants.map(({ key }) => ({ value: key }) as ZLinkAuthorityKey)
+  ).value;
 }
 
 function validateAndEncodeParticipants(

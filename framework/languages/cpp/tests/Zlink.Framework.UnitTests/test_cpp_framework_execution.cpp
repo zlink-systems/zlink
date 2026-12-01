@@ -40,6 +40,29 @@ int main (int argc, char **argv)
             || !verify_fanout_snapshot_state_owner ()))
         return 1;
     zlink::framework::completion_owner_t completion_owner;
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-join-approval-backlog") {
+        const bool retained = verify_actor_join_parks_arrivals_before_restore ();
+        const bool replaced = verify_actor_join_newest_attempt_replaces_pending_admission ();
+        const bool failed_backlog_returned = verify_actor_join_fail_commit_clears_target_backlog ();
+        const bool slot_replaced = verify_actor_join_newest_attempt_replaces_target_slot ();
+        const bool source_drained = verify_actor_join_source_slot_drains_before_target_commit ();
+        std::cerr << "approval backlog retention=" << retained << " replacement=" << replaced
+                  << " failure_cleanup=" << failed_backlog_returned
+                  << " slot_replacement=" << slot_replaced << " source_drain=" << source_drained
+                  << '\n';
+        return retained && replaced && failed_backlog_returned && slot_replaced && source_drained
+                 ? EXIT_SUCCESS
+                 : EXIT_FAILURE;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-join-admission-node-lane") {
+        zlink::framework::runtime::configure_handler_coroutine_executor (
+          handler_coroutine_worker_count);
+        scope_exit_t shutdown (
+          [] { zlink::framework::runtime::shutdown_handler_coroutine_executor (); });
+        const bool progressed = verify_remote_actor_prepare_is_idempotent (true);
+        std::cerr << "Join admission released the lifecycle worker=" << progressed << '\n';
+        return progressed ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--timer-close-barrier") {
         zlink::framework::runtime::configure_handler_coroutine_executor (
           handler_coroutine_worker_count);
@@ -229,6 +252,8 @@ int main (int argc, char **argv)
 
     if (argc == 2 && std::string_view (argv[1]) == "--source-suffix-native-order")
         return verify_source_suffix_native_order_and_rollback () ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "--remote-actor-prepare-timeout")
+        return verify_remote_actor_prepare_is_idempotent () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "--aggregate-membership-pending")
         return verify_relocation_membership_pending_releases_root_turn () ? EXIT_SUCCESS
                                                                           : EXIT_FAILURE;
@@ -623,21 +648,29 @@ int main (int argc, char **argv)
     if (!verify_target_commit_stages_source_prefix_before_live_dispatch ()) {
         return 94;
     }
-    if (!verify_actor_join_prewarm_parks_arrival_before_prepare ()) {
-        std::cerr << "actor Join prewarm parking regression failed\n";
+    if (!verify_remote_actor_prepare_is_idempotent (true)) {
+        std::cerr << "Join admission held the lifecycle worker during node lane cleanup\n";
+        return 142;
+    }
+    if (!verify_actor_join_parks_arrivals_before_restore ()) {
+        std::cerr << "actor Join Restore backlog ordering failed\n";
         return 113;
     }
-    if (!verify_actor_join_prewarm_newest_attempt_evicts_placeholder ()) {
-        std::cerr << "actor Join prewarm newest-attempt eviction regression failed\n";
+    if (!verify_actor_join_newest_attempt_replaces_pending_admission ()) {
+        std::cerr << "actor Join pending admission replacement failed\n";
         return 114;
     }
-    if (!verify_actor_join_prewarm_fail_commit_clears_parked_backlog ()) {
-        std::cerr << "actor Join prewarm fail_commit backlog cleanup regression failed\n";
+    if (!verify_actor_join_fail_commit_clears_target_backlog ()) {
+        std::cerr << "actor Join target backlog cleanup failed\n";
         return 115;
     }
-    if (!verify_actor_join_prewarm_newest_attempt_evicts_live_attempt_past_prepare ()) {
-        std::cerr << "actor Join prewarm live-attempt (past PREPARE) eviction regression failed\n";
+    if (!verify_actor_join_newest_attempt_replaces_target_slot ()) {
+        std::cerr << "actor Join target slot replacement failed\n";
         return 116;
+    }
+    if (!verify_actor_join_source_slot_drains_before_target_commit ()) {
+        std::cerr << "actor Join source slot did not drain before target commit\n";
+        return EXIT_FAILURE;
     }
     if (!verify_remote_actor_cutover_completion_is_target_owned ()) {
         std::cerr << "actor cutover production ownership regression failed\n";

@@ -48,6 +48,24 @@ internal static class ZLinkActorRelocationAuthorityPayloadCodec
     private const ushort Version = 6;
     private const int MaximumBytes = 1024 * 1024;
 
+    internal static bool TryDecodeTargetAuthority(
+        ReadOnlySpan<byte> encoded,
+        Guid relocationId,
+        out ZLinkActorAuthorityPayload authority
+    )
+    {
+        if (ZLinkActorAuthorityPayloadCodec.TryDecode(encoded, out authority))
+            return true;
+        authority = null!;
+        return TryDecode(encoded, out var legacy)
+            && legacy.RelocationId == relocationId
+            && legacy.Phase == ZLinkActorRelocationAuthorityPhase.Activated
+            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                legacy.ApplicationPayload.Span,
+                out authority
+            );
+    }
+
     internal static byte[] Encode(ZLinkActorRelocationAuthorityPayload value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -317,10 +335,7 @@ internal static class ZLinkActorAuthorityPayloadCodec
         out ZLinkActorAuthorityPayload value
     )
     {
-        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(encoded, out var canonical))
-            encoded = canonical.SteadyAuthorityPayload.Span;
-        if (ZLinkRelocationAuthorityPayloadCodec.TryDecode(encoded, out var relocation))
-            encoded = relocation.ApplicationPayload.Span;
+        encoded = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(encoded);
         if (ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(encoded, out var phase))
             encoded = phase.ApplicationPayload.Span;
         return TryDecodeDirect(encoded, out value);

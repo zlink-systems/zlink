@@ -16,8 +16,9 @@ const {
   routingIdHexSegment
 } = require('../packages/framework/dist/runtime/locations/opaque-record-key');
 const {
-  PROVIDER_STORAGE_NAMESPACE_PREFIX
-} = require('../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+  capacityCounterKey,
+  capacityScopeForRidHex
+} = require('../packages/framework/dist/runtime/locations/capacity-counters');
 
 const decodeJson = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'));
 
@@ -208,7 +209,7 @@ class ActorDestroyStore {
     if (this.stopping || (!mutation && !endsLease)) return this.delegate.write(request, signal);
 
     let committed;
-    let fields;
+    let release;
     if (mutation?.kind === 'put') {
       const row = decodeJson(mutation.bytes);
       const state = actorPayload(Buffer.from(row.payload, 'base64')).state;
@@ -222,18 +223,26 @@ class ActorDestroyStore {
       await this.beforeSubmit('delete', 'ownerDeleteHeld', signal);
       committed = 'ownerDeleteCommitted';
     } else if (mutation && this.originalOwner && ['d', 'f'].includes(this.scenario)) {
-      fields = await this.releaseFields(request, signal);
-      if (fields) {
-        if (this.scenario === 'f' && fields.invalidLease) this.once('callerObservedClosingForRelease');
-        committed = 'releaseCommitted';
-      }
+      release = await this.releaseFields(request, signal);
+      if (this.scenario === 'f' && release?.fields.invalidLease)
+        this.once('callerObservedClosingForRelease');
     }
     const result = await this.delegate.write(request, signal);
     if (result.kind === 'applied') {
       const timeUs = result.storeNow.getTime() * 1000;
       if (endsLease) this.emit('ownerLeaseEnded', {}, timeUs);
       if (mutation) this.emit('authorityWritten', {}, timeUs);
-      if (committed) this.emit(committed, fields, timeUs);
+      if (committed) this.emit(committed, {}, timeUs);
+      if (release) {
+        const { capacityKey, fields } = release;
+        // The caller observes release before submission and after the Store reply on its own clock.
+        this.emit('releaseCommitted', {
+          ...fields,
+          capacityCondition:
+            fields.capacityDelta < 0n &&
+            result.putVersions.some(({ key }) => key.value === capacityKey)
+        });
+      }
     }
     return result;
   }
@@ -251,36 +260,36 @@ class ActorDestroyStore {
     )
       return undefined;
 
-    const descriptorKey = opaqueRecordPreimage(
-      'mesh-node',
-      actor.meshName,
-      routingIdHexSegment(actor.nodeRid)
-    );
-    const capacityKey = `${PROVIDER_STORAGE_NAMESPACE_PREFIX}capacity:${encodeURIComponent(actor.meshName)}:${encodeURIComponent(String(actor.nodeRid))}`;
+    const ridHex = routingIdHexSegment(actor.nodeRid);
+    const descriptorKey = opaqueRecordPreimage('mesh-node', actor.meshName, ridHex);
+    const capacityKey = capacityCounterKey(
+      capacityScopeForRidHex(actor.meshName, ridHex),
+      'actors',
+      'active'
+    ).value;
     const leaseKey = opaqueRecordPreimage('owner-lease', actor.ownerId);
-    const condition = (key) => request.conditions.find((item) => item.key.value === key);
-    const capacityPut = request.mutations.find(
-      (item) => item.key.value === capacityKey && item.kind === 'put'
-    );
-    const capacity = capacityPut && (await this.delegate.read(capacityPut.key, signal));
+    const condition = (key) => request.conditions.find((item) => item.key?.value === key);
+    const capacityDelta = request.mutations
+      .filter((item) => item.kind === 'add' && item.key.value === capacityKey)
+      .reduce((delta, item) => delta + item.delta, 0n);
     const lease = await this.lease();
     const version = condition(this.actorKey)?.expected?.value;
     return {
-      version: version ?? 'missing',
-      invalidLease: Boolean(condition(leaseKey)) && lease !== 'valid',
-      descriptorCondition: Boolean(condition(descriptorKey)),
-      capacityCondition: Boolean(condition(capacityKey)),
-      // An Entry membership is represented by the same Actor authority row.
-      membershipRemoved: version === prior.value.version.value && actor.currentSpotKind === 'entry',
-      capacityDelta:
-        capacity?.kind === 'found' &&
-        condition(capacityKey)?.expected?.value === capacity.value.version.value
-          ? decodeJson(capacityPut.bytes).active.actors -
-            decodeJson(capacity.value.bytes).active.actors
-          : 'unknown',
-      relocationPolicyCondition: request.conditions.some(
-        (item) => ![this.actorKey, descriptorKey, capacityKey, leaseKey].includes(item.key.value)
-      )
+      capacityKey,
+      fields: {
+        version: version ?? 'missing',
+        invalidLease: Boolean(condition(leaseKey)) && lease !== 'valid',
+        descriptorCondition: Boolean(condition(descriptorKey)),
+        // An Entry membership is represented by the same Actor authority row.
+        membershipRemoved:
+          version === prior.value.version.value && actor.currentSpotKind === 'entry',
+        capacityDelta,
+        relocationPolicyCondition: request.conditions.some((item) =>
+          (item.kind === 'sumAtMost' ? item.keys : [item.key]).some(
+            ({ value }) => ![this.actorKey, descriptorKey, capacityKey, leaseKey].includes(value)
+          )
+        )
+      }
     };
   }
 }

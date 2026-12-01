@@ -459,7 +459,7 @@ TEST (ActorMaintenanceJoin, ReboundActorReturnsWithCurrentSession)
     EXPECT_EQ (current.view (), std::optional<int>{3});
 }
 
-TEST (ActorMaintenanceJoin, ReturnAdmissionWaitsOutsideTargetLifecycleForSourceTerminal)
+TEST (ActorMaintenanceJoin, ReturnAdmissionCompletesWhileSourceSlotIsHeld)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
@@ -501,8 +501,7 @@ TEST (ActorMaintenanceJoin, ReturnAdmissionWaitsOutsideTargetLifecycleForSourceT
     auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
     auto admission = admitted->task ();
     finish_source_t finish{state, key};
-    // Only the coordinator state is fixed here. The target lifecycle and the
-    // source-terminal observer use their production dispatch paths.
+    // Hold the source slot while the target lifecycle submits admission.
     fw::detail::spot_node_runtime_t (state).dispatch_wire_actor_join_admission (
       fw::spot_id_t (source_spot), actor_id,
       [admitted] () -> fw::task_t<void> {
@@ -522,17 +521,19 @@ TEST (ActorMaintenanceJoin, ReturnAdmissionWaitsOutsideTargetLifecycleForSourceT
     ASSERT_TRUE (
       target->run_serial_task ("source-terminal-probe", [] () -> fw::task_t<void> { co_return; })
         .result ());
-    EXPECT_FALSE (admission.await_ready ())
-      << "return admission must remain outside the target lifecycle until the old source ends";
-    EXPECT_TRUE (state->actor_transfer_coordinator->finish_move_replay (key).completed);
+    ASSERT_TRUE (admission.await_ready ());
     EXPECT_TRUE (admission.result ());
+    EXPECT_EQ (state->actor_transfer_coordinator->phase (key),
+               fw::detail::actor_move_phase_t::source_remote);
+    EXPECT_TRUE (state->actor_transfer_coordinator->finish_move_replay (key).completed);
 
-    // A target may close while admission is still waiting outside its turn.
-    // The same lifecycle submission must reject after source completion.
+    // A closed target rejects independently of the source slot.
     ASSERT_TRUE (
       state->actor_transfer_coordinator->try_begin_source_remote (key, "closing-source"));
     auto after_close = std::make_shared<fw::task_completion_source_t<void>> ();
     auto closing_admission = after_close->task ();
+    ASSERT_TRUE (
+      services.get_required<fw::spot_manager_t> ().close (created.value ().spot).result ());
     fw::detail::spot_node_runtime_t (state).dispatch_wire_actor_join_admission (
       fw::spot_id_t (source_spot), actor_id,
       [after_close] () -> fw::task_t<void> {
@@ -543,11 +544,11 @@ TEST (ActorMaintenanceJoin, ReturnAdmissionWaitsOutsideTargetLifecycleForSourceT
           after_close->complete (fw::result_t<void>::failure (
             fw::framework_error_kind_t::unavailable, "return target closed"));
       });
-    ASSERT_TRUE (
-      services.get_required<fw::spot_manager_t> ().close (created.value ().spot).result ());
-    EXPECT_FALSE (closing_admission.await_ready ());
-    EXPECT_TRUE (state->actor_transfer_coordinator->finish_move_replay (key).completed);
+    ASSERT_TRUE (closing_admission.await_ready ());
     const auto closed = closing_admission.result ();
+    EXPECT_EQ (state->actor_transfer_coordinator->phase (key),
+               fw::detail::actor_move_phase_t::source_remote);
+    EXPECT_TRUE (state->actor_transfer_coordinator->finish_move_replay (key).completed);
     ASSERT_FALSE (closed);
     EXPECT_EQ (closed.error_kind (), fw::framework_error_kind_t::unavailable);
 }

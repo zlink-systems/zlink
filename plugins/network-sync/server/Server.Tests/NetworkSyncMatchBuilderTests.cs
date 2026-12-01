@@ -16,6 +16,10 @@ public sealed class NetworkSyncMatchBuilderTests
             builder => builder.MaxInterpolationDelay(TimeSpan.FromMilliseconds(2)));
         AssertDuplicate(builder => builder.RewindFailurePolicy(RewindFailurePolicy.Current),
             builder => builder.RewindFailurePolicy(RewindFailurePolicy.Clamp));
+        AssertDuplicate(builder => builder.OverloadPolicy(NetworkSyncOverloadPolicy.Resync),
+            builder => builder.OverloadPolicy(NetworkSyncOverloadPolicy.Resync));
+        AssertDuplicate(builder => builder.LateActionPolicy(NetworkSyncLateActionPolicy.Drop),
+            builder => builder.LateActionPolicy(NetworkSyncLateActionPolicy.NextTick));
     }
 
     [Fact]
@@ -28,6 +32,8 @@ public sealed class NetworkSyncMatchBuilderTests
         Assert.Throws<ArgumentOutOfRangeException>(() => CreateBuilder().WakeupBudget(TimeSpan.Zero));
         Assert.Throws<ArgumentOutOfRangeException>(() => CreateBuilder().MaxInterpolationDelay(TimeSpan.Zero));
         Assert.Throws<ArgumentOutOfRangeException>(() => CreateBuilder().RewindFailurePolicy((RewindFailurePolicy)99));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CreateBuilder().OverloadPolicy((NetworkSyncOverloadPolicy)99));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CreateBuilder().LateActionPolicy((NetworkSyncLateActionPolicy)99));
     }
 
     [Fact]
@@ -40,6 +46,8 @@ public sealed class NetworkSyncMatchBuilderTests
         Assert.Null(builder.BuildSettings().WakeupBudget);
         Assert.Equal(TimeSpan.FromMilliseconds(150), builder.BuildMaxInterpolationDelay());
         Assert.Equal(RewindFailurePolicy.Current, builder.BuildRewindFailurePolicy());
+        Assert.Equal(NetworkSyncOverloadPolicy.Resync, builder.BuildSettings().OverloadPolicy);
+        Assert.Equal(NetworkSyncLateActionPolicy.Drop, builder.BuildSettings().LateActionPolicy);
     }
 
     [Fact]
@@ -48,12 +56,16 @@ public sealed class NetworkSyncMatchBuilderTests
         var delay = TimeSpan.FromMilliseconds(250);
         var builder = CreateBuilder().TickRate(60).SnapshotRate(15)
             .WakeupBudget(TimeSpan.FromMilliseconds(8)).MaxInterpolationDelay(delay)
-            .RewindFailurePolicy(RewindFailurePolicy.Reject);
+            .RewindFailurePolicy(RewindFailurePolicy.Reject)
+            .OverloadPolicy(NetworkSyncOverloadPolicy.Resync)
+            .LateActionPolicy(NetworkSyncLateActionPolicy.NextTick);
 
         var settings = builder.BuildSettings();
         Assert.Equal(60, settings.TickRate);
         Assert.Equal(15, settings.SnapshotRate);
         Assert.Equal(TimeSpan.FromMilliseconds(8), settings.WakeupBudget);
+        Assert.Equal(NetworkSyncOverloadPolicy.Resync, settings.OverloadPolicy);
+        Assert.Equal(NetworkSyncLateActionPolicy.NextTick, settings.LateActionPolicy);
         Assert.Equal(delay, builder.BuildMaxInterpolationDelay());
         Assert.Equal(RewindFailurePolicy.Reject, builder.BuildRewindFailurePolicy());
 

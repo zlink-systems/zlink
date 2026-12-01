@@ -10,8 +10,7 @@ internal sealed record ZLinkAggregateRelocationParticipant(
     string ExpectedStoreVersion,
     ZLinkAuthorityGenerationTransition OwnerTransition,
     ReadOnlyMemory<byte> ApplicationAuthorityPayload,
-    ReadOnlyMemory<byte> MembershipMutation,
-    ZLinkRelocationCompletionBudget? CompletionBudget = null
+    ReadOnlyMemory<byte> MembershipMutation
 );
 
 internal sealed record ZLinkAggregateRelocationRequest(
@@ -25,7 +24,10 @@ internal sealed record ZLinkAggregateRelocationRequest(
     ZLinkLocationOwnerToken TargetOwner,
     ZLinkAuthorityRelocation.CoordinatorFence Source,
     ZLinkRelocationEnvelope? CanonicalEnvelope = null
-);
+)
+{
+    internal IReadOnlyList<ZLinkRelocationCompletionEntry> AcceptedReplies { get; init; } = [];
+}
 
 internal sealed record ZLinkAggregateRelocationPublished(
     ZLinkAggregateFence Fence,
@@ -46,7 +48,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         ZLinkAggregateFence Fence,
         ZLinkRelocationStored Relocation,
         ZLinkRelocationEnvelope Envelope,
-        IReadOnlyList<ZLinkAggregateRelocationParticipant> Participants,
+        ZLinkAggregateRelocationRequest Request,
         ZLinkAuthorityRelocation AuthorityRelocation
     );
 
@@ -77,8 +79,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         ArgumentNullException.ThrowIfNull(request);
         Validate(request);
         cancellationToken.ThrowIfCancellationRequested();
-        foreach (var participant in request.Participants)
-            participant.CompletionBudget?.EnsureFitsBeforeCommit();
 
         // Canonical wire envelopes carry the source-captured inventory digest.
         // Their target-local participant recovery is reconstructed from the
@@ -150,8 +150,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     participant.ExpectedStoreVersion,
                     participant.OwnerTransition,
                     participant.ApplicationAuthorityPayload,
-                    participant.MembershipMutation,
-                    participant.CompletionBudget?.AcceptedRequests
+                    participant.MembershipMutation
                 ))
                 .ToArray();
             var prepare = await authorityStore
@@ -190,24 +189,14 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     );
             }
 
-            return new PublicationState(fence, stored, envelope, request.Participants, relocation);
+            return new PublicationState(fence, stored, envelope, request, relocation);
         }
         catch
         {
-            var publication = await ProbePublicationAsync(
-                    request.Participants,
-                    relocation,
-                    cancellationToken
-                )
+            var publication = await ProbePublicationAsync(request, relocation, cancellationToken)
                 .ConfigureAwait(false);
             if (publication.State == AggregatePublicationProbe.Published)
-                return new PublicationState(
-                    fence,
-                    stored,
-                    envelope,
-                    request.Participants,
-                    relocation
-                );
+                return new PublicationState(fence, stored, envelope, request, relocation);
             if (publication.State == AggregatePublicationProbe.Unknown)
                 throw;
 
@@ -261,7 +250,11 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                 )
                 .ConfigureAwait(false);
             var commit = await authorityStore
-                .CommitAggregateAsync(publication.Fence, cancellationToken)
+                .CommitAggregateAsync(
+                    publication.Fence,
+                    publication.Request.AcceptedReplies,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             if (commit == ZLinkAggregateCommitResult.GenerationExhausted)
                 throw new ZLinkAuthorityGenerationExhaustedException(
@@ -283,7 +276,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             if (
                 (
                     await ProbePublicationAsync(
-                            publication.Participants,
+                            publication.Request,
                             publication.AuthorityRelocation,
                             cancellationToken
                         )
@@ -303,7 +296,6 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
     internal static bool IsExactNormalizedTargetAuthority(
         ZLinkAuthoritySnapshot snapshot,
         ZLinkRelocationParticipantEnvelope participant,
-        Guid aggregateId,
         ZLinkMeshNodeDescriptorKey targetDescriptor,
         ulong targetDescriptorLifecycleGeneration,
         ZLinkLocationOwnerToken targetOwner,
@@ -350,23 +342,28 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         )
             return false;
 
-        var expected = ZLinkSpotRetireTargetRuntime.BuildTargetReadyPayload(
+        var committed = ZLinkAggregateParticipantPayload.Commit(
             participant.ObjectKind,
-            recovery.AuthorityPayload,
-            targetDescriptor.Rid,
-            targetDescriptorLifecycleGeneration,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            recovery.AuthorityPayload.Span,
             targetOwner,
-            aggregateId
+            targetDescriptor,
+            targetDescriptorLifecycleGeneration
+        );
+        var expected = ZLinkSpotRetireTargetRuntime.BuildSteadyAuthorityPayload(
+            participant.ObjectKind,
+            committed
         );
         return snapshot.Payload.Span.SequenceEqual(expected.Span);
     }
 
     private async ValueTask<AggregatePublicationProbeResult> ProbePublicationAsync(
-        IReadOnlyList<ZLinkAggregateRelocationParticipant> participants,
+        ZLinkAggregateRelocationRequest request,
         ZLinkAuthorityRelocation relocation,
         CancellationToken cancellationToken
     )
     {
+        var participants = request.Participants;
         var results = new AggregatePublicationProbe[participants.Count];
         try
         {
@@ -395,7 +392,14 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                             && found.Snapshot.Relocation.SourceInventorySha256
                                 == relocation.SourceInventorySha256
                             && found.Snapshot.Payload.Span.SequenceEqual(
-                                participant.ApplicationAuthorityPayload.Span
+                                ZLinkAggregateParticipantPayload.Commit(
+                                    participant.Envelope.ObjectKind,
+                                    participant.OwnerTransition,
+                                    participant.ApplicationAuthorityPayload.Span,
+                                    request.TargetOwner,
+                                    request.TargetDescriptor,
+                                    request.TargetDescriptorLifecycleGeneration
+                                )
                             )
                         )
                         {

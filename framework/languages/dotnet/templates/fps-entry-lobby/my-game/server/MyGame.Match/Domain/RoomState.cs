@@ -75,7 +75,11 @@ public sealed class RoomState
         return null;
     }
 
-    public ShotDecision Shoot(string id, ShootRequest shot)
+    public ShotDecision Shoot(
+        string id,
+        ShootRequest shot,
+        Func<Combatant, Vec3>? targetPosition = null
+    )
     {
         var shooter = Player(id);
         if (ValidateAction(shooter, shot.Sequence) is { } reason)
@@ -104,7 +108,7 @@ public sealed class RoomState
                 continue;
             if (
                 ArenaMap
-                    .PlayerBox(candidate.Position)
+                    .PlayerBox(targetPosition?.Invoke(candidate) ?? candidate.Position)
                     .Intersect(origin, direction, GameNames.ShotRange)
                     is { } distance
                 && distance < targetDistance

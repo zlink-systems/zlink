@@ -25,6 +25,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
     private readonly Func<TActor, IZLinkBoundSession> _boundSession;
     private readonly Dictionary<string, SnapshotRecipient<TState>> _recipients = new(StringComparer.Ordinal);
     private NetworkSyncMatch<TInput, TAction> _match = null!;
+    private INetworkSyncRewindHistory? _rewindHistory;
 
     protected NetworkSyncSpot(IZLinkSpotContext context, ILogger logger)
         : this(context, logger, static actor => actor.Context.BoundSession, TimeProvider.System)
@@ -83,6 +84,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
         _settings.Validate(_clock.TimestampFrequency);
         _maxInterpolationDelay = match.BuildMaxInterpolationDelay();
         _rewindFailurePolicy = match.BuildRewindFailurePolicy();
+        match.InitializeRewindHistory(_settings.TickRate, _maxInterpolationDelay);
+        _rewindHistory = match.BuildRewindHistory() as INetworkSyncRewindHistory;
     }
 
     async ValueTask IZLinkSpot.OnInitializeAsync(CancellationToken cancellationToken)
@@ -138,6 +141,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
         try
         {
             var result = _match.Wakeup();
+            if (result.SkippedTicks != 0)
+                _rewindHistory?.ResetEpoch();
             if (result.SnapshotDue && _recipients.Count != 0)
             {
                 var snapshot = new FullSnapshot<TState>(result.LatestTick, CaptureSnapshot());
@@ -233,6 +238,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> : 
         public void Step(TickContext tick, ReadOnlySpan<PlayerTickInput<TInput, TAction>> inputs)
         {
             spot.Step(tick.Epoch, tick.Tick, new(inputs));
+            spot._rewindHistory?.Capture(tick.Tick);
             foreach (ref readonly var input in inputs)
                 spot._recipients[input.ActorId].RecordAppliedInput(input.LastAppliedInputTick, input.UsedFallbackInput);
         }

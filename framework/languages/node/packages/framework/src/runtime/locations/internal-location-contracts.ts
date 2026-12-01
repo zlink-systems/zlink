@@ -1,6 +1,9 @@
 import type { RelocationReplyIdentity } from './relocation-reply-record';
 export * from '../../contracts/Locations';
-import type { ZLinkObjectReserveRequest } from '../../contracts/Locations/Authority';
+import type {
+  ZLinkAuthorityKey,
+  ZLinkObjectReserveRequest
+} from '../../contracts/Locations/Authority';
 
 export type ZLinkEndedOwnerReleaseIntent = Pick<ZLinkObjectReserveRequest, 'key'> & {
   readonly intent: Pick<ZLinkObjectReserveRequest['intent'], 'stableType'>;
@@ -32,17 +35,27 @@ export type { ZLinkPeerLocationResolver } from '../../contracts/Locations/Resolv
 export type { ZLinkLocationChangeStampScope } from '../../contracts/Locations/Watch';
 
 import type * as AuthorityContract from '../../contracts/Locations/Authority';
-import type { AuthorityRelocation } from './authority-relocation-record';
+import type { AuthorityAggregateMarker, AuthorityRelocation } from './authority-relocation-record';
 export type { AuthorityRelocation } from './authority-relocation-record';
 
 export type ZLinkAuthoritySnapshot = AuthorityContract.ZLinkAuthoritySnapshot & {
+  readonly aggregateMarker?: Pick<AuthorityAggregateMarker, 'aggregateId' | 'aggregateGeneration'>;
   readonly relocation?: AuthorityRelocation;
 };
 export type ZLinkAuthorityReadResult =
   { readonly kind: 'missing'; readonly storeNow: Date } | ZLinkAuthoritySnapshot;
-export type ZLinkAuthorityMutation = AuthorityContract.ZLinkAuthorityMutation & {
-  readonly relocation?: AuthorityRelocation | null;
+type ZLinkAuthorityNewOwnerMutation = {
+  readonly kind: 'newOwner';
+  readonly payload: Uint8Array;
+  readonly relocationId: string;
+  readonly targetAttemptGeneration: bigint;
+  readonly acceptedReplies: readonly RelocationReplyIdentity[];
 };
+export type ZLinkAuthorityMutation =
+  | (AuthorityContract.ZLinkAuthorityMutation & {
+      readonly relocation?: AuthorityRelocation | null;
+    })
+  | ZLinkAuthorityNewOwnerMutation;
 export type ZLinkAuthorityCompareExchangeResult =
   | ({ readonly kind: 'stored' } & Omit<ZLinkAuthoritySnapshot, 'kind'>)
   | Exclude<
@@ -65,6 +78,7 @@ export type ZLinkAggregatePrepareRequest = Omit<
 > & {
   readonly participants: readonly ZLinkAggregateParticipant[];
   readonly sealedInventoryDigest?: string;
+  readonly representativeAuthorityKey?: ZLinkAuthorityKey;
 };
 
 /** The target commit installs the captured and boundary request rows. */

@@ -85,7 +85,7 @@ internal sealed class NetworkSyncMatch<TInput, TAction>
     {
         switch (_settings.OverloadPolicy)
         {
-            case OverloadPolicy.Resync:
+            case NetworkSyncOverloadPolicy.Resync:
                 _timeline.Resync(startedAt);
                 _inputs.ResetEpoch();
                 var elapsed = _timeline.Duration(unchecked(_clock.GetTimestamp() - startedAt));

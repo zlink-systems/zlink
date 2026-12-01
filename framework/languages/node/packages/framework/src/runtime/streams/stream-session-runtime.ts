@@ -100,7 +100,7 @@ import {
   type ZLinkStreamFrameHeader
 } from './protocol';
 import { createSessionDispatchContext, DefaultZLinkSessionContext } from './session-context';
-import { ZLinkSessionSerialExecutor } from './session-serial-executor';
+import { sessionSerialTurn, ZLinkSessionSerialExecutor } from './session-serial-executor';
 import { ownedMessage } from './stream-message-utils';
 import { normalizeStreamLiveness } from '../../contracts/Configuration/RegistrationNormalizers';
 
@@ -243,6 +243,7 @@ export class ZLinkStreamSessionRuntime {
   private connected = false;
   private disconnected = false;
   private disconnectQueued = false;
+  private disconnectCompletion: Promise<void> | undefined;
   private disposed = false;
   private closeReason = 'client_close';
   private metricsClosed = false;
@@ -654,10 +655,12 @@ export class ZLinkStreamSessionRuntime {
 
   async close(signal?: AbortSignal): Promise<void> {
     await this.stream.close(signal);
-    if (this.stream.isShutdownForced() || this.disconnected || this.disconnectQueued) {
+    if (this.stream.isShutdownForced()) return;
+    if (sessionSerialTurn.getStore() === this.serial) {
+      void this.queueDisconnect(undefined);
       return;
     }
-    this.queueDisconnect(undefined);
+    await this.queueDisconnect(undefined);
   }
 
   async dispose(shutdownSignal?: AbortSignal): Promise<void> {
@@ -1173,13 +1176,15 @@ export class ZLinkStreamSessionRuntime {
     }
   }
 
-  private queueDisconnect(error: unknown, disconnectReason?: ZLinkDisconnectReason): void {
-    if (this.stream.isShutdownForced() || this.disconnected || this.disconnectQueued) return;
+  private queueDisconnect(error: unknown, disconnectReason?: ZLinkDisconnectReason): Promise<void> {
+    if (this.stream.isShutdownForced()) return Promise.resolve();
+    if (this.disconnected) return this.disconnectCompletion ?? Promise.resolve();
+    if (this.disconnectQueued) return this.disconnectCompletion ?? Promise.resolve();
     this.disconnectQueued = true;
     this.stopLivenessChecks();
     this.stream.markTransportClosed();
     const bindingsCleanup = this.context.cleanupBindings();
-    void Promise.all([
+    const completion = Promise.all([
       bindingsCleanup,
       this.serial.executeFinal(async () => {
         this.disconnectQueued = false;
@@ -1187,7 +1192,13 @@ export class ZLinkStreamSessionRuntime {
         this.disconnected = true;
         await this.complete(error, bindingsCleanup, disconnectReason);
       })
-    ]).catch((failure) => this.options.onError?.(failure));
+    ])
+      .then(() => undefined)
+      .catch((failure) => {
+        this.options.onError?.(failure);
+      });
+    this.disconnectCompletion = completion;
+    return completion;
   }
 
   private async cleanup(bindingsCleanup?: Promise<void>, creationFailed = false): Promise<void> {
