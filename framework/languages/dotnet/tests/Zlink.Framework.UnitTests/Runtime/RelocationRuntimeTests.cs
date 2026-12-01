@@ -1625,14 +1625,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     () =>
                     {
                         authorityNormalized = true;
-                        return new ValueTask<ZLinkAggregateCommitResult>(
-                            Task.FromException<ZLinkAggregateCommitResult>(
-                                new IOException("normalization response lost")
-                            )
+                        return ValueTask.FromException(
+                            new IOException("normalization response lost")
                         );
                     },
                     reference =>
@@ -1650,8 +1647,7 @@ public sealed partial class RelocationRuntimeTests
 
         await ZLinkSpotRetireTargetRuntime.ReleaseFinalRootAfterNormalizationAsync(
             stage,
-            authorityAlreadyNormalized: true,
-            commitNormalization: null,
+            static () => ValueTask.CompletedTask,
             reference =>
             {
                 Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
@@ -1686,9 +1682,10 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     static () =>
-                        ValueTask.FromResult(ZLinkAggregateCommitResult.GenerationExhausted),
+                        ValueTask.FromException(
+                            new ZLinkAuthorityGenerationExhaustedException("normalizing authority")
+                        ),
                     _ =>
                     {
                         deleted = true;
@@ -4987,7 +4984,7 @@ public sealed partial class RelocationRuntimeTests
                 DateTimeOffset.UtcNow
             )
             {
-                Relocation = request.ApplyRelocation(current: null),
+                Relocation = request.ApplyCommittedRelocation(current: null),
             };
         }
 

@@ -46,11 +46,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 var isConfirmation = phase switch
                 {
                     PrepareWrite.Claim => key == aggregateKey,
-                    PrepareWrite.Participant => key.Value.Contains(
-                        ":participant:",
-                        StringComparison.Ordinal
-                    ),
-                    _ => key.Value.Contains(":inventory:", StringComparison.Ordinal),
+                    PrepareWrite.Participant => key == aggregateKey,
+                    _ => key.Value.Contains(":page:", StringComparison.Ordinal),
                 };
                 if (!isConfirmation && key != aggregateKey)
                     return;
@@ -114,7 +111,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
             inspect.BeforeRead = (key, _) =>
             {
-                if (key.Value.Contains(":inventory:", StringComparison.Ordinal))
+                if (key.Value.Contains(":page:", StringComparison.Ordinal))
                     caller.Cancel();
                 return Task.CompletedTask;
             };
