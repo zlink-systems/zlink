@@ -102,7 +102,14 @@ for (const outcome of ['success', 'failure']) {
     try {
       await turn();
       assert.deepEqual(events, [
-        'committed', 'activating', 'publish', 'activated', 'open', 'cleaning', 'completed', 'clear'
+        'committed',
+        'activating',
+        'publish',
+        'activated',
+        'open',
+        'cleaning',
+        'completed',
+        'clear'
       ]);
       assert.equal(current.relocation, undefined);
     } finally {
@@ -110,7 +117,6 @@ for (const outcome of ['success', 'failure']) {
       const [result] = await settled;
       assert.equal(result.status, 'fulfilled');
     }
-
   });
 }
 
@@ -128,6 +134,17 @@ for (const phase of ['preparing', 'captured', 'prepared']) {
     let current = {
       kind: 'snapshot',
       storeVersion: { value: 'prepared' },
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n,
+      ownerId: fence.ownerId,
+      ownerLeaseGeneration: fence.ownerLeaseGeneration,
+      allocation: {
+        state: 'active',
+        objectKind: 'user_spot',
+        stableType: 'test',
+        descriptor: { meshName: 'mesh', rid: 'source' },
+        descriptorLifecycleGeneration: fence.nodeGeneration
+      },
       payload: Buffer.from('opaque'),
       relocation: {
         relocationId: '11111111-1111-1111-1111-111111111111',
@@ -165,14 +182,21 @@ for (const phase of ['preparing', 'captured', 'prepared']) {
         }
       })
     });
-    await runtime.releaseSourceAuthority({
-      participants: [
-        { key: member.value, objectKind: 'actor' },
-        { key: key.value, objectKind: 'user_spot' }
-      ],
-      memberships: []
-    });
-    assert.deepEqual(phases, ['aborted', undefined]);
+    await runtime.releaseSourceAuthority(
+      {
+        aggregateId: original.relocationId,
+        aggregateGeneration: 1n,
+        participants: [
+          { key: member.value, objectKind: 'actor' },
+          { key: key.value, objectKind: 'user_spot' }
+        ],
+        memberships: []
+      },
+      async () => {
+        phases.push('source restored');
+      }
+    );
+    assert.deepEqual(phases, ['aborted', 'source restored', undefined]);
   });
 }
 
