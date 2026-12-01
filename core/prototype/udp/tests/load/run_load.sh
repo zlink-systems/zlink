@@ -3,12 +3,26 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BUILD="${BUILD:-$ROOT/build-load}"
-JOB="${JOB:-/home/ulalax/kjobs/udp8}"
+JOB="${JOB:-/tmp/zlink-udp-load}"
 RUN_LOAD="${RUN_LOAD:-1}"
 RUN_AGE="${RUN_AGE:-0}"
 ONLY_PHASE="${ONLY_PHASE:-all}"
 ulimit -n 32768
 mkdir -p "$JOB/logs" "$JOB/csv"
+ACTIVE_PIDS=()
+cleanup() {
+    local pid
+    for pid in "${ACTIVE_PIDS[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    for pid in "${ACTIVE_PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+}
+forget_pid() {
+    local target="$1" pid kept=()
+    for pid in "${ACTIVE_PIDS[@]}"; do [[ "$pid" == "$target" ]] || kept+=("$pid"); done
+    ACTIVE_PIDS=("${kept[@]}")
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 host_activity() {
     python3 - <<'PYACT'
 import os, time, re
@@ -24,11 +38,13 @@ def sample():
 a=sample(); started=time.monotonic(); time.sleep(1); b=sample(); duration=time.monotonic()-started; hz=os.sysconf('SC_CLK_TCK'); hot=cc=ct=clients=servers=builds=0
 for pid,(comm,ticks,state) in b.items():
     if comm=='cc1plus': cc+=1
-    if comm=='ctest': ct+=1
     if comm=='udp_load_client': clients+=1
-    if comm=='zlink_udp_serve': servers+=1
     try: cmd=open(f'/proc/{pid}/cmdline','rb').read().replace(b'\0',b' ').decode(errors='ignore')
     except OSError: cmd=''
+    if (comm=='ctest' or 'testhost.dll' in cmd or 'run_cross.py' in cmd or
+        ('gradle-wrapper.jar' in cmd and re.search(r':[^ ]+:(test|integrationTest|contractTest)',cmd)) or
+        'surefirebooter' in cmd): ct+=1
+    if cmd.split(' ',1)[0].rsplit('/',1)[-1]=='zlink_udp_server': servers+=1
     old=a.get(pid)
     cpu_pct=0 if not old else (ticks-old[1])*100/hz/duration
     if comm=='cc1plus' or 'tsc -b' in cmd or re.search(r'(^|/)(cmake --build|ninja|make|javac|cargo build|mvn .*compile|gradle .*build)( |$)|dotnet build|npm (ci|install|pack|run (build|compile))|pnpm (install|build)|yarn (install|build)',cmd):
@@ -38,11 +54,13 @@ for pid,(comm,ticks,state) in b.items():
 print(cc,ct,hot,clients,servers,builds)
 PYACT
 }
+prebuild_waits=0
 while :; do
     read -r active_comp active_test active_hot active_clients active_servers active_builds <<<"$(host_activity)"
-    ((active_comp==0 && active_test==0 && active_clients==0 && active_builds==0)) && break
+    ((active_comp==0 && active_test==0 && active_clients==0 && active_servers==0 && active_builds==0 && active_hot<=3)) && break
+    if ((prebuild_waits>=360)); then echo "PREBUILD_HOST_NOT_CLEAN_TIMEOUT cc1plus=$active_comp ctest=$active_test build_processes=$active_builds load_clients=$active_clients udp_servers=$active_servers" >&2; exit 8; fi
     echo "WAIT_PREBUILD cc1plus=$active_comp ctest=$active_test build_processes=$active_builds hot_external_processes=$active_hot load_clients=$active_clients udp_servers=$active_servers $(date -Is)" >&2
-    sleep 20
+    sleep 20; ((prebuild_waits+=1))
 done
 cmake -S "$ROOT" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=sodium
 cmake --build "$BUILD" -j8
@@ -75,7 +93,7 @@ host_state() {
         printf 'ctest='; ps -eo comm | awk '$1=="ctest"{n++} END{print n+0}'
         printf 'build_processes='; ps -eo args | awk '/(^|[[:space:]])(cc1plus|ninja|make|javac|tsc -b|cargo build)([[:space:]]|$)|dotnet build|cmake --build/ && !/awk/ {n++} END{print n+0}'
         printf 'load_clients='; ps -eo comm | awk '$1=="udp_load_client"{n++} END{print n+0}'
-        printf 'udp_servers='; ps -eo comm | awk '$1=="zlink_udp_server"{n++} END{print n+0}'
+    printf 'udp_servers='; ps -eo args | awk '$1 ~ /(^|\/)zlink_udp_server$/ {n++} END{print n+0}'
         ps -eo pid,comm,pcpu,args --sort=-pcpu | head -20
         awk '/MemAvailable:/ {print}' /proc/meminfo
         grep '^Udp:' /proc/net/snmp
@@ -105,7 +123,7 @@ def count(name):
     n=0
     for x in os.listdir('/proc'):
         if not x.isdigit(): continue
-        try: n += open(f'/proc/{x}/comm').read().strip()==name
+        try: n += os.path.basename(open(f'/proc/{x}/cmdline','rb').read().split(b'\0',1)[0].decode(errors='ignore'))==name
         except OSError: pass
     return n
 def all_process_ticks():
@@ -134,7 +152,7 @@ def udp_stats(pid):
         return sockets,rxq,drops
     except OSError: return 0,0,0
 with open(path, 'w', newline='') as f:
-    w=csv.writer(f); w.writerow(['phase','elapsed_s','pid','role','cpu_pct_one_core','cpu_pct_machine','rss_kib','memavailable_kib','load1','cc1plus','ctest','udp_load_client','udp_sockets','udp_rx_queue_bytes','udp_socket_drops','udp_server_processes','other_hot_processes','build_processes'])
+    w=csv.writer(f); w.writerow(['phase','elapsed_s','pid','role','cpu_pct_one_core','cpu_pct_machine','rss_kib','memavailable_kib','load1','cc1plus','ctest','udp_load_client','udp_sockets','udp_rx_queue_bytes','udp_socket_drops','udp_server_processes','other_hot_processes','build_processes','cpu'])
     prev={p:cpu_ticks(p) for p in pids}; all_prev=all_process_ticks(); last=time.monotonic(); start=last
     while any(os.path.exists(f'/proc/{p}') for p in pids):
         time.sleep(1); now=time.monotonic(); dt=now-last
@@ -142,7 +160,7 @@ with open(path, 'w', newline='') as f:
         except (OSError, StopIteration, ValueError): mem=0
         try: load=float(open('/proc/loadavg').read().split()[0])
         except (OSError, ValueError): load=0
-        cc=count('cc1plus'); ct=count('ctest'); lc=count('udp_load_client'); us=count('zlink_udp_serve')
+        cc=count('cc1plus'); ct=count('ctest'); lc=count('udp_load_client'); us=count('zlink_udp_server')
         all_now=all_process_ticks(); builds=0
         for q,(name,ticks_now) in all_now.items():
             try: cmd=open(f'/proc/{q}/cmdline','rb').read().replace(b'\0',b' ').decode(errors='ignore')
@@ -163,19 +181,22 @@ with open(path, 'w', newline='') as f:
             old=prev.get(p); cpu=0 if old is None or dt<=0 else max(0,(cur-old)/ticks/dt*100)
             role=f'server{idx+1}' if idx < server_count else f'client{idx-server_count+1}'
             sockets,rxq,drops=udp_stats(p) if idx < server_count else (0,0,0)
-            w.writerow([label,round(now-start,3),p,role,round(cpu,3),round(cpu/cpus,3),rss_kib(p),mem,load,cc,ct,lc,sockets,rxq,drops,us,hot,builds])
+            try: assigned_cpu=int(open(f'/proc/{p}/status').read().split('Cpus_allowed_list:')[1].splitlines()[0].strip().split(',')[0].split('-')[0])
+            except (OSError,IndexError,ValueError): assigned_cpu=-1
+            w.writerow([label,round(now-start,3),p,role,round(cpu,3),round(cpu/cpus,3),rss_kib(p),mem,load,cc,ct,lc,sockets,rxq,drops,us,hot,builds,assigned_cpu])
         f.flush(); prev={p:cpu_ticks(p) for p in pids}; all_prev=all_now; last=now
 PY
 }
 
 wait_for_clean_host() {
-    local comp tests hot active_clients active_servers counts
+    local comp tests hot active_clients active_servers builds counts waits=0
     while :; do
         counts="$(host_activity)"
         read -r comp tests hot active_clients active_servers builds <<<"$counts"
-        if ((comp==0 && tests==0 && active_clients==0 && builds==0)); then return 0; fi
+        if ((comp==0 && tests==0 && active_clients==0 && active_servers==0 && builds==0 && hot<=3)); then return 0; fi
+        if ((waits>=360)); then echo "HOST_NOT_CLEAN_TIMEOUT cc1plus=$comp ctest=$tests build_processes=$builds hot_external_processes=$hot load_clients=$active_clients udp_servers=$active_servers" | tee -a "$JOB/logs/wait-host.log"; return 8; fi
         echo "WAIT_HOST_BUILD_TEST cc1plus=$comp ctest=$tests build_processes=$builds hot_external_processes=$hot load_clients=$active_clients udp_servers=$active_servers $(date -Is)" | tee -a "$JOB/logs/wait-host.log"
-        sleep 20
+        sleep 20; ((waits+=1))
     done
 }
 
@@ -196,6 +217,7 @@ run_phase_once() {
         local joined; local saved_ifs="$IFS"; IFS=,; joined="${local_ports[*]}"; IFS="$saved_ifs"
         ZLINK_UDP_SERVER_METRICS="$JOB/csv/server-${suffix}-${p}.csv" taskset -c "${AVAILABLE_CPUS[p]}" \
             "$BUILD/zlink_udp_server" "$joined" "$PROTOCOL" "$KEY" 60 >"$JOB/logs/server-${suffix}-${p}.log" 2>&1 & server_pids+=("$!")
+        ACTIVE_PIDS+=("${server_pids[-1]}")
     done
     sleep 2
     for p in "${server_pids[@]}"; do
@@ -212,50 +234,48 @@ run_phase_once() {
     for ((g=0;g<GENERATOR_PROCESSES;++g)); do
         n=$base_per; ((g<extra)) && ((n+=1))
         ((n==0)) && continue
-        taskset -c "${AVAILABLE_CPUS[$((processes + g % generator_cpu_count))]}" "$BUILD/udp_load_client" --ports "$port_arg" --clients "$n" --client-id-base "$((100000+g*20000))" \
+        local client_index_base=$((g*base_per + (g<extra ? g : extra)))
+        taskset -c "${AVAILABLE_CPUS[$((processes + g % generator_cpu_count))]}" "$BUILD/udp_load_client" --ports "$port_arg" --clients "$n" --client-id-base "$((100000+client_index_base))" \
             --duration 80 --ramp-seconds 20 --idle-percent 70 --hz20-percent 20 --hz60-percent 10 --unreliable-bytes 64 --reliable-bytes 256 --reliable-ms 1000 \
-            --csv "$JOB/csv/client-${suffix}-${g}.csv" >"$JOB/logs/client-${suffix}-${g}.log" 2>&1 & client_pids+=("$!")
+            --csv "$JOB/csv/client-${suffix}-${g}.csv" >"$JOB/logs/client-${suffix}-${g}.log" 2>&1 & client_pids+=("$!"); ACTIVE_PIDS+=("${client_pids[-1]}")
     done
-    sample_processes "$suffix" "$JOB/csv/process-${suffix}.csv" "${#server_pids[@]}" "${AVAILABLE_CPUS[$((${#AVAILABLE_CPUS[@]}-1))]}" "${server_pids[@]}" "${client_pids[@]}" & local sampler_pid=$!
+    sample_processes "$suffix" "$JOB/csv/process-${suffix}.csv" "${#server_pids[@]}" "${AVAILABLE_CPUS[$((${#AVAILABLE_CPUS[@]}-1))]}" "${server_pids[@]}" "${client_pids[@]}" & local sampler_pid=$!; ACTIVE_PIDS+=("$sampler_pid")
     local stopped=0
     while :; do
         local alive=0; for p in "${client_pids[@]}"; do kill -0 "$p" 2>/dev/null && ((alive+=1)); done
         ((alive==0)) && break
+        for p in "${server_pids[@]}"; do local ps_state; ps_state="$(ps -o stat= -p "$p" 2>/dev/null || true)"; if [[ -z "$ps_state" || "$ps_state" == Z* ]]; then echo "server exited during measurement pid=$p phase=$suffix" >&2; return 11; fi; done
         if (( $(awk '/MemAvailable:/ {print $2}' /proc/meminfo) < 6291456 )); then
             stopped=1; for p in "${client_pids[@]}"; do kill -INT "$p" 2>/dev/null || true; done; break
         fi
         sleep 1
     done
     local client_status=0
-    for p in "${client_pids[@]}"; do wait "$p" || client_status=$?; done
+    for p in "${client_pids[@]}"; do wait "$p" || client_status=$?; forget_pid "$p"; done
     kill -INT "${server_pids[@]}" 2>/dev/null || true
-    for p in "${server_pids[@]}"; do wait "$p" || true; done
-    wait "$sampler_pid" || true
+    local server_status=0
+    for p in "${server_pids[@]}"; do wait "$p" || server_status=$?; forget_pid "$p"; done
+    wait "$sampler_pid" || true; forget_pid "$sampler_pid"
     host_state "${suffix}-after" "$JOB/logs/state-${suffix}-after.log"
     if ((stopped)); then echo "STOPPED_MEMAVAILABLE_BELOW_6G phase=$suffix" | tee -a "$JOB/logs/stop-$suffix.log"; fi
-    python3 - "$JOB" "$suffix" "$label" <<'PYAGG'
-import csv, glob, sys
-job,suffix,label=sys.argv[1:]
-paths=sorted(glob.glob(f'{job}/csv/client-{suffix}-*.csv'))
-rows=[]
-for path in paths:
-    with open(path,newline='') as f: rows.append(list(csv.DictReader(f)))
-if rows and rows[0]:
-    fields=list(rows[0][0].keys())
-    with open(f'{job}/load-{label}.csv','w',newline='') as f:
-        w=csv.DictWriter(f,fieldnames=fields); w.writeheader()
-        for idx in range(min(map(len,rows))):
-            out={k:rows[0][idx][k] for k in fields}
-            for k in fields:
-                if k in ('elapsed_s','state_age_p95_us','state_age_p99_us'): continue
-                out[k]=str(sum(int(float(r[idx][k])) for r in rows))
-            w.writerow(out)
-PYAGG
+    if ! python3 "$ROOT/tests/load/summarize.py" "$JOB" "$suffix" "$label" "$clients"; then
+        echo "AGGREGATION_OR_TARGET_FAILED phase=$suffix" >&2
+        return 12
+    fi
     local overlap high_cpu
-    overlap="$(awk -F, -v n="$GENERATOR_PROCESSES" 'NR>1 && ($10>0 || $11>0 || $12>n || $18>0){bad++} END{print bad+0}' "$JOB/csv/process-${suffix}.csv")"
-    high_cpu="$(awk -F, '$4 ~ /^client/ && $2>=20 && $2<=80 && $5>=80 {bad++} END{print bad+0}' "$JOB/csv/process-${suffix}.csv")"
-    if ((overlap>0)); then return 9; fi
+    overlap="$(awk -F, -v n="$GENERATOR_PROCESSES" -v s="$processes" 'NR>1 && ($10>0 || $11>0 || $12>n || $16!=s || $17>3 || $18>0){bad++} END{print bad+0}' "$JOB/csv/process-${suffix}.csv")"
+    if ! high_cpu="$(python3 - "$JOB/csv/process-${suffix}.csv" <<'PYCPU'
+import csv,sys
+groups={}
+for r in csv.DictReader(open(sys.argv[1])):
+    if r['role'].startswith('client') and 20 <= float(r['elapsed_s']) <= 80:
+        key=(r['elapsed_s'],r['cpu']); groups[key]=groups.get(key,0)+float(r['cpu_pct_one_core'])
+print(sum(v>=80 for v in groups.values()))
+PYCPU
+)"; then echo "CPU aggregation failed phase=$suffix" >&2; return 12; fi
+    if ((server_status!=0 && server_status!=130 && server_status!=143)); then echo "server exit status=$server_status phase=$suffix" >&2; return 11; fi
     if ((high_cpu>0)); then return 10; fi
+    if ((overlap>0)); then return 9; fi
     return "$client_status"
 }
 
@@ -270,7 +290,7 @@ run_phase() {
         run_phase_once "$clients" "$processes" "$base" "$label" "$attempt" || status=$?
         if ((status==9)); then
             echo "INVALID_OVERLAP phase=$label attempt=$attempt; retrying" | tee -a "$JOB/logs/retries.log"
-            ((attempt+=1)); status=0; continue
+            ((attempt+=1)); status=0; ((attempt<=3)) || return 9; continue
         fi
         if ((status==10)); then
             local generator_cpu_count=$(( ${#AVAILABLE_CPUS[@]} - processes - 1 ))
@@ -279,7 +299,7 @@ run_phase() {
             if ((GENERATOR_PROCESSES < max_clients)); then
                 local next=$((GENERATOR_PROCESSES * 2)); ((next>max_clients)) && next=$max_clients
                 echo "INVALID_GENERATOR_CPU phase=$label clients=$GENERATOR_PROCESSES; retrying with $next" | tee -a "$JOB/logs/retries.log"
-                GENERATOR_PROCESSES=$next; ((attempt+=1)); status=0; continue
+                GENERATOR_PROCESSES=$next; ((attempt+=1)); status=0; ((attempt<=3)) || return 10; continue
             fi
             echo "INVALID_GENERATOR_CPU_LIMIT phase=$label clients=$GENERATOR_PROCESSES" | tee -a "$JOB/logs/retries.log"
             return 10
@@ -309,35 +329,38 @@ if [[ "$RUN_AGE" == 1 ]]; then
         latency_ms="$(awk -v rtt="$rtt" 'BEGIN {printf "%.1f",rtt/2}')"
         for loss in 1 5; do
             label="age-rtt${rtt}-loss${loss}"
-            ZLINK_UDP_SIMULATOR_LATENCY_MS="$latency_ms" \
-            ZLINK_UDP_SERVER_METRICS="$JOB/csv/server-${label}.csv" \
-            ZLINK_UDP_SERVER_AGE_CSV="$JOB/load-${label}-raw.csv" \
-                "$BUILD/zlink_udp_server" "$age_port" "$PROTOCOL" "$KEY" 60 >"$JOB/logs/server-${label}.log" 2>&1 & age_server=$!
-            sleep 2
-            "$BUILD/udp_load_client" --ports "127.0.0.1:$age_port" --clients 1 --duration 65 --ramp-seconds 1 \
-                --idle-percent 0 --hz20-percent 0 --hz60-percent 100 --unreliable-bytes 64 --reliable-bytes 256 --reliable-ms 1000 \
-                --sim-rtt-ms "$rtt" --sim-loss-percent "$loss" --csv "$JOB/csv/client-${label}.csv" \
-                >"$JOB/logs/client-${label}.log" 2>&1 & age_client=$!
-            sample_processes "$label" "$JOB/csv/process-${label}.csv" 1 "${AVAILABLE_CPUS[${#AVAILABLE_CPUS[@]}-1]}" "$age_server" "$age_client" & age_sampler=$!
-            wait "$age_client"
-            wait "$age_sampler"
-            kill -INT "$age_server" 2>/dev/null || true; wait "$age_server" || true
-            python3 - "$JOB/load-${label}-raw.csv" "$JOB/load-${label}.csv" "$rtt" "$loss" <<'PYAGE'
-import csv, math, sys
-src, dst, rtt, loss = sys.argv[1:]
-rows=[]
-with open(src, newline='') as f:
-    for row in csv.DictReader(f):
-        if float(row['elapsed_s']) >= 6:
-            rows.append(int(row['state_age_us']))
-rows.sort()
-def percentile(p):
-    if not rows: return ''
-    return rows[math.ceil(p*len(rows))-1]
-with open(dst,'w',newline='') as f:
-    w=csv.writer(f); w.writerow(['rtt_ms','loss_percent','samples','state_age_p95_us','state_age_p99_us'])
-    w.writerow([rtt,loss,len(rows),percentile(.95),percentile(.99)])
-PYAGE
+            age_attempt=1
+            while :; do
+                wait_for_clean_host
+                suffix="${label}-attempt${age_attempt}"
+                ZLINK_UDP_SIMULATOR_LATENCY_MS="$latency_ms" ZLINK_UDP_SIMULATOR_LOSS_PERCENT="$loss" \
+                ZLINK_UDP_SERVER_METRICS="$JOB/csv/server-${suffix}.csv" \
+                ZLINK_UDP_SERVER_AGE_CSV="$JOB/load-${suffix}-raw.csv" \
+                    "$BUILD/zlink_udp_server" "$age_port" "$PROTOCOL" "$KEY" 60 >"$JOB/logs/server-${suffix}.log" 2>&1 & age_server=$!; ACTIVE_PIDS+=("$age_server")
+                sleep 2
+                "$BUILD/udp_load_client" --ports "127.0.0.1:$age_port" --clients 1 --duration 65 --ramp-seconds 1 \
+                    --idle-percent 0 --hz20-percent 0 --hz60-percent 100 --unreliable-bytes 64 --reliable-bytes 256 --reliable-ms 1000 \
+                    --sim-rtt-ms "$rtt" --sim-loss-percent "$loss" --csv "$JOB/csv/client-${suffix}.csv" \
+                    >"$JOB/logs/client-${suffix}.log" 2>&1 & age_client=$!; ACTIVE_PIDS+=("$age_client")
+                sample_processes "$label" "$JOB/csv/process-${suffix}.csv" 1 "${AVAILABLE_CPUS[${#AVAILABLE_CPUS[@]}-1]}" "$age_server" "$age_client" & age_sampler=$!; ACTIVE_PIDS+=("$age_sampler")
+                client_status=0; wait "$age_client" || client_status=$?
+                client_end="$(python3 -c 'import time; print(f"{time.monotonic():.9f}")')"
+                forget_pid "$age_client"
+                kill -INT "$age_server" 2>/dev/null || true
+                server_status=0; wait "$age_server" || server_status=$?
+                forget_pid "$age_server"
+                wait "$age_sampler" || true; forget_pid "$age_sampler"
+                ((client_status==0)) || exit "$client_status"
+                ((server_status==0 || server_status==130 || server_status==143)) || { echo "age server exit status=$server_status phase=$suffix" >&2; exit 11; }
+                overlap="$(awk -F, 'NR>1 && ($12!=1 || $16!=1){bad++} END{print bad+0}' "$JOB/csv/process-${suffix}.csv")"
+                if ((overlap>0)); then
+                    echo "INVALID_AGE_OVERLAP phase=$label attempt=$age_attempt; retrying" | tee -a "$JOB/logs/retries.log"
+                    ((age_attempt+=1)); ((age_attempt<=3)) || exit 9
+                    continue
+                fi
+                python3 "$ROOT/tests/load/summarize.py" "$JOB/load-${suffix}-raw.csv" "$JOB/load-${label}.csv" age "$rtt" "$loss" "$client_end" "$JOB/csv/client-${suffix}.csv"
+                break
+            done
             ((age_port+=1))
         done
     done

@@ -122,12 +122,11 @@ public:
         if (workload && elapsed_ms >= next_reliable_ms_) {
             std::vector<uint8_t> body(std::max<size_t>(reliable_size, 8));
             const auto sent = Micros(now); std::memcpy(body.data(), &sent, sizeof sent);
-            SendMessageBytes(ReliableChannel, body); next_reliable_ms_ += reliable_ms;
+            SendMessageBytes(ReliableChannel, body); next_reliable_ms_ = elapsed_ms + reliable_ms;
         }
     }
     void MarkStart(Clock::time_point t) { started_ = t; }
     void Disconnect() { if (client_) client_->Disconnect(); }
-    void SampleAge(uint64_t now_us) { if (latest_state_us_ && now_us >= latest_state_us_) ages_us_.push_back(now_us - latest_state_us_); }
     bool CurrentAge(uint64_t now_us, uint64_t &age) const {
         if (!latest_state_us_ || now_us < latest_state_us_) return false;
         age = now_us - latest_state_us_; return true;
@@ -136,7 +135,6 @@ public:
     uint64_t request_submit=0, request_tx=0, challenge_rx=0, response_submit=0, response_tx=0, connected_events=0, send_errors=0, adapter_drops=0;
     bool request_client_sent=false, challenge_client_received=false, challenge_client_on_time=false, response_client_sent=false;
     int failure_reason = 0;
-    std::vector<uint64_t> ages_us_;
 private:
     bool Start() {
         start_attempted_ = true;
@@ -157,9 +155,9 @@ private:
         return true;
     }
     bool SendMessageBytes(int channel, const std::vector<uint8_t> &bytes) {
-        if (!client_->CanSendMessage(channel)) return false;
+        if (!client_->CanSendMessage(channel)) { ++send_errors; return false; }
         auto *m = static_cast<zlink_udp::PayloadMessage *>(client_->CreateMessage(zlink_udp::PayloadMessageType));
-        if (!m) return false; m->bytes = bytes; client_->SendMessage(channel, m); ++tx_messages_; return true;
+        if (!m) { ++send_errors; return false; } m->bytes = bytes; client_->SendMessage(channel, m); ++tx_messages_; return true;
     }
     void Send(const yojimbo::Address &to, const uint8_t *data, int size) {
         auto ip = boost::asio::ip::address_v4::bytes_type{to.GetAddress4()[0], to.GetAddress4()[1], to.GetAddress4()[2], to.GetAddress4()[3]};
@@ -193,11 +191,6 @@ private:
     Clock::time_point connect_started_ = Clock::now();
 };
 
-uint64_t Percentile(std::vector<uint64_t> values, double p) {
-    if (values.empty()) return 0;
-    std::sort(values.begin(), values.end());
-    return values[static_cast<size_t>((values.size() - 1) * p)];
-}
 }
 
 int main(int argc, char **argv) {
@@ -208,11 +201,11 @@ int main(int argc, char **argv) {
     std::vector<std::string> servers; for (size_t i = 0, j; i < o.ports.size(); i = j + 1) { j = o.ports.find(',', i); if (j == std::string::npos) j = o.ports.size(); servers.push_back(o.ports.substr(i, j - i)); if (j == o.ports.size()) break; }
     boost::asio::io_context io; std::vector<std::unique_ptr<LoadClient>> clients; clients.reserve(o.clients);
     try { for (size_t i = 0; i < o.clients; ++i) clients.emplace_back(new LoadClient(io, servers[(o.client_id_base + i) % servers.size()], o.client_id_base + i, o)); }
-    catch (const std::exception &e) { std::fprintf(stderr, "client creation failed after %zu: %s\n", clients.size(), e.what()); ShutdownYojimbo(); return 3; }
-    std::ofstream csv(o.csv); if (!csv) { std::fprintf(stderr, "cannot open csv %s\n", o.csv.c_str()); return 4; }
-    csv << "elapsed_s,clients,connected,connect_failures,disconnects,rx_packets,tx_packets,rx_messages,tx_messages,state_age_p95_us,state_age_p99_us,request_submit,request_tx,challenge_rx,response_submit,response_tx,connected_events,request_timeout,response_timeout,send_errors,receive_errors,adapter_drops,request_clients_sent,challenge_clients_received,challenge_clients_on_time,response_clients_sent\n";
+    catch (const std::exception &e) { std::fprintf(stderr, "client creation failed after %zu: %s\n", clients.size(), e.what()); clients.clear(); ShutdownYojimbo(); return 3; }
+    std::ofstream csv(o.csv); if (!csv) { std::fprintf(stderr, "cannot open csv %s\n", o.csv.c_str()); clients.clear(); ShutdownYojimbo(); return 4; }
+    csv << "elapsed_s,clients,connected,connect_failures,disconnects,rx_packets,tx_packets,rx_messages,tx_messages,request_submit,request_tx,challenge_rx,response_submit,response_tx,connected_events,request_timeout,response_timeout,send_errors,receive_errors,adapter_drops,request_clients_sent,challenge_clients_received,challenge_clients_on_time,response_clients_sent\n";
     std::ofstream raw_age;
-    if (!o.age_raw_csv.empty()) { raw_age.open(o.age_raw_csv); if (!raw_age) { std::fprintf(stderr, "cannot open raw age csv %s\n", o.age_raw_csv.c_str()); return 4; } raw_age << "elapsed_s,client_index,state_age_us\n"; }
+    if (!o.age_raw_csv.empty()) { raw_age.open(o.age_raw_csv); if (!raw_age) { std::fprintf(stderr, "cannot open raw age csv %s\n", o.age_raw_csv.c_str()); clients.clear(); ShutdownYojimbo(); return 4; } raw_age << "elapsed_s,client_index,state_age_us\n"; }
     const auto origin = Clock::now(); for (size_t i = 0; i < clients.size(); ++i) clients[i]->MarkStart(origin);
     uint64_t rx_messages = 0, tx_messages = 0;
     auto last_sample = origin; auto next = origin; auto next_age_sample = origin; unsigned second = 0;
@@ -229,7 +222,6 @@ int main(int argc, char **argv) {
         if ((o.simulator_rtt_ms || o.simulator_loss_percent) && now >= next_age_sample) {
             const auto age_time = Micros(now);
             for (size_t i = 0; i < ramped; ++i) {
-                clients[i]->SampleAge(age_time);
                 uint64_t age=0;
                 if (raw_age && clients[i]->CurrentAge(age_time, age))
                     raw_age << std::chrono::duration<double>(now-origin).count() << ',' << i << ',' << age << '\n';
@@ -237,12 +229,11 @@ int main(int argc, char **argv) {
             next_age_sample = now + std::chrono::microseconds(16667);
         }
         if (now - last_sample >= std::chrono::seconds(1)) {
-            std::vector<uint64_t> ages;
             uint64_t rx = 0, tx = 0, connected = 0, failures = 0, disconnects = 0;
-            for (auto &c : clients) { rx += c->TakeRxPackets(); tx += c->TakeTxPackets(); connected += c->connected_now; failures += c->failures; disconnects += c->disconnects; rx_messages += c->rx_messages_; tx_messages += c->tx_messages_; c->rx_messages_ = c->tx_messages_ = 0; ages.insert(ages.end(), c->ages_us_.begin(), c->ages_us_.end()); c->ages_us_.clear(); }
+            for (auto &c : clients) { rx += c->TakeRxPackets(); tx += c->TakeTxPackets(); connected += c->connected_now; failures += c->failures; disconnects += c->disconnects; rx_messages += c->rx_messages_; tx_messages += c->tx_messages_; c->rx_messages_ = c->tx_messages_ = 0; }
             uint64_t req_submit=0, req_tx=0, challenges=0, resp_submit=0, resp_tx=0, connected_events=0, req_timeout=0, resp_timeout=0, send_errors=0, receive_errors=0, adapter_drops=0, req_clients=0, challenge_clients=0, challenge_ontime=0, response_clients=0;
             for (auto &c : clients) { req_submit+=c->request_submit; req_tx+=c->request_tx; challenges+=c->challenge_rx; resp_submit+=c->response_submit; resp_tx+=c->response_tx; connected_events+=c->connected_events; send_errors+=c->send_errors; receive_errors+=c->ReceiveErrors(); adapter_drops+=c->AdapterDrops(); req_clients+=c->request_client_sent; challenge_clients+=c->challenge_client_received; challenge_ontime+=c->challenge_client_on_time; response_clients+=c->response_client_sent; if(c->failure_reason==yojimbo::YOJIMBO_CLIENT_DISCONNECT_REASON_CONNECTION_REQUEST_TIMED_OUT)++req_timeout; if(c->failure_reason==yojimbo::YOJIMBO_CLIENT_DISCONNECT_REASON_CONNECTION_RESPONSE_TIMED_OUT)++resp_timeout; }
-            csv << ++second << ',' << ramped << ',' << connected << ',' << failures << ',' << disconnects << ',' << rx << ',' << tx << ',' << rx_messages << ',' << tx_messages << ',' << Percentile(ages,.95) << ',' << Percentile(ages,.99) << ',' << req_submit << ',' << req_tx << ',' << challenges << ',' << resp_submit << ',' << resp_tx << ',' << connected_events << ',' << req_timeout << ',' << resp_timeout << ',' << send_errors << ',' << receive_errors << ',' << adapter_drops << ',' << req_clients << ',' << challenge_clients << ',' << challenge_ontime << ',' << response_clients << '\n';
+            csv << ++second << ',' << ramped << ',' << connected << ',' << failures << ',' << disconnects << ',' << rx << ',' << tx << ',' << rx_messages << ',' << tx_messages << ',' << req_submit << ',' << req_tx << ',' << challenges << ',' << resp_submit << ',' << resp_tx << ',' << connected_events << ',' << req_timeout << ',' << resp_timeout << ',' << send_errors << ',' << receive_errors << ',' << adapter_drops << ',' << req_clients << ',' << challenge_clients << ',' << challenge_ontime << ',' << response_clients << '\n';
             csv.flush(); rx_messages = tx_messages = 0; last_sample = now;
         }
         next += std::chrono::microseconds(16667); std::this_thread::sleep_until(next);

@@ -17,7 +17,6 @@
 #include <chrono>
 #include <fstream>
 #include <boost/asio/signal_set.hpp>
-#include <sys/socket.h>
 
 using boost::asio::ip::udp;
 namespace {
@@ -59,13 +58,15 @@ public:
           adapter_([this](const yojimbo::Address &to, const uint8_t *data, int size){ Send(to,data,size); }),
           server_(yojimbo::GetDefaultAllocator(), key, yojimbo::Address("127.0.0.1", port), ServerConfig(protocol), adapter_, zlink_udp::Now()),
           port_(port), amplification_probe_(amplification_probe) {
-        const int requested = RequestedReceiveBufferBytes;
-        const int set_result = ::setsockopt(socket_.native_handle(), SOL_SOCKET, SO_RCVBUF, &requested, sizeof(requested));
-        int actual = 0; socklen_t actual_size = sizeof(actual);
-        const int get_result = ::getsockopt(socket_.native_handle(), SOL_SOCKET, SO_RCVBUF, &actual, &actual_size);
-        std::fprintf(stderr, "SO_RCVBUF port=%u requested=%d actual=%d setsockopt=%d getsockopt=%d%s\n",
-                     port_, requested, get_result == 0 ? actual : -1, set_result, get_result,
-                     get_result == 0 && actual < requested ? " capped" : "");
+        boost::system::error_code buffer_error;
+        socket_.set_option(boost::asio::socket_base::receive_buffer_size(RequestedReceiveBufferBytes), buffer_error);
+        boost::asio::socket_base::receive_buffer_size actual_option;
+        boost::system::error_code query_error;
+        socket_.get_option(actual_option, query_error);
+        const int actual = query_error ? -1 : actual_option.value();
+        std::fprintf(stderr, "SO_RCVBUF port=%u requested=%d actual=%d set_error=%d get_error=%d%s\n",
+                     port_, RequestedReceiveBufferBytes, actual, buffer_error.value(), query_error.value(),
+                     actual >= 0 && actual < RequestedReceiveBufferBytes ? " capped" : "");
         started_ = server_.Start(yojimbo::MaxClients); if(started_){server_.SetLatency(static_cast<float>(SimulatorLatencyMs())); server_.SetPacketLoss(static_cast<float>(SimulatorLossPercent())); Receive(); Tick();}
 #ifdef ZLINK_UDP_AUTH_MUTATION_INFLATE
         if(amplification_probe){ traffic_[MakeTrafficKey(std::array<uint8_t,4>{127,0,0,1}.data(),9)].first=1; const uint8_t byte=0; Send(yojimbo::Address(127,0,0,1,9),&byte,1); }
@@ -167,7 +168,7 @@ private:
                     std::chrono::steady_clock::now().time_since_epoch()).count());
                 const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-metrics_origin).count();
                 for (int i=0;i<yojimbo::MaxClients;i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
-                    age_metrics_file << elapsed << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
+                    age_metrics_file << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
             }
             server_.SendPackets();
             if (metrics_file) {
@@ -205,16 +206,20 @@ int main(int argc,char **argv) {
     if(!InitializeYojimbo())return 2;
     metrics_origin = std::chrono::steady_clock::now();
     if (const char *path=std::getenv("ZLINK_UDP_SERVER_METRICS")) { metrics_file.open(path, std::ios::out | std::ios::trunc); metrics_file << "elapsed_s,port,tick_ns,rx_packets,tx_packets,connections,request_rx,challenge_tx,response_rx,connected_events,adapter_drops,adapter_peak_queue,receive_errors,send_errors\n"; }
-    if (const char *path=std::getenv("ZLINK_UDP_SERVER_AGE_CSV")) { age_metrics_file.open(path, std::ios::out | std::ios::trunc); age_metrics_file << "elapsed_s,port,client_index,state_age_us\n"; }
+    if (const char *path=std::getenv("ZLINK_UDP_SERVER_AGE_CSV")) { age_metrics_file.open(path, std::ios::out | std::ios::trunc); age_metrics_file << "elapsed_s,monotonic_s,port,client_index,state_age_us\n"; }
     boost::asio::io_context io;
     boost::asio::signal_set signals(io, SIGINT, SIGTERM);
     std::vector<uint16_t> ports;
-    char *save = nullptr;
-    for (char *part = ::strtok_r(argv[1], ",", &save); part; part = ::strtok_r(nullptr, ",", &save)) {
-        const unsigned port = static_cast<unsigned>(std::strtoul(part, nullptr, 10));
+    const std::string port_list(argv[1]);
+    for (size_t begin = 0; begin <= port_list.size();) {
+        const size_t end = port_list.find(',', begin);
+        const auto part = port_list.substr(begin, end == std::string::npos ? end : end - begin);
+        const unsigned port = static_cast<unsigned>(std::strtoul(part.c_str(), nullptr, 10));
         if (!port || port > 65535) return 64;
         for (const auto existing : ports) if (existing == port) return 64;
         ports.push_back(static_cast<uint16_t>(port));
+        if (end == std::string::npos) break;
+        begin = end + 1;
     }
     if (ports.empty()) return 64;
     std::vector<std::unique_ptr<UdpServer>> servers;
