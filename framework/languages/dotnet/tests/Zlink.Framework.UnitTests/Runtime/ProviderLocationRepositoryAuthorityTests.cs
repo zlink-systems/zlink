@@ -6733,7 +6733,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             targetOwner
         )
         {
-            Relocation = relocation,
+            Relocation = relocation with { Phase = ServiceWireCodec.RelocationPhase.Prepared },
         };
         var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(request)
@@ -6742,7 +6742,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         provider.ThrowAfterNextWrite = true;
         provider.BlockWritesAfterThrownResponse = true;
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await repository.CommitAggregateAsync(prepared.Fence)
+            await repository.CommitAggregateAsync(
+                prepared.Fence,
+                [],
+                default,
+                new(createRequest.Key, 1)
+            )
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         Assert.IsType<IOException>(failure.InnerException);
@@ -6769,7 +6774,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         provider.BlockWrites = false;
         Assert.Equal(
             ZLinkAggregateCommitResult.AlreadyCommitted,
-            await repository.CommitAggregateAsync(prepared.Fence)
+            await repository.CommitAggregateAsync(
+                prepared.Fence,
+                [],
+                default,
+                new(createRequest.Key, 1)
+            )
         );
         var normalized = Assert
             .IsType<ZLinkAuthorityReadResult.Found>(

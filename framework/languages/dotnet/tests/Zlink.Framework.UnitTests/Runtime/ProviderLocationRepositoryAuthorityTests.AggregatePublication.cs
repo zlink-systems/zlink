@@ -121,7 +121,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         if (requestCount >= 1600)
         {
             await Assert.ThrowsAsync<ZLinkRelocationReplyBatchLimitException>(() =>
-                repository.CommitAggregateAsync(prepared.Fence, replies, default).AsTask()
+                repository
+                    .CommitAggregateAsync(prepared.Fence, replies, default, new(participant.Key, 1))
+                    .AsTask()
             );
             Assert.Empty(
                 await repository.ReadRelocationRepliesAsync(aggregate.AggregateId, default)
@@ -139,7 +141,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.Equal(
             ZLinkAggregateCommitResult.Committed,
-            await repository.CommitAggregateAsync(prepared.Fence, replies, default)
+            await repository.CommitAggregateAsync(
+                prepared.Fence,
+                replies,
+                default,
+                new(participant.Key, 1)
+            )
         );
         Assert.NotNull(commit);
         var rows = await repository.ReadRelocationRepliesAsync(aggregate.AggregateId, default);
@@ -293,7 +300,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             }
         };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var targetCommit = repository.CommitAggregateAsync(prepared.Fence, timeout.Token).AsTask();
+        var targetCommit = repository
+            .CommitAggregateAsync(prepared.Fence, [], timeout.Token, new(participant.Key, 1))
+            .AsTask();
         try
         {
             await targetWriting.Task.WaitAsync(timeout.Token);

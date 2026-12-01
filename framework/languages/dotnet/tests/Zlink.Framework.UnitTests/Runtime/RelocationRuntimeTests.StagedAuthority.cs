@@ -160,7 +160,18 @@ public sealed partial class RelocationRuntimeTests
                     ),
                 },
             };
-            authority.Seed(spot.AuthorityKey, committed);
+            authority.Seed(
+                spot.AuthorityKey,
+                publication == StagedAuthorityPublication.WrongAttempt
+                    ? committed with
+                    {
+                        Relocation = committed.Relocation! with
+                        {
+                            Target = committed.Relocation.Target! with { AttemptGeneration = 1 },
+                        },
+                    }
+                    : committed
+            );
             authority.Seed(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey("outside-stage"),
                 committed
@@ -171,14 +182,6 @@ public sealed partial class RelocationRuntimeTests
                 {
                     Allocation = committed.Allocation with { ObjectKind = actor.ObjectKind },
                 };
-                if (publication == StagedAuthorityPublication.WrongAttempt)
-                    member = member with
-                    {
-                        Relocation = member.Relocation! with
-                        {
-                            Target = member.Relocation.Target! with { AttemptGeneration = 1 },
-                        },
-                    };
                 if (publication == StagedAuthorityPublication.UnchangedOwnerGeneration)
                     member = member with
                     {
@@ -194,7 +197,7 @@ public sealed partial class RelocationRuntimeTests
             );
             var fence = new ZLinkAggregateFence(
                 stage.Envelope.AggregateId,
-                stage.TargetAttemptGeneration
+                stage.Envelope.AggregateGeneration
             );
             Assert.True(target.TryTrackStage(fence, stage));
 
@@ -251,7 +254,12 @@ public sealed partial class RelocationRuntimeTests
                 Assert.False(stage.HasAuthorityPublication);
                 Assert.Equal(0, Volatile.Read(ref stage.AuthorityPublished));
             }
-            Assert.Equal(new[] { spot.AuthorityKey, actor.AuthorityKey }, authorityReads.ToArray());
+            Assert.Equal(
+                publication == StagedAuthorityPublication.WrongAttempt
+                    ? new[] { spot.AuthorityKey }
+                    : new[] { spot.AuthorityKey, actor.AuthorityKey },
+                authorityReads.ToArray()
+            );
         }
         finally
         {
