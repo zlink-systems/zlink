@@ -42,6 +42,21 @@ struct relocation_payload_manifest_t
  * checksum, which covers the concatenated canonical bytes of the
  * pre-boundary relay batch as the records stream in. */
 using relocation_crc32c_accumulator_t = zlink::framework::detail::crc32c_accumulator_t;
+inline constexpr std::uint64_t first_target_attempt_generation = 1;
+
+class relocation_boundary_checksum_t
+{
+  public:
+    void add (const protocol::relocation_data_t &record)
+    {
+        _accumulator.update (record.record.canonical_bytes);
+    }
+
+    std::uint32_t value () const noexcept { return _accumulator.value (); }
+
+  private:
+    relocation_crc32c_accumulator_t _accumulator;
+};
 
 /* The number of chunks one payload occupies under the effective chunk
  * limit.  An empty payload still occupies zero chunks; the manifest then

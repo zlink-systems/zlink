@@ -279,6 +279,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_relocation_inventory (aggregate_fence_t fence, std::string digest) override;
 
+    task_t<bool> delete_relocation_inventory (aggregate_fence_t fence) override;
+
     task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) override;
 
     task_t<std::int64_t>

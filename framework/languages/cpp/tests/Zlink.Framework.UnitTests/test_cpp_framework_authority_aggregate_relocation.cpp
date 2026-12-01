@@ -114,6 +114,23 @@ TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
         EXPECT_EQ (read->size (), participants.size ());
         EXPECT_FALSE (
           repository.read_relocation_inventory (fence, std::string (64, '0')).result ().value ());
+        auto other_generation = fence;
+        other_generation.aggregate_generation *= 10;
+        ASSERT_TRUE (repository.seal_relocation_inventory (other_generation, digest, participants)
+                       .result ()
+                       .value ());
+        ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
+        EXPECT_TRUE (
+          repository.read_relocation_inventory (other_generation, digest).result ().value ());
+        const auto prefix =
+          "zlink:v11:aggregate-inventory:" + aggregate_inventory::key_suffix (fence) + ":";
+        std::optional<store_scan_cursor_t> cursor;
+        do {
+            const auto page = std::get<store_scan_page_t> (
+              provider.scan ({prefix, cursor, 100}).result ().value ());
+            EXPECT_TRUE (page.items.empty ());
+            cursor = page.next_cursor;
+        } while (cursor);
     }
 }
 
@@ -921,6 +938,30 @@ class SpotWideAuthorityRelocation : public ActorAuthorityRelocation
         EXPECT_EQ (read ().owner.owner_id, target.owner.owner_id);
     }
 };
+
+TEST_F (SpotWideAuthorityRelocation, CancellationRemovesSealedProviderInventory)
+{
+    const auto id =
+      authority_aggregate_codec::wire_uuid (prepare.relocation.high, prepare.relocation.low);
+    const auto prefix =
+      "zlink:v11:aggregate-inventory:"
+      + aggregate_inventory::key_suffix (id, aggregate_inventory::sealed_inventory_generation)
+      + ":";
+    const auto matches = [] (const auto &) { return true; };
+    ASSERT_EQ (count_rows (provider, prefix, matches), 6u);
+
+    ASSERT_TRUE (
+      authority->cancel_source_capture (relocation_authority_fence_t::from_prepare (spot, prepare))
+        .result ()
+        .value ());
+
+    EXPECT_EQ (count_rows (provider, prefix, matches), 0u);
+    const auto snapshot =
+      std::get<authority_snapshot_t> (repository.read_authority (spot_key).result ().value ());
+    EXPECT_FALSE (snapshot.aggregate);
+    EXPECT_EQ (snapshot.owner.owner_id, spot_original.owner.owner_id);
+    EXPECT_EQ (snapshot.authority_owner_generation, spot_original.authority_owner_generation);
+}
 
 TEST_F (SpotWideAuthorityRelocation, AcceptsForeignRepresentativeCaptureWithSteadyMember)
 {

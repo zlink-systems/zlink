@@ -631,6 +631,7 @@ class mesh_node_runtime_t
     make_session_relocation_abort (const session_relocation_checkpoint_t &checkpoint) const;
     task_t<bool>
     abort_bound_sessions (const std::vector<session_relocation_checkpoint_t> &checkpoints);
+    task_t<void> abort_relocation_session_routes (session_relocation_seal_outcome_t &session_seal);
 
     struct peer_callback_gate_t
     {

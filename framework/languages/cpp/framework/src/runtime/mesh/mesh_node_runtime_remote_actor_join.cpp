@@ -223,7 +223,8 @@ mesh_node_runtime_t::abort_remote_actor_join_seal (std::shared_ptr<remote_actor_
     if (s->session_seal.checkpoints.empty ())
         co_return true;
     try {
-        co_return co_await abort_bound_sessions (s->session_seal.checkpoints);
+        co_await abort_relocation_session_routes (s->session_seal);
+        co_return !s->session_seal.recovery_required;
     }
     catch (...) {
         co_return false;
@@ -780,7 +781,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       recovery.actor_generation, recovery.actor_authority_owner_generation};
     runtime::stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = s->relocation,
-      .target_attempt_generation = s->target.node_generation,
+      .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
       .coordinator = s->relocation_coordinator,
       .target_node_routing_id = s->target.node_rid.to_bytes (),
       .target_node_generation = s->target.node_generation,
@@ -814,6 +815,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                std::nullopt, std::nullopt, recovery_frozen});
             return true;
         },
+      .abort_session_routes = [this, s] () -> task_t<void> {
+          (void) co_await abort_remote_actor_join_seal (s);
+      },
       .prepare_target = [this, s,
                          object] (const std::vector<runtime::stateful::frozen_object_state_t> &,
                                   const runtime::stateful::relocation_payload_manifest_t &manifest)
@@ -822,7 +826,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             s->target.node_rid,
             runtime::protocol::relocation_prepare_t{
               s->relocation,
-              s->target.node_generation,
+              runtime::stateful::first_target_attempt_generation,
               s->relocation_coordinator,
               {s->target.node_rid.to_bytes (), s->target.node_generation, s->target.owner.owner_id,
                static_cast<std::uint64_t> (s->target.owner.lease_generation)},

@@ -894,6 +894,7 @@ class location_repository_t
     {
         co_return std::nullopt;
     }
+    virtual task_t<bool> delete_relocation_inventory (aggregate_fence_t) { co_return false; }
     virtual task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) = 0;
     virtual task_t<std::int64_t>
     remove_all_by_owner (location_owner_token_t owner,

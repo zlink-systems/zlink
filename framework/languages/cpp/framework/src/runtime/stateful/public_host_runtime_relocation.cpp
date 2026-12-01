@@ -1430,7 +1430,8 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                          "Accepted relocation replies exceed the Location Store commit batch");
         if (attempt.authority_fence)
             _aggregate_relocation_authority->abort (*attempt.authority_fence);
-        if (_relocation_authority->cancel_source_capture (relocation_target_fence (attempt)))
+        if (co_await _relocation_authority->cancel_source_capture (
+              relocation_target_fence (attempt)))
             co_await discard_attempt ();
         co_return false;
     }
