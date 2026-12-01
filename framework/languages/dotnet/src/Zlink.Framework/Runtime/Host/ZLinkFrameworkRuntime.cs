@@ -597,7 +597,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var spotDrain =
             Services
                 .GetService<ZLinkSpotRetireTargetRuntime>()
-                ?.DrainTargetAttemptsAsync(cancellationToken)
+                ?.DrainTargetAttemptsAsync(ForceStopToken)
                 .AsTask()
             ?? Task.CompletedTask;
         await Task.WhenAll(actorDrain, spotDrain).ConfigureAwait(false);

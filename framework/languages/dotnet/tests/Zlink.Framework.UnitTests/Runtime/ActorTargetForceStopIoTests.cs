@@ -61,16 +61,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             wait,
             probe.CutoverSendStarted.Task
         );
-        await WaitUntilAsync(() =>
-            source
-                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
-                .Node.Status()
-                .ActivePeerCount == 1
-            && target
-                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
-                .Node.Status()
-                .ActivePeerCount == 1
-        );
+        await WaitForRelocationPeerPairAsync(source, target);
 
         var admission = target
             .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
@@ -125,6 +116,21 @@ public sealed partial class RelocationBehaviorConformanceTests
             _ = await relocate.WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
+
+    internal static Task WaitForRelocationPeerPairAsync(
+        RelocationBehaviorHost source,
+        RelocationBehaviorHost target
+    ) =>
+        WaitUntilAsync(() =>
+            source
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node.Status()
+                .ActivePeerCount == 1
+            && target
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node.Status()
+                .ActivePeerCount == 1
+        );
 
     public enum ActorTargetStopWait
     {

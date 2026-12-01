@@ -4268,14 +4268,14 @@ test('aggregate prepare reserves one typed bundle until aggregate commit or abor
         authorityKey: authorityKey('aggregate-a'),
         expectedStoreVersion: first.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from('aggregate-ready-a'),
+        authorityPayload: Buffer.from(first.payload),
         membershipMutation: Buffer.from('membership-a')
       },
       {
         authorityKey: authorityKey('aggregate-b'),
         expectedStoreVersion: second.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from('aggregate-ready-b'),
+        authorityPayload: Buffer.from(second.payload),
         membershipMutation: Buffer.from('membership-b')
       }
     ],
@@ -4352,7 +4352,7 @@ test('provider aggregate publishes the preparing state before prepared', async (
         authorityKey: key,
         expectedStoreVersion: active.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from('aggregate-ready'),
+        authorityPayload: Buffer.from(active.payload),
         membershipMutation: Buffer.from('aggregate-membership')
       }
     ],
@@ -4405,7 +4405,7 @@ for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target leas
           authorityKey: authorityKey('aggregate-retry'),
           expectedStoreVersion: active.storeVersion,
           ownerTransition: 'newOwner',
-          authorityPayload: Buffer.from('retry-ready'),
+          authorityPayload: Buffer.from(active.payload),
           membershipMutation: Buffer.from('retry-membership')
         }
       ],
@@ -4756,7 +4756,7 @@ for (const outcome of ['abort', 'commit'] as const) {
           authorityKey: key,
           expectedStoreVersion: updated.storeVersion,
           ownerTransition: 'newOwner',
-          authorityPayload: Buffer.from('target-ready'),
+          authorityPayload: Buffer.from(active.payload),
           membershipMutation: Buffer.from('membership')
         }
       ],

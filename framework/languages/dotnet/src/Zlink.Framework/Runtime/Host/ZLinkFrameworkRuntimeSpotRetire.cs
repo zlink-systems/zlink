@@ -793,7 +793,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             actorState.Handoff.AbortImport(stage.Envelope.AggregateId.ToString("N"));
             await _actorSessionManager
-                .RollbackTransferredActorAsync(actorState.ActorId, CancellationToken.None)
+                .RollbackTransferredActorAsync(actorState.ActorId, ForceStopToken)
                 .ConfigureAwait(false);
         }
         await stage.Node.Catalog.DiscardReservedAsync(stage.Spot).ConfigureAwait(false);

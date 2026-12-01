@@ -2242,10 +2242,9 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
             if (callbacks != target->actor_admissions.end ()
                 && (target->is_entry_spot () || callbacks->second.join))
                 admission = callbacks->second;
-            admission_timeout =
-              state->channel_runtime
-                ? state->channel_runtime->default_request_timeout
-                : std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::seconds (30));
+            admission_timeout = target->channel_runtime
+                                  ? target->channel_runtime->default_request_timeout
+                                  : runtime::configuration::default_request_timeout;
         });
         if (!actor_factory)
             co_return result_t<spot_actor_join_result_t>::failure (
