@@ -17,6 +17,8 @@ class runtime_failure_collector_t
     void bind_runtime_reporter (std::function<void (std::exception_ptr)> reporter)
     {
         std::lock_guard lock (_mutex);
+        if (reporter)
+            _diagnostic_reporter = reporter;
         _runtime_reporter = std::move (reporter);
     }
     void report (std::exception_ptr failure) noexcept
@@ -30,6 +32,21 @@ class runtime_failure_collector_t
         }
         if (reporter)
             reporter (std::move (failure));
+    }
+    void report_diagnostic (std::exception_ptr diagnostic) noexcept
+    {
+        std::function<void (std::exception_ptr)> reporter;
+        {
+            std::lock_guard lock (_mutex);
+            reporter = _diagnostic_reporter;
+        }
+        if (reporter)
+            reporter (std::move (diagnostic));
+    }
+    void release_runtime_diagnostic_reporter () noexcept
+    {
+        std::lock_guard lock (_mutex);
+        _diagnostic_reporter = {};
     }
     template <class Close> bool capture (Close &&close) noexcept
     {
@@ -117,6 +134,7 @@ class runtime_failure_collector_t
     };
     mutable std::mutex _mutex;
     std::function<void (std::exception_ptr)> _runtime_reporter;
+    std::function<void (std::exception_ptr)> _diagnostic_reporter;
     std::vector<std::exception_ptr> _failures;
     std::vector<std::function<void ()>> _retained;
 };
