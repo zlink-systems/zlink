@@ -245,9 +245,11 @@ class logger_factory_t;
 
 | Policy | Behavior |
 |---|---|
-| `drop_debug` **(default)** | When the queue fills, **debug and below are dropped first.** Keeps important logs alive |
+| `drop_debug` **(default)** | When the queue fills, **debug and below are dropped first.** If the queue holds no debug-or-below entry to drop, the new record is dropped when it is debug or below; otherwise the oldest entry is dropped. The caller is not blocked |
 | `drop_oldest` | Drops the oldest entry |
-| `block` | **Blocks the caller.** Doesn't lose a log, but propagates the delay |
+| `block` | **Blocks the caller.** Doesn't lose a log, but propagates the delay. The exception is a record logged again from the worker that writes logs (logging inside a sink callback) is not blocked; if the queue is full, the oldest entry is dropped |
+
+`queue_capacity` must be 1 or more. `use_async` rejects `0` as a configuration error.
 
 **`logger_t<TCategory>` is injected through DI.** Category is
 distinguished by type.
