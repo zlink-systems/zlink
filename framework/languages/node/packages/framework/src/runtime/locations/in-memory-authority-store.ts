@@ -931,6 +931,12 @@ export class ZLinkInMemoryAuthorityStore {
     return { kind: 'aborted' };
   }
 
+  hasAggregate(fence: ZLinkAggregateFence): boolean {
+    return this.aggregates.has(
+      aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration)
+    );
+  }
+
   async prepareAggregate(
     request: ZLinkAggregatePrepareRequest,
     signal?: AbortSignal

@@ -1046,9 +1046,11 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 return;
             }
             if (scenario.joinedFailure() != null) {
-                ZLinkActorJoinCompletion completion = COMPLETION.get().get(4, TimeUnit.SECONDS);
-                var failed = assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, completion);
-                assertEquals(operationId, failed.operationId());
+                var accepted =
+                        assertInstanceOf(
+                                ZLinkActorJoinCompletion.Accepted.class,
+                                COMPLETION.get().get(4, TimeUnit.SECONDS));
+                assertEquals(operationId, accepted.operationId());
                 ZLinkTelemetryTestFence.awaitIdle();
                 assertTrue(
                         diagnostics.errors.stream()
@@ -1064,29 +1066,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                                         ? "ZLinkFrameworkException"
                                                                         : "IllegalStateException")),
                         diagnostics.errors.toString());
-                assertEquals(
-                        switch (scenario) {
-                            case JOINED_TYPED_FAILURE -> ZLinkFrameworkErrorKind.DATA_LOST;
-                            case JOINED_NOT_FOUND -> ZLinkFrameworkErrorKind.NOT_FOUND;
-                            case JOINED_UNAVAILABLE -> ZLinkFrameworkErrorKind.UNAVAILABLE;
-                            default -> ZLinkFrameworkErrorKind.INTERNAL_FAILURE;
-                        },
-                        failed.kind());
-                assertFalse(
-                        EVENTS.contains("leave.submit"),
-                        "failed target lifecycle must not submit source OnLeave");
-                assertFalse(EVENTS.contains("source.leave"));
-                assertThrows(
-                        java.util.concurrent.ExecutionException.class,
-                        () -> link.targetCompletion.get(4, TimeUnit.SECONDS));
+                PUSH_TERMINAL.get().complete(null);
+                link.targetCompletion.get(4, TimeUnit.SECONDS);
+                assertEquals(TARGET_RID, moved.get(4, TimeUnit.SECONDS).targetActor().nodeRid());
                 assertEquals(1, targetCommits.get(), "postcommit failure must preserve authority");
                 assertEquals(1, EVENTS.stream().filter("target.completion"::equals).count());
-                assertFalse(EVENTS.contains("target.open"), "failure must keep dispatch sealed");
-                assertFalse(
-                        EVENTS.contains("target.normalize"),
-                        "failure must keep the committed relocation record");
-                assertFalse(EVENTS.stream().anyMatch(value -> value.startsWith("replay:")));
-                assertFalse(EVENTS.contains("command44"));
+                assertBefore("target.completion", "command44");
+                assertBefore("command44", "target.open");
                 return;
             }
             if (scenario.leaveMode() == LeaveMode.PENDING) {

@@ -162,6 +162,23 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<string> SealAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        IReadOnlyList<ZLinkAggregateParticipant> participants,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
+    ValueTask<IReadOnlyList<ZLinkAggregateInventory.Participant>> ReadAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        string digest,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
+    ValueTask DiscardUnclaimedAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
     ValueTask<ZLinkAggregatePrepareResult> PrepareAggregateAsync(
         ZLinkAggregatePrepareRequest request,
         CancellationToken cancellationToken = default

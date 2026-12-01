@@ -1,8 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +18,7 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
@@ -45,6 +48,7 @@ import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.testsupport.ZLinkProgressClearGate;
 
 import java.lang.reflect.Proxy;
 import java.net.Socket;
@@ -84,20 +88,32 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
 
     @RepeatedTest(40)
     void twoSealedActorBindingsFollowParticipantOrderThroughReadyAndCommit() throws Exception {
-        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
-        var repository = new ZLinkProviderLocationRepository(locations);
-        var options = options(locations);
+        exerciseSessionRoutes(false);
+    }
+
+    @RepeatedTest(20)
+    void boundSessionRoutesAreReleasedBeforeProgressClearCompletes() throws Exception {
+        exerciseSessionRoutes(true);
+    }
+
+    private void exerciseSessionRoutes(boolean abort) throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var gate = new ZLinkProgressClearGate(locations, ZLinkAuthorityKeyCodec.spot(SPOT_ID));
+        var repository = new ZLinkProviderLocationRepository(abort ? gate : locations);
+        var options = options(abort ? gate : locations);
         var nodeRegistration = options.registration().meshNodes().getFirst();
         var wire = new ZLinkServiceM6BWireCodec();
         List<ZLinkServiceM6BWireCodec.SessionRelocationSealed> seals = new CopyOnWriteArrayList<>();
+        List<ZLinkServiceM6BWireCodec.SessionRelocationSeal> sealCommands =
+                new CopyOnWriteArrayList<>();
         List<SubmittedRoute> routes = new CopyOnWriteArrayList<>();
-        var peer = peer(wire, seals, routes);
-        var sessionPeer = new ZLinkSessionRelocationPeerClient(peer);
         var source = new AtomicReference<ZLinkUserSpotRetireSourceBuilder.PreparedSource>();
         var sourceCompleted = new AtomicReference<>(false);
         var targetCommitted = new AtomicReference<>(false);
 
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            var peer = peer(wire, seals, routes, sealCommands, abort ? host : null);
+            var sessionPeer = new ZLinkSessionRelocationPeerClient(peer);
             var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(host);
             var sourceDescriptor = descriptor(repository, nodeRegistration.routingId());
             var targetOwner =
@@ -198,6 +214,35 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 ServiceWirePilotCodec.SessionSealResult.SEALED,
                                 ServiceWirePilotCodec.SessionSealResult.SEALED),
                         seals.stream().map(value -> value.result()).toList());
+
+                if (abort) {
+                    var clearing = prepared.abortPrecommit().toCompletableFuture();
+                    try {
+                        gate.entered().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                        assertFalse(clearing.isDone());
+                        assertEquals(2, routes.size());
+                        for (var submitted : routes) {
+                            assertEquals(
+                                    ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
+                                    submitted.command().action());
+                        }
+                        assertEquals(2, sealCommands.size());
+                        for (var seal : sealCommands) {
+                            var session =
+                                    host.sessionActors("gateway", seal.session().sessionRid());
+                            assertNull(
+                                    session.applyRelocationSealCommand(seal)
+                                            .toCompletableFuture()
+                                            .get(5, TimeUnit.SECONDS),
+                                    "the Session owner consumed command 42 when it applied command 44");
+                        }
+                    } finally {
+                        gate.release();
+                        sourceCompleted.set(true);
+                    }
+                    clearing.get(5, TimeUnit.SECONDS);
+                    return;
+                }
 
                 var sourceParticipants =
                         request.participants().stream()
@@ -373,7 +418,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         }
     }
 
-    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore locations) {
+    private static DefaultZLinkFrameworkOptions options(ZLinkLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.addRelocationStore(new InMemoryRelocationStore());
@@ -559,7 +604,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
     private static ZLinkInternalMeshNode peer(
             ZLinkServiceM6BWireCodec wire,
             List<ZLinkServiceM6BWireCodec.SessionRelocationSealed> seals,
-            List<SubmittedRoute> routes) {
+            List<SubmittedRoute> routes,
+            List<ZLinkServiceM6BWireCodec.SessionRelocationSeal> sealCommands,
+            ZLinkFrameworkRuntime sessionHost) {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalMeshNode.class.getClassLoader(),
@@ -567,6 +614,18 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("requestSessionRelocationSeal")) {
                                 var seal = wire.decodeSessionRelocationSeal((byte[]) arguments[1]);
+                                if (sessionHost != null) {
+                                    sealCommands.add(seal);
+                                    return sessionHost
+                                            .sessionActors("gateway", seal.session().sessionRid())
+                                            .applyRelocationSealCommand(seal)
+                                            .thenApply(
+                                                    reply -> {
+                                                        seals.add(reply);
+                                                        return wire.encodeSessionRelocationSealed(
+                                                                reply);
+                                                    });
+                                }
                                 var reply =
                                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                                                 seal,
@@ -576,11 +635,14 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                         wire.encodeSessionRelocationSealed(reply));
                             }
                             if (method.getName().equals("sendSessionRelocationRoute")) {
-                                routes.add(
-                                        new SubmittedRoute(
-                                                (RoutingId) arguments[0],
-                                                wire.decodeSessionRelocationRoute(
-                                                        (byte[]) arguments[1])));
+                                var route =
+                                        wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
+                                routes.add(new SubmittedRoute((RoutingId) arguments[0], route));
+                                if (sessionHost != null) {
+                                    return sessionHost
+                                            .sessionActors("gateway", route.session().sessionRid())
+                                            .applyRelocationRouteCommand(route);
+                                }
                                 return CompletableFuture.completedFuture(null);
                             }
                             if (method.getName().equals("setRelocationControlHandler")) {

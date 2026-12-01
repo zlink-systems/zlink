@@ -2370,6 +2370,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_app_host.cpp
     "framework-unit;framework-host;framework-config;framework-http;framework-http-e2e")
   add_zlink_framework_test(
+    test_cpp_framework_logging_async
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_logging_async.cpp
+    "framework-unit;framework-regression;framework-config"
+    unit)
+  target_use_zlink_gtest_main(test_cpp_framework_logging_async)
+  add_zlink_framework_test(
     test_cpp_framework_http_startup
     tests/Zlink.Framework.UnitTests/test_cpp_framework_http_startup.cpp
     "framework-unit;framework-contract;framework-host;framework-http;framework-regression"
