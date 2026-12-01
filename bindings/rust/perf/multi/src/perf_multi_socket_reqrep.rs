@@ -8,7 +8,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::task::{Context, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
 use zlink::{
@@ -51,18 +50,7 @@ enum RequestClientSocket {
     },
 }
 
-struct RequestTask {
-    reply: Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>,
-}
-
-impl Future for RequestTask {
-    type Output = Result<Vec<Message>, ZlinkError>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        this.reply.as_mut().poll(context)
-    }
-}
+type RequestTask = Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>;
 
 type AdmissionTask = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
 
@@ -336,9 +324,7 @@ pub fn run_client(config: ReqRepConfig) {
                     .submit_request(message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
-                requests.push(RequestTask {
-                    reply: submission.reply,
-                });
+                requests.push(submission.reply);
                 progressed = true;
                 if result == SubmitResult::Backpressured {
                     pending_due[socket_index] = due;
