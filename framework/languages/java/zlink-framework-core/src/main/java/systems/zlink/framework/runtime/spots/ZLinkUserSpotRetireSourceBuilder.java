@@ -543,6 +543,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                                 .spot()
                                                                                 .snapshot()
                                                                                 .authorityOwnerGeneration(),
+                                                                        target.applicationVersion(),
                                                                         inventory,
                                                                         bindings);
                                                 //  The aggregate payload lives only in source

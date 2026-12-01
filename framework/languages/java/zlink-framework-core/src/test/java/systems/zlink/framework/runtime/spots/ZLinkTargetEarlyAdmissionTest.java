@@ -315,7 +315,8 @@ final class ZLinkTargetEarlyAdmissionTest {
                                             new ZLinkBackendActorRef(TARGET, ACTOR, 4))),
                             Map.of());
             byte[] root =
-                    ZLinkCanonicalUserSpotRelocationEnvelope.encode(envelope, id, 5, participants);
+                    ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                            envelope, id, 5, 1, participants);
             var storeRequest =
                     new ZLinkAggregateRelocationCoordinator.Request(
                             id,

@@ -70,9 +70,16 @@ struct ordinary_spot_observation_t
     fw::task_completion_source_t<void> release;
     std::vector<int> handled;
 };
+struct actor_relocation_gate_t
+{
+    fw::task_completion_source_t<void> entered;
+    fw::task_completion_source_t<void> release;
+};
 struct observations_t
 {
     std::shared_ptr<ordinary_spot_observation_t> ordinary_spot;
+    std::shared_ptr<actor_relocation_gate_t> actor_capture;
+    std::shared_ptr<actor_relocation_gate_t> actor_restore;
     bool relay_completed = false;
 
     std::mutex mutex;
