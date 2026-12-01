@@ -69,7 +69,7 @@ print_total_time() {
     echo "Total benchmark time: ${elapsed}s (${elapsed}s, exit=${status})"
 }
 STREAM_BUILD_DIR="${SCRIPT_DIR}/build/stream-client"
-STREAM_CLIENT=""
+STREAM_CLIENT="${PERF_STREAM_CLIENT:-}"
 REUSE_BUILD=0
 CLEAN_BUILD=0
 
