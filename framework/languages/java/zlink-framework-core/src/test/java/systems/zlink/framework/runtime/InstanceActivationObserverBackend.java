@@ -4,6 +4,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRoute;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -15,9 +16,16 @@ import java.util.function.Function;
 public final class InstanceActivationObserverBackend implements ZLinkBackendAdapterProvider {
     private final ZLinkJavaBackendAdapterFactory delegate = new ZLinkJavaBackendAdapterFactory();
     private final Consumer<RecoveryEnvelope> observer;
+    private final Consumer<InstanceRoute> requestObserver;
 
     public InstanceActivationObserverBackend(Consumer<RecoveryEnvelope> observer) {
+        this(observer, ignored -> {});
+    }
+
+    public InstanceActivationObserverBackend(
+            Consumer<RecoveryEnvelope> observer, Consumer<InstanceRoute> requestObserver) {
         this.observer = observer;
+        this.requestObserver = requestObserver;
     }
 
     public ZLinkChannelBackendAdapter createChannelAdapter(ZLinkBackendAdapterOptions options) {
@@ -63,6 +71,9 @@ public final class InstanceActivationObserverBackend implements ZLinkBackendAdap
                                                         observer.accept(envelope);
                                                         return original.apply(envelope);
                                                     };
+                                }
+                                if (method.getName().equals("requestInstanceSpot")) {
+                                    requestObserver.accept((InstanceRoute) arguments[0]);
                                 }
                                 try {
                                     return method.invoke(node, arguments);

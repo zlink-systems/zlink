@@ -488,14 +488,30 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
     ASSERT_TRUE (client.send (fw::actor_id_t (actor_id), move_t{local_spot}).async ().result ());
     ASSERT_TRUE (evidence.join_admission_entered.task ().result_for (wait_budget));
     // Relocation continuations can run on an existing worker. Release the
-    // earlier Join at the first Store scan after Host admission closes. The
-    // one-shot hook lets the Join's own Store calls make progress while it waits.
+    // earlier Join at the preflight Store scan after Relocate starts and while
+    // Host admission is still open. The one-shot hook lets the Join's own Store
+    // calls make progress while it waits.
+    std::atomic_bool relocation_started{false};
     store->before_scan_when (
-      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::relocating; },
+      [&] {
+          return relocation_started
+                 && source.app.runtime_state () == fw::framework_runtime_state_t::serving;
+      },
       [&] () -> fw::task_t<void> {
           evidence.release_join_admission.complete (fw::result_t<void>::success ());
           co_await evidence.join_completed.task ();
+          {
+              std::lock_guard lock (evidence.mutex);
+              // ASSERT_* returns from the function, which a coroutine does not allow.
+              EXPECT_FALSE (evidence.completions.empty ());
+              if (!evidence.completions.empty ()) {
+                  EXPECT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (
+                    evidence.completions.back ()));
+              }
+          }
+          EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
       });
+    relocation_started = true;
     const auto relocated =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
