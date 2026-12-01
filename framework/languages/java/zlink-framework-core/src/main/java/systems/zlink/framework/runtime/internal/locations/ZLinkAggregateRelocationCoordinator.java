@@ -382,7 +382,13 @@ public final class ZLinkAggregateRelocationCoordinator {
 
     /** Returns a confirmed publication, or null when the target can discard its stage. */
     public CompletionStage<Published> abort(Prepared prepared) {
+        return abort(prepared, NEVER_CANCELLED);
+    }
+
+    public CompletionStage<Published> abort(
+            Prepared prepared, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(prepared, "prepared");
+        Objects.requireNonNull(cancellation, "cancellation");
         if (!prepared.markerless()) {
             return CompletableFuture.completedFuture(null);
         }
@@ -394,7 +400,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                         new ZLinkAuthorityExpectFound(source.storeVersion()),
                         ZLinkAuthorityPut.relocation(
                                 source.payload(), source.relocation().phase("aborted")),
-                        NEVER_CANCELLED)
+                        cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkAuthorityStored) {
@@ -1352,7 +1358,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                     attempt.result() instanceof ZLinkAuthorityConflict conflict
                                             ? CompletableFuture.completedFuture(conflict.current())
                                             : authorityStore.read(
-                                                    participant.authorityKey(), NEVER_CANCELLED);
+                                                    participant.authorityKey(), cancellation);
                             return observation.thenCompose(
                                     read -> {
                                         if (read instanceof ZLinkAuthoritySnapshot snapshot
@@ -1440,7 +1446,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                 return failed(new AuthorityConflictException(attempt.result()));
                             }
                             Throwable original = unwrap(attempt.failure());
-                            return isPublished(prepared)
+                            return isPublished(prepared, cancellation)
                                     .thenCompose(
                                             published ->
                                                     published
@@ -1469,9 +1475,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                 generations)));
     }
 
-    private CompletionStage<Boolean> isPublished(Prepared prepared) {
+    private CompletionStage<Boolean> isPublished(
+            Prepared prepared, ZLinkStoreCancellation cancellation) {
         return authorityStore
-                .read(prepared.request().representative().authorityKey(), NEVER_CANCELLED)
+                .read(prepared.request().representative().authorityKey(), cancellation)
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
@@ -1483,7 +1490,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                 return CompletableFuture.completedFuture(false);
                             }
                             return authorityStore
-                                    .readAggregateProgress(prepared.fence(), NEVER_CANCELLED)
+                                    .readAggregateProgress(prepared.fence(), cancellation)
                                     .thenApply(
                                             progress ->
                                                     progress.isPresent()
