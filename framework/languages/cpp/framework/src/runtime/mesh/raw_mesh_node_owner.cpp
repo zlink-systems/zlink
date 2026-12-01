@@ -3090,8 +3090,8 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     if (!_operations->register_operation (
           id, deadline, std::move (callback).with_admission (admitted), target_routing_id,
-          mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot), {},
-          detail::current_wait_owner ())) {
+          mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot),
+          request_identity (request.operation), detail::current_wait_owner ())) {
         co_return false;
     }
     if (target_routing_id == local.node_routing_id) {

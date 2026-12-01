@@ -1771,6 +1771,20 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation"
     TIMEOUT 30)
 
+  add_executable(test_cpp_framework_instance_spot_request_identity
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_request_identity.cpp)
+  target_compile_features(test_cpp_framework_instance_spot_request_identity PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_instance_spot_request_identity PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  target_link_libraries(test_cpp_framework_instance_spot_request_identity PRIVATE
+    zlink_framework Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_instance_spot_request_identity
+    COMMAND test_cpp_framework_instance_spot_request_identity
+    LABELS "framework-unit;framework-m6-runtime;relocation"
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_route_mesh_placement_conformance
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_mesh_placement_conformance.cpp)
   target_compile_features(test_cpp_framework_route_mesh_placement_conformance PRIVATE cxx_std_20)
