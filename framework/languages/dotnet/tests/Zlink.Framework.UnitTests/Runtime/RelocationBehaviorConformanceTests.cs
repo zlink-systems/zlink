@@ -2878,6 +2878,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         await trace.WaitAsync("publicJoinCompleted");
         Assert.Equal(1, trace.Events.Count(static value => value == "publicJoinCompleted"));
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+            Assert.Single(trace.JoinCompletions).Completion
+        );
         await target
             .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(1));

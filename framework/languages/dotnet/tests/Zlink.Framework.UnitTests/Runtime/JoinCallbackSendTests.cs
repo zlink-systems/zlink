@@ -42,7 +42,7 @@ public sealed class JoinCallbackSendTests
             },
         };
         System.Diagnostics.ActivitySource.AddActivityListener(listener);
-        var trace = new RelocationBehaviorTrace { ExpectedJoinAccepted = false };
+        var trace = new RelocationBehaviorTrace();
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -87,7 +87,7 @@ public sealed class JoinCallbackSendTests
         if (diagnosticsLevel == ZLinkDiagnosticsLevel.Off)
         {
             await publicJoinCompleted;
-            Assert.IsType<ZLinkActorJoinCompletion.Failed>(
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
                 Assert.Single(trace.JoinCompletions).Completion
             );
             global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
@@ -96,7 +96,7 @@ public sealed class JoinCallbackSendTests
         }
         await Task.WhenAll(publicJoinCompleted, reportedError.Task)
             .WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.IsType<ZLinkActorJoinCompletion.Failed>(
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
             Assert.Single(trace.JoinCompletions).Completion
         );
         var error = await reportedError.Task;
