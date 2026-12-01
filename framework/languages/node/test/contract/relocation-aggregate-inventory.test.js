@@ -20,6 +20,13 @@ const {
   relocationFailedFailureCode
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 const {
+  encodeActorAuthorityIdentity
+} = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+const { ZLinkSpotKind } = require('../../packages/framework/dist');
+const {
   encodeServiceRelocationEnvelope
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
@@ -155,7 +162,16 @@ for (const damaged of [false, true]) {
       storeVersion: { value: 'v1' },
       ownerId: 'source-owner',
       ownerLeaseGeneration: 3n,
-      payload: Buffer.from([0, 255])
+      payload: encodeServiceUserSpotAuthorityPayload({
+        state: 'ready',
+        stableType: 'Room',
+        spotId: 'room',
+        ownerId: 'source-owner',
+        ownerLeaseGeneration: 3n,
+        ownerMeshName: 'mesh',
+        ownerNodeRid: 'source',
+        ownerNodeGeneration: 2n
+      })
     };
     const member = {
       ...primary,
@@ -163,7 +179,16 @@ for (const damaged of [false, true]) {
       objectGeneration: 7n,
       authorityOwnerGeneration: 13n,
       storeVersion: { value: 'sealed-member' },
-      payload: Buffer.from([42])
+      payload: encodeActorAuthorityIdentity({
+        actorType: 'Player',
+        actor: { actorId: 'player', nodeRid: 'source' },
+        meshName: 'mesh',
+        ownerNodeGeneration: 2n,
+        owner: { ownerId: 'source-owner', leaseGeneration: 3n },
+        spotId: 'room',
+        spotGeneration: 5n,
+        spotKind: ZLinkSpotKind.User
+      })
     };
     const phases = [];
     const rows = new Map([
@@ -232,6 +257,12 @@ for (const damaged of [false, true]) {
     const id = captured.envelope.aggregateId;
     const hexId = id.replaceAll('-', '');
     const expected = phases[0].relocation.sourceInventorySha256;
+    const sealedEntries = await store.read(
+      { aggregateId: { value: id }, aggregateGeneration: 1n },
+      Buffer.from(expected, 'hex')
+    );
+    const sealedActor = sealedEntries.find((entry) => entry.authorityKey === memberKey.value);
+    assert.deepEqual(Buffer.from(sealedActor.authorityPayload), member.payload);
     assert.deepEqual(
       phases.map(({ key, relocation }) => [key, relocation.phase]),
       [
