@@ -727,7 +727,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         sourceAuthority(spotId, sourceRid),
                                         new byte[] {'[', ']'})),
                         ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                envelope, aggregateId, 5, participants),
+                                envelope, aggregateId, 5, 1, participants),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -1098,7 +1098,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         targetAttemptGeneration,
                         storeParticipants,
                         ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, participants),
+                                finalEnvelope, aggregateId, 5, 1, participants),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(

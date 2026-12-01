@@ -390,13 +390,14 @@ internal sealed record ZLinkAggregatePrepareRequest(
 )
 {
     internal ZLinkAuthorityRelocation? Relocation { get; init; }
-
-    internal ZLinkAuthorityRelocation? ApplyCommittedRelocation(
-        ZLinkAuthorityRelocation? current
-    ) => Relocation?.ProjectCommitted() ?? current;
 }
 
 internal readonly record struct ZLinkAggregateFence(Guid AggregateId, ulong AggregateGeneration);
+
+internal readonly record struct ZLinkAggregateCommitAttempt(
+    ZLinkAuthorityKey RepresentativeKey,
+    ulong Generation
+);
 
 internal abstract record ZLinkAggregatePrepareResult
 {
