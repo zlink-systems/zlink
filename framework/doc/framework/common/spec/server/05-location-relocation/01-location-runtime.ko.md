@@ -1877,6 +1877,8 @@ Relay-ready reply가 accepted 상태가 되기 전 명시적으로 취소할 때
 6. Source가 새 작업을 다시 받는다.
 
 위 정리가 끝나기 전에 source가 새 작업을 받으면 안 된다.
+Location Store에서 진행 정보를 지우는 §8.1 변경과 그 뒤의 이동 대상 목록 정리(§8.3)는 위 순서에 들지 않으며,
+source가 새 작업을 받는 조건이 아니다.
 
 Relay-ready 뒤의 source 재개는 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 `Preserve` fence 성공으로 결정한다. Target CAS가 실패하면 target staging을 정리한다.
 

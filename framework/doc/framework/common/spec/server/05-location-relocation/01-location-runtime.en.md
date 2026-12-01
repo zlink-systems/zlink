@@ -2116,6 +2116,8 @@ Explicit cancellation before the relay-ready reply is accepted follows this orde
 6. The source starts accepting new work again.
 
 The source must not accept new work before the cleanup above finishes.
+The §8.1 change that removes the progress info from the Location Store, and the inventory cleanup that follows it
+(§8.3), are not part of the order above and are not conditions for the source to accept new work.
 
 After relay-ready, source resumption follows a successful `Preserve` fence under
 [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
