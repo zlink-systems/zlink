@@ -208,6 +208,7 @@ import { hasReachedAuthorityRelocationPhase } from '../locations/authority-reloc
 import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
 import type {
+  ZLinkAggregateFence,
   ZLinkAggregateId,
   ZLinkAuthorityScanCursor,
   ZLinkAuthorityKey,
@@ -2705,7 +2706,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         const key = { value: keyValue } as ZLinkAuthorityKey;
         const current = await requireAuthority(store, key, signal);
         requireUnchangedSourceAuthority(current, representative, primary);
-        if (phase === 'aborted' && current.relocation?.relocationId !== relocationId) return;
+        if (phase === 'aborted' && current.relocation?.relocationId !== relocationId) {
+          return this.markSourceAuthorityAborted(
+            { key: keyValue, objectKind: current.allocation.objectKind },
+            current,
+            {
+              aggregateId: { value: relocationId } as ZLinkAggregateId,
+              aggregateGeneration
+            },
+            false
+          );
+        }
         if (
           (current.relocation !== undefined && current.relocation.relocationId !== relocationId) ||
           this.codec.read(current.payload) !== undefined ||
@@ -2762,13 +2773,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           }
         }
         if (phase === 'aborted') {
-          await this.releaseParticipantAuthority(
-            { key: keyValue, objectKind: current.allocation.objectKind },
-            current,
-            undefined,
-            'aborted'
-          );
-          return;
+          const participant = { key: keyValue, objectKind: current.allocation.objectKind };
+          return this.markSourceAuthorityAborted(participant, current, {
+            aggregateId: { value: relocationId } as ZLinkAggregateId,
+            aggregateGeneration
+          });
         }
         if (digest === undefined) throw new Error('Relocation source inventory was not sealed.');
         const result = await store.compareExchangeAuthority(key, current.storeVersion, {
@@ -3100,16 +3109,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           }
         } finally {
           if (settlement === 'source') {
-            await this.releaseSourceAuthority(captured.envelope);
-            // Source restoration is authorized: captured queue, timers and held records
-            // return in their accepted order, and source dispatch reopens.
-            try {
-              await captured.abortSource((error) => {
-                failure ??= { error };
-              });
-            } catch (error) {
-              throw failure === undefined ? error : failure.error;
-            }
+            await this.releaseSourceAuthority(captured.envelope, async () => {
+              // Source restoration is authorized: captured queue, timers and held records
+              // return in their accepted order, and source dispatch reopens.
+              try {
+                await captured.abortSource((error) => {
+                  failure ??= { error };
+                });
+              } catch (error) {
+                throw failure === undefined ? error : failure.error;
+              }
+            });
           }
         }
         this.completeSourceRelocationMetric(relocationMetric, settlement);
@@ -3623,13 +3633,45 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return this.sourceCutoverWindows.size === 0;
   }
 
-  async releaseSourceAuthority(envelope: ServiceRelocationEnvelope): Promise<void> {
+  async releaseSourceAuthority(
+    envelope: ServiceRelocationEnvelope,
+    restoreSource: () => Promise<void>
+  ): Promise<void> {
     const key = primaryKey(envelope);
     const participant = envelope.participants.find((entry) => entry.key === key)!;
     const current = await requireAuthority(this.requireLocationStore(), {
       value: key
     } as ZLinkAuthorityKey);
-    await this.releaseParticipantAuthority(participant, current, undefined, 'aborted');
+    const clearAbortedProgress = await this.markSourceAuthorityAborted(participant, current, {
+      aggregateId: { value: envelope.aggregateId } as ZLinkAggregateId,
+      aggregateGeneration: envelope.aggregateGeneration
+    });
+    await restoreSource();
+    await clearAbortedProgress();
+  }
+
+  private async markSourceAuthorityAborted(
+    participant: Pick<ServiceRelocationEnvelope['participants'][number], 'key' | 'objectKind'>,
+    current: ZLinkAuthoritySnapshot,
+    inventoryFence: ZLinkAggregateFence,
+    markAborted = true
+  ): Promise<() => Promise<void>> {
+    if (markAborted) {
+      await this.releaseParticipantAuthority(participant, current, undefined, 'aborted');
+    }
+    return async () => {
+      const latest = await this.requireLocationStore().readAuthority({
+        value: participant.key
+      } as ZLinkAuthorityKey);
+      if (
+        latest.kind === 'snapshot' &&
+        latest.relocation?.relocationId === inventoryFence.aggregateId.value &&
+        isSourceOwner(latest, current)
+      ) {
+        await this.releaseParticipantAuthority(participant, latest);
+      }
+      await this.clearAggregateInventory(inventoryFence);
+    };
   }
 
   async releaseParticipantAuthorities(
@@ -3652,11 +3694,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     phase?: 'aborted'
   ): Promise<ZLinkAuthoritySnapshot> {
     const key = { value: participant.key } as ZLinkAuthorityKey;
-    if (
-      phase !== undefined &&
-      current.relocation !== undefined &&
-      current.relocation.phase !== phase
-    ) {
+    if (phase !== undefined) {
+      if (current.relocation === undefined || current.relocation.phase === phase) return current;
       const progress = await this.requireLocationStore().compareExchangeAuthority(
         key,
         current.storeVersion,
@@ -3669,7 +3708,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         signal
       );
       if (progress.kind !== 'stored') throw new Error('Relocation abort progress CAS failed.');
-      current = { ...progress, kind: 'snapshot' };
+      return { ...progress, kind: 'snapshot' };
     }
     const publication = this.codec.read(current.payload);
     if (publication === undefined && current.relocation === undefined) return current;
@@ -4406,11 +4445,27 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       stage.staging.primaryAuthorityKey.value,
       signal
     );
-    return this.releaseParticipantAuthority(
+    const cleared = await this.releaseParticipantAuthority(
       { key: stage.staging.primaryAuthorityKey.value, objectKind: primary.allocation.objectKind },
       primary,
       signal
     );
+    await this.clearAggregateInventory({
+      aggregateId: { value: stage.staging.envelope.aggregateId } as ZLinkAggregateId,
+      aggregateGeneration: stage.staging.envelope.aggregateGeneration
+    });
+    return cleared;
+  }
+
+  private async clearAggregateInventory(fence: ZLinkAggregateFence): Promise<void> {
+    try {
+      await this.requireLocationStore().deleteAggregateInventoryIfUnclaimed?.(fence);
+    } catch (error) {
+      this.diagnostic('warn', '[zlink.runtime.relocation.inventory_cleanup_failed]', {
+        detail: { relocationId: fence.aggregateId.value },
+        error
+      });
+    }
   }
 
   private async handleReplyRelay(

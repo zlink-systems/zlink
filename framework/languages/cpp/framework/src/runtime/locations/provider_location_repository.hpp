@@ -3,6 +3,7 @@
 
 #include "runtime/diagnostics/capacity_metrics.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/detail/binary_text_codec.hpp>
@@ -36,6 +37,8 @@ namespace aggregate_inventory
 struct tree_t;
 }
 
+struct provider_location_repository_test_access_t;
+
 namespace aggregate_status
 {
 inline constexpr char pending[] = "pending";
@@ -53,6 +56,9 @@ inline constexpr char aborted[] = "aborted";
 
 class provider_location_repository_t final : public location_repository_t
 {
+    friend struct provider_location_repository_test_access_t;
+    friend class relocation_completion::repository_t;
+    relocation_completion::repository_t _relocation_replies{*this};
     class provider_boundary_t final : public location_store_t
     {
       public:
@@ -76,6 +82,11 @@ class provider_location_repository_t final : public location_repository_t
     };
 
   public:
+    relocation_completion::repository_t *relocation_replies () noexcept override
+    {
+        return &_relocation_replies;
+    }
+
     explicit provider_location_repository_t (
       location_store_t &store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring = {});
@@ -268,6 +279,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_relocation_inventory (aggregate_fence_t fence, std::string digest) override;
 
+    task_t<bool> delete_relocation_inventory (aggregate_fence_t fence) override;
+
     task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) override;
 
     task_t<std::int64_t>
@@ -423,21 +436,26 @@ class provider_location_repository_t final : public location_repository_t
         return result;
     }
 
+  public:
     static std::string prefix_mesh (std::string_view mesh_name);
 
     static store_key_t key_mesh (std::string_view mesh_name, const zlink::routing_id_t &rid);
 
+  private:
     static std::string raw_rid (const zlink::routing_id_t &rid);
 
-
+  public:
     static std::string capacity_prefix (std::string_view mesh_name, std::string_view rid_hex);
 
+  private:
     static std::optional<std::string> capacity_scope_from_key (std::string_view key);
 
+  public:
     static std::string capacity_counter_key (std::string_view scope,
                                              std::string_view dimension,
                                              std::string_view state);
 
+  private:
     static std::string capacity_scope (const object_creation_target_t &target);
 
     static std::string prefix_client_server (std::string_view channel_name);

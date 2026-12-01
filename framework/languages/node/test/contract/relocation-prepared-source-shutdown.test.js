@@ -172,7 +172,13 @@ test(
       framework.ZLinkFrameworkTerminationOutcome.Stopped,
       require('node:util').inspect(shutdown)
     );
-    assert.equal((await record(markerKey)).state, 'aborted');
+    assert.equal((await provider.read(markerKey)).kind, 'missing');
+    const inventory = await provider.scan({
+      prefix: `zlink:v11:aggregate-inventory:${markerKey.value.slice('zlink:v11:aggregate:'.length)}:`,
+      limit: 100
+    });
+    assert.equal(inventory.kind, 'page');
+    assert.deepEqual(inventory.value.items, []);
     assert.equal(await capacity('pending'), '0');
     assert.equal(await capacity('active'), '0');
     assert.equal(preserved.kind, 'snapshot');

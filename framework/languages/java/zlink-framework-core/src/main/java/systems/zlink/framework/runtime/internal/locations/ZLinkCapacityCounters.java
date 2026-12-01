@@ -18,7 +18,7 @@ public final class ZLinkCapacityCounters {
         return new Identity(descriptor, dimension);
     }
 
-    static ZLinkStoreKey key(
+    public static ZLinkStoreKey key(
             ZLinkMeshNodeDescriptorKey descriptor, String dimension, String state) {
         Identity identity = identity(descriptor, dimension);
         return key(identity, state);

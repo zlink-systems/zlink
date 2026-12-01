@@ -931,6 +931,19 @@ export class ZLinkInMemoryAuthorityStore {
     return { kind: 'aborted' };
   }
 
+  aggregateState(fence: ZLinkAggregateFence): 'prepared' | 'committed' | 'aborted' | undefined {
+    return this.aggregates.get(
+      aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration)
+    )?.state;
+  }
+
+  deleteTerminalAggregate(fence: ZLinkAggregateFence, state: 'committed' | 'aborted'): void {
+    const key = aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration);
+    if (this.aggregates.get(key)?.state !== state) return;
+    this.aggregates.delete(key);
+    this.scanRevision++;
+  }
+
   async prepareAggregate(
     request: ZLinkAggregatePrepareRequest,
     signal?: AbortSignal

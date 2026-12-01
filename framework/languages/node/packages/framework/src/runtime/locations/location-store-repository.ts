@@ -88,7 +88,7 @@ import {
 } from './aggregate-inventory-store';
 import { GENERATION_FLOOR_KEY, ZLinkLocationStoreFormat } from './location-store-format';
 import {
-  AGGREGATE_PREFIX,
+  aggregateKey,
   legacyDotnetFenceMatches,
   legacyDotnetParticipantKey,
   legacyDotnetOwnerTransition,
@@ -3973,6 +3973,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     aggregate: AggregateRecord,
     signal?: AbortSignal
   ): Promise<void> {
+    if (!(await this.aggregateInventory.hasRoot(fence, signal))) return;
     const entries = await this.aggregateInventory.read(
       fence,
       Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
@@ -4499,12 +4500,6 @@ function aggregateId(value: string): ZLinkAggregateId {
 
 function aggregateFence(id: ZLinkAggregateId, generation: bigint): ZLinkAggregateFence {
   return { aggregateId: id, aggregateGeneration: generation };
-}
-
-function aggregateKey(fence: ZLinkAggregateFence): ZLinkStoreKey {
-  return storeKey(
-    `${AGGREGATE_PREFIX}${encodeURIComponent(fence.aggregateId.value)}:${fence.aggregateGeneration}`
-  );
 }
 
 function aggregateParticipantPayloadKey(fence: ZLinkAggregateFence, index: number): ZLinkStoreKey {

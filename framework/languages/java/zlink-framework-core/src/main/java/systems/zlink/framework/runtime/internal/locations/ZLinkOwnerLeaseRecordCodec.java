@@ -31,7 +31,7 @@ public final class ZLinkOwnerLeaseRecordCodec {
 
     private ZLinkOwnerLeaseRecordCodec() {}
 
-    static ZLinkStoreKey key(String ownerId) {
+    public static ZLinkStoreKey key(String ownerId) {
         return ZLinkOpaqueRecordKey.of("owner-lease", ownerId);
     }
 

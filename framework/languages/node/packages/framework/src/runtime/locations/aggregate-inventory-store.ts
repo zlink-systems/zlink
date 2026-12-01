@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
-import type { ZLinkLocationStore, ZLinkStoreKey } from '../../contracts';
+import type { ZLinkLocationStore, ZLinkStoreKey, ZLinkStoreScanCursor } from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { aggregateKey } from './legacy-aggregate-record';
+import { deleteVersionedStoreItems, type VersionedStoreItem } from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -124,12 +126,98 @@ function planAggregateInventory(inputs: readonly ZLinkAggregateParticipant[]) {
 
 /** Owns §8.3 inventory records above the opaque Location Store provider. */
 export class ZLinkAggregateInventoryStore {
-  constructor(private readonly provider: ZLinkLocationStore) {}
+  constructor(
+    private readonly provider: ZLinkLocationStore,
+    private readonly localAggregateState?: (fence: ZLinkAggregateFence) => string | undefined,
+    private readonly deleteLocalAggregate?: (fence: ZLinkAggregateFence) => void
+  ) {}
+
+  async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
+    validateFence(fence);
+    const recordKey = this.localAggregateState === undefined ? aggregateKey(fence) : undefined;
+    const recordRead =
+      recordKey === undefined ? undefined : await this.provider.read(recordKey, signal);
+    const recordState =
+      recordRead?.kind === 'found'
+        ? (JSON.parse(Buffer.from(recordRead.value.bytes).toString('utf8')) as { state?: string })
+            .state
+        : undefined;
+    const localState = this.localAggregateState?.(fence);
+    const state = localState ?? recordState;
+    const terminalCleanupState = state === 'committed' || state === 'aborted' ? state : undefined;
+    if (state !== undefined && terminalCleanupState === undefined) return;
+    const conditions =
+      recordKey === undefined
+        ? []
+        : terminalCleanupState === undefined
+          ? [{ kind: 'missing' as const, key: recordKey }]
+          : recordRead?.kind === 'found'
+            ? [{ kind: 'version' as const, key: recordKey, expected: recordRead.value.version }]
+            : [];
+    const prefix = aggregatePrefix(fence);
+    const rootKeyValue = rootKey(fence).value;
+    const children: VersionedStoreItem[] = [];
+    let root: VersionedStoreItem | undefined;
+    let cursor: ZLinkStoreScanCursor | undefined;
+    for (;;) {
+      const page = await this.provider.scan({ prefix, cursor, limit: 256 }, signal);
+      if (page.kind === 'expired') {
+        children.length = 0;
+        root = undefined;
+        cursor = undefined;
+        continue;
+      }
+      for (const { key, value } of page.value.items) {
+        const item = { key, value: { version: value.version } };
+        if (key.value === rootKeyValue) root = item;
+        else children.push(item);
+      }
+      cursor = page.value.nextCursor;
+      if (cursor === undefined) break;
+    }
+    for (const records of [children, root === undefined ? [] : [root]]) {
+      for (let offset = 0; offset < records.length; offset += 128) {
+        // The in-memory provider applies each batch synchronously with this check.
+        const currentState = this.localAggregateState?.(fence);
+        if (
+          terminalCleanupState === undefined
+            ? currentState !== undefined
+            : currentState !== undefined && currentState !== terminalCleanupState
+        )
+          return;
+        const result = await this.provider.write(
+          deleteVersionedStoreItems(records.slice(offset, offset + 128), conditions),
+          signal
+        );
+        if (result.kind === 'conflict') return;
+        if (result.kind !== 'applied') throw new Error('Aggregate inventory cleanup failed.');
+      }
+    }
+    if (terminalCleanupState !== undefined) {
+      if (recordKey !== undefined && recordRead?.kind === 'found') {
+        const result = await this.provider.write(
+          deleteVersionedStoreItems(
+            [{ key: recordKey, value: { version: recordRead.value.version } }],
+            []
+          ),
+          signal
+        );
+        if (result.kind !== 'applied') return;
+      } else {
+        this.deleteLocalAggregate?.(fence);
+      }
+    }
+  }
 
   async store(request: InventoryRequest, signal?: AbortSignal): Promise<string> {
     const inventory = this.plan(request);
     await inventory.write(signal);
     return inventory.digest;
+  }
+
+  async hasRoot(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<boolean> {
+    validateFence(fence);
+    return (await this.provider.read(rootKey(fence), signal)).kind === 'found';
   }
 
   plan(request: InventoryRequest) {

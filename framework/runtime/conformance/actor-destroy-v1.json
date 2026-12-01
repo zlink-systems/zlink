@@ -4,10 +4,16 @@
   "status": "draft",
   "crossLanguageExpectedFailureReason": "Node v11 generation 카운터 혼합(#4522)",
   "crossLanguageCells": {
+    "cpp:dotnet": "enabled",
+    "cpp:java": "enabled",
+    "cpp:node": "enabled",
+    "dotnet:cpp": "enabled",
     "dotnet:java": "enabled",
+    "java:cpp": "enabled",
     "java:dotnet": "enabled",
     "java:node": "enabled",
     "dotnet:node": "enabled",
+    "node:cpp": "enabled",
     "node:java": "enabled",
     "node:dotnet": "enabled"
   },

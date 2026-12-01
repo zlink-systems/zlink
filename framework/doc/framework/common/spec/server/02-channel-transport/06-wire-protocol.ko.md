@@ -668,6 +668,9 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   chunk·manifest checksum)은 같은 CRC-32C(Castagnoli) 규약을 사용한다: polynomial
   `0x1EDC6F41`, initial value `0xFFFFFFFF`, reflected input·output, XOR output
   `0xFFFFFFFF`, `check("123456789") == 0xE3069283`.
+- `boundaryChecksumCrc32c`의 입력은 그 boundary가 마감하는 relay batch의 command 31 `relocationData`가 담은
+  frozen record bytes를 보낸 순서대로 이어 붙인 것이다. Command header, 다른 field와 wire framing은 넣지
+  않는다. `boundaryRecordCount`는 그 record의 수다.
 - Wire major는 `1`이고 required capability는 `framework-service-v14`이다 — channel envelope header를
   JSON에서 protobuf `ChannelHeader`로 바꾸며 v13에서 올렸다(v13은 command 52·53과 Prepare·Cutover
   manifest field 때문에 v12에서 올렸다). 네 runtime을 동시에 승급한다.

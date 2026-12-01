@@ -1,5 +1,6 @@
 using Systems.Zlink;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Locations;
 
 internal sealed class ActorDestroyStore(
     ZLinkRedisLocationStore inner,
@@ -81,9 +82,10 @@ internal sealed class ActorDestroyStore(
         if (
             events.Owner
             && events.Scenario == "f"
+            && Volatile.Read(ref _original) is { } leaseAuthority
             && request
                 .Mutations.OfType<ZLinkStoreMutation.Put>()
-                .Any(put => put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+                .Any(put => put.Key == OutageCanonicalStoreReader.OwnerKey(leaseAuthority.OwnerId))
         )
         {
             await _leaseWrites.WaitAsync(cancellationToken);
@@ -164,7 +166,7 @@ internal sealed class ActorDestroyStore(
                 events.Write("closingCommitted");
             if (events.Owner && deleting && original is not null)
                 events.WriteAt(committed.StoreNow, "ownerDeleteCommitted");
-            if (!events.Owner && deleting && original is not null && events.Scenario is "d" or "f")
+            if (!events.Owner && deleting && original is not null)
                 RecordRelease(request, committed, original);
             if (
                 !events.Owner
@@ -321,6 +323,16 @@ internal sealed class ActorDestroyStore(
                 request
                     .Conditions.OfType<ZLinkStoreCondition.Missing>()
                     .Select(condition => condition.Key)
+            )
+            .Concat(
+                request
+                    .Conditions.OfType<ZLinkStoreCondition.Value>()
+                    .Select(condition => condition.Key)
+            )
+            .Concat(
+                request
+                    .Conditions.OfType<ZLinkStoreCondition.SumAtMost>()
+                    .SelectMany(condition => condition.Keys)
             );
 
     private static bool ConditionsOn(ZLinkStoreWriteRequest request, ZLinkStoreKey key) =>
@@ -335,8 +347,11 @@ internal sealed class ActorDestroyStore(
         var ownerKey = OutageCanonicalStoreReader.OwnerKey(original.OwnerId);
         var rid = OutageCanonicalStoreReader.ReadActorPayload(original.Payload).OwnerRid;
         var descriptorKey = OutageCanonicalStoreReader.MeshKey(meshName, rid);
-        var capacityKey = new ZLinkStoreKey(
-            $"zlink:v12:capacity\0{meshName}\0{rid.ToHex()}\0actors\0active"
+        var capacityKey = ZLinkProviderLocationRepository.CapacityCounterKey(
+            meshName,
+            rid.ToHex(),
+            "actors",
+            pending: false
         );
         var versions = request
             .Conditions.OfType<ZLinkStoreCondition.Version>()
@@ -363,8 +378,10 @@ internal sealed class ActorDestroyStore(
                 Flag(
                     ConditionKeys(request)
                         .Any(key =>
-                            key != descriptorKey
-                            && key.Value.StartsWith("mesh-node\0", StringComparison.Ordinal)
+                            key != _actorKey
+                            && key != descriptorKey
+                            && key != capacityKey
+                            && key != ownerKey
                         )
                 )
             )

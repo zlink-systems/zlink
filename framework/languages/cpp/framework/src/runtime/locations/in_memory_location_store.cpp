@@ -1180,10 +1180,10 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               snapshot.store_version = next_store_version ();
               snapshot.payload = participant.authority_payload;
               snapshot.store_now = now;
+              snapshot.aggregate =
+                authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
               if (participant.owner_transition == authority_generation_transition_t::new_owner) {
                   snapshot.authority_owner_generation = ++next_owner_generation;
-                  snapshot.aggregate =
-                    authority_aggregate_codec::without_capture (snapshot.aggregate);
                   snapshot.owner = aggregate->second.request.target_owner;
                   const auto source_allocation = snapshot.allocation;
                   snapshot.allocation.target = target;
@@ -1281,6 +1281,18 @@ in_memory_location_repository_t::read_relocation_inventory (aggregate_fence_t fe
             std::optional<std::vector<aggregate_participant_t>>{sealed->second.participants});
       })
       .get ();
+}
+
+task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (aggregate_fence_t fence)
+{
+    co_return co_await _lane.run_task ([&] {
+        const auto aggregate = _aggregates.find (aggregate_id_key (fence.aggregate_id));
+        if (aggregate != _aggregates.end ()
+            && aggregate->second.request.aggregate_generation == fence.aggregate_generation)
+            return completed (true);
+        _sealed_inventories.erase (aggregate_inventory::key_suffix (fence));
+        return completed (true);
+    });
 }
 
 task_t<std::int64_t>

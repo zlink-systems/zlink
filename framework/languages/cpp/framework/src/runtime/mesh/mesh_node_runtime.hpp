@@ -562,6 +562,9 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
+    task_t<std::chrono::milliseconds>
+    await_actor_relocation_publication (const actor_ref_t &actor,
+                                        std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>
     join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state,
                                            std::optional<observed_spot_authority_t> observed);
@@ -628,6 +631,7 @@ class mesh_node_runtime_t
     make_session_relocation_abort (const session_relocation_checkpoint_t &checkpoint) const;
     task_t<bool>
     abort_bound_sessions (const std::vector<session_relocation_checkpoint_t> &checkpoints);
+    task_t<void> abort_relocation_session_routes (session_relocation_seal_outcome_t &session_seal);
 
     struct peer_callback_gate_t
     {

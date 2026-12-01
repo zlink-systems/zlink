@@ -2878,6 +2878,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         await trace.WaitAsync("publicJoinCompleted");
         Assert.Equal(1, trace.Events.Count(static value => value == "publicJoinCompleted"));
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+            Assert.Single(trace.JoinCompletions).Completion
+        );
         await target
             .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(1));
@@ -3421,6 +3424,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+        await WaitUntilAsync(() =>
+            sourceState.Handoff._lane.RunAsync(() => sourceState.Handoff._frames.Count != 0)
+        );
         Assert.False(saved.IsCompleted);
         trace.ReleaseJoinHandler.TrySetResult();
         _ = await join.WaitAsync(TimeSpan.FromSeconds(15));
@@ -4486,7 +4493,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         Func<IZLinkMeshNodeLocationResolver, IZLinkMeshNodeLocationResolver>? meshResolverWrapper =
             null,
         string? spotType = null,
-        TimeProvider? locationTimeProvider = null
+        TimeProvider? locationTimeProvider = null,
+        bool registerCaptureInstanceSpot = false
     )
     {
         var services = new ServiceCollection();
@@ -4501,6 +4509,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     routeProxy
                 )
             );
+        if (registerCaptureInstanceSpot)
+            services.AddTransient<CaptureInstanceSpotHandler>();
         services.AddSingleton(trace);
         services.AddSingleton(new BehaviorNode(node));
         services.AddTransient<BeginBehaviorJoinHandler>();
@@ -4541,6 +4551,11 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                 .AddActorFactory<BehaviorActor, BehaviorActorFactory>(
                     ActorType,
                     factory => factory.PreserveStateWith<BehaviorActorRelocationAdapter>()
+                );
+            if (registerCaptureInstanceSpot)
+                objects.AddInstanceSpotFactory<CaptureInstanceSpot>(
+                    CaptureInstanceSpot.StableType,
+                    static factory => factory.RecreateOnRelocation()
                 );
             if (registerTargetSpot)
                 objects.AddSpotFactory<BehaviorTargetSpot>(
@@ -5023,6 +5038,7 @@ internal sealed class CanonicalRelocationTransportProbe
 
     internal TaskCompletionSource PrepareCallStarted { get; } = Signal();
     internal TaskCompletionSource ReleasePrepareCall { get; } = Signal();
+    internal ZLinkFrameworkException? PrepareRejection { get; init; }
     internal TaskCompletionSource ReadyReplyReceived { get; } = Signal();
     internal TaskCompletionSource<Exception> PrepareFailure { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -5233,6 +5249,8 @@ internal sealed class CanonicalRelocationTransportProbe
         _prepareTimeout = timeout;
         PrepareCallStarted.TrySetResult();
         await ReleasePrepareCall.Task.WaitAsync(cancellationToken);
+        if (PrepareRejection is { } rejection)
+            throw rejection;
         ZLinkServiceWireCodec.RelocationReadyRecord ready;
         try
         {

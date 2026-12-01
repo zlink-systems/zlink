@@ -284,8 +284,10 @@ class raw_mesh_node_owner_t
     std::optional<protocol::request_source_fence_t>
     relocated_request_source (const protocol::wire_operation_id_t &operation,
                               std::uint64_t reply_route_id) const;
-    static bool owns_request_source (const protocol::request_source_fence_t &source,
-                                     const service_node_descriptor_t &local) noexcept;
+    std::optional<protocol::request_source_fence_t> local_relocation_reply_source () const;
+    bool
+    authenticates_relocation_reply (const service_mailbox_record_t &record,
+                                    const protocol::relocation_coordinator_fence_t &peer) const;
     bool complete_relocated_request (const protocol::reply_relay_t &relay,
                                      const std::optional<protocol::application_payload_t> &reply);
     std::shared_ptr<foundation::operation_registry_t> operation_registry () const
@@ -526,7 +528,13 @@ class raw_mesh_node_owner_t
     std::optional<zlink::poll_event_flag_t>
     wait_for_activity_impl (std::chrono::milliseconds timeout,
                             bool accept_application_receive) noexcept;
+    std::uint64_t activity_sequence () const noexcept
+    {
+        return _activity_sequence.load (std::memory_order_acquire);
+    }
     void signal_activity () noexcept;
+    // Wake the receive role for its own task completion or supply.
+    void wake_activity_waiter () noexcept;
     std::size_t last_pump_bytes () const;
     // A rotation with no probe, timeout or admission retry due returns at once (spec 08
     // section 4.2); the liveness registry owns that decision.
@@ -738,6 +746,7 @@ class raw_mesh_node_owner_t
     application_job_queue_t::receive_flow_registration_t _receive_flow_registration;
     std::unique_ptr<zlink::poller_t> _ingress_poller;
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
+    std::atomic<std::uint64_t> _activity_sequence{0};
     service_liveness_registry_t _liveness;
     service_topology_registry_t _topology;
     service_mailbox_t _mailbox;

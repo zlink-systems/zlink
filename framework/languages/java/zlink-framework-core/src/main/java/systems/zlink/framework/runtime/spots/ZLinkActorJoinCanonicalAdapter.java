@@ -719,10 +719,37 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         prepared.actorRef(),
                         admission.targetSpotId(),
                         (systems.zlink.framework.spots.ZLinkSpot<?>) admission.targetSpot());
-            return Objects.requireNonNull(
-                    admission.joined().apply(actor), "target OnJoined callback returned null");
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
+        }
+        CompletionStage<Void> joined;
+        try {
+            joined =
+                    Objects.requireNonNull(
+                            admission.joined().apply(actor),
+                            "target OnJoined callback returned null");
+        } catch (RuntimeException | Error failure) {
+            reportTargetJoinedFailure(actor, failure);
+            return CompletableFuture.completedFuture(null);
+        }
+        return joined.handle(
+                (ignored, failure) -> {
+                    if (failure != null) reportTargetJoinedFailure(actor, unwrap(failure));
+                    return null;
+                });
+    }
+
+    private void reportTargetJoinedFailure(ZLinkActor actor, Throwable failure) {
+        if (spots.dispatchErrorsEnabled()) {
+            spots.reportDispatchError(
+                    DispatchFailureReport.of(
+                                    ZLinkDispatchErrorSurface.ACTOR_RELOCATION,
+                                    ZLinkDispatchMessageKind.CONTROL,
+                                    ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                                    ZLinkDispatchErrorAction.DROP)
+                            .packetName("OnJoinedActor")
+                            .actorId(actor.context().actorId())
+                            .error(failure));
         }
     }
 

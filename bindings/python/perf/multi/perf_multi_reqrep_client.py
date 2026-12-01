@@ -32,13 +32,15 @@ from perf_multi_measurement import (
 )
 
 
-def submit_managed_request(
-    sock, payload_parts, *, routing_id=None, timeout_s
-):
+def submit_managed_request(sock, payload, *, routing_id=None, timeout_s):
     """Submit once through the binding-owned WRITABLE retry machine."""
 
     operation = sock.request() if routing_id is None else sock.request(routing_id)
-    return operation.messages(*payload_parts).timeout(timeout_s).submit()
+    if measurement_part_count() == 1:
+        operation.message(payload)
+    else:
+        operation.messages(payload, b"")
+    return operation.timeout(timeout_s).submit()
 
 
 def _wait_for_runner_stop_after_done():
@@ -105,10 +107,14 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                 expected_part_count = measurement_part_count()
                 completed = 0
                 accepted = 0
-                pending = set()
+                pending = {}
                 failures = []
                 deadline_ns = int(active_deadline * NS_PER_SECOND)
-                sample_start = None if schedule is None else int((schedule.epoch + SETTLE_SECONDS) * NS_PER_SECOND)
+                sample_start = (
+                    None
+                    if schedule is None
+                    else int((schedule.epoch + SETTLE_SECONDS) * NS_PER_SECOND)
+                )
                 now = time.monotonic
 
                 def observe_admission(due):
@@ -119,13 +125,13 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     elif when < active_deadline:
                         accepted += 1
 
-                async def receive_reply(index, reply):
+                def receive_reply(index, reply):
                     nonlocal completed
                     reply_parts = None
 
                     try:
                         try:
-                            reply_parts = await reply
+                            reply_parts = reply.result()
                         except zlink.RequestError:
                             # Mirrors the C callback contract: a timed-out or
                             # otherwise terminal request is drained but is not an
@@ -141,7 +147,13 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                         if len(data) != args.msg_size:
                             return index, None
                         if record_receive(
-                            data, args.msg_size, run_id, observed, deadline_ns, sampler, 2,
+                            data,
+                            args.msg_size,
+                            run_id,
+                            observed,
+                            deadline_ns,
+                            sampler,
+                            2,
                             sample_start=sample_start,
                         ):
                             completed += 1
@@ -149,12 +161,12 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     finally:
                         _close_reply_parts(reply_parts)
 
-                def observe_done(task):
-                    pending.discard(task)
-                    if task.cancelled():
+                def observe_reply(reply):
+                    index = pending.pop(reply)
+                    if reply.cancelled():
                         return
                     try:
-                        task.result()
+                        receive_reply(index, reply)
                     except Exception as exc:
                         failures.append(exc)
 
@@ -204,31 +216,29 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                     stamped = bytes(
                                         stamp_payload(
                                             payloads[index],
-                                            phase=PHASE_ACTIVE if schedule is None else schedule.phase(current),
+                                            phase=PHASE_ACTIVE
+                                            if schedule is None
+                                            else schedule.phase(current),
                                             run_id=run_id,
                                             seq=seqs[index],
                                         )
                                     )
                                     seqs[index] += 1
-                                    stamped_parts = (
-                                        (stamped,)
-                                        if expected_part_count == 1
-                                        else (stamped, b"")
+                                    due = (
+                                        schedule.reserve()
+                                        if schedule is not None
+                                        else None
                                     )
-                                    due = schedule.reserve() if schedule is not None else None
                                     submission = submit_managed_request(
                                         sock,
-                                        stamped_parts,
+                                        stamped,
                                         routing_id=(
                                             b"SERVER" if routed_request else None
                                         ),
                                         timeout_s=timeout_s,
                                     )
-                                    task = asyncio.ensure_future(
-                                        receive_reply(index, submission.reply)
-                                    )
-                                    pending.add(task)
-                                    task.add_done_callback(observe_done)
+                                    pending[submission.reply] = index
+                                    submission.reply.add_done_callback(observe_reply)
                                     submitted_any = True
                                     if (
                                         submission.result
@@ -243,7 +253,8 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                 if schedule is not None and not schedule.due(current):
                                     until = min(until, schedule.next())
                                 completion_poller.wait(
-                                    completion_events, 0 if submitted_any else wait_ms(current, until)
+                                    completion_events,
+                                    0 if submitted_any else wait_ms(current, until),
                                 )
                                 await asyncio.sleep(0)
 
@@ -256,14 +267,16 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                             settle_admissions()
                             if not pending and not any(admissions):
                                 break
-                            completion_poller.wait(completion_events, wait_ms(now(), drain_deadline))
+                            completion_poller.wait(
+                                completion_events, wait_ms(now(), drain_deadline)
+                            )
                             await asyncio.sleep(0)
                         settle_admissions()
 
                         if pending or any(admissions):
                             still_pending = tuple(pending)
-                            for task in still_pending:
-                                task.cancel()
+                            for reply in still_pending:
+                                reply.cancel()
                             await asyncio.gather(
                                 *still_pending, return_exceptions=True
                             )

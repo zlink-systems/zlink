@@ -5268,7 +5268,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 .bytes();
     }
 
-    private record AggregateFixture(
+    record AggregateFixture(
             ZLinkLocationStore store,
             ZLinkProviderAuthorityRepository repository,
             ZLinkAggregatePrepareRequest request) {}
@@ -5297,7 +5297,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .join());
     }
 
-    private static AggregateFixture preparedFixture(int count, UUID id, long generation) {
+    static AggregateFixture preparedFixture(int count, UUID id, long generation) {
         return preparedFixture(count, id, generation, ZLinkAuthorityGenerationTransition.PRESERVE);
     }
 
@@ -5513,7 +5513,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         return new ZLinkStoreKey("authority\0" + identity.kind() + "\0" + identity.id());
     }
 
-    private static ZLinkStoreKey aggregateKey(ZLinkAggregatePrepareRequest request) {
+    static ZLinkStoreKey aggregateKey(ZLinkAggregatePrepareRequest request) {
         return new ZLinkStoreKey(
                 "zlink:v11:aggregate:"
                         + request.aggregateId()

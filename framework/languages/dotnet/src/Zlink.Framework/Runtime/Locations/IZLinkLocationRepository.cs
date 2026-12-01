@@ -162,10 +162,35 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<string> SealAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        IReadOnlyList<ZLinkAggregateParticipant> participants,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
+    ValueTask<IReadOnlyList<ZLinkAggregateInventory.Participant>> ReadAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        string digest,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
+    ValueTask DiscardUnclaimedAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
     ValueTask<ZLinkAggregatePrepareResult> PrepareAggregateAsync(
         ZLinkAggregatePrepareRequest request,
         CancellationToken cancellationToken = default
     );
+
+    ValueTask<bool> ReplacePreparedAggregateAttemptAsync(
+        ZLinkAggregateFence fence,
+        ZLinkAuthorityKey representative,
+        string expectedStoreVersion,
+        ZLinkAuthorityRelocation relocation,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(false);
 
     ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
@@ -175,7 +200,8 @@ internal interface IZLinkLocationRepository
     ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
     ) =>
         acceptedReplies.Count == 0
             ? CommitAggregateAsync(fence, cancellationToken)

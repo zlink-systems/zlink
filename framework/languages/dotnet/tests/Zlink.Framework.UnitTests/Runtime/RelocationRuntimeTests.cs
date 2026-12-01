@@ -1619,14 +1619,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     () =>
                     {
                         authorityNormalized = true;
-                        return new ValueTask<ZLinkAggregateCommitResult>(
-                            Task.FromException<ZLinkAggregateCommitResult>(
-                                new IOException("normalization response lost")
-                            )
+                        return ValueTask.FromException(
+                            new IOException("normalization response lost")
                         );
                     },
                     reference =>
@@ -1644,8 +1641,7 @@ public sealed partial class RelocationRuntimeTests
 
         await ZLinkSpotRetireTargetRuntime.ReleaseFinalRootAfterNormalizationAsync(
             stage,
-            authorityAlreadyNormalized: true,
-            commitNormalization: null,
+            static () => ValueTask.CompletedTask,
             reference =>
             {
                 Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
@@ -1680,9 +1676,10 @@ public sealed partial class RelocationRuntimeTests
             ZLinkSpotRetireTargetRuntime
                 .ReleaseFinalRootAfterNormalizationAsync(
                     stage,
-                    authorityAlreadyNormalized: false,
                     static () =>
-                        ValueTask.FromResult(ZLinkAggregateCommitResult.GenerationExhausted),
+                        ValueTask.FromException(
+                            new ZLinkAuthorityGenerationExhaustedException("normalizing authority")
+                        ),
                     _ =>
                     {
                         deleted = true;
@@ -2131,6 +2128,80 @@ public sealed partial class RelocationRuntimeTests
                 "staging-discarded",
                 "source-resumed",
                 "routes-unsealed",
+            ],
+            events
+        );
+    }
+
+    [Fact]
+    public async Task PrecommitAbortCleansInventoryWhenSourceProgressIsAlreadyAbsent()
+    {
+        var inventoryCleanupRan = false;
+        await ZLinkSpotRetireScheduler.ExecutePrecommitAbortAsync(
+            static () => ValueTask.CompletedTask,
+            static () => ValueTask.CompletedTask,
+            static () => ValueTask.CompletedTask,
+            static () => ValueTask.CompletedTask,
+            static () => ValueTask.CompletedTask,
+            () =>
+            {
+                inventoryCleanupRan = true;
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        Assert.True(inventoryCleanupRan);
+    }
+
+    [Fact]
+    public async Task PrecommitAbortPropagatesProgressRemovalFailureAfterSourceAndRouteRecovery()
+    {
+        var events = new List<string>();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await ZLinkSpotRetireScheduler.ExecutePrecommitAbortAsync(
+                () =>
+                {
+                    events.Add("abort-fence");
+                    return ValueTask.CompletedTask;
+                },
+                () =>
+                {
+                    events.Add("target-cleanup");
+                    return ValueTask.CompletedTask;
+                },
+                () =>
+                {
+                    events.Add("staging-cleanup");
+                    return ValueTask.CompletedTask;
+                },
+                () =>
+                {
+                    events.Add("source-resume");
+                    return ValueTask.CompletedTask;
+                },
+                () =>
+                {
+                    events.Add("route-unseal");
+                    return ValueTask.CompletedTask;
+                },
+                () =>
+                {
+                    events.Add("progress-remove");
+                    throw new InvalidOperationException("progress CAS failed");
+                }
+            )
+        );
+
+        Assert.Equal("progress CAS failed", exception.Message);
+        Assert.Equal(
+            [
+                "abort-fence",
+                "target-cleanup",
+                "staging-cleanup",
+                "source-resume",
+                "route-unseal",
+                "progress-remove",
             ],
             events
         );
@@ -4981,7 +5052,7 @@ public sealed partial class RelocationRuntimeTests
                 DateTimeOffset.UtcNow
             )
             {
-                Relocation = request.ApplyRelocation(current: null),
+                Relocation = request.Relocation?.ProjectCommitted(),
             };
         }
 

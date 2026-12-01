@@ -44,6 +44,7 @@
 namespace fw = zlink::framework;
 namespace runtime = zlink::framework::runtime;
 
+#include "actor_destroy_host.hpp"
 #include "login_admission.hpp"
 #include "login_admission_queue.hpp"
 #include "outage_location_store.hpp"
@@ -2116,6 +2117,9 @@ int main (int argc, char **argv)
     }
 
     try {
+        if (mode == "actor-destroy-owner" || mode == "actor-destroy-caller") {
+            return actor_destroy::run_host (argc, argv, mode == "actor-destroy-owner", host_args);
+        }
         if (mode == "login-admission-queue-server")
             return run_login_queue_server (argc, argv);
         if (mode == "login-admission-queue-connector")
