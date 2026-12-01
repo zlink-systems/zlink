@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
+using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -314,7 +316,26 @@ internal abstract partial class ZLinkSpotActivation
         }
         try
         {
-            await NotifyJoinedActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await NotifyJoinedActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (_runtime.Flow.DispatchErrorsEnabled)
+                    _runtime.Flow.TraceDispatchError(
+                        new ZLinkDispatchFailure(
+                            ZLinkDispatchErrorSurface.ActorRelocation,
+                            ZLinkDispatchMessageKind.Control,
+                            ZLinkDispatchErrorReason.HandlerException,
+                            ZLinkDispatchErrorAction.Drop,
+                            "OnJoinedActor",
+                            ActorId: actorState.ActorId,
+                            Exception: failure
+                        )
+                    );
+                _runtime.ErrorSink.ReportUnhandledCallbackException(failure);
+            }
             actorState.Handoff.CompleteJoinedNotification(handoffId, reply);
         }
         catch
