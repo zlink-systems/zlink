@@ -470,6 +470,10 @@ cancellation source)를 만들지 않는다. Route resolve, readiness 대기, ad
 절대 deadline([§9](#9-request-completion--완료-경쟁과-timeout-budget))을 entry에서 읽고, 만료는 operation 소유자의
 deadline 인덱스가 확정한다.
 
+**Entry를 소유할 mesh를 authority에서 알아내야 하는 호출은 mesh가 정해진 뒤 entry를 만들 수 있다.** 그 전의 authority
+조회와 대기도 request 진입 때 정한 같은 절대 deadline의 잔여 시간 안에서 끝낸다. 이 구간에는 entry가 없으므로 그
+deadline을 가진 취소 수단 하나를 요청 단위로 써도 되며, entry를 만든 뒤에는 쓰지 않는다.
+
 상태는 둘로 나뉜다.
 
 | 상태 | 분류 | 소유와 규칙 |

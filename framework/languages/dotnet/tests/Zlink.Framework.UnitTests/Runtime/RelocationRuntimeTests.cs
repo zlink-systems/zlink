@@ -4978,7 +4978,7 @@ public sealed partial class RelocationRuntimeTests
                 DateTimeOffset.UtcNow
             )
             {
-                Relocation = request.ApplyCommittedRelocation(current: null),
+                Relocation = request.Relocation?.ProjectCommitted(),
             };
         }
 

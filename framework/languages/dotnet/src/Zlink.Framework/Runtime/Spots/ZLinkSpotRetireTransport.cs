@@ -244,11 +244,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             );
             if (relocationId.IsEmpty)
                 throw new InvalidDataException("Canonical relocation ID is empty.");
-            var targetAttemptGeneration = relocation.Envelope.AggregateGeneration;
-            if (targetAttemptGeneration == 0)
-                throw new InvalidDataException(
-                    "Canonical relocation target attempt generation is empty."
-                );
+            const ulong targetAttemptGeneration = ZLinkAuthorityRelocation.FirstAttempt;
             //  Direct transfer (spec 28 §4.2): encode the captured aggregate
             //  envelope once into source memory and stream it as
             //  relocationState chunks behind command 40.
@@ -718,11 +714,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare
     )
     {
-        var fence = new ZLinkAggregateFence(
-            DecodeRelocationId(prepare.RelocationId),
-            prepare.TargetAttemptGeneration
+        var fence = ZLinkAggregateInventory.RelocationFence(
+            DecodeRelocationId(prepare.RelocationId)
         );
-        if (_staged.TryGetValue(fence, out var entry) && entry is TargetStage stage)
+        if (FindWireStage(fence, prepare.TargetAttemptGeneration) is { } stage)
             _ = stage.RunCanonicalCutoverWarningAsync(() =>
                 RunCanonicalCutoverWarningAsync(prepare)
             );
@@ -733,13 +728,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         RoutingId sourceNodeRid
     )
     {
-        var fence = new ZLinkAggregateFence(
-            DecodeRelocationId(prepare.RelocationId),
-            prepare.TargetAttemptGeneration
+        var fence = ZLinkAggregateInventory.RelocationFence(
+            DecodeRelocationId(prepare.RelocationId)
         );
         if (
-            !_staged.TryGetValue(fence, out var candidate)
-            || candidate is not TargetStage stage
+            FindWireStage(fence, prepare.TargetAttemptGeneration) is not { } stage
             || stage.SourceNodeRid != sourceNodeRid
             || Volatile.Read(ref stage.AuthorityPublished) != 0
             || Volatile.Read(ref stage.Published) != 0
@@ -778,13 +771,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         {
             return;
         }
-        var fence = new ZLinkAggregateFence(
-            DecodeRelocationId(prepare.RelocationId),
-            prepare.TargetAttemptGeneration
+        var fence = ZLinkAggregateInventory.RelocationFence(
+            DecodeRelocationId(prepare.RelocationId)
         );
         if (
-            !_staged.TryGetValue(fence, out var entry)
-            || entry is not TargetStage stage
+            FindWireStage(fence, prepare.TargetAttemptGeneration) is not { } stage
             || Volatile.Read(ref stage.AuthorityPublished) != 0
         )
             return;
@@ -1017,9 +1008,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return;
         }
 
-        var fence = new ZLinkAggregateFence(
-            DecodeRelocationId(cutover.RelocationId),
-            cutover.TargetAttemptGeneration
+        var fence = ZLinkAggregateInventory.RelocationFence(
+            DecodeRelocationId(cutover.RelocationId)
         );
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -1082,6 +1072,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await stage.WaitForAdmittedWorkAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    private TargetStage? FindWireStage(ZLinkAggregateFence fence, ulong attempt) =>
+        _staged.TryGetValue(fence, out var entry)
+        && entry is TargetStage stage
+        && stage.TargetAttemptGeneration == attempt
+            ? stage
+            : null;
+
     private TargetStage RequireWireStage(
         ZLinkServiceWireCodec.RelocationWireId relocationId,
         ulong targetAttemptGeneration,
@@ -1092,11 +1089,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ServiceWireConstants.Command command
     )
     {
-        var fence = new ZLinkAggregateFence(
-            DecodeRelocationId(relocationId),
-            targetAttemptGeneration
-        );
-        if (!_staged.TryGetValue(fence, out var entry) || entry is not TargetStage stage)
+        var fence = ZLinkAggregateInventory.RelocationFence(DecodeRelocationId(relocationId));
+        if (FindWireStage(fence, targetAttemptGeneration) is not { } stage)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.NotFound,
                 $"Command {(byte)command} has no prepared target.",
@@ -1353,20 +1347,21 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return false;
         var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
         if (_staged.TryGetValue(fence, out var existing))
-            return existing switch
+        {
+            if (existing is TargetStage active && active.Matches(request, sourceNodeRid))
+                return active.AbortState == TargetStageAbortState.Staged;
+            if (existing is TargetStageTombstone terminal)
             {
-                TargetStage active => active.AbortState == TargetStageAbortState.Staged
-                    && active.Matches(request, sourceNodeRid),
-                TargetStageTombstone terminal => terminal.Matches(
-                    request,
-                    sourceNodeRid,
-                    requireCompleted: true
-                ),
-                _ => false,
-            };
+                var matches = terminal.Matches(request, sourceNodeRid, requireCompleted: false);
+                if (terminal.Outcome == TargetStageTerminalOutcome.Completed || matches)
+                    return terminal.Outcome == TargetStageTerminalOutcome.Completed && matches;
+            }
+        }
+        var store =
+            registration.Locations.ResolveStore()
+            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
         var (envelope, sourceRecoveries) = await BindCanonicalAuthorityInventoryAsync(
-                registration.Locations.ResolveStore()
-                    ?? throw new ZLinkConfigurationException("Location Store is not registered."),
+                store,
                 transferredEnvelope,
                 request,
                 cancellationToken
@@ -1381,24 +1376,102 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             );
         if (!ValidateActorDescriptors(envelope, request))
             return false;
-        if (
-            !await IsSourceFenceCurrentAsync(request, envelope, cancellationToken)
-                .ConfigureAwait(false)
-        )
-            return false;
+
+        ZLinkAuthoritySnapshot? source;
+        if (existing is TargetStage previous)
+        {
+            await previous.PublishGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (
+                    previous.TargetAttemptGeneration == request.TargetAttemptGeneration
+                    || Volatile.Read(ref previous.AuthorityPublished) != 0
+                    || !_staged.TryGetValue(fence, out var current)
+                    || !ReferenceEquals(current, previous)
+                )
+                    return false;
+                source = await ReadRestoreSourceAsync(store, request, envelope, cancellationToken)
+                    .ConfigureAwait(false);
+                if (
+                    source?.Relocation?.Phase != ServiceWireCodec.RelocationPhase.Prepared
+                    || !await AbortLocalTargetStageAsync(fence, previous).ConfigureAwait(false)
+                )
+                    return false;
+                if (
+                    !_staged.TryGetValue(fence, out existing)
+                    || existing
+                        is not TargetStageTombstone { Outcome: TargetStageTerminalOutcome.Aborted }
+                )
+                    return false;
+            }
+            finally
+            {
+                previous.PublishGate.Release();
+            }
+        }
+        else
+        {
+            source = await ReadRestoreSourceAsync(store, request, envelope, cancellationToken)
+                .ConfigureAwait(false);
+            if (source is null)
+                return false;
+            if (
+                existing is not null
+                && source.Relocation?.Phase != ServiceWireCodec.RelocationPhase.Prepared
+            )
+                return false;
+        }
         var stage = await runtime
             .StageInboundSpotAggregateAsync(request, envelope, cancellationToken)
             .ConfigureAwait(false);
         stage = stage with { SourceRecoveries = sourceRecoveries };
-        if (!TryTrackStage(fence, stage))
+        var tracked = false;
+        try
         {
-            await AbortTargetStageAsync(stage).ConfigureAwait(false);
-            return _staged.TryGetValue(fence, out var winner)
-                && winner is TargetStage winningStage
-                && winningStage.Matches(request, sourceNodeRid);
+            if (
+                source.Relocation
+                    is {
+                        Phase: ServiceWireCodec.RelocationPhase.Prepared,
+                        Target: { } attempt
+                    } relocation
+                && attempt.AttemptGeneration != request.TargetAttemptGeneration
+            )
+            {
+                if (
+                    !await store
+                        .ReplacePreparedAggregateAttemptAsync(
+                            fence,
+                            stage.SpotParticipant.AuthorityKey,
+                            source.StoreVersion,
+                            relocation with
+                            {
+                                Target = attempt with
+                                {
+                                    AttemptGeneration = request.TargetAttemptGeneration,
+                                },
+                            },
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return false;
+            }
+
+            tracked = existing is null
+                ? TryTrackStage(fence, stage)
+                : _staged.TryUpdate(fence, stage, existing);
+            if (!tracked)
+                return _staged.TryGetValue(fence, out var winner)
+                    && winner is TargetStage winningStage
+                    && winningStage.Matches(request, sourceNodeRid);
+            ScheduleReconciliation();
+            return true;
         }
-        ScheduleReconciliation();
-        return true;
+        finally
+        {
+            if (!tracked)
+                await AbortTargetStageAsync(stage).ConfigureAwait(false);
+        }
     }
 
     internal static async ValueTask<(
@@ -1491,15 +1564,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         );
     }
 
-    private async ValueTask<bool> IsSourceFenceCurrentAsync(
+    private static async ValueTask<ZLinkAuthoritySnapshot?> ReadRestoreSourceAsync(
+        IZLinkLocationRepository authorityStore,
         ZLinkCanonicalSpotStageContext request,
         ZLinkRelocationEnvelope envelope,
         CancellationToken cancellationToken
     )
     {
-        var authorityStore = registration.Locations.ResolveStore();
-        if (authorityStore is null)
-            return false;
         var spot = envelope.Participants.Single(static participant =>
             participant.ObjectKind
                 is ZLinkPlacementObjectKind.UserSpot
@@ -1533,19 +1604,29 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 || checked((ulong)found.Snapshot.OwnerLeaseGeneration)
                     != request.SourceOwnerLeaseGeneration
             )
-                return false;
+                return null;
 
             if (found.Snapshot.Relocation is { } relocation)
             {
                 if (
-                    !relocation.HoldsCapturedSource(
+                    !relocation.HoldsRestoreSource(
                         request.AggregateId,
                         found.Snapshot,
                         coordinator,
                         request.CoordinatorExpectedAuthorityStoreVersion
                     )
+                    || participant.AuthorityKey == spot.AuthorityKey
+                        && !relocation.AcceptsAttempt(
+                            new(
+                                request.TargetNodeRid,
+                                request.TargetNodeLifecycleGeneration,
+                                request.TargetOwnerId,
+                                request.TargetOwnerLeaseGeneration,
+                                request.TargetAttemptGeneration
+                            )
+                        )
                 )
-                    return false;
+                    return null;
             }
             // A durable relocation state for the same RelocationId that
             // already names a different target fences this staging request:
@@ -1564,7 +1645,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     request.TargetNodeRid
                 )
             )
-                return false;
+                return null;
 
             if (participant.ObjectKind == ZLinkPlacementObjectKind.Actor)
             {
@@ -1577,17 +1658,23 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     || actor.NodeRid.ToHex() != request.SourceNodeRid
                     || actor.NodeGeneration != request.SourceNodeLifecycleGeneration
                 )
-                    return false;
+                    return null;
             }
             else
             {
+                if (
+                    found.Snapshot.Relocation is null
+                    && request.TargetAttemptGeneration != ZLinkAuthorityRelocation.FirstAttempt
+                )
+                    return null;
                 spotSnapshot = found.Snapshot;
             }
         }
         if (spotSnapshot is null)
-            return false;
+            return null;
         if (request.InstanceSpot)
-            return ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+            return
+                ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
                     spotSnapshot.Payload.Span,
                     out var instance
                 )
@@ -1595,13 +1682,18 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 && instance.StableType == request.StableType
                 && instance.MeshName == request.MeshName
                 && instance.NodeRid.ToHex() == request.SourceNodeRid
-                && instance.NodeGeneration == request.SourceNodeLifecycleGeneration;
-        return ZLinkUserSpotAuthorityPayloadCodec.TryDecode(spotSnapshot.Payload.Span, out var user)
+                && instance.NodeGeneration == request.SourceNodeLifecycleGeneration
+                ? spotSnapshot
+                : null;
+        return
+            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(spotSnapshot.Payload.Span, out var user)
             && user.SpotId == request.SpotId
             && user.StableType == request.StableType
             && user.MeshName == request.MeshName
             && user.NodeRid.ToHex() == request.SourceNodeRid
-            && user.NodeGeneration == request.SourceNodeLifecycleGeneration;
+            && user.NodeGeneration == request.SourceNodeLifecycleGeneration
+            ? spotSnapshot
+            : null;
     }
 
     private static bool ValidateActorDescriptors(
@@ -1926,7 +2018,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkAuthorityRelocation.MatchesCommittedTarget(
             authority,
             stage.Envelope.AggregateId,
-            stage.TargetAttemptGeneration
+            participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
+                ? stage.TargetAttemptGeneration
+                : null
         )
         && authority.Allocation.ObjectKind == participant.ObjectKind
         && authority.ObjectGeneration == participant.ObjectGeneration
@@ -2303,7 +2397,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         {
             _terminalOrder.TryDequeue(out _);
             if (terminalEntry is TargetStageTombstone)
-                _staged.TryRemove(terminalFence, out _);
+                _staged.TryRemove(
+                    new KeyValuePair<ZLinkAggregateFence, ITargetStageEntry>(
+                        terminalFence,
+                        terminalEntry
+                    )
+                );
         }
     }
 
@@ -2451,19 +2550,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkAuthorityKey key
     )
     {
-        var fence = new ZLinkAggregateFence(
+        var fence = ZLinkAggregateInventory.RelocationFence(
             DecodeRelocationId(
                 new ZLinkServiceWireCodec.RelocationWireId(
                     previous.RelocationHigh,
                     previous.RelocationLow
                 )
-            ),
-            previous.TargetAttemptGeneration
+            )
         );
         if (
-            !_staged.TryGetValue(fence, out var entry)
-            || entry is not TargetStage stage
-            || stage.TargetAttemptGeneration != previous.TargetAttemptGeneration
+            FindWireStage(fence, previous.TargetAttemptGeneration) is not { } stage
             || !stage.Envelope.Participants.Any(value => value.AuthorityKey == key)
         )
             return null;

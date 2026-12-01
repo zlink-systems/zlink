@@ -186,6 +186,35 @@ void report_stateful_dispatch_error (
     });
 }
 
+void report_local_admission_drop (const dispatch_options_t &options,
+                                  const local_application_dispatch_t &dispatch,
+                                  bool has_admitted,
+                                  std::string_view reason) noexcept
+{
+    if (has_admitted
+        || (dispatch.record.kind != record_kind_t::spot_send
+            && dispatch.record.kind != record_kind_t::actor_send))
+        return;
+    detail::dispatch_error_reporter_t (options).report_lazy ([&] {
+        const bool actor = is_actor_application (dispatch.record.kind);
+        message_dispatch_error_event_t event{
+          .surface =
+            actor ? dispatch_error_surface_t::spot_actor : dispatch_error_surface_t::spot_route,
+          .message_kind =
+            actor ? dispatch_message_kind_t::actor_send : dispatch_message_kind_t::send,
+          .reason = dispatch_error_reason_t::shutdown,
+          .action = dispatch_error_action_t::drop,
+          .source_rid = dispatch.record.source_node_rid.to_string (),
+          .error_type = "unavailable",
+          .error_message = std::string (reason)};
+        if (actor && dispatch.record.actor_route)
+            event.actor_id = dispatch.record.actor_route->actor_id;
+        else if (!actor && dispatch.record.spot_route)
+            event.spot_id = dispatch.record.spot_route->spot_id;
+        return event;
+    });
+}
+
 const char *pump_result_name (mesh::raw_mesh_pump_result_t result) noexcept
 {
     switch (result) {
@@ -2245,10 +2274,13 @@ void public_host_runtime_t::admit_local_application (
     auto register_supply = waiter ? &application_job_queue_t::register_request_supply
                                   : &application_job_queue_t::register_supply;
     auto registration = (_options.mesh.application_jobs.get ()->*register_supply) (
-      [weak, waiter = pending, application,
+      [weak, waiter = pending, application, dispatch_options = _local_drop_dispatch_options,
        admitted] (std::optional<application_job_queue_t::permit_t> reserved) mutable {
           auto waiting = std::move (waiter);
           if (!reserved) {
+              report_local_admission_drop (*dispatch_options, *application,
+                                           static_cast<bool> (admitted),
+                                           "application queue stopped before admission");
               if (admitted)
                   admitted->complete (
                     result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -2257,6 +2289,9 @@ void public_host_runtime_t::admit_local_application (
           }
           auto host = weak.lock ();
           if (!host) {
+              report_local_admission_drop (*dispatch_options, *application,
+                                           static_cast<bool> (admitted),
+                                           "application owner closed before admission");
               if (admitted)
                   admitted->complete (
                     result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -2264,9 +2299,12 @@ void public_host_runtime_t::admit_local_application (
               return;
           }
           application->application_permit = std::move (*reserved);
-          auto publish = [weak, waiting, application, admitted] () mutable {
+          auto publish = [weak, waiting, application, admitted, dispatch_options] () mutable {
               auto host = weak.lock ();
               if (!host || !host->_transport->started ()) {
+                  report_local_admission_drop (*dispatch_options, *application,
+                                               static_cast<bool> (admitted),
+                                               "application owner closed before admission");
                   if (admitted)
                       admitted->complete (
                         result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -2292,10 +2330,14 @@ void public_host_runtime_t::admit_local_application (
           };
           if (host->_local_dispatch_completion_lane.is_on_lane ())
               publish ();
-          else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))
-                   && admitted)
-              admitted->complete (result_t<void>::failure (framework_error_kind_t::unavailable,
-                                                           "application admission lane closed"));
+          else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))) {
+              report_local_admission_drop (*dispatch_options, *application,
+                                           static_cast<bool> (admitted),
+                                           "application admission lane closed");
+              if (admitted)
+                  admitted->complete (result_t<void>::failure (
+                    framework_error_kind_t::unavailable, "application admission lane closed"));
+          }
       },
       application_job_queue_t::origin_t::local);
     *pending = std::move (registration.waiter);
