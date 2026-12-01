@@ -1319,7 +1319,7 @@ TEST (AuthorityAggregateRelocation, CommitResolvesPreparedToTheSharedCommittedRe
     const auto find = [&] (std::string_view name) {
         const auto &cases = golden.at ("cases");
         const auto match = std::find_if (cases.begin (), cases.end (), [&] (const auto &item) {
-            return item.at ("name").get<std::string> () == name;
+            return item.at ("name").template get<std::string> () == name;
         });
         EXPECT_NE (match, cases.end ()) << name;
         return match->at ("aggregate");
