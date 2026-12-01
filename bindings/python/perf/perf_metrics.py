@@ -64,9 +64,10 @@ def _next_seq():
 
 
 def decode_header(data):
-    if len(data) < HEADER_SIZE:
+    fields = _decode_header_fields(data)
+    if fields is None:
         return None
-    magic, run_id, phase, msg_size, seq, sent_ts_ns = _HEADER_UNPACK_FROM(data, 0)
+    magic, run_id, phase, msg_size, seq, sent_ts_ns = fields
     return {
         "magic": magic,
         "run_id": run_id,
@@ -75,6 +76,12 @@ def decode_header(data):
         "seq": seq,
         "sent_ts_ns": sent_ts_ns,
     }
+
+
+def _decode_header_fields(data):
+    if len(data) < HEADER_SIZE:
+        return None
+    return _HEADER_UNPACK_FROM(data, 0)
 
 
 def latency_ns_from_message(data):

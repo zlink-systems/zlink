@@ -60,7 +60,7 @@ _MEASUREMENT_PART_COUNT = 1 if os.environ.get("PERF_PART_COUNT") == "1" else 2
 
 
 TOPIC = b"bench"
-PYTHON_MULTI_DEFAULT_IO_THREADS = 4
+PYTHON_MULTI_DEFAULT_IO_THREADS = 1
 PERF_MULTI_AUX_POLL_WAIT_MS = 100
 RELAY_SCHEDULER_QUANTUM = 32
 _AUTO_HWM_DETAIL_SEEN = set()
@@ -485,7 +485,10 @@ def submit_routed(
     send_method = getattr(sock, method)
     op = send_method() if routing_id is None else send_method(routing_id)
     if measurement and not isinstance(payload, (list, tuple)):
-        op.messages(*measurement_parts(payload))
+        if measurement_part_count() == 1:
+            op.message(payload)
+        else:
+            op.messages(payload, b"")
     elif isinstance(payload, (list, tuple)):
         op.messages(*payload)
     else:

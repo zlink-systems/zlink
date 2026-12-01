@@ -104,7 +104,9 @@ export class ZLinkInMemoryLocationStore
   private ownerLeaseGeneration = 0n;
   private readonly authority: ZLinkInMemoryAuthorityStore;
   protected readonly aggregateInventory: ZLinkAggregateInventoryStore =
-    new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+    new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore(), (fence) =>
+      this.authority.hasAggregate(fence)
+    );
 
   async storeAggregateInventory(
     request: ZLinkAggregateFence & {
@@ -113,6 +115,13 @@ export class ZLinkInMemoryLocationStore
     signal?: AbortSignal
   ): Promise<string> {
     return this.aggregateInventory.store(request, signal);
+  }
+
+  async deleteAggregateInventoryIfUnclaimed(
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.aggregateInventory.deleteIfAggregateMissing(fence, signal);
   }
 
   async readAggregateInventory(fence: ZLinkAggregateFence, digest: string, signal?: AbortSignal) {

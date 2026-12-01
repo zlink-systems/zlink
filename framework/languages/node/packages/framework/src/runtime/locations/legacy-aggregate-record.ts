@@ -2,9 +2,15 @@ import { RoutingId } from '@zlink-systems/zlink';
 import type { ZLinkStoreKey } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import type { ZLinkCapacityVector } from './internal-location-contracts';
+import type { ZLinkAggregateFence, ZLinkCapacityVector } from './internal-location-contracts';
 
 export const AGGREGATE_PREFIX = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate:';
+
+export function aggregateKey(fence: ZLinkAggregateFence): ZLinkStoreKey {
+  return storeKey(
+    `${AGGREGATE_PREFIX}${encodeURIComponent(fence.aggregateId.value)}:${fence.aggregateGeneration}`
+  );
+}
 
 export interface LegacyAggregate {
   readonly layout: 'node' | 'java' | 'dotnet' | 'cpp';

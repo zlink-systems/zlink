@@ -125,6 +125,19 @@ final class ZLinkRelocationSettlementFixture {
         final List<Long> failedFailureCodes = new CopyOnWriteArrayList<>();
         CompletableFuture<Void> prepareCompletion = CompletableFuture.completedFuture(null);
         final CompletableFuture<CompletionStage<?>> prepareEntered = new CompletableFuture<>();
+        volatile boolean honorPrepareCancellation;
+        final AtomicReference<ZLinkStoreCancellation> targetStoreCancellation =
+                new AtomicReference<>();
+
+        private void releaseOnCancellation(
+                ZLinkStoreCancellation cancellation, CompletableFuture<Void> release) {
+            if (cancellation.isCancellationRequested()) {
+                release.complete(null);
+                return;
+            }
+            CompletableFuture.delayedExecutor(5, TimeUnit.MILLISECONDS)
+                    .execute(() -> releaseOnCancellation(cancellation, release));
+        }
 
         Fixture() {
             this(false, null);
@@ -231,6 +244,17 @@ final class ZLinkRelocationSettlementFixture {
                                         }
                                         if (ZLinkAggregateRelocationCoordinatorTestAccess
                                                 .isStandalonePrepare(method, args)) {
+                                            for (Object argument : args) {
+                                                if (argument
+                                                        instanceof
+                                                        ZLinkStoreCancellation cancellation) {
+                                                    targetStoreCancellation.set(cancellation);
+                                                    if (honorPrepareCancellation) {
+                                                        releaseOnCancellation(
+                                                                cancellation, prepareCompletion);
+                                                    }
+                                                }
+                                            }
                                             var write =
                                                     prepareCompletion.thenCompose(
                                                             ignored -> {
@@ -269,6 +293,18 @@ final class ZLinkRelocationSettlementFixture {
                                                 && ambiguousCommit.get()
                                                 && commits.get() != 0
                                                 && reconciliationEntered.complete(null)) {
+                                            for (Object argument : args) {
+                                                if (argument
+                                                        instanceof
+                                                        ZLinkStoreCancellation cancellation) {
+                                                    targetStoreCancellation.set(cancellation);
+                                                    if (honorPrepareCancellation) {
+                                                        releaseOnCancellation(
+                                                                cancellation,
+                                                                reconciliationRelease);
+                                                    }
+                                                }
+                                            }
                                             return reconciliationRelease.thenCompose(
                                                     ignored -> locations.read(authorityKey, OPEN));
                                         }
