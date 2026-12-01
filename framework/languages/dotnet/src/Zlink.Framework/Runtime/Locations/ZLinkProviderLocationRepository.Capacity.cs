@@ -13,7 +13,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static string CapacityScope(string mesh, string routingIdHex) =>
         $"{CapacityCounterPrefix}{mesh}\0{routingIdHex}\0";
 
-    private static ZLinkStoreKey CapacityCounterKey(
+    internal static ZLinkStoreKey CapacityCounterKey(
         string mesh,
         string routingIdHex,
         string dimension,
