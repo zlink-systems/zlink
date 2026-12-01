@@ -716,7 +716,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         default CompletionStage<Void> admitExisting(
                 ZLinkServiceM6BWireCodec.InstanceRouteFence currentRoute,
                 ZLinkServiceM6BWireCodec.InstanceSpotMessage message,
-                ZLinkBackendReceived received) {
+                ZLinkBackendReceived received,
+                java.util.function.Predicate<ZLinkServiceM6BWireCodec.InstanceRouteFence>
+                        stageIngress) {
             return null;
         }
     }
