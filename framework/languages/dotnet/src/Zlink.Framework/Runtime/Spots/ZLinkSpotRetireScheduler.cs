@@ -796,7 +796,8 @@ internal sealed class ZLinkSpotRetireScheduler(
                             }
                             await RestoreSourceActorsAsync().ConfigureAwait(false);
                         },
-                        AbortSealedSessionRoutesAsync
+                        AbortSealedSessionRoutesAsync,
+                        ClearAbortedSourceProgressAsync
                     )
                     .ConfigureAwait(false);
             }
@@ -843,14 +844,36 @@ internal sealed class ZLinkSpotRetireScheduler(
                             )
                             .ConfigureAwait(false);
                     await authorityStore.AbortAggregateAsync(fence, token).ConfigureAwait(false);
-                    current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
-                    if (current.Relocation?.RelocationId == aggregateId)
-                        await WriteSourceProgressAsync(current, progress, clear: true, token)
-                            .ConfigureAwait(false);
                 }
-                await authorityStore
-                    .DiscardUnclaimedAggregateInventoryAsync(fence, token)
-                    .ConfigureAwait(false);
+            }
+
+            async ValueTask ClearAbortedSourceProgressAsync()
+            {
+                if (sourceAuthority is null)
+                    return;
+                var token = cleanupDeadline.Token;
+                var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
+                if (
+                    current.Relocation is { } progress
+                    && progress.RelocationId == aggregateId
+                    && progress.Phase == ServiceWireCodec.RelocationPhase.Aborted
+                )
+                {
+                    await WriteSourceProgressAsync(current, progress, clear: true, token)
+                        .ConfigureAwait(false);
+                }
+                try
+                {
+                    await authorityStore
+                        .DiscardUnclaimedAggregateInventoryAsync(fence, token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    ZLinkFrameworkDebugLog.SpotDiscovery(
+                        $"precommit_abort_inventory_cleanup_failed error={exception.GetType().Name}: {exception.Message}"
+                    );
+                }
             }
 
             async ValueTask<ZLinkAuthoritySnapshot> WriteSourceProgressAsync(
@@ -1162,7 +1185,8 @@ internal sealed class ZLinkSpotRetireScheduler(
         Func<ValueTask> cleanupTarget,
         Func<ValueTask> discardStaging,
         Func<ValueTask> resumeSource,
-        Func<ValueTask> unsealSessionRoutes
+        Func<ValueTask> unsealSessionRoutes,
+        Func<ValueTask>? afterSourceResume = null
     )
     {
         ArgumentNullException.ThrowIfNull(cleanupTarget);
@@ -1175,8 +1199,8 @@ internal sealed class ZLinkSpotRetireScheduler(
         await discardStaging().ConfigureAwait(false);
         await resumeSource().ConfigureAwait(false);
         // The wire contract forbids waiting on session route-cancel replies
-        // before source admission is restored, so the unseal runs last and is
-        // best-effort. The session-owner seal is fenced by the exact binding
+        // before source admission is restored, so the unseal follows source
+        // restoration and is best-effort. The session-owner seal is fenced by the exact binding
         // identity but does not expire on its own; a lost abort is re-sent a
         // bounded number of times and anything left over clears with the
         // session lifecycle (disconnect or rebind).
@@ -1185,11 +1209,11 @@ internal sealed class ZLinkSpotRetireScheduler(
             try
             {
                 await unsealSessionRoutes().ConfigureAwait(false);
-                return;
+                break;
             }
             catch (OperationCanceledException)
             {
-                return;
+                break;
             }
             catch (Exception exception)
             {
@@ -1197,9 +1221,11 @@ internal sealed class ZLinkSpotRetireScheduler(
                     $"precommit_abort_route_unseal_failed attempt={attempt} error={exception.GetType().Name}: {exception.Message}"
                 );
                 if (attempt >= MaxSessionRouteUnsealAttempts)
-                    return;
+                    break;
             }
         }
+        if (afterSourceResume is not null)
+            await afterSourceResume().ConfigureAwait(false);
     }
 
     private static ZLinkAggregateParticipant SourceParticipant(
@@ -1211,7 +1237,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             snapshot.StoreVersion,
             ZLinkAuthorityGenerationTransition.NewOwner,
             snapshot.Payload,
-            ReadOnlyMemory<byte>.Empty
+            ZLinkAggregateInventory.NoMembershipMutation
         );
 
     private static ZLinkAggregateRelocationParticipant[] BuildParticipants(
