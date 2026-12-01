@@ -9,6 +9,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -47,7 +48,7 @@ abstract class InstanceSpotHostRelocationFixture {
     static final Duration DEADLINE = Duration.ofSeconds(10);
     static final String AUTHORITY = ZLinkAuthorityKeyCodec.spot(SPOT_ID);
 
-    ZLinkInMemoryLocationStore store;
+    ZLinkLocationStore store;
     private final boolean traceMessageFlow;
     ZLinkProviderLocationRepository authorityStore;
 
