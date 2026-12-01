@@ -283,13 +283,26 @@ spot_handle_t::send_to_spot (const zlink::routing_id_t &target_node_rid,
                              const std::string &target_spot_id,
                              std::uint64_t target_spot_generation,
                              const std::vector<zlink::message_t> &parts,
-                             zlink::send_flags_t,
+                             zlink::send_flags_t flags,
                              std::span<const std::uint8_t> metadata)
 {
-    if (!_host) {
+    if (!_host)
         co_return zlink::submit_result_t::invalid_handle;
-    }
-    const auto route_fence = co_await _host->resolve_spot_route_fence (
+    co_return co_await _host->send_to_spot_from (spot_id (), target_node_rid, target_spot_id,
+                                                 target_spot_generation, parts, flags, metadata);
+}
+
+task_t<zlink::submit_result_t>
+public_host_runtime_t::send_to_spot_from (std::string source_spot_id,
+                                          const zlink::routing_id_t &target_node_rid,
+                                          const std::string &target_spot_id,
+                                          std::uint64_t target_spot_generation,
+                                          const std::vector<zlink::message_t> &parts,
+                                          zlink::send_flags_t,
+                                          std::span<const std::uint8_t> metadata)
+{
+    const auto host = shared_from_this ();
+    const auto route_fence = co_await host->resolve_spot_route_fence (
       target_node_rid, target_spot_id, target_spot_generation);
     if (!route_fence)
         co_return zlink::submit_result_t::not_found;
@@ -299,11 +312,12 @@ spot_handle_t::send_to_spot (const zlink::routing_id_t &target_node_rid,
                                                      route_fence->target_node_generation,
                                                      route_fence->authority_owner_generation,
                                                      route_fence->owner_lease_generation};
-    if (target.target_node_routing_id == _host->status ().routing_id ().to_bytes ()) {
-        co_return co_await _host->enqueue_local_spot_send (target, parts, spot_id ());
+    if (target.target_node_routing_id == host->status ().routing_id ().to_bytes ()) {
+        co_return co_await host->enqueue_local_spot_send (target, parts, source_spot_id);
     }
-    co_return co_await _host->transport ().send_to_spot_result (
-      target_node_rid.to_bytes (), spot_id (), target, _host->encode_application (parts, metadata));
+    co_return co_await host->transport ().send_to_spot_result (
+      target_node_rid.to_bytes (), source_spot_id, target,
+      host->encode_application (parts, metadata));
 }
 
 task_t<zlink::submit_result_t>
@@ -312,19 +326,36 @@ spot_handle_t::request_to_spot (const zlink::routing_id_t &target_node_rid,
                                 std::uint64_t target_spot_generation,
                                 const std::vector<zlink::message_t> &parts,
                                 pending_operation_t &operation,
-                                zlink::send_flags_t,
+                                zlink::send_flags_t flags,
                                 std::chrono::milliseconds timeout,
                                 std::span<const std::uint8_t> metadata,
                                 spot_request_completion_t completion)
 {
-    if (!_host) {
+    if (!_host)
         co_return zlink::submit_result_t::invalid_handle;
-    }
+    co_return co_await _host->request_to_spot_from (spot_id (), target_node_rid, target_spot_id,
+                                                    target_spot_generation, parts, operation, flags,
+                                                    timeout, metadata, std::move (completion));
+}
+
+task_t<zlink::submit_result_t>
+public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
+                                             const zlink::routing_id_t &target_node_rid,
+                                             const std::string &target_spot_id,
+                                             std::uint64_t target_spot_generation,
+                                             const std::vector<zlink::message_t> &parts,
+                                             pending_operation_t &operation,
+                                             zlink::send_flags_t,
+                                             std::chrono::milliseconds timeout,
+                                             std::span<const std::uint8_t> metadata,
+                                             spot_request_completion_t completion)
+{
+    const auto host = shared_from_this ();
     if (timeout <= std::chrono::milliseconds::zero ()) {
         throw std::invalid_argument ("framework SPOT request timeout must be positive");
     }
     try {
-        const auto route_fence = co_await _host->resolve_spot_route_fence (
+        const auto route_fence = co_await host->resolve_spot_route_fence (
           target_node_rid, target_spot_id, target_spot_generation);
         if (!route_fence) {
             co_return zlink::submit_result_t::not_found;
@@ -335,18 +366,17 @@ spot_handle_t::request_to_spot (const zlink::routing_id_t &target_node_rid,
                                                          route_fence->target_node_generation,
                                                          route_fence->authority_owner_generation,
                                                          route_fence->owner_lease_generation};
-        const auto host = _host;
         const auto direct_completion = static_cast<bool> (completion);
         if (target.target_node_routing_id == host->status ().routing_id ().to_bytes ()) {
             const auto submitted = co_await host->enqueue_local_spot_request (
-              target, parts, operation, timeout, metadata, std::move (completion), spot_id ());
+              target, parts, operation, timeout, metadata, std::move (completion), source_spot_id);
             co_return submitted;
         }
         operation.prepare_for_registration ();
-        operation.id = _host->next_operation ();
-        const auto accepted = co_await _host->transport ().request_to_spot (
-          target_node_rid.to_bytes (), spot_id (), target,
-          _host->encode_application (parts, metadata), timeout,
+        operation.id = next_operation ();
+        const auto accepted = co_await transport ().request_to_spot (
+          target_node_rid.to_bytes (), source_spot_id, target, encode_application (parts, metadata),
+          timeout,
           [host, operation, completion = std::move (completion), direct_completion] (
             foundation::operation_terminal_t terminal,
             ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {

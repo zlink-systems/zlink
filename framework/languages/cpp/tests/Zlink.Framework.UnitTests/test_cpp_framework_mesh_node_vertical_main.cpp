@@ -25,6 +25,10 @@ int main (int argc, char **argv)
     }
     if (argc == 2 && std::string_view (argv[1]) == "--terminal-owner-capture-lifetime")
         return verify_application_terminal_drain_waits_for_capture_destruction () ? 0 : 1;
+    if (argc == 2 && std::string_view (argv[1]) == "--source-id-spot-maintenance") {
+        verify_source_id_spot_send_request_during_maintenance ();
+        return 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--connect-intent") {
         verify_repeated_mesh_connect_keeps_one_physical_connection ();
         verify_peer_intent_ids_and_callback_lifetime ();

@@ -517,9 +517,11 @@ mesh_node_runtime_t::send_to_spot (const std::string &source_spot_id,
                                    const std::vector<zlink::message_t> &parts,
                                    std::vector<std::uint8_t> metadata)
 {
-    auto source = co_await get_or_create_spot_async (source_spot_id);
-    co_return co_await source.send_to_spot (target_node_rid, target_spot_id, target_spot_generation,
-                                            parts, zlink::send_flags_t::dontwait, metadata);
+    if (!_node)
+        throw configuration_error ("MeshNode has not started");
+    co_return co_await _node->send_to_spot_from (source_spot_id, target_node_rid, target_spot_id,
+                                                 target_spot_generation, parts,
+                                                 zlink::send_flags_t::dontwait, metadata);
 }
 
 task_t<zlink::submit_result_t>
@@ -532,10 +534,11 @@ mesh_node_runtime_t::request_to_spot (const std::string &source_spot_id,
                                       std::chrono::milliseconds timeout,
                                       std::vector<std::uint8_t> metadata)
 {
-    auto source = co_await get_or_create_spot_async (source_spot_id);
-    co_return co_await source.request_to_spot (target_node_rid, target_spot_id,
-                                               target_spot_generation, parts, operation_id,
-                                               zlink::send_flags_t::none, timeout, metadata);
+    if (!_node)
+        throw configuration_error ("MeshNode has not started");
+    co_return co_await _node->request_to_spot_from (source_spot_id, target_node_rid, target_spot_id,
+                                                    target_spot_generation, parts, operation_id,
+                                                    zlink::send_flags_t::none, timeout, metadata);
 }
 
 host::actor_handle_t

@@ -854,6 +854,25 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<spot_handle_t> get_or_create_spot_async (std::string spot_id,
                                                     std::optional<stateful::object_ref_t> reserved,
                                                     std::string stable_type);
+    task_t<zlink::submit_result_t>
+    send_to_spot_from (std::string source_spot_id,
+                       const zlink::routing_id_t &target_node_rid,
+                       const std::string &target_spot_id,
+                       std::uint64_t target_spot_generation,
+                       const std::vector<zlink::message_t> &parts,
+                       zlink::send_flags_t flags = zlink::send_flags_t::none,
+                       std::span<const std::uint8_t> metadata = {});
+    task_t<zlink::submit_result_t>
+    request_to_spot_from (std::string source_spot_id,
+                          const zlink::routing_id_t &target_node_rid,
+                          const std::string &target_spot_id,
+                          std::uint64_t target_spot_generation,
+                          const std::vector<zlink::message_t> &parts,
+                          pending_operation_t &operation,
+                          zlink::send_flags_t flags,
+                          std::chrono::milliseconds timeout,
+                          std::span<const std::uint8_t> metadata = {},
+                          spot_request_completion_t completion = {});
     actor_handle_t create_actor (std::string actor_type, std::string actor_id);
     task_t<actor_handle_t> create_reserved_actor_async (std::string actor_type,
                                                         stateful::object_ref_t reserved);
