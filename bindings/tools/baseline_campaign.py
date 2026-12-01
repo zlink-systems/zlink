@@ -89,10 +89,11 @@ def base_cmd(args, lang, role, pattern, transport, size):
             '--runs', '1', '--duration', str(args.duration), '--results-dir', str(out),
             '--results-tag', f'baseline-{lang}-{pattern}-{transport}-{size}']
     # One C build directory feeds both the C cells and the shared STREAM client
-    # handed to the C++ and Rust runners.
+    # handed to the C++ and Rust runners. The C Multi runner accepts no other
+    # build directory: it rejects any --build-dir but bindings/c/build and, with
+    # --core-version, builds in bindings/c/build-release-<version> (main checks
+    # that --c-build-dir is not given with --suite multi).
     c_build = args.c_build_dir or root / f'bindings/c/build-release-{args.core_version}'
-    if args.suite == 'multi' and target == 'c':
-        argv += ['--build-dir', str(c_build)]
     if target == 'c':
         runner = root / f'bindings/c/perf/run_benchmarks{suite}.sh'
         if args.suite == 'multi':
@@ -434,6 +435,8 @@ def main():
     args.out = args.out.expanduser().resolve()
     args.worktree = args.worktree.expanduser().resolve()
     args.c_build_dir = args.c_build_dir.expanduser().resolve() if args.c_build_dir else None
+    if args.suite == 'multi' and args.c_build_dir:
+        ap.error('--c-build-dir is Single only; the C Multi runner fixes its build directory')
     args.langs = csv_values(args.langs)
     args.patterns = csv_values(args.patterns) if args.patterns else (MULTI_PATTERNS if args.suite == 'multi' else DEFAULT_PATTERNS)
     args.transports = csv_values(args.transports) if args.transports else (MULTI_TRANSPORTS if args.suite == 'multi' else DEFAULT_TRANSPORTS)
