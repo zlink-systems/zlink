@@ -29,12 +29,6 @@ using mesh_node_host_service_detail::choose_placement_target;
 using mesh_node_host_service_detail::next_mesh_operation;
 using mesh_node_host_service_detail::placement_candidates;
 
-namespace
-{
-constexpr auto creation_authority_poll_interval = std::chrono::milliseconds (10);
-
-} // namespace
-
 task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
   std::shared_ptr<detail::mesh_node_runtime_t> request_source,
   bool exclusive,
