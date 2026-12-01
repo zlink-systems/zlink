@@ -460,6 +460,7 @@ try {
     } else {
         _state->complete_termination ({termination_outcome_t::stopped, termination_reason_t::none});
     }
+    _state->monitoring->runtime_failures->release_runtime_diagnostic_reporter ();
     if (startup_failure)
         std::rethrow_exception (startup_failure);
     if (startup_publication.await_ready ())
