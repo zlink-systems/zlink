@@ -1,6 +1,9 @@
 import type { RelocationReplyIdentity } from './relocation-reply-record';
 export * from '../../contracts/Locations';
-import type { ZLinkObjectReserveRequest } from '../../contracts/Locations/Authority';
+import type {
+  ZLinkAuthorityKey,
+  ZLinkObjectReserveRequest
+} from '../../contracts/Locations/Authority';
 
 export type ZLinkEndedOwnerReleaseIntent = Pick<ZLinkObjectReserveRequest, 'key'> & {
   readonly intent: Pick<ZLinkObjectReserveRequest['intent'], 'stableType'>;
@@ -75,6 +78,7 @@ export type ZLinkAggregatePrepareRequest = Omit<
 > & {
   readonly participants: readonly ZLinkAggregateParticipant[];
   readonly sealedInventoryDigest?: string;
+  readonly representativeAuthorityKey?: ZLinkAuthorityKey;
 };
 
 /** The target commit installs the captured and boundary request rows. */
