@@ -3421,6 +3421,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+        await WaitUntilAsync(() =>
+            sourceState.Handoff._lane.RunAsync(() => sourceState.Handoff._frames.Count != 0)
+        );
         Assert.False(saved.IsCompleted);
         trace.ReleaseJoinHandler.TrySetResult();
         _ = await join.WaitAsync(TimeSpan.FromSeconds(15));
