@@ -38,6 +38,21 @@ struct queued_app_log_t
     void (*failure) () noexcept;
 };
 
+struct log_sink_snapshot_t
+{
+    std::vector<logging_builder_t::sink_t> callbacks;
+    std::vector<std::string> files;
+    std::vector<rotating_file_options_t> rotations;
+    bool console = false;
+};
+
+struct log_dispatch_options_t
+{
+    bool async = false;
+    logging_async_options_t async_options{};
+    log_sink_snapshot_t sinks;
+};
+
 thread_local bool on_async_log_worker = false;
 
 } // namespace
@@ -72,6 +87,9 @@ struct logging_configuration_t
     void enqueue_async (log_record_t record,
                         const logging_async_options_t &options,
                         void (*failure) () noexcept);
+    void change_async_debug_count (const log_record_t &record, bool inserted);
+    void insert_async_record (queued_app_log_t record);
+    void remove_async_record (std::deque<queued_app_log_t>::iterator record);
     void async_worker_loop ();
 
     bool console_enabled = false;
@@ -95,6 +113,7 @@ struct logging_configuration_t
     std::condition_variable async_not_empty;
     std::condition_variable async_not_full;
     std::deque<queued_app_log_t> async_records;
+    std::size_t async_debug_records = 0;
     std::thread async_worker;
     bool async_stopping = false;
 
@@ -173,67 +192,68 @@ bool is_log_enabled (const std::shared_ptr<logging_state_t> &state, int level) n
 
 void capture_log_record (logging_configuration_t &configuration, const log_record_t &record)
 {
-    configuration.lane
-      .run ([&] {
-          if (!configuration.capture_records)
-              return;
-          // Keep the in-memory inspection buffer bounded without trimming it for
-          // every record once it reaches capacity.
-          if (configuration.max_captured_records > 0
-              && configuration.captured_records.size () >= configuration.max_captured_records) {
-              const auto keep = configuration.max_captured_records / 2;
-              configuration.captured_records.erase (configuration.captured_records.begin (),
-                                                    configuration.captured_records.end ()
-                                                      - static_cast<std::ptrdiff_t> (keep));
-          }
-          configuration.captured_records.push_back (record);
-      })
-      .get ();
+    if (!configuration.capture_records)
+        return;
+    // Keep the in-memory inspection buffer bounded without trimming it for
+    // every record once it reaches capacity.
+    if (configuration.max_captured_records > 0
+        && configuration.captured_records.size () >= configuration.max_captured_records) {
+        const auto keep = configuration.max_captured_records / 2;
+        configuration.captured_records.erase (configuration.captured_records.begin (),
+                                              configuration.captured_records.end ()
+                                                - static_cast<std::ptrdiff_t> (keep));
+    }
+    configuration.captured_records.push_back (record);
 }
 
-void diagnostic_event_sink_t::write_log_record (logging_configuration_t &configuration,
-                                                const log_record_t &record,
-                                                void (*failure) () noexcept,
-                                                bool capture)
+void snapshot_log_sinks (logging_configuration_t &configuration, log_sink_snapshot_t &snapshot)
 {
-    std::vector<logging_builder_t::sink_t> callbacks;
-    std::vector<std::string> files;
-    std::vector<rotating_file_options_t> rotations;
-    bool console = false;
-    if (capture)
-        capture_log_record (configuration, record);
-    configuration.lane
-      .run ([&] {
-          callbacks = configuration.callback_sinks;
-          files = configuration.file_paths;
-          rotations = configuration.rotating_options;
-          console = configuration.console_enabled;
-      })
-      .get ();
+    snapshot.callbacks = configuration.callback_sinks;
+    snapshot.files = configuration.file_paths;
+    snapshot.rotations = configuration.rotating_options;
+    snapshot.console = configuration.console_enabled;
+}
 
-    const auto line = console || !files.empty () ? format_record (record) : std::string{};
-    if (console) {
+void deliver_log_record (const log_record_t &record,
+                         const log_sink_snapshot_t &snapshot,
+                         void (*failure) () noexcept)
+{
+    const auto line =
+      snapshot.console || !snapshot.files.empty () ? format_record (record) : std::string{};
+    if (snapshot.console)
         std::clog << line << '\n';
-    }
-    for (std::size_t i = 0; i < files.size (); ++i) {
-        if (i < rotations.size ()) {
-            rotate_if_needed (files[i], rotations[i]);
-        }
-        std::ofstream output (files[i], std::ios::app);
+    for (std::size_t i = 0; i < snapshot.files.size (); ++i) {
+        if (i < snapshot.rotations.size ())
+            rotate_if_needed (snapshot.files[i], snapshot.rotations[i]);
+        std::ofstream output (snapshot.files[i], std::ios::app);
         output.exceptions (std::ios::failbit | std::ios::badbit);
         output << line << '\n';
         output.close ();
     }
-    for (const auto &callback : callbacks) {
+    for (const auto &callback : snapshot.callbacks) {
         try {
             callback (record);
         }
         catch (...) {
-            // A logging provider is an observation boundary.  Its failure
-            // must not escape into the dispatch or lifecycle owner.
+            // A logging provider is an observation boundary. Its failure must
+            // not escape into the dispatch or lifecycle owner.
             failure ();
         }
     }
+}
+
+void diagnostic_event_sink_t::write_log_record (logging_configuration_t &configuration,
+                                                const log_record_t &record,
+                                                void (*failure) () noexcept)
+{
+    log_sink_snapshot_t snapshot;
+    configuration.lane
+      .run ([&] {
+          capture_log_record (configuration, record);
+          snapshot_log_sinks (configuration, snapshot);
+      })
+      .get ();
+    deliver_log_record (record, snapshot, failure);
 }
 
 logging_configuration_t::~logging_configuration_t ()
@@ -258,34 +278,48 @@ void logging_configuration_t::enqueue_async (log_record_t record,
                                              const logging_async_options_t &options,
                                              void (*failure) () noexcept)
 {
-    capture_log_record (*this, record);
     std::unique_lock lock (async_mutex);
     const auto capacity = options.queue_capacity;
     if (options.overflow_policy == logging_overflow_policy_t::block && !on_async_log_worker) {
-        async_not_full.wait (lock,
-                             [&] { return async_records.size () < capacity || async_stopping; });
+        async_not_full.wait (lock, [&] { return async_records.size () < capacity; });
     } else if (async_records.size () >= capacity) {
         if (options.overflow_policy == logging_overflow_policy_t::drop_debug) {
-            const auto first_debug = std::find_if (
-              async_records.begin (), async_records.end (), [] (const queued_app_log_t &queued) {
-                  return queued.record.level <= log_level_t::debug;
-              });
-            if (first_debug != async_records.end ()) {
-                async_records.erase (first_debug);
+            if (async_debug_records > 0) {
+                remove_async_record (std::find_if (async_records.begin (), async_records.end (),
+                                                   [] (const queued_app_log_t &queued) {
+                                                       return queued.record.level
+                                                              <= log_level_t::debug;
+                                                   }));
             } else if (record.level <= log_level_t::debug) {
                 return;
             } else {
-                async_records.pop_front ();
+                remove_async_record (async_records.begin ());
             }
         } else {
-            async_records.pop_front ();
+            remove_async_record (async_records.begin ());
         }
     }
-    if (async_stopping)
-        return;
-    async_records.push_back ({std::move (record), failure});
+    insert_async_record ({std::move (record), failure});
     lock.unlock ();
     async_not_empty.notify_one ();
+}
+
+void logging_configuration_t::change_async_debug_count (const log_record_t &record, bool inserted)
+{
+    if (record.level <= log_level_t::debug)
+        async_debug_records = inserted ? async_debug_records + 1 : async_debug_records - 1;
+}
+
+void logging_configuration_t::insert_async_record (queued_app_log_t record)
+{
+    change_async_debug_count (record.record, true);
+    async_records.push_back (std::move (record));
+}
+
+void logging_configuration_t::remove_async_record (std::deque<queued_app_log_t>::iterator record)
+{
+    change_async_debug_count (record->record, false);
+    async_records.erase (record);
 }
 
 void logging_configuration_t::async_worker_loop ()
@@ -302,11 +336,13 @@ void logging_configuration_t::async_worker_loop ()
                 continue;
             }
             queued = std::move (async_records.front ());
-            async_records.pop_front ();
+            remove_async_record (async_records.begin ());
         }
         async_not_full.notify_one ();
         try {
-            diagnostic_event_sink_t::write_log_record (*this, queued.record, queued.failure, false);
+            log_sink_snapshot_t snapshot;
+            lane.run ([&] { snapshot_log_sinks (*this, snapshot); }).get ();
+            deliver_log_record (queued.record, snapshot, queued.failure);
         }
         catch (...) {
             if (queued.failure)
@@ -366,19 +402,23 @@ void emit_log (const std::shared_ptr<logging_state_t> &state,
         submit_process_telemetry_log (state->configuration, state->registration,
                                       std::move (record));
     else {
-        const auto async = state->configuration->lane
-                             .run ([&] {
-                                 return std::pair{state->configuration->async_enabled,
-                                                  state->configuration->async_options};
-                             })
-                             .get ();
-        if (async.first) {
-            state->configuration->enqueue_async (std::move (record), async.second,
+        auto dispatch = state->configuration->lane
+                          .run ([&] {
+                              log_dispatch_options_t options;
+                              options.async = state->configuration->async_enabled;
+                              options.async_options = state->configuration->async_options;
+                              capture_log_record (*state->configuration, record);
+                              if (!options.async)
+                                  snapshot_log_sinks (*state->configuration, options.sinks);
+                              return options;
+                          })
+                          .get ();
+        if (dispatch.async) {
+            state->configuration->enqueue_async (std::move (record), dispatch.async_options,
                                                  failure ? failure : record_log_failure);
             return;
         }
-        diagnostic_event_sink_t::write_log_record (*state->configuration, record,
-                                                   failure ? failure : record_log_failure);
+        deliver_log_record (record, dispatch.sinks, failure ? failure : record_log_failure);
     }
 }
 

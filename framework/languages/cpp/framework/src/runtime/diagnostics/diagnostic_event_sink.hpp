@@ -100,8 +100,7 @@ class diagnostic_event_sink_t
 
     static void write_log_record (logging_configuration_t &configuration,
                                   const log_record_t &record,
-                                  void (*failure) () noexcept,
-                                  bool capture = true);
+                                  void (*failure) () noexcept);
 
     static void write_event_log (const logger_t<> &logger,
                                  log_level_t level,

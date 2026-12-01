@@ -23,7 +23,7 @@ struct sink_state_t
     void consume (const log_record_t &record)
     {
         std::unique_lock lock (mutex);
-        if (hold_first && record.message == "first") {
+        if ((hold_first && record.message == "first") || record.message == hold_message) {
             entered = true;
             changed.notify_all ();
             changed.wait (lock, [&] { return released; });
@@ -57,6 +57,7 @@ struct sink_state_t
     std::mutex mutex;
     std::condition_variable changed;
     bool hold_first = false;
+    std::string hold_message;
     bool entered = false;
     bool released = false;
     std::vector<std::string> messages;
@@ -123,6 +124,74 @@ TEST (FrameworkLoggingAsync, DropDebugPreservesQueuedInfo)
 
     ASSERT_TRUE (sink.wait_for_messages (2));
     EXPECT_EQ (sink.messages, (std::vector<std::string>{"first", "important info"}));
+}
+
+TEST (FrameworkLoggingAsync, DropDebugCountReturnsToZeroAfterDequeue)
+{
+    sink_state_t sink;
+    sink.hold_first = true;
+    logging_builder_t logging;
+    configure (logging, sink,
+               {.queue_capacity = 1, .overflow_policy = logging_overflow_policy_t::drop_debug});
+    const auto logger = logging.create_logger ("async-drop-debug-count");
+
+    std::thread first ([&] { logger.info ("first"); });
+    if (!sink.wait_for_first ()) {
+        sink.release ();
+        first.join ();
+        FAIL () << "first record did not reach the worker";
+        return;
+    }
+    logger.debug ("queued debug");
+    sink.release ();
+    first.join ();
+    ASSERT_TRUE (sink.wait_for_messages (2));
+
+    {
+        const std::lock_guard lock (sink.mutex);
+        sink.entered = false;
+        sink.released = false;
+        sink.hold_message = "held worker";
+    }
+    logger.info ("held worker");
+    if (!sink.wait_for_first ()) {
+        sink.release ();
+        FAIL () << "held record did not reach the worker";
+        return;
+    }
+    logger.info ("queued info");
+    logger.debug ("incoming debug");
+    sink.release ();
+
+    ASSERT_TRUE (sink.wait_for_messages (4));
+    EXPECT_EQ (sink.messages,
+               (std::vector<std::string>{"first", "queued debug", "held worker", "queued info"}));
+}
+
+TEST (FrameworkLoggingAsync, DropDebugRemovesDebugBeforeInfoInMixedQueue)
+{
+    sink_state_t sink;
+    sink.hold_first = true;
+    logging_builder_t logging;
+    configure (logging, sink,
+               {.queue_capacity = 2, .overflow_policy = logging_overflow_policy_t::drop_debug});
+    const auto logger = logging.create_logger ("async-drop-debug-mixed");
+
+    std::thread first ([&] { logger.info ("first"); });
+    if (!sink.wait_for_first ()) {
+        sink.release ();
+        first.join ();
+        FAIL () << "first record did not reach the worker";
+        return;
+    }
+    logger.info ("queued info");
+    logger.debug ("queued debug");
+    logger.info ("incoming info");
+    sink.release ();
+    first.join ();
+
+    ASSERT_TRUE (sink.wait_for_messages (3));
+    EXPECT_EQ (sink.messages, (std::vector<std::string>{"first", "queued info", "incoming info"}));
 }
 
 TEST (FrameworkLoggingAsync, DropOldestReplacesTheOldestQueuedRecord)
