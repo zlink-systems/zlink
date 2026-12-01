@@ -514,6 +514,11 @@ readiness waits, and admission (HWM) waits — they read the same absolute deadl
 ([§9](#9-request-completion--the-completion-race-and-timeout-budget)) from the entry, and expiry is decided by the
 operation owner's deadline index.
 
+**A call that must learn from authority which mesh owns the entry may create the entry after the mesh is determined.**
+The authority reads and waits before that point also finish within the remaining time of the same absolute deadline
+fixed when the request entered. No entry exists in this interval, so one per-request cancellation means carrying that
+deadline may be used; it is not used after the entry is created.
+
 The state splits in two.
 
 | State | Class | Ownership and rule |

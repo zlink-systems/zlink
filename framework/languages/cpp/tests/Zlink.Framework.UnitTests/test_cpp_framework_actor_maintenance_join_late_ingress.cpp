@@ -4,6 +4,7 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -307,5 +308,167 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
       fw::detail::spot_node_runtime_t (state).discard_local_actor_async (accepted->actor).result ();
     ASSERT_TRUE (discarded && discarded.value () && discarded.value ().value ());
     EXPECT_FALSE (state->actor_transfer_coordinator->phase (key));
+}
+
+TEST (ActorMaintenanceJoin, TargetRelayRetainsPacketsAcrossRestore)
+{
+    namespace detail = fw::detail;
+    auto source_evidence = std::make_shared<observations_t> ();
+    auto target_evidence = std::make_shared<observations_t> ();
+    const auto capture = source_evidence->actor_capture =
+      std::make_shared<actor_relocation_gate_t> ();
+    const auto restore = target_evidence->actor_restore =
+      std::make_shared<actor_relocation_gate_t> ();
+    target_evidence->joined_payloads = {1, 2, 3};
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source, target;
+    configure (source, source_evidence, first_rid, store, relocations);
+    configure (target, target_evidence, second_rid, store, relocations, default_follow_duration, 0,
+               false, entry_kind_t::none);
+    source.start ();
+    target.start ();
+    ASSERT_TRUE (ready (source));
+    ASSERT_TRUE (ready (target));
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+    const auto created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (created);
+    const auto *source_actor = std::get_if<fw::actor_create_created_t> (&created.value ());
+    ASSERT_NE (source_actor, nullptr);
+    ASSERT_TRUE (set_published_placement_weight (source_services, 0, &target_services));
+    ASSERT_TRUE (target_services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (current_spot), room_type)
+                   .timeout (wait_budget)
+                   .async ()
+                   .result ());
+
+    const auto target_state =
+      detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    const auto key = std::string (actor_type) + ":" + actor_id;
+    const auto actor =
+      detail::actor_ref_access_t::make (fw::node_rid_t::from_string (second_rid), actor_type,
+                                        actor_id, source_actor->actor.object_generation ());
+    const auto has_published_actor = [&] {
+        return target_state->lane.run_sync ([&] {
+            const auto found = target_state->actor_instances.find (key);
+            return found != target_state->actor_instances.end () && found->second;
+        });
+    };
+    detail::spot_node_runtime_t spots (target_state);
+    auto &serializers = target_services.get_required<fw::serializer_registry_t> ();
+    auto &gateway = target_services.get_required<detail::actor_gateway_runtime_t> ();
+    const auto source_rid = zlink::routing_id_t::from (first_rid);
+    const fw::runtime::protocol::wire_operation_id_t operation{1, 1};
+    constexpr std::uint64_t reply_route = 7;
+    struct replies_t
+    {
+        std::mutex mutex;
+        std::vector<int> values;
+        fw::task_completion_source_t<void> received;
+    };
+    auto replies = std::make_shared<replies_t> ();
+    spots.on_actor_handoff_terminal (
+      [replies, source_rid, operation, reply_route, serializer = serializers.get<probe_t> ()] (
+        const auto &parking, const auto &requester, const auto &id, std::uint64_t route,
+        const auto &, const fw::result_t<zlink::message_t> &reply) -> fw::task_t<bool> {
+          EXPECT_EQ (parking, source_rid);
+          EXPECT_EQ (requester, source_rid);
+          EXPECT_EQ (id.high, operation.high);
+          EXPECT_EQ (id.low, operation.low);
+          EXPECT_EQ (route, reply_route);
+          EXPECT_TRUE (reply);
+          if (reply) {
+              const auto decoded =
+                serializer.deserialize (detail::encoded_payload_from_raw (reply.value ()));
+              std::lock_guard lock (replies->mutex);
+              replies->values.push_back (decoded.value);
+          }
+          replies->received.complete (fw::result_t<void>::success ());
+          co_return true;
+      });
+
+    const auto ingress = [&] (int value, detail::stream_message_kind_t kind) {
+        const auto &serializer = serializers.get<probe_t> ();
+        fw::spot_inbound_message_t metadata{.content_type = serializer.content_type ()};
+        const auto payload = detail::encoded_payload_to_raw (serializer.serialize (probe_t{value}));
+        if (kind == detail::stream_message_kind_t::request) {
+            metadata.values = {
+              {detail::actor_request_id_key, "pre-restore-probe"},
+              {std::string (detail::actor_handoff_parking_node_key), source_rid.to_hex ()},
+              {std::string (detail::actor_handoff_source_node_key), source_rid.to_hex ()},
+              {std::string (detail::actor_handoff_operation_high_key),
+               std::to_string (operation.high)},
+              {std::string (detail::actor_handoff_operation_low_key),
+               std::to_string (operation.low)},
+              {std::string (detail::actor_handoff_reply_route_key), std::to_string (reply_route)}};
+        }
+        return spots
+          .relay_actor_packet (actor, gateway.actor_context (actor), kind, probe_t::packet_name,
+                               payload, target_services, serializers, std::move (metadata))
+          .result_for (wait_budget);
+    };
+    scope_exit_t release_gates ([&] {
+        capture->release.complete (fw::result_t<void>::success ());
+        restore->release.complete (fw::result_t<void>::success ());
+    });
+
+    ASSERT_TRUE (source_services.get_required<fw::actor_client_t> ()
+                   .send (fw::actor_id_t (actor_id), move_t{current_spot})
+                   .async ()
+                   .result ());
+    const auto capturing = capture->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (capturing && *capturing);
+    ASSERT_FALSE (restore->entered.task ().await_ready ());
+    ASSERT_FALSE (target_state->actor_transfer_coordinator->phase (key));
+    ASSERT_FALSE (has_published_actor ());
+
+    const auto requested = ingress (1, detail::stream_message_kind_t::request);
+    ASSERT_TRUE (requested && *requested && !requested->value ());
+    {
+        std::lock_guard lock (target_evidence->mutex);
+        EXPECT_TRUE (target_evidence->factory_nodes.empty ());
+        EXPECT_TRUE (target_evidence->handled_payloads.empty ());
+    }
+
+    capture->release.complete (fw::result_t<void>::success ());
+    const auto restoring = restore->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (restoring && *restoring);
+    ASSERT_EQ (target_state->actor_transfer_coordinator->phase (key),
+               detail::actor_move_phase_t::target_committing);
+    ASSERT_FALSE (has_published_actor ());
+    const auto sent = ingress (2, detail::stream_message_kind_t::send);
+    ASSERT_TRUE (sent && *sent && sent->value ());
+    const auto third = ingress (3, detail::stream_message_kind_t::send);
+    ASSERT_TRUE (third && *third && third->value ());
+    {
+        std::lock_guard lock (target_evidence->mutex);
+        EXPECT_EQ (target_evidence->factory_nodes, (std::vector<std::string>{second_rid}));
+        EXPECT_TRUE (target_evidence->handled_payloads.empty ());
+    }
+    EXPECT_FALSE (replies->received.task ().await_ready ());
+
+    restore->release.complete (fw::result_t<void>::success ());
+    const auto terminal = replies->received.task ().result_for (wait_budget);
+    ASSERT_TRUE (terminal && *terminal);
+    {
+        std::unique_lock lock (target_evidence->mutex);
+        ASSERT_TRUE (target_evidence->changed.wait_for (
+          lock, wait_budget, [&] { return target_evidence->handled_payloads.size () >= 3; }));
+        EXPECT_EQ (target_evidence->handled_payloads, (std::vector<int>{1, 2, 3}));
+    }
+    {
+        std::lock_guard lock (replies->mutex);
+        EXPECT_EQ (replies->values, (std::vector<int>{1}));
+    }
 }
 } // namespace zlink::framework::test::actor_maintenance_join

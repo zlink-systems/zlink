@@ -2306,8 +2306,6 @@ task_t<bool> spot_context_t::close_erased ()
                                                    "Instance Spot owner is moving"),
           static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving))));
     }
-    if (!state->node)
-        return task_t<bool> (result_t<bool>::success (false));
     state->ensure_relocation_turn_open ();
     if (state->serial_queue && state->serial_queue->is_current_lifecycle_turn ())
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
