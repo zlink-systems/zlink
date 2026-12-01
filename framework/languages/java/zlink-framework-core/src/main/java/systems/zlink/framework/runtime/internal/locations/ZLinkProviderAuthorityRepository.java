@@ -2177,50 +2177,68 @@ final class ZLinkProviderAuthorityRepository {
                                         false,
                                         retryDeadline);
                             }
-                            return write(
-                                            new ZLinkStoreWriteRequest(
-                                                    List.of(new ZLinkStoreMissingCondition(key)),
-                                                    List.of(
-                                                            new ZLinkStorePut(
-                                                                    key,
-                                                                    encodeAggregate(
-                                                                            AGGREGATE_STAGING,
-                                                                            request),
-                                                                    null))),
-                                            opaqueCancellation)
+                            return aggregateInventory
+                                    .storeForPrepare(request, opaqueCancellation)
                                     .thenCompose(
-                                            result -> {
-                                                if (!(result
-                                                        instanceof
-                                                        ZLinkStoreWriteApplied applied)) {
-                                                    return prepareAggregate(
-                                                            request, cancellation, retryDeadline);
-                                                }
-                                                ZLinkStoreVersion version =
-                                                        applied.putVersions().get(key);
-                                                if (version == null) {
-                                                    return failed(
-                                                            new IllegalStateException(
-                                                                    "aggregate staging did not"
-                                                                            + " return a"
-                                                                            + " StoreVersion"));
-                                                }
-                                                return continueAggregatePrepare(
-                                                        request,
-                                                        fence,
-                                                        key,
-                                                        new ZLinkStoreReadFound(
-                                                                new ZLinkStoreValue(
-                                                                        encodeAggregate(
-                                                                                AGGREGATE_STAGING,
-                                                                                request),
-                                                                        version,
-                                                                        null,
-                                                                        applied.storeNow())),
-                                                        opaqueCancellation,
-                                                        true,
-                                                        retryDeadline);
-                                            });
+                                            inventoryConflict ->
+                                                    inventoryConflict
+                                                            ? completed(
+                                                                    (ZLinkAggregatePrepareResult)
+                                                                            new ZLinkAggregateConflict())
+                                                            : write(
+                                                                            new ZLinkStoreWriteRequest(
+                                                                                    List.of(
+                                                                                            new ZLinkStoreMissingCondition(
+                                                                                                    key)),
+                                                                                    List.of(
+                                                                                            new ZLinkStorePut(
+                                                                                                    key,
+                                                                                                    encodeAggregate(
+                                                                                                            AGGREGATE_STAGING,
+                                                                                                            request),
+                                                                                                    null))),
+                                                                            opaqueCancellation)
+                                                                    .thenCompose(
+                                                                            result -> {
+                                                                                if (!(result
+                                                                                        instanceof
+                                                                                        ZLinkStoreWriteApplied
+                                                                                                applied)) {
+                                                                                    return prepareAggregate(
+                                                                                            request,
+                                                                                            cancellation,
+                                                                                            retryDeadline);
+                                                                                }
+                                                                                ZLinkStoreVersion
+                                                                                        version =
+                                                                                                applied.putVersions()
+                                                                                                        .get(
+                                                                                                                key);
+                                                                                if (version
+                                                                                        == null) {
+                                                                                    return failed(
+                                                                                            new IllegalStateException(
+                                                                                                    "aggregate staging did not"
+                                                                                                            + " return a"
+                                                                                                            + " StoreVersion"));
+                                                                                }
+                                                                                return continueAggregatePrepare(
+                                                                                        request,
+                                                                                        fence,
+                                                                                        key,
+                                                                                        new ZLinkStoreReadFound(
+                                                                                                new ZLinkStoreValue(
+                                                                                                        encodeAggregate(
+                                                                                                                AGGREGATE_STAGING,
+                                                                                                                request),
+                                                                                                        version,
+                                                                                                        null,
+                                                                                                        applied
+                                                                                                                .storeNow())),
+                                                                                        opaqueCancellation,
+                                                                                        true,
+                                                                                        retryDeadline);
+                                                                            }));
                         });
     }
 
