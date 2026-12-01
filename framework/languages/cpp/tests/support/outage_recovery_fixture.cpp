@@ -578,9 +578,9 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             auto target = source;
             stateful::public_authority_store_adapter_t adapter (store ());
             const auto snapshot = ready_snapshots.at ("early");
-            const auto published =
-              adapter.publish (source, target, token, snapshot.allocation.target, "adopted", 7, {},
-                               snapshot.payload, snapshot.store_version, {}, snapshot.owner);
+            const auto published = adapter.publish (
+              source, target, token, snapshot.allocation.target, "adopted", 7, {},
+              snapshot.store_version, {}, snapshot.owner, nullptr, {}, snapshot.payload);
             ASSERT_EQ (stateful::authority_publish_status_t::published, published.status);
             ASSERT_TRUE (published.current);
             EXPECT_EQ (stateful::stateful_error_t::none,

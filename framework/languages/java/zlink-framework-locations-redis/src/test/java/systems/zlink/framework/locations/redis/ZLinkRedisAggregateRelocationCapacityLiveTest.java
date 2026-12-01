@@ -3,6 +3,8 @@ package systems.zlink.framework.locations.redis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -64,14 +66,29 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
         try (var fixture = Fixture.open("relocation-capacity-counts")) {
             String moved = fixture.activeRoom("moved-room", fixture.source);
 
-            var prepared = fixture.prepare(moved);
+            var before = fixture.snapshot(moved);
+            var prepared =
+                    assertInstanceOf(
+                            ZLinkAggregatePrepared.class,
+                            fixture.repository
+                                    .prepareAggregate(
+                                            withPreparedAttempt(fixture.request(moved), before),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .get());
             // The prepared relocation already holds the target's only room slot.
             fixture.assertExhausted(fixture.target, "target-during-prepare");
 
             assertEquals(
                     ZLinkAggregateCommitResult.COMMITTED,
                     fixture.repository
-                            .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                            .commitAggregate(
+                                    prepared.fence(),
+                                    java.util.List.of(),
+                                    () -> false,
+                                    moved,
+                                    1,
+                                    before.storeVersion())
                             .toCompletableFuture()
                             .get());
             assertEquals(TARGET, fixture.snapshot(moved).allocation().descriptor().rid());

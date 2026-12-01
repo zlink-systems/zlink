@@ -79,6 +79,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -416,7 +417,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .join();
         var first = targetAttempt(fixture.target(), stage.fence()).prepared().join();
         var original = first.request();
-        var authority = first.standaloneAuthority();
+        var authority = first.representativeAuthority();
         var participant = original.participants().getFirst();
         var successorParticipant =
                 new ZLinkAggregateRelocationCoordinator.Participant(
@@ -607,6 +608,30 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 || key.value().startsWith("zlink:v11:aggregate-inventory:")) {
             accesses.add(operation + " " + key.value());
         }
+    }
+
+    @Test
+    void skipsSendingPrepareWhenTheFirstAttemptIsOutOfSequence() {
+        var fixture = fixture();
+        var request = fixture.request(new byte[] {1}, 2);
+        var sourceWrites = List.copyOf(fixture.sourcePhaseWrites());
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.source()
+                                        .stage(
+                                                fixture.targetRid(),
+                                                request,
+                                                Duration.ofSeconds(2),
+                                                STAGE_DEADLINE)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                ZLinkCanonicalRelocationStateMachine.wireFailureCode(failure.getCause()));
+        assertNull(fixture.sentPrepare().get());
+        assertEquals(sourceWrites, fixture.sourcePhaseWrites());
     }
 
     @Test
@@ -1378,6 +1403,27 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(
                         new IllegalStateException("opaque failure")));
+    }
+
+    @Test
+    void wireFailureCodeKeepsAuthorityConflictsWithoutAKnownCauseOpaque() {
+        assertAll(
+                () ->
+                        assertEquals(
+                                ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
+                                ZLinkCanonicalRelocationStateMachine.wireFailureCode(
+                                        new ZLinkAggregateRelocationCoordinator
+                                                .AuthorityConflictException(
+                                                new systems.zlink.framework.runtime.internal
+                                                        .locations.ZLinkAggregateConflict()))),
+                () ->
+                        assertEquals(
+                                ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
+                                ZLinkCanonicalRelocationStateMachine.wireFailureCode(
+                                        new ZLinkAggregateRelocationCoordinator
+                                                .AuthorityConflictException(
+                                                systems.zlink.framework.runtime.internal.locations
+                                                        .ZLinkAggregateCommitResult.STALE))));
     }
 
     @Test

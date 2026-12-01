@@ -267,6 +267,7 @@
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
         <Compile Include="Runtime/SharedAsyncDisposalTests.cs"/>
+        <Compile Include="Runtime/FrameworkRuntimeForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SubmitAdmissionRuntimeTests.cs"/>
         <Compile Include="Runtime/DirectRequestWaitCostTests.cs"/>
         <Compile Include="Runtime/RequestSubmissionTurnTests.cs"/>
@@ -376,6 +377,7 @@
         <Compile Include="Runtime/ActorHandoffTestRestoration.cs"/>
         <Compile Include="Runtime/RouteChangeProxy.cs"/>
         <Compile Include="Runtime/RelocationTargetShutdownTests.cs"/>
+        <Compile Include="Runtime/ActorTargetForceStopIoTests.cs"/>
         <Compile Include="Runtime/SpotRouteRecreateTests.cs"/>
         <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>

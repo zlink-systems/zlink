@@ -64,10 +64,14 @@ public final class ZLinkAuthorityKeyCodec {
         if (key != null && key.startsWith(actorPrefix())) {
             return new AuthorityIdentity("actor", actorId(key));
         }
-        if (key != null && key.startsWith(spotPrefix())) {
+        if (isSpot(key)) {
             return new AuthorityIdentity("spot", spotId(key));
         }
         throw new IllegalArgumentException("invalid authority key");
+    }
+
+    public static boolean isSpot(String key) {
+        return key != null && key.startsWith(spotPrefix());
     }
 
     static String spotPrefix() {

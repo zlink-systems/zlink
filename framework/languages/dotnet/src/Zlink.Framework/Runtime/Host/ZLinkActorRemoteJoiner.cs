@@ -949,7 +949,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                     sourceAuthority,
                     relocationId,
                     registration.ApplicationVersion,
-                    cancellationToken
+                    cancellationToken,
+                    runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
             var relocationEnvelope = ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
@@ -1001,7 +1002,12 @@ internal sealed class ZLinkActorRemoteJoiner(
                 ChunkCount = transferPayload.ChunkCount,
             };
             precommitSnapshot = await precommit
-                .CaptureAsync(precommitSnapshot, initialEnvelope, cancellationToken)
+                .CaptureAsync(
+                    precommitSnapshot,
+                    initialEnvelope,
+                    cancellationToken,
+                    runtime.ForceStopToken
+                )
                 .ConfigureAwait(false);
             if (sourceNode.Node is not IZLinkBackendCanonicalRelocation canonical)
                 throw new ZLinkConfigurationException(

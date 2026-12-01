@@ -5,8 +5,8 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
+#include "../support/cpp_source_root.hpp"
 
-#include <filesystem>
 #include <fstream>
 
 namespace
@@ -136,13 +136,8 @@ void expect_data_lost (Action &&action, std::string_view expected_message = {})
 
 TEST_F (RelocationReplyRow, JavaGoldenRowsRoundTripAndRejectNumericFormatVersion)
 {
-    const auto golden_path = std::filesystem::path (__FILE__)
-                               .parent_path ()
-                               .parent_path ()
-                               .parent_path ()
-                               .parent_path ()
-                               .parent_path ()
-                             / "runtime/protocol/golden/relocation-reply-row-v1.json";
+    const auto golden_path =
+      zlink::framework::test::cpp_source_root () / "tests/fixtures/relocation-reply-row-v1.json";
     std::ifstream input (golden_path);
     ASSERT_TRUE (input.good ()) << golden_path.string ();
     const auto vectors = nlohmann::json::parse (input);

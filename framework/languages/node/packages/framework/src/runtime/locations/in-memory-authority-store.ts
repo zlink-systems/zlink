@@ -263,8 +263,9 @@ export class ZLinkInMemoryAuthorityStore {
       if (membershipFailure !== undefined)
         return { kind: 'conflict', current: this.read(keyValue), membershipFailure };
     }
+    const reincarnating = mutation.generationTransition === 'reincarnate';
     if (
-      mutation.generationTransition === 'reincarnate' &&
+      reincarnating &&
       (this.objectGeneration >= MAX_GENERATION || this.ownerGeneration >= MAX_GENERATION)
     ) {
       return { kind: 'generationExhausted' };
@@ -273,7 +274,7 @@ export class ZLinkInMemoryAuthorityStore {
     if (nextVersion === undefined) return { kind: 'generationExhausted' };
     row.snapshot = {
       ...row.snapshot,
-      ...(mutation.generationTransition === 'reincarnate'
+      ...(reincarnating
         ? {
             objectGeneration: ++this.objectGeneration,
             authorityOwnerGeneration: ++this.ownerGeneration
@@ -1233,7 +1234,7 @@ export function validateAuthorityMutation(mutation: ZLinkAuthorityMutation): voi
   const generationTransition = (mutation as { readonly generationTransition?: unknown })
     .generationTransition;
   if (generationTransition !== 'preserve' && generationTransition !== 'reincarnate') {
-    throw new TypeError('Authority owner transitions require an aggregate CAS.');
+    throw new TypeError('Authority generation transition is invalid.');
   }
 }
 

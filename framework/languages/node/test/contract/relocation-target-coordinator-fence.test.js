@@ -104,23 +104,21 @@ for (const phase of ['steady', 'captured', 'legacy captured']) {
           capacity: { actors: 1, spots: 0 }
         }
       };
-      const events = [];
-      let aggregateRequest;
+      let reservationPlan;
       const runtime = new ZLinkHostServiceRelocationRuntime({
         locationStore: () => ({
-          async readAuthority() {
-            return authority;
-          },
-          async prepareAggregate(request) {
-            events.push('aggregate');
-            aggregateRequest = request;
+          async prepareAggregate(plan) {
+            reservationPlan = plan;
             return {
               kind: 'prepared',
-              fence: { aggregateId: request.aggregateId, aggregateGeneration: 1n }
+              fence: { aggregateId: { value: aggregateId }, aggregateGeneration: 1n }
             };
           },
-          async commitAggregate() {
-            events.push('newOwner');
+          async abortAggregate() {
+            return { kind: 'aborted' };
+          },
+          async readAuthority() {
+            return authority;
           }
         }),
         spotManager: () => ({ entrySpotIdForMesh: () => 'target-entry' })
@@ -172,27 +170,22 @@ for (const phase of ['steady', 'captured', 'legacy captured']) {
         }
       ];
       const digest = '0'.repeat(64);
+      const reserve = () =>
+        runtime.reserveTargetForPrepare('mesh', prepare, envelope, entries, digest);
       if (changed === 'none') {
-        await runtime.reserveTargetForPrepare('mesh', prepare, envelope, entries, digest);
-        assert.deepEqual(events, ['aggregate']);
-        assert.equal(
-          aggregateRequest.participants[0].expectedStoreVersion.value,
-          authority.storeVersion.value
-        );
-        assert.deepEqual(aggregateRequest.participants[0].relocation.coordinator, {
+        await reserve();
+        assert.ok(reservationPlan);
+        const participant = reservationPlan.participants[0];
+        assert.equal(participant.authorityKey.value, key);
+        assert.equal(participant.expectedStoreVersion.value, authority.storeVersion.value);
+        assert.equal(participant.relocation.phase, 'prepared');
+        assert.deepEqual(participant.relocation.coordinator, {
           ...source,
           expectedStoreVersion: 'baseline'
         });
       } else {
-        await assert.rejects(
-          runtime.reserveTargetForPrepare('mesh', prepare, envelope, entries, digest),
-          /coordinator.*fence|authority changed/
-        );
-        assert.deepEqual(
-          events,
-          [],
-          'rejected PREPARE must not prepare an aggregate or transfer ownership'
-        );
+        await assert.rejects(reserve(), /coordinator.*fence|authority changed/);
+        assert.equal(reservationPlan, undefined, 'rejected PREPARE must not persist a reservation');
       }
     });
   }

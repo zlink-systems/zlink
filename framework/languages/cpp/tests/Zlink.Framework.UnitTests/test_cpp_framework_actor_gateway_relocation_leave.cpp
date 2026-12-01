@@ -66,13 +66,11 @@ int source_cleanup_waits_for_leave_completion_before_erasing_actor ()
         .leave_deadline = now + std::chrono::seconds (30)});
 
     spot_node_runtime_t spots (node);
-    if (spots.next_management_activity_async ().result ().value ()
-        != now + std::chrono::seconds (30))
+    if (spots.next_management_activity_async ().result ().value ())
         return 12;
-    // not_before has already passed, but OnLeave is only queued
-    // (leave_submitted), not finished (leave_completed), and the last-resort
-    // deadline is far off: the sweep must hold the erase.
-    const auto swept_while_pending = spots.cleanup_expired_actor_admissions_at (now);
+    // A submitted OnLeave retains the source past the lost-notification deadline.
+    const auto swept_while_pending =
+      spots.cleanup_expired_actor_admissions_at (now + std::chrono::seconds (30));
     if (swept_while_pending != 0)
         return 1;
     if (!node->actor_instances.contains (key))
@@ -258,20 +256,21 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
 
         std::optional<stateful::authority_relocation_reference_t> record;
 
-        stateful::authority_publish_result_t
-        publish (const stateful::object_ref_t &,
-                 const stateful::object_ref_t &,
-                 location_owner_token_t,
-                 object_creation_target_t,
-                 std::string,
-                 std::uint32_t,
-                 stateful::inventory_digest_t,
-                 std::vector<std::byte> = {},
-                 std::string = {},
-                 zlink::framework::runtime::protocol::relocation_id_t = {},
-                 location_owner_token_t = {},
-                 const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
-                 std::span<const zlink::framework::store_put_t> = {}) override
+        stateful::authority_publish_result_t publish (
+          const stateful::object_ref_t &,
+          const stateful::object_ref_t &,
+          location_owner_token_t,
+          object_creation_target_t,
+          std::string,
+          std::uint32_t,
+          stateful::inventory_digest_t,
+          std::string = {},
+          zlink::framework::runtime::protocol::relocation_id_t = {},
+          location_owner_token_t = {},
+          const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
+          const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
+          std::vector<std::byte> = {},
+          std::span<const zlink::framework::store_put_t> = {}) override
         {
             return {};
         }

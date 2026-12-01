@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -1830,14 +1832,21 @@ final class ZLinkEndedSpotRecreationTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.store
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, snapshot), () -> false)
                                 .toCompletableFuture()
                                 .join());
         if (!live) fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         assertEquals(
                 live ? ZLinkAggregateCommitResult.COMMITTED : ZLinkAggregateCommitResult.STALE,
                 fixture.store
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                actor.authorityKey(),
+                                1,
+                                snapshot.storeVersion())
                         .toCompletableFuture()
                         .join());
     }
@@ -1934,13 +1943,19 @@ final class ZLinkEndedSpotRecreationTest {
                 assertInstanceOf(
                         ZLinkAggregatePrepared.class,
                         fixture.store
-                                .prepareAggregate(request, () -> false)
+                                .prepareAggregate(withPreparedAttempt(request, before), () -> false)
                                 .toCompletableFuture()
                                 .join());
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED,
                 fixture.store
-                        .commitAggregate(prepared.fence(), java.util.List.of(), () -> false)
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                before.storeVersion())
                         .toCompletableFuture()
                         .join());
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();

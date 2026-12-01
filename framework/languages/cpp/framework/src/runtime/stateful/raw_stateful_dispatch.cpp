@@ -135,14 +135,6 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
     return false;
 }
 
-protocol::relocation_object_t
-canonical_relocation_object_identity (protocol::relocation_object_t value)
-{
-    if (value.kind != protocol::relocation_object_kind_t::instance_spot)
-        value.stable_type.clear ();
-    return value;
-}
-
 std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t &registration)
 {
     auto total = protocol::encode_reply_relay (registration.relay).size ();

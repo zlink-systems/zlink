@@ -99,7 +99,7 @@ void test_relocation_request_source_registration (test_context_t &test,
             return true;
         },
       .prepare_target = [&] (const std::vector<frozen_object_state_t> &frozen,
-                             const auto &) -> framework::task_t<relocation_reason_t> {
+                             const auto &) -> framework::task_t<relocation_prepare_result_t> {
           if (boundary)
               accept ();
           for (const auto &participant : frozen)

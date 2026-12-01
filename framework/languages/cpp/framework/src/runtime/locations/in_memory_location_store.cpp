@@ -1157,13 +1157,7 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
             node_rid_t::from_string (aggregate->second.request.target_descriptor.rid.to_string ()),
             aggregate->second.request.target_descriptor_lifecycle_generation,
             aggregate->second.request.target_owner};
-          const auto target_descriptor = live_target_descriptor (
-            target, placement_object_kind_t::user_spot,
-            aggregate->second.request.capacity_bundle.spot_type
-              ? aggregate->second.request.capacity_bundle.spot_type->stable_type
-              : std::string{},
-            now, true);
-          if (!target_descriptor
+          if (!owner_token_is_live (target.owner, now)
               || !capacity_bundle_present (_pending_by_placement, target,
                                            aggregate->second.request.capacity_bundle))
               return completed (aggregate_commit_result_t::stale);

@@ -557,7 +557,7 @@ task_t<stateful_error_t> maintenance_runtime_t::resume_preserved_source (
     co_return aborted;
 }
 
-task_t<relocation_reason_t> maintenance_runtime_t::prepare_target (
+task_t<relocation_prepare_result_t> maintenance_runtime_t::prepare_target (
   const eligible_relocation_unit_t::canonical_wire_context_t &context,
   const std::vector<frozen_object_state_t> &participants,
   const relocation_payload_manifest_t &manifest)
@@ -566,7 +566,7 @@ task_t<relocation_reason_t> maintenance_runtime_t::prepare_target (
         co_return co_await context.prepare_target (participants, manifest);
     }
     catch (...) {
-        co_return relocation_reason_t::restore_failed;
+        co_return relocation_prepare_result_t{relocation_reason_t::restore_failed};
     }
 }
 
@@ -1064,7 +1064,8 @@ maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_sta
         source_state.pending_unit_token = runtime.begin_pending_relocation_unit ();
         version = co_await runtime._authority->begin_source_capture (
           sealed, source_fence (source_state), source_state.target_node_id,
-          source_state.context.target_node_generation, source_state.context.application_version);
+          source_state.context.target_node_generation, source_state.context.application_version,
+          source_state.context.actor_target_spot);
         co_return version.has_value ();
     };
     state->seal_attempt = co_await _objects.try_seal_relocation_aggregate (
@@ -1152,10 +1153,12 @@ maintenance_runtime_t::relocate_prepare_target (std::shared_ptr<relocation_termi
     if (!prepared)
         co_return detail::propagate_failure<bool> (prepared,
                                                    "relocation target preparation failed");
-    if (prepared.value () != relocation_reason_t::none) {
+    if (prepared.value ().reason != relocation_reason_t::none) {
         (void) co_await abort_relocation_before_cutover (state);
-        state->result.emplace (
-          finish ({relocation_terminal_t::blocked, prepared.value (), std::nullopt}));
+        auto result =
+          finish ({relocation_terminal_t::blocked, prepared.value ().reason, std::nullopt});
+        result.target_failure_code = prepared.value ().failure_code;
+        state->result.emplace (std::move (result));
         co_return false;
     }
     co_return true;
@@ -1369,28 +1372,28 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     const auto &seal = state->seal_attempt.seal;
     state->budget_reserved = std::min (state->effective_chunk_limit, effective_in_flight_budget ());
     co_await acquire_transfer_budget (state->budget_reserved);
-    auto prepared = std::make_shared<task_t<relocation_reason_t>> (
+    auto prepared = std::make_shared<task_t<relocation_prepare_result_t>> (
       prepare_target (state->context, state->seal_attempt.seal.participants, state->manifest));
     const auto chunks_sent = co_await relocate_send_state_chunks (state, [prepared] {
         if (!prepared->await_ready ())
             return false;
         const auto &result = detail::task_result_access_t::read (*prepared);
-        return !result || result.value () != relocation_reason_t::none;
+        return !result || result.value ().reason != relocation_reason_t::none;
     });
     release_transfer_budget (state->budget_reserved);
     state->budget_reserved = 0;
-    auto target_prepare_reason = relocation_reason_t::restore_failed;
+    auto target_prepare = relocation_prepare_result_t{relocation_reason_t::restore_failed};
     try {
-        target_prepare_reason = co_await *prepared;
+        target_prepare = co_await *prepared;
     }
     catch (...) {
-        target_prepare_reason = relocation_reason_t::restore_failed;
+        target_prepare.reason = relocation_reason_t::restore_failed;
     }
-    if (target_prepare_reason != relocation_reason_t::none || !chunks_sent) {
+    if (target_prepare.reason != relocation_reason_t::none || !chunks_sent) {
         (void) co_await abort_relocation_before_cutover (state);
         co_return aggregate_relocation_result_t{relocation_terminal_t::blocked,
-                                                target_prepare_reason != relocation_reason_t::none
-                                                  ? target_prepare_reason
+                                                target_prepare.reason != relocation_reason_t::none
+                                                  ? target_prepare.reason
                                                   : relocation_reason_t::restore_failed,
                                                 {}};
     }
