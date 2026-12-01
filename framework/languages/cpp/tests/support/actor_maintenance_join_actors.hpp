@@ -21,6 +21,7 @@ class actor_t final : public fw::actor_t
 
   private:
     friend class consecutive_join_state_t;
+    friend class gated_actor_relocation_t;
     fw::actor_context_t _context;
     // Capture the evidence of the test that created this object; late callbacks must not
     // write into a later test.
