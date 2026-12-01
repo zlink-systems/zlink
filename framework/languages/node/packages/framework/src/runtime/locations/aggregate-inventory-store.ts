@@ -64,6 +64,8 @@ type InventoryRequest = ZLinkAggregateFence & {
 
 export class ZLinkAggregateInventoryError extends Error {}
 
+export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {}
+
 export function standaloneActorInventoryDigest(
   authorityKey: ZLinkAggregateParticipant['authorityKey'],
   expectedStoreVersion: ZLinkAggregateParticipant['expectedStoreVersion'],
@@ -393,7 +395,9 @@ export class ZLinkAggregateInventoryStore {
     if (result.kind === 'applied') return;
     const current = await this.requireFound(fence, key, signal);
     if (!Buffer.from(current).equals(bytes)) {
-      throw dataLost(fence, `immutable value changed at '${key.value}'`);
+      throw new ZLinkAggregateInventoryConflictError(
+        `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory immutable value changed at '${key.value}'.`
+      );
     }
   }
 
