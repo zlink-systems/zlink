@@ -54,6 +54,9 @@ target_compile_definitions(zlink_udp_client_test PRIVATE ZLINK_UDP_TEST_HOOKS=1)
 target_link_libraries(zlink_udp_client_test PUBLIC yojimbo Threads::Threads)
 add_executable(udp_token_issuer tools/token_issuer.c)
 target_link_libraries(udp_token_issuer PRIVATE yojimbo)
+add_executable(udp_load_client tools/load_client.cpp)
+target_include_directories(udp_load_client PRIVATE server "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/external/boost")
+target_link_libraries(udp_load_client PRIVATE yojimbo Threads::Threads)
 add_executable(udp_auth_probe tools/auth_probe.cpp)
 target_link_libraries(udp_auth_probe PRIVATE zlink_udp_client_test)
 add_executable(udp_client_lifecycle_tests tests/client_lifecycle.cpp)
@@ -104,11 +107,11 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
     add_test(NAME udp_crypto_cross_and_yojimbo_interop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"
             "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross")
-    set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300)
+    set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300 ENVIRONMENT "ZLINK_UDP_AUTH_TRAFFIC=1")
     add_test(NAME udp_auth_security
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth.py"
             "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>"
             "$<TARGET_FILE:udp_auth_probe>" "$<TARGET_FILE:udp_client_lifecycle_tests>"
             "$<TARGET_FILE:udp_client_backpressure_tests>")
-    set_tests_properties(udp_auth_security PROPERTIES TIMEOUT 45)
+    set_tests_properties(udp_auth_security PROPERTIES TIMEOUT 45 ENVIRONMENT "ZLINK_UDP_AUTH_TRAFFIC=1")
 endif()

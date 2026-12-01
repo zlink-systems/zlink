@@ -6,6 +6,9 @@ lifecycle = str(sys.argv[4]) if len(sys.argv) > 4 else None
 backpressure = str(sys.argv[5]) if len(sys.argv) > 5 else None
 key = "00" * 32
 protocol, client_id = 0x11223344556677, 0x1020304050607080
+if os.getenv("ZLINK_UDP_AUTH_TRAFFIC") != "1":
+    raise RuntimeError("증폭 계측 꺼짐: test_auth requires ZLINK_UDP_AUTH_TRAFFIC=1")
+children = []
 
 def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -37,6 +40,7 @@ def echo_count(path):
 
 def launch(port):
     p = subprocess.Popen([server, str(port), hex(protocol), key], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    children.append(p)
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         if p.poll() is not None: raise RuntimeError(f"server failed at startup: {p.returncode}")
@@ -45,8 +49,10 @@ def launch(port):
 
 with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
     port, other_port = free_port(), free_port()
-    srv, other_srv = launch(port), launch(other_port)
+    srv = other_srv = None
     try:
+        srv = launch(port)
+        other_srv = launch(other_port)
         good = make_token(tmp, port, suffix="good")
         expired = make_token(tmp, port, lifetime=0, suffix="expired")
         other_addr_good = make_token(tmp, other_port, suffix="address-valid")
@@ -59,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         addr_capture=pathlib.Path(tmp)/"address-request.bin"
         addr_env=dict(os.environ,ZLINK_UDP_CAPTURE_REQUEST=str(addr_capture),ZLINK_UDP_DROP_PACKETS="1")
         addr_probe=subprocess.Popen([probe,"127.0.0.1",str(other_port),hex(protocol),hex(client_id+1),str(other_addr),"1","1200"],env=addr_env)
+        children.append(addr_probe)
         deadline=time.monotonic()+2
         while not addr_capture.exists() and time.monotonic()<deadline: time.sleep(.01)
         assert_case("valid other-server token captured",addr_capture.exists(),"fresh token request captured while target server is running")
@@ -81,6 +88,7 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
             ready=pathlib.Path(tmp)/"bp.ready"; go=pathlib.Path(tmp)/"bp.go"
             bp_proc=subprocess.Popen([backpressure,hex(protocol),str(client_id+30),str(bp),str(ready),str(go)],
                                      env=dict(os.environ,ZLINK_UDP_MAX_EVENTS="3"))
+            children.append(bp_proc)
             deadline=time.monotonic()+8
             while not ready.exists() and bp_proc.poll() is None and time.monotonic()<deadline: time.sleep(.01)
             bp_srv.kill(); bp_srv.wait(timeout=2); go.touch()
@@ -92,6 +100,7 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         held_ready = pathlib.Path(tmp)/"held.ready"
         held_env = dict(os.environ, ZLINK_UDP_AUTH_READY_FILE=str(held_ready))
         held = subprocess.Popen([probe,"127.0.0.1",str(port),hex(protocol),hex(client_id+4),str(held_token),"1","3500","--hold"], env=held_env)
+        children.append(held)
         deadline=time.monotonic()+2
         while not held_ready.exists() and time.monotonic()<deadline:
             if held.poll() is not None: raise RuntimeError(f"held client exited before connect: {held.returncode}")
@@ -108,6 +117,7 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         echo_file=pathlib.Path(tmp)/"live.echoes"
         live_env=dict(os.environ,ZLINK_UDP_AUTH_READY_FILE=str(live_ready),ZLINK_UDP_AUTH_ECHO_FILE=str(echo_file))
         live=subprocess.Popen([probe,"127.0.0.1",str(port),hex(protocol),hex(client_id+5),str(live_token),"1","3000","--hold"],env=live_env)
+        children.append(live)
         deadline=time.monotonic()+2
         while not live_ready.exists() and time.monotonic()<deadline: time.sleep(.01)
         assert_case("attack client connected",live_ready.exists(),"ready file observed")
@@ -130,6 +140,7 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         drop_env=dict(os.environ,ZLINK_UDP_CAPTURE_REQUEST=str(capture),ZLINK_UDP_DROP_PACKETS="1")
         spoof_token=make_token(tmp,port,suffix="spoof",ident=client_id+6)
         dropped=subprocess.Popen([probe,"127.0.0.1",str(port),hex(protocol),hex(client_id+6),str(spoof_token),"1","3000"],env=drop_env)
+        children.append(dropped)
         deadline=time.monotonic()+2
         while not capture.exists() and time.monotonic()<deadline: time.sleep(.01)
         assert_case("fresh request captured",capture.exists(),"unique process capture path exists")
@@ -175,11 +186,22 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         assert_case("held attack client completes",live.returncode==0,f"exit={live.returncode}")
         if srv.poll() is not None: raise RuntimeError(f"server exited during attacks: {srv.returncode}")
     finally:
-        for p in (srv,other_srv):
+        had_test_error = sys.exc_info()[0] is not None
+        for p in children:
+            if p is None: continue
             if p.poll() is None: p.send_signal(signal.SIGTERM)
-        outputs=[p.communicate(timeout=5)[1] for p in (srv,other_srv)]
-        for p,out in zip((srv,other_srv),outputs):
+        outputs={}
+        for p in children:
+            try: outputs[p]=p.communicate(timeout=5)[1]
+            except subprocess.TimeoutExpired:
+                p.kill(); outputs[p]=p.communicate()[1]
+        for p in (srv,other_srv):
+            if p is None: continue
+            out=outputs.get(p,"")
+            if had_test_error: continue
             if p.returncode!=0: raise RuntimeError(f"server exit={p.returncode}; output={out[-2000:]}")
             lines=[line for line in out.splitlines() if line.startswith("TRAFFIC ")]
-            if not lines: raise RuntimeError("missing TRAFFIC lines")
+            if not lines: raise RuntimeError("증폭 계측 꺼짐: missing TRAFFIC lines")
+            if any("AMPLIFICATION_FAIL" in line for line in out.splitlines()):
+                raise RuntimeError("amplification accounting exceeded request bytes")
             for line in lines: print("OBS "+line,flush=True)
