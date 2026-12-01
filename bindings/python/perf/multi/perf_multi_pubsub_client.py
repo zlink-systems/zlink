@@ -124,29 +124,37 @@ def main(argv=None):
                                 with received:
                                     parts = received.parts
                                     if len(parts) != measurement_part_count() or (
-                                        len(parts) == 2 and len(parts[1].data) != 0
+                                        len(parts) == 2 and len(parts[1]) != 0
                                     ):
-                                        raise RuntimeError("invalid measured multipart pubsub payload")
+                                        raise RuntimeError(
+                                            "invalid measured multipart pubsub payload"
+                                        )
                                     data = parts[0].data
                                     wire_size = len(data)
                                     header = metric_header(
-                                        data, args.msg_size, run_id, marker=wire_size == HEADER_SIZE
+                                        data,
+                                        args.msg_size,
+                                        run_id,
+                                        marker=wire_size == HEADER_SIZE,
                                     )
                                 if header is None:
                                     continue
-                                if header["seq"] == 0 and header["sent_ts_ns"] == 0:
-                                    if header["phase"] == phase:
+                                header_phase, header_seq, sent_ts_ns = header
+                                if header_seq == 0 and sent_ts_ns == 0:
+                                    if header_phase == phase:
                                         stopped.add(index)
                                     continue
                                 if wire_size != args.msg_size:
                                     continue
                                 if schedule is None:
-                                    if header["phase"] == PHASE_ACTIVE and active_receive(observed, deadline):
+                                    if header_phase == PHASE_ACTIVE and active_receive(
+                                        observed, deadline
+                                    ):
                                         active[index] += 1
                                     continue
-                                if header["phase"] not in (PHASE_WARMUP, PHASE_LATENCY):
+                                if header_phase not in (PHASE_WARMUP, PHASE_LATENCY):
                                     continue
-                                sent = header["sent_ts_ns"]
+                                sent = sent_ts_ns
                                 paced[index] += 1
                                 if not 0 < sent <= observed:
                                     continue
@@ -154,7 +162,7 @@ def main(argv=None):
                                     epoch = sent
                                 if not caught_up:
                                     reference.add(observed - sent)
-                                elif header["phase"] == PHASE_LATENCY:
+                                elif header_phase == PHASE_LATENCY:
                                     samples[index] += 1
                                     latency_sampler.add(observed - sent)
 
