@@ -236,15 +236,14 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                 default -> {}
             }
         }
-        String ownerLeaseKey = ZLinkOwnerLeaseRecordCodec.key("prefix").value();
-        String ownerLeasePrefix = ownerLeaseKey.substring(0, ownerLeaseKey.indexOf('\0') + 1);
+        String ownerLeaseKey = original == null ? "" : original.leaseKey().value();
         if (owner
                 && request.mutations().stream()
                         .anyMatch(
                                 mutation ->
                                         mutation.key()
                                                 .value()
-                                                .startsWith(ownerLeasePrefix))) {
+                                                .equals(ownerLeaseKey))) {
             return writeLease(request, cancellation);
         }
         return writeBackend(request, cancellation);
@@ -338,11 +337,10 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                         .flatMap(condition -> condition.keys().stream())
                         .anyMatch(
                                 key ->
-                                        key.value()
-                                                        .startsWith(
-                                                        ZLinkProviderDescriptorRepository.meshPrefix(mesh)
-                                                                .substring(0, ZLinkProviderDescriptorRepository.meshPrefix(mesh).indexOf('\0') + 1))
-                                                && !key.equals(descriptor));
+                                        !key.equals(actorKey)
+                                                && !key.equals(descriptor)
+                                                && !key.equals(capacity)
+                                                && !key.equals(authority.leaseKey()));
         return redis.read(actorKey, cancellation)
                 .thenCombine(redis.read(authority.leaseKey(), cancellation), ReleaseReads::new)
                 .thenCompose(

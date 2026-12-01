@@ -426,18 +426,13 @@ class store_t final : public fw::location_store_t
         bool lease_put = false;
         bool lease_delete = false;
         const auto captured_owner = original.load ();
-        const auto lease_prefix = [&] {
-            if (!captured_owner)
-                return std::string{};
-            const auto lease_key = owner_lease_key (captured_owner->owner);
-            return lease_key.value.substr (0, lease_key.value.find ('\0') + 1);
-        }();
+        const auto lease_key =
+          captured_owner ? owner_lease_key (captured_owner->owner).value : std::string{};
         const bool observe_lease = owner;
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<fw::store_put_t> (&mutation)) {
                 authority_put |= put->key.value == key.value;
-                lease_put |=
-                  observe_lease && captured_owner && put->key.value.starts_with (lease_prefix);
+                lease_put |= observe_lease && captured_owner && put->key.value == lease_key;
             } else if (const auto *remove = std::get_if<fw::store_delete_t> (&mutation)) {
                 authority_delete |= remove->key.value == key.value;
             }
@@ -609,10 +604,9 @@ class store_t final : public fw::location_store_t
           runtime::provider_location_repository_t::key_mesh (
             target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ())))
             .value;
-        const auto descriptor_domain =
-          runtime::provider_location_repository_t::prefix_mesh (target.mesh_name);
-        const auto descriptor_prefix =
-          descriptor_domain.substr (0, descriptor_domain.find ('\0') + 1);
+        const auto capacity_key = runtime::provider_location_repository_t::capacity_counter_key (
+          runtime::provider_location_repository_t::capacity_prefix (target.mesh_name, rid_hex),
+          "actors", "active");
 
         std::string version;
         bool lease_condition = false;
@@ -626,22 +620,19 @@ class store_t final : public fw::location_store_t
                 lease_condition |= item.value == lease_key.value;
                 descriptor_condition |= item.value == descriptor_key;
                 relocation_policy_condition |=
-                  item.value.starts_with (descriptor_prefix) && item.value != descriptor_key;
+                  item.value != key.value && item.value != descriptor_key
+                  && item.value != capacity_key && item.value != lease_key.value;
             });
         }
-        if (!lease_condition || version.empty ())
-            co_return std::nullopt;
-
         const auto observed = co_await repository.read_authority_core (actor_key);
         const auto *row = std::get_if<fw::authority_snapshot_t> (&observed);
-        if (!row || row->store_version != version)
+        if (!row)
             co_return std::nullopt;
         const auto payload = runtime::decode_direct_actor_authority_payload (row->payload);
+        if (!is_original_closing (row, payload, &previous))
+            co_return std::nullopt;
         const auto lease = co_await repository.read_owner_lease (previous.owner.owner_id);
 
-        const auto capacity_key = runtime::provider_location_repository_t::capacity_counter_key (
-          runtime::provider_location_repository_t::capacity_prefix (target.mesh_name, rid_hex),
-          "actors", "active");
         std::int64_t delta = 0;
         for (const auto &mutation : request.mutations) {
             const auto *add = std::get_if<fw::store_add_t> (&mutation);
@@ -649,16 +640,18 @@ class store_t final : public fw::location_store_t
                 delta += add->delta;
         }
         // Entry membership is encoded in the Actor authority row itself.
-        co_return release_evidence_t{
-          .version = std::move (version),
-          .invalid_lease = lease_kind (lease, previous.owner) != lease_kind_t::valid,
-          .descriptor_condition = descriptor_condition,
-          .capacity_key = std::move (capacity_key),
-          .membership_removed =
-            is_original_closing (row, payload, &previous)
-            && payload->current_spot_kind == runtime::actor_authority_spot_kind_t::entry,
-          .capacity_delta = delta,
-          .relocation_policy_condition = relocation_policy_condition};
+        const bool membership_removed =
+          version == row->store_version
+          && payload->current_spot_kind == runtime::actor_authority_spot_kind_t::entry;
+        co_return release_evidence_t{.version = std::move (version),
+                                     .invalid_lease =
+                                       lease_condition
+                                       && lease_kind (lease, previous.owner) != lease_kind_t::valid,
+                                     .descriptor_condition = descriptor_condition,
+                                     .capacity_key = std::move (capacity_key),
+                                     .membership_removed = membership_removed,
+                                     .capacity_delta = delta,
+                                     .relocation_policy_condition = relocation_policy_condition};
     }
 
     bool owner;

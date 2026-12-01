@@ -8,7 +8,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 
 // Location runtime canonical Store records and service-wire-v1 authority payload.
-// Read only fields asserted by the outage scenario; never call runtime codecs.
+// Read only fields asserted by the outage scenario; use runtime codecs for canonical keys.
 internal static class OutageCanonicalStoreReader
 {
     internal sealed record Authority(

@@ -323,6 +323,16 @@ internal sealed class ActorDestroyStore(
                 request
                     .Conditions.OfType<ZLinkStoreCondition.Missing>()
                     .Select(condition => condition.Key)
+            )
+            .Concat(
+                request
+                    .Conditions.OfType<ZLinkStoreCondition.Value>()
+                    .Select(condition => condition.Key)
+            )
+            .Concat(
+                request
+                    .Conditions.OfType<ZLinkStoreCondition.SumAtMost>()
+                    .SelectMany(condition => condition.Keys)
             );
 
     private static bool ConditionsOn(ZLinkStoreWriteRequest request, ZLinkStoreKey key) =>
@@ -368,11 +378,10 @@ internal sealed class ActorDestroyStore(
                 Flag(
                     ConditionKeys(request)
                         .Any(key =>
-                            key != descriptorKey
-                            && key.Value.StartsWith(
-                                OutageCanonicalStoreReader.MeshPrefix(meshName),
-                                StringComparison.Ordinal
-                            )
+                            key != _actorKey
+                            && key != descriptorKey
+                            && key != capacityKey
+                            && key != ownerKey
                         )
                 )
             )
