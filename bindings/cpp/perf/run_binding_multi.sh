@@ -383,7 +383,7 @@ required_multi_reuse_artifacts() {
           "${CPP_PERF_DIR}/multi/build/cpp_comp_src_stream_server"
         printf '%s|%s\n' \
           "perf_stream_client" \
-          "${ROOT_DIR}/bindings/c/build/perf/perf_stream_client"
+          "${PERF_STREAM_CLIENT:-${ROOT_DIR}/bindings/c/build/perf/perf_stream_client}"
         ;;
     esac
   done
