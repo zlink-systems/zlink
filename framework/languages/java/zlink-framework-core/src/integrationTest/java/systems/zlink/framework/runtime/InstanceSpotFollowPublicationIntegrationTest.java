@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -26,6 +27,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 
@@ -54,6 +56,100 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
 
     InstanceSpotFollowPublicationIntegrationTest() {
         super(true);
+    }
+
+    @Test
+    void readyRequestDuringCommittedPublicationUsesRestoredInstance() throws Exception {
+        var committed = new CompletableFuture<ZLinkAggregateCommitResult>();
+        var releasePublication = new CompletableFuture<Void>();
+        var construction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .aggregateRelocationAuthorityStoreDecorator(
+                                ZLinkAggregateRelocationCoordinatorTestAccess::interceptingStore);
+        try (var source = start(SOURCE);
+                var caller = start(CLIENT)) {
+            activateFrom(caller);
+            awaitReadyAuthority();
+            try (var target = start(TARGET, construction)) {
+                awaitPeer(source, TARGET);
+                awaitPeer(caller, TARGET);
+                awaitPeer(target, CLIENT);
+                var callerNode = ZLinkFrameworkRuntimeTestAccess.meshNode(caller, MESH);
+                var targetNode = ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH);
+                var ingress =
+                        ZLinkJavaRawSpotNodeTestAccess.relocationStagingIngressHandler(
+                                targetNode.spotNode());
+                var coordinator =
+                        (ZLinkAggregateRelocationCoordinator)
+                                ZLinkSpotRuntimeTestAccess.aggregateCoordinator(ingress);
+                ZLinkAggregateRelocationCoordinatorTestAccess.interceptCommit(
+                        coordinator,
+                        submit ->
+                                submit.get()
+                                        .thenCompose(
+                                                result -> {
+                                                    committed.complete(result);
+                                                    return releasePublication.thenApply(
+                                                            ignored -> result);
+                                                }));
+                try {
+                    var relocation = relocate(source);
+                    assertEquals(ZLinkAggregateCommitResult.COMMITTED, await(committed));
+                    assertTrue(Room.restoreEntered.isDone());
+                    var live = route(authority());
+                    assertEquals(TARGET, live.targetNodeRid());
+                    assertEquals(1, Room.targetCreations.get());
+
+                    var envelope =
+                            ZLinkChannelEnvelope.encodeHeader(
+                                    ZLinkChannelEnvelope.create(
+                                            ZLinkChannelEnvelope.KIND_REQUEST,
+                                            MESH,
+                                            ZLinkPacketNames.resolve(String.class),
+                                            "application/json",
+                                            null,
+                                            Map.of(),
+                                            ZLinkFlowContext.create(ZLinkFlowOrigin.APPLICATION)));
+                    try (envelope;
+                            var body = Message.from("\"\"")) {
+                        var reply =
+                                ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                        callerNode,
+                                        live,
+                                        SPOT_TYPE,
+                                        null,
+                                        new byte[0],
+                                        List.of(envelope, body),
+                                        DEADLINE,
+                                        null);
+                        long deadline = System.nanoTime() + DEADLINE.toNanos();
+                        while (!reply.toCompletableFuture().isDone()
+                                && !ZLinkSpotRuntimeTestAccess.hasTemporarySpotIngress(
+                                        ingress, SPOT_ID)) {
+                            if (System.nanoTime() >= deadline)
+                                throw new AssertionError(
+                                        "Target did not receive the ready request");
+                            Thread.sleep(2);
+                        }
+                        releasePublication.complete(null);
+                        var parts = await(reply);
+                        try {
+                            assertEquals(
+                                    List.of(1, "\"room:state-before-move\""),
+                                    List.of(
+                                            Room.targetCreations.get(),
+                                            parts.getLast().toUtf8String()));
+                        } finally {
+                            Message.closeAll(parts);
+                        }
+                    }
+                    assertEquals(
+                            ZLinkFrameworkRelocationOutcome.RELOCATED, await(relocation).outcome());
+                } finally {
+                    releasePublication.complete(null);
+                }
+            }
+        }
     }
 
     @ParameterizedTest

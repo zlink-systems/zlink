@@ -1467,18 +1467,21 @@ final class ZLinkUserSpotAggregateStagingOwner {
             public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
                 var queue = activation.context.ownerQueue();
                 return queue.relocationPreparationSeal()
-                        .thenApply(
+                        .thenCompose(
                                 seal -> {
                                     var held = seal.orElseThrow();
-                                    return () ->
-                                            queue.abortRelocation(held)
-                                                    .thenAccept(
-                                                            resumed -> {
-                                                                if (!resumed) {
-                                                                    throw new IllegalStateException(
-                                                                            "Spot relocation staging seal was lost");
-                                                                }
-                                                            });
+                                    return runtime.registerRelocatedInstanceSpot(activation)
+                                            .thenApply(
+                                                    ignored ->
+                                                            () ->
+                                                                    queue.abortRelocation(held)
+                                                                            .thenAccept(
+                                                                                    resumed -> {
+                                                                                        if (!resumed) {
+                                                                                            throw new IllegalStateException(
+                                                                                                    "Spot relocation staging seal was lost");
+                                                                                        }
+                                                                                    }));
                                 });
             }
 
