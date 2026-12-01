@@ -56,7 +56,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Relocation = new(
                 aggregate.AggregateId,
-                ServiceWireCodec.RelocationPhase.Committed,
+                ServiceWireCodec.RelocationPhase.Prepared,
                 new(
                     source.Rid.ToHex(),
                     source.LifecycleGeneration,
@@ -238,10 +238,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         aggregate = aggregate with
         {
             Participants = [participant with { ExpectedStoreVersion = captured.StoreVersion }],
-            Relocation = preparedRelocation with
-            {
-                Phase = ServiceWireCodec.RelocationPhase.Committed,
-            },
+            Relocation = preparedRelocation,
         };
         var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(aggregate)
@@ -255,6 +252,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await repository.ReadAuthorityAsync(reservation.Key)
             )
             .Snapshot;
+        Assert.Equal(preparedRelocation, sourceBefore.Relocation);
         var preserve = capture with
         {
             Relocation = preparedRelocation with
@@ -287,7 +285,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 if (put.Key != root)
                     continue;
                 using var record = JsonDocument.Parse(put.Bytes);
-                if (record.RootElement.GetProperty("status").GetInt32() == 2)
+                if (record.RootElement.GetProperty("state").GetString() == "committed")
                 {
                     targetWriting.TrySetResult();
                     await releaseTarget.Task;
@@ -316,6 +314,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     )
                     .Snapshot;
                 Assert.Equal(targetOwner.OwnerId, targetAfter.OwnerId);
+                Assert.Equal(
+                    preparedRelocation with
+                    {
+                        Phase = ServiceWireCodec.RelocationPhase.Committed,
+                    },
+                    targetAfter.Relocation
+                );
                 Assert.Equal("0", await ReadCounterAsync(provider, pending));
                 return;
             }
@@ -349,7 +354,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(preserve.Relocation, preserved.Relocation);
             var aborted = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(root));
             using var marker = JsonDocument.Parse(aborted.Value.Bytes);
-            Assert.Equal(3, marker.RootElement.GetProperty("status").GetInt32());
+            Assert.Equal("aborted", marker.RootElement.GetProperty("state").GetString());
             Assert.Equal("0", await ReadCounterAsync(provider, pending));
 
             releaseTarget.SetResult();
@@ -418,7 +423,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                         put.Key.Value == root
                         && Encoding
                             .UTF8.GetString(put.Bytes.Span)
-                            .Contains("\"status\":1", StringComparison.Ordinal)
+                            .Contains("\"state\":\"prepared\"", StringComparison.Ordinal)
                     )
             )
                 return;
