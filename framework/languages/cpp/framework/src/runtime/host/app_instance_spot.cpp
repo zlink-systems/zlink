@@ -11,6 +11,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
+#include "runtime/timers/async_delay.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -25,6 +26,40 @@ namespace zlink::framework::detail
 
 namespace
 {
+
+task_t<void>
+await_instance_creation_authority (runtime::spot_address_resolver_t &resolver,
+                                   detail::delay_owner_t &delays,
+                                   const spot_id_t &spot_id,
+                                   std::optional<runtime::spot_address_t> &route,
+                                   std::optional<std::chrono::steady_clock::time_point> deadline)
+{
+    while (route && route->authority_state == runtime::user_spot_authority_state_t::creating) {
+        const auto now = std::chrono::steady_clock::now ();
+        if (deadline && now >= *deadline)
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "Instance Spot authority creation deadline expired");
+        auto refreshed = co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+        if (deadline && std::chrono::steady_clock::now () >= *deadline)
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "Instance Spot authority creation deadline expired");
+        if (!refreshed) {
+            route.reset ();
+            break;
+        }
+        const auto version_changed = refreshed->store_version != route->store_version;
+        route = std::move (refreshed);
+        if (route->authority_state != runtime::user_spot_authority_state_t::creating)
+            break;
+        if (version_changed)
+            continue;
+        const auto remaining =
+          deadline ? std::chrono::duration_cast<std::chrono::milliseconds> (*deadline - now)
+                   : runtime::creation_authority_poll_interval;
+        co_await detail::delay (delays,
+                                std::min (runtime::creation_authority_poll_interval, remaining));
+    }
+}
 
 struct instance_spot_activation_trace_context_t
 {
@@ -308,6 +343,8 @@ void configure_app_instance_spot (
              std::decay_t<decltype (make_activation)> make_activation,
              std::decay_t<decltype (&_state->serializers)> serializers,
              std::decay_t<decltype (options.dispatch_options ())> dispatch,
+             detail::delay_owner_t &delays,
+             runtime::spot_address_resolver_t &resolver,
              spot_id_t spot_id,
              detail::spot_activation_intent_t intent,
              std::optional<runtime::spot_address_t> cached_route,
@@ -317,6 +354,14 @@ void configure_app_instance_spot (
              std::chrono::milliseconds timeout,
              std::map<std::string, std::string> metadata)
         {
+            const auto deadline = std::chrono::steady_clock::now () + timeout;
+            co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
+                                                        std::make_optional (deadline));
+            const auto remaining_timeout = std::chrono::duration_cast<std::chrono::milliseconds> (
+              deadline - std::chrono::steady_clock::now ());
+            if (remaining_timeout <= std::chrono::milliseconds::zero ())
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "Instance Spot request deadline expired");
             auto flow_scope = runtime::flow_context_t::enter_current_or_create (
               flow_origin_t::application, detail::message_flow_tracer_t (dispatch).mode ());
             const auto flow = runtime::flow_context_t::current ();
@@ -325,9 +370,9 @@ void configure_app_instance_spot (
                 co_return detail::propagate_failure<zlink::message_t> (
                   selected, "Instance Spot target selection failed");
             auto metadata_frame = detail::mesh_metadata_codec_t::encode (metadata);
-            auto header =
-              make_activation (selected.value (), spot_id, true, !metadata_frame.empty (),
-                               std::chrono::system_clock::now () + timeout, intent, cached_route);
+            auto header = make_activation (
+              selected.value (), spot_id, true, !metadata_frame.empty (),
+              std::chrono::system_clock::now () + remaining_timeout, intent, cached_route);
             auto serialized = encode_payload (*serializers);
             auto application_payload = runtime::messaging::encode_instance_spot_application (
               {.kind = runtime::messaging::message_kind_t::request,
@@ -351,7 +396,7 @@ void configure_app_instance_spot (
                 selected.value ().target.rid, std::move (header),
                 metadata_frame.empty () ? std::optional<std::vector<std::uint8_t>>{}
                                         : std::make_optional (std::move (metadata_frame)),
-                std::move (application_payload), timeout,
+                std::move (application_payload), remaining_timeout,
                 [completion, dispatch, flow, trace_context,
                  expected_reply = runtime::admission_queue::reply_packet_name (packet_name)] (
                   runtime::foundation::operation_terminal_t terminal,
@@ -440,6 +485,8 @@ void configure_app_instance_spot (
              std::decay_t<decltype (make_activation)> make_activation,
              std::decay_t<decltype (&_state->serializers)> serializers,
              std::decay_t<decltype (options.dispatch_options ())> dispatch,
+             detail::delay_owner_t &delays,
+             runtime::spot_address_resolver_t &resolver,
              spot_id_t spot_id,
              detail::spot_activation_intent_t intent,
              std::optional<runtime::spot_address_t> cached_route,
@@ -448,18 +495,35 @@ void configure_app_instance_spot (
              std::map<std::string, std::string> metadata,
              std::chrono::system_clock::time_point started_at)
         {
-            auto flow_scope = runtime::flow_context_t::enter_current_or_create (
-              flow_origin_t::application, detail::message_flow_tracer_t (dispatch).mode ());
-            const auto flow = runtime::flow_context_t::current ();
             auto selected = co_await select_instance_target (spot_id, intent, cached_route);
             if (!selected)
                 co_return detail::propagate_failure<void> (selected,
                                                            "Instance Spot target selection failed");
+            const auto activation_deadline =
+              started_at + selected.value ().source->default_request_timeout ();
+            const auto original_route = cached_route;
+            co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
+                                                        std::nullopt);
+            const auto route_changed =
+              original_route.has_value () != cached_route.has_value ()
+              || (original_route && cached_route
+                  && (original_route->store_version != cached_route->store_version
+                      || original_route->authority_state != cached_route->authority_state
+                      || original_route->node_rid != cached_route->node_rid
+                      || original_route->node_generation != cached_route->node_generation));
+            if (route_changed) {
+                selected = co_await select_instance_target (spot_id, intent, cached_route);
+                if (!selected)
+                    co_return detail::propagate_failure<void> (
+                      selected, "Instance Spot target selection failed");
+            }
+            auto flow_scope = runtime::flow_context_t::enter_current_or_create (
+              flow_origin_t::application, detail::message_flow_tracer_t (dispatch).mode ());
+            const auto flow = runtime::flow_context_t::current ();
             auto metadata_frame = detail::mesh_metadata_codec_t::encode (metadata);
             auto header =
               make_activation (selected.value (), spot_id, false, !metadata_frame.empty (),
-                               started_at + selected.value ().source->default_request_timeout (),
-                               intent, cached_route);
+                               activation_deadline, intent, cached_route);
             auto serialized = encode_payload (*serializers);
             auto application_payload = runtime::messaging::encode_instance_spot_application (
               {.kind = runtime::messaging::message_kind_t::command,
@@ -496,19 +560,22 @@ void configure_app_instance_spot (
     };
     channel_runtime.bind_instance_spot_activator (
       [select_instance_target, make_activation, serializers = &_state->serializers,
-       dispatch = options.dispatch_options ()] (
+       dispatch = options.dispatch_options (),
+       delays = &provider.get_required<detail::delay_owner_t> (), resolver = &location_resolvers] (
         const spot_id_t &spot_id, const detail::spot_activation_intent_t &intent,
         const std::optional<runtime::spot_address_t> &cached_route, const std::string &packet_name,
         std::type_index,
         std::function<serialized_payload_t (serializer_registry_t &)> encode_payload,
         const std::map<std::string, std::string> &metadata,
         std::chrono::system_clock::time_point started_at) -> task_t<result_t<void>> {
-          return send_instance_activation_t::run (
-            select_instance_target, make_activation, serializers, dispatch, spot_id, intent,
-            cached_route, packet_name, std::move (encode_payload), metadata, started_at);
+          return send_instance_activation_t::run (select_instance_target, make_activation,
+                                                  serializers, dispatch, *delays, *resolver,
+                                                  spot_id, intent, cached_route, packet_name,
+                                                  std::move (encode_payload), metadata, started_at);
       },
       [select_instance_target, make_activation, serializers = &_state->serializers,
-       dispatch = options.dispatch_options ()] (
+       dispatch = options.dispatch_options (),
+       delays = &provider.get_required<detail::delay_owner_t> (), resolver = &location_resolvers] (
         const spot_id_t &spot_id, const detail::spot_activation_intent_t &intent,
         const std::optional<runtime::spot_address_t> &cached_route, std::string packet_name,
         std::type_index,
@@ -516,9 +583,9 @@ void configure_app_instance_spot (
         std::chrono::milliseconds timeout,
         std::map<std::string, std::string> metadata) -> request_task_t<zlink::message_t> {
           return request_instance_activation_t::run (
-            select_instance_target, make_activation, serializers, dispatch, spot_id, intent,
-            cached_route, std::move (packet_name), std::move (encode_payload), timeout,
-            std::move (metadata));
+            select_instance_target, make_activation, serializers, dispatch, *delays, *resolver,
+            spot_id, intent, cached_route, std::move (packet_name), std::move (encode_payload),
+            timeout, std::move (metadata));
       });
 }
 
