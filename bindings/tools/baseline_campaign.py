@@ -93,7 +93,10 @@ def base_cmd(args, lang, role, pattern, transport, size):
     if target == 'c':
         runner = root / f'bindings/c/perf/run_benchmarks{suite}.sh'
         if args.suite == 'multi':
-            return [str(runner), *argv, '--reuse-build', '--core-version', args.core_version]
+            # The C runner incrementally builds the selected pattern's targets.
+            # The campaign changes patterns cell by cell, so reusing the first
+            # pattern's build would leave later targets missing.
+            return [str(runner), *argv, '--core-version', args.core_version]
         build = args.c_build_dir or root / f'bindings/c/build-release-{args.core_version}'
         return [str(runner), *argv, '--build-dir', str(build), '--reuse-build', '--core-version', args.core_version]
     argv += ['--core-version', args.core_version]
@@ -107,7 +110,11 @@ def base_cmd(args, lang, role, pattern, transport, size):
     rust_binary = 'perf_multi_dealer_dealer_server' if args.suite == 'multi' else 'perf_pair'
     if target == 'rust' and (rust_target/'release'/rust_binary).is_file():
         argv += ['--reuse-build']
-    return [str(root/f'bindings/{target}/perf/run_benchmarks{suite}.sh'), *argv]
+    runner = root/f'bindings/{target}/perf/run_benchmarks{suite}.sh'
+    if args.suite == 'multi' and target in ('cpp', 'rust') and pattern == 'STREAM':
+        c_build = args.c_build_dir or root/f'bindings/c/build-release-{args.core_version}'
+        return ['env', f'PERF_STREAM_CLIENT={c_build}/perf/perf_stream_client', str(runner), *argv]
+    return [str(runner), *argv]
 
 
 def descendants(pid):
