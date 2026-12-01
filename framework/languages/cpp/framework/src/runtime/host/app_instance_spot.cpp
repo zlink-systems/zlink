@@ -568,10 +568,10 @@ void configure_app_instance_spot (
         std::function<serialized_payload_t (serializer_registry_t &)> encode_payload,
         const std::map<std::string, std::string> &metadata,
         std::chrono::system_clock::time_point started_at) -> task_t<result_t<void>> {
-          co_return co_await send_instance_activation_t::run (
-            select_instance_target, make_activation, serializers, dispatch, *delays, *resolver,
-            spot_id, intent, cached_route, packet_name, std::move (encode_payload), metadata,
-            started_at);
+          return send_instance_activation_t::run (select_instance_target, make_activation,
+                                                  serializers, dispatch, *delays, *resolver,
+                                                  spot_id, intent, cached_route, packet_name,
+                                                  std::move (encode_payload), metadata, started_at);
       },
       [select_instance_target, make_activation, serializers = &_state->serializers,
        dispatch = options.dispatch_options (),

@@ -148,27 +148,22 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
               .get ();
         });
         auto snapshot_read = co_await _store->read_authority (spot_authority_key (spot_id));
-        if (instance_intent) {
-            if (auto *snapshot = std::get_if<authority_snapshot_t> (&snapshot_read);
-                snapshot
-                && snapshot->allocation.object_kind == placement_object_kind_t::instance_spot
-                && snapshot->allocation.state == placement_allocation_state_t::reserved
-                && snapshot->pending_creation) {
-                stateful::authority_relocation_payload_codec_t::project_application_payload (
-                  *snapshot);
-                const auto instance = decode_instance_spot_authority_payload (snapshot->payload);
-                if (instance && instance->state == instance_spot_authority_state_t::cold_activating
-                    && instance->spot_id == spot_id) {
-                    spot_address_t address{snapshot->allocation.target.mesh_name,
-                                           zlink::routing_id_t::from (std::string (
-                                             snapshot->allocation.target.node_rid.value ())),
-                                           spot_id, snapshot->object_generation};
-                    address.node_generation = snapshot->allocation.target.node_lifecycle_generation;
-                    address.store_version = snapshot->store_version;
-                    address.stable_type = snapshot->allocation.stable_type;
-                    address.authority_state = user_spot_authority_state_t::creating;
-                    co_return std::optional<spot_address_t>{std::move (address)};
-                }
+        if (const auto *snapshot = std::get_if<authority_snapshot_t> (&snapshot_read);
+            instance_intent && snapshot
+            && snapshot->allocation.object_kind == placement_object_kind_t::instance_spot
+            && snapshot->allocation.state == placement_allocation_state_t::reserved
+            && snapshot->pending_creation) {
+            const auto &target = snapshot->allocation.target;
+            if (co_await creation_target_is_live (target)) {
+                spot_address_t address{
+                  target.mesh_name,
+                  zlink::routing_id_t::from (std::string (target.node_rid.value ())), spot_id,
+                  snapshot->object_generation};
+                address.node_generation = target.node_lifecycle_generation;
+                address.store_version = snapshot->store_version;
+                address.stable_type = snapshot->allocation.stable_type;
+                address.authority_state = user_spot_authority_state_t::creating;
+                co_return std::optional<spot_address_t>{std::move (address)};
             }
         }
         if (const auto authority =
@@ -500,6 +495,29 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                 std::move (key), cached_address_t{address, expires_at, _store_recovery_generation});
           })
           .get ();
+    }
+
+    task_t<bool> creation_target_is_live (const object_creation_target_t &target)
+    {
+        // A reservation remains live up to lease expiry. Ready route admission
+        // stops earlier at the fencing margin.
+        if (!co_await _store->owner_available (target.owner))
+            co_return false;
+        const auto rid = zlink::routing_id_t::from (std::string (target.node_rid.value ()));
+        location_page_request_t page;
+        do {
+            const auto descriptors =
+              co_await _store->list_stored_mesh_nodes (target.mesh_name, page);
+            if (std::any_of (descriptors.items.begin (), descriptors.items.end (),
+                             [&] (const auto &descriptor) {
+                                 return descriptor.rid == rid
+                                        && descriptor.lifecycle_generation
+                                             == target.node_lifecycle_generation;
+                             }))
+                co_return true;
+            page.continuation_token = descriptors.continuation_token;
+        } while (page.continuation_token);
+        co_return false;
     }
 
     task_t<std::optional<ready_authority_t>>
