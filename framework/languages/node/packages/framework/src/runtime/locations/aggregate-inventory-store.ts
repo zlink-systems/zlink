@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
-import type { ZLinkLocationStore, ZLinkStoreKey } from '../../contracts';
+import type { ZLinkLocationStore, ZLinkStoreKey, ZLinkStoreScanCursor } from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { aggregateKey } from './legacy-aggregate-record';
+import { deleteVersionedStoreItems, type VersionedStoreItem } from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -124,7 +126,53 @@ function planAggregateInventory(inputs: readonly ZLinkAggregateParticipant[]) {
 
 /** Owns §8.3 inventory records above the opaque Location Store provider. */
 export class ZLinkAggregateInventoryStore {
-  constructor(private readonly provider: ZLinkLocationStore) {}
+  constructor(
+    private readonly provider: ZLinkLocationStore,
+    private readonly hasLocalAggregate?: (fence: ZLinkAggregateFence) => boolean
+  ) {}
+
+  async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
+    validateFence(fence);
+    const recordKey = this.hasLocalAggregate === undefined ? aggregateKey(fence) : undefined;
+    if (recordKey !== undefined && (await this.provider.read(recordKey, signal)).kind !== 'missing')
+      return;
+    if (this.hasLocalAggregate?.(fence)) return;
+    const conditions =
+      recordKey === undefined ? [] : [{ kind: 'missing' as const, key: recordKey }];
+    const prefix = aggregatePrefix(fence);
+    const rootKeyValue = rootKey(fence).value;
+    const children: VersionedStoreItem[] = [];
+    let root: VersionedStoreItem | undefined;
+    let cursor: ZLinkStoreScanCursor | undefined;
+    for (;;) {
+      const page = await this.provider.scan({ prefix, cursor, limit: 256 }, signal);
+      if (page.kind === 'expired') {
+        children.length = 0;
+        root = undefined;
+        cursor = undefined;
+        continue;
+      }
+      for (const { key, value } of page.value.items) {
+        const item = { key, value: { version: value.version } };
+        if (key.value === rootKeyValue) root = item;
+        else children.push(item);
+      }
+      cursor = page.value.nextCursor;
+      if (cursor === undefined) break;
+    }
+    for (const records of [children, root === undefined ? [] : [root]]) {
+      for (let offset = 0; offset < records.length; offset += 128) {
+        // The in-memory provider applies each batch synchronously with this check.
+        if (this.hasLocalAggregate?.(fence)) return;
+        const result = await this.provider.write(
+          deleteVersionedStoreItems(records.slice(offset, offset + 128), conditions),
+          signal
+        );
+        if (result.kind === 'conflict') return;
+        if (result.kind !== 'applied') throw new Error('Aggregate inventory cleanup failed.');
+      }
+    }
+  }
 
   async store(request: InventoryRequest, signal?: AbortSignal): Promise<string> {
     const inventory = this.plan(request);

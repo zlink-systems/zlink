@@ -208,6 +208,7 @@ import { hasReachedAuthorityRelocationPhase } from '../locations/authority-reloc
 import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
 import type {
+  ZLinkAggregateFence,
   ZLinkAggregateId,
   ZLinkAuthorityScanCursor,
   ZLinkAuthorityKey,
@@ -2762,12 +2763,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           }
         }
         if (phase === 'aborted') {
-          await this.releaseParticipantAuthority(
-            { key: keyValue, objectKind: current.allocation.objectKind },
+          const participant = { key: keyValue, objectKind: current.allocation.objectKind };
+          const aborted = await this.releaseParticipantAuthority(
+            participant,
             current,
             undefined,
             'aborted'
           );
+          this.startAbortedAuthorityCleanup(participant, aborted, {
+            aggregateId: { value: relocationId } as ZLinkAggregateId,
+            aggregateGeneration
+          });
           return;
         }
         if (digest === undefined) throw new Error('Relocation source inventory was not sealed.');
@@ -3629,7 +3635,35 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const current = await requireAuthority(this.requireLocationStore(), {
       value: key
     } as ZLinkAuthorityKey);
-    await this.releaseParticipantAuthority(participant, current, undefined, 'aborted');
+    const aborted = await this.releaseParticipantAuthority(
+      participant,
+      current,
+      undefined,
+      'aborted'
+    );
+    this.startAbortedAuthorityCleanup(participant, aborted, {
+      aggregateId: { value: envelope.aggregateId } as ZLinkAggregateId,
+      aggregateGeneration: envelope.aggregateGeneration
+    });
+  }
+
+  private startAbortedAuthorityCleanup(
+    participant: Pick<ServiceRelocationEnvelope['participants'][number], 'key' | 'objectKind'>,
+    aborted: ZLinkAuthoritySnapshot,
+    inventoryFence: ZLinkAggregateFence
+  ): void {
+    void this.releaseParticipantAuthority(
+      participant,
+      aborted,
+      undefined,
+      undefined,
+      inventoryFence
+    ).catch((error: unknown) => {
+      this.diagnostic('warn', '[zlink.runtime.relocation.inventory_cleanup_failed]', {
+        detail: { relocationId: inventoryFence.aggregateId.value },
+        error
+      });
+    });
   }
 
   async releaseParticipantAuthorities(
@@ -3649,14 +3683,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     participant: Pick<ServiceRelocationEnvelope['participants'][number], 'key' | 'objectKind'>,
     current: ZLinkAuthoritySnapshot,
     signal?: AbortSignal,
-    phase?: 'aborted'
+    phase?: 'aborted',
+    inventoryFence?: ZLinkAggregateFence
   ): Promise<ZLinkAuthoritySnapshot> {
     const key = { value: participant.key } as ZLinkAuthorityKey;
-    if (
-      phase !== undefined &&
-      current.relocation !== undefined &&
-      current.relocation.phase !== phase
-    ) {
+    if (phase !== undefined) {
+      if (current.relocation === undefined || current.relocation.phase === phase) return current;
       const progress = await this.requireLocationStore().compareExchangeAuthority(
         key,
         current.storeVersion,
@@ -3669,7 +3701,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         signal
       );
       if (progress.kind !== 'stored') throw new Error('Relocation abort progress CAS failed.');
-      current = { ...progress, kind: 'snapshot' };
+      return { ...progress, kind: 'snapshot' };
     }
     const publication = this.codec.read(current.payload);
     if (publication === undefined && current.relocation === undefined) return current;
@@ -3713,6 +3745,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         decodeAuthorityKey(key).globalId,
         cleared.storeVersion.value
       );
+    }
+    if (inventoryFence !== undefined) {
+      await store.deleteAggregateInventoryIfUnclaimed?.(inventoryFence, signal);
     }
     return cleared;
   }
