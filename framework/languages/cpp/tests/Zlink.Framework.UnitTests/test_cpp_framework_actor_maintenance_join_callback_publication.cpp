@@ -30,16 +30,18 @@ struct publication_observation_t
     fw::task_completion_source_t<void> release_normalization;
 };
 
-class ActorJoinCallbackPublication : public testing::TestWithParam<std::tuple<bool, bool, bool>>
+class ActorJoinCallbackPublication
+    : public testing::TestWithParam<std::tuple<bool, bool, bool, bool>>
 {
 };
 
 TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
 {
-    const auto [remote, capture_request, fail_joined] = GetParam ();
+    const auto [remote, capture_request, fail_joined, fail_completion] = GetParam ();
     auto evidence = std::make_shared<observations_t> ();
     evidence->hold_join_admission = capture_request;
     evidence->fail_joined_callback = fail_joined;
+    evidence->fail_completion = fail_completion;
     auto store = std::make_shared<observed_location_store_t> ();
     auto repository = std::make_shared<fw::runtime::provider_location_repository_t> (*store);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
@@ -137,7 +139,6 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
         const auto &snapshot = std::get<fw::authority_snapshot_t> (row);
         return !snapshot.aggregate || !snapshot.aggregate->relocation;
     };
-
     if (fail_joined) {
         ASSERT_TRUE (evidence->joined_callback_failed.task ().result_for (wait_budget));
         const auto pending_row = repository->read_authority (key).result ();
@@ -160,6 +161,27 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
                             .value ();
         ASSERT_TRUE (std::holds_alternative<fw::store_scan_page_t> (rows));
         EXPECT_EQ (std::get<fw::store_scan_page_t> (rows).items.size (), 1u);
+        ASSERT_TRUE (evidence->join_completed.task ().result_for (wait_budget));
+        {
+            std::lock_guard lock (evidence->mutex);
+            ASSERT_EQ (evidence->completions.size (), 1u);
+            EXPECT_TRUE (
+              std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions[0]));
+            EXPECT_EQ (evidence->completion_owners[0], target_rid);
+        }
+        return;
+    }
+
+    if (fail_completion) {
+        ASSERT_TRUE (evidence->join_completed.task ().result_for (wait_budget));
+        {
+            std::lock_guard lock (evidence->mutex);
+            ASSERT_EQ (evidence->completions.size (), 1u);
+            EXPECT_TRUE (
+              std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions[0]));
+            EXPECT_EQ (evidence->completion_owners[0], target_rid);
+        }
+        EXPECT_TRUE (host_lifecycle::wait_until (authority_is_steady, wait_budget));
         return;
     }
 
@@ -206,18 +228,21 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
 
 INSTANTIATE_TEST_SUITE_P (LocalAndRemote,
                           ActorJoinCallbackPublication,
-                          testing::Values (std::make_tuple (false, false, false),
-                                           std::make_tuple (false, true, false),
-                                           std::make_tuple (true, false, false),
-                                           std::make_tuple (true, true, false),
-                                           std::make_tuple (true, true, true)),
+                          testing::Values (std::make_tuple (false, false, false, false),
+                                           std::make_tuple (false, true, false, false),
+                                           std::make_tuple (true, false, false, false),
+                                           std::make_tuple (true, true, false, false),
+                                           std::make_tuple (true, true, true, false),
+                                           std::make_tuple (true, false, false, true)),
                           [] (const auto &info) {
                               const bool remote = std::get<0> (info.param);
                               const bool capture_request = std::get<1> (info.param);
                               const bool fail_joined = std::get<2> (info.param);
+                              const bool fail_completion = std::get<3> (info.param);
                               return std::string (remote ? "Remote" : "Local")
                                      + (capture_request ? "OneRequest" : "ZeroRequests")
-                                     + (fail_joined ? "JoinCallbackFailure" : "");
+                                     + (fail_joined ? "JoinCallbackFailure" : "")
+                                     + (fail_completion ? "CompletionCallbackFailure" : "");
                           });
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join
