@@ -3,6 +3,7 @@
 
 #include "runtime/diagnostics/capacity_metrics.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/detail/binary_text_codec.hpp>
@@ -36,6 +37,8 @@ namespace aggregate_inventory
 struct tree_t;
 }
 
+struct provider_location_repository_test_access_t;
+
 namespace aggregate_status
 {
 inline constexpr char pending[] = "pending";
@@ -53,6 +56,9 @@ inline constexpr char aborted[] = "aborted";
 
 class provider_location_repository_t final : public location_repository_t
 {
+    friend struct provider_location_repository_test_access_t;
+    friend class relocation_completion::repository_t;
+    relocation_completion::repository_t _relocation_replies{*this};
     class provider_boundary_t final : public location_store_t
     {
       public:
@@ -76,6 +82,11 @@ class provider_location_repository_t final : public location_repository_t
     };
 
   public:
+    relocation_completion::repository_t *relocation_replies () noexcept override
+    {
+        return &_relocation_replies;
+    }
+
     explicit provider_location_repository_t (
       location_store_t &store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring = {});

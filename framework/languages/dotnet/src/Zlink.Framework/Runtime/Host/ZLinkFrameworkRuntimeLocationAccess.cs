@@ -42,25 +42,68 @@ internal sealed partial class ZLinkFrameworkRuntime
             Services.GetService(typeof(ZLinkStoreLocationResolvers)) as ZLinkStoreLocationResolvers;
         if (rows is null)
             return (address, null);
+        return await rows.ResolveSpotRowAsync(
+                new ZLinkSpotLocationKey(address.SpotId),
+                (
+                    Runtime: this,
+                    Rows: rows,
+                    Address: address,
+                    Cancellation: cancellationToken,
+                    Deadline: deadlineAt
+                ),
+                static (row, state) =>
+                    state.Runtime.CompleteInstanceSpotResolution(
+                        state.Rows,
+                        state.Address,
+                        row,
+                        ZLinkLocationResolutionKind.Ready,
+                        null
+                    ),
+                static (key, state) =>
+                    state.Runtime.ResolveInstanceSpotFromStoreAsync(
+                        state.Rows,
+                        key,
+                        state.Address,
+                        state.Cancellation,
+                        state.Deadline
+                    )
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<(
+        InstanceSpotIntentAddress Address,
+        ZLinkResolvedSpotHandle? Handle
+    )> ResolveInstanceSpotFromStoreAsync(
+        ZLinkStoreLocationResolvers rows,
+        ZLinkSpotLocationKey key,
+        InstanceSpotIntentAddress address,
+        CancellationToken cancellationToken,
+        TimeSpan? deadlineAt
+    )
+    {
         CancellationTokenSource? deadlineCancellation = null;
-        var resolutionToken = cancellationToken;
-        var key = new ZLinkSpotLocationKey(address.SpotId);
-        var resolution = (
-            Row: (ZLinkResolvedSpotLocation?)null,
-            Kind: ZLinkLocationResolutionKind.Missing,
-            Authority: (ZLinkAuthoritySnapshot?)null
-        );
+        (
+            ZLinkResolvedSpotLocation? Row,
+            ZLinkLocationResolutionKind Kind,
+            ZLinkAuthoritySnapshot? Authority
+        ) resolution;
         try
         {
-            resolution = await rows.ResolveSpotRowWithStatusAsync(key, resolutionToken)
-                .ConfigureAwait(false);
-            while (IsCreatingInstanceSpot(resolution.Authority))
-            {
-                var authority = resolution.Authority!;
-                ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                    authority.Payload.Span,
-                    out var creating
+            if (deadlineAt is { } requestDeadline)
+                deadlineCancellation = CreateResolutionDeadlineCancellation(
+                    address.SpotId,
+                    requestDeadline,
+                    cancellationToken
                 );
+            var resolutionToken = deadlineCancellation?.Token ?? cancellationToken;
+            resolution = await rows.ReadSpotRowWithStatusAsync(key, resolutionToken)
+                .ConfigureAwait(false);
+            while (
+                resolution.Authority is { } authority
+                && GetCreatingInstanceSpot(authority) is { } creating
+            )
+            {
                 if (
                     !string.IsNullOrEmpty(address.InstanceSpotType)
                     && !string.Equals(
@@ -76,16 +119,6 @@ internal sealed partial class ZLinkFrameworkRuntime
 
                 // Normal stop seals admission before waiting for this operation to finish.
                 ThrowIfSpotResolutionShuttingDown();
-
-                if (deadlineAt is { } requestDeadline && deadlineCancellation is null)
-                {
-                    deadlineCancellation = CreateResolutionDeadlineCancellation(
-                        address.SpotId,
-                        requestDeadline,
-                        cancellationToken
-                    );
-                    resolutionToken = deadlineCancellation.Token;
-                }
 
                 var liveNodes = await rows.ListLiveMeshNodesAsync(
                         creating.MeshName,
@@ -131,13 +164,33 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             deadlineCancellation?.Dispose();
         }
+        return CompleteInstanceSpotResolution(
+            rows,
+            address,
+            resolution.Row,
+            resolution.Kind,
+            resolution.Authority
+        );
+    }
+
+    private (
+        InstanceSpotIntentAddress Address,
+        ZLinkResolvedSpotHandle? Handle
+    ) CompleteInstanceSpotResolution(
+        ZLinkStoreLocationResolvers rows,
+        InstanceSpotIntentAddress address,
+        ZLinkResolvedSpotLocation? row,
+        ZLinkLocationResolutionKind kind,
+        ZLinkAuthoritySnapshot? snapshot
+    )
+    {
         if (
-            resolution.Kind == ZLinkLocationResolutionKind.KnownUnavailable
+            kind == ZLinkLocationResolutionKind.KnownUnavailable
             && address.PendingCreationTarget is null
         )
         {
             if (
-                resolution.Authority is { } authority
+                snapshot is { } authority
                 && authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
                 && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
                     authority.Payload.Span,
@@ -169,7 +222,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                     source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
             };
         }
-        var row = resolution.Row;
         if (
             row is null
             || row.SpotKind != ZLinkSpotKind.Instance
@@ -225,15 +277,18 @@ internal sealed partial class ZLinkFrameworkRuntime
         return cancellation;
     }
 
-    private static bool IsCreatingInstanceSpot(ZLinkAuthoritySnapshot? authority) =>
-        authority is not null
-        && authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+    private static ZLinkInstanceSpotAuthorityPayload? GetCreatingInstanceSpot(
+        ZLinkAuthoritySnapshot authority
+    ) =>
+        authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
         && authority.Allocation.State == ZLinkPlacementAllocationState.Reserved
         && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
             authority.Payload.Span,
             out var creating
         )
-        && creating.State == ZLinkInstanceSpotAuthorityState.Creating;
+        && creating.State == ZLinkInstanceSpotAuthorityState.Creating
+            ? creating
+            : null;
 
     private static ZLinkFrameworkException InstanceSpotResolutionDeadlineElapsed(string spotId) =>
         new(
