@@ -20,6 +20,7 @@ import {
 } from '../foundation/service-relocation-runtime';
 import { decodeServiceReadySpotAuthority } from '../foundation/service-authority-payload-codec';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
+import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1241,7 +1242,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           current,
           record,
           entry,
-          payload: entry.authorityPayload
+          payload: projectRelocationAuthorityPayload(entry.authorityPayload, {
+            owner: aggregate.targetOwner,
+            descriptor: aggregate.targetDescriptor,
+            nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+            objectGeneration: record.snapshot.objectGeneration,
+            ownerTransition: entry.ownerTransition
+          })
         });
       }
 
@@ -3624,12 +3631,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
-    const payload = await this.aggregateInventory.readAuthorityPayload(
+    const sealedPayload = await this.aggregateInventory.readAuthorityPayload(
       fence,
       marker.index,
       marker.authorityPayloadSha256,
       signal
     );
+    const payload = projectRelocationAuthorityPayload(sealedPayload, {
+      owner: aggregate.targetOwner,
+      descriptor: aggregate.targetDescriptor,
+      nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+      objectGeneration: record.snapshot.objectGeneration,
+      ownerTransition: marker.ownerTransition
+    });
     const projected: StoredAuthoritySnapshot =
       marker.ownerTransition === 'newOwner'
         ? {
@@ -3850,7 +3864,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           throw new Error('Committed aggregate participant authority is missing.');
         }
         const record = decodeAuthorityRecord(current.value.bytes);
-        const payload = entry.authorityPayload;
+        const payload = projectRelocationAuthorityPayload(entry.authorityPayload, {
+          owner: aggregate.targetOwner,
+          descriptor: aggregate.targetDescriptor,
+          nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+          objectGeneration: record.snapshot.objectGeneration,
+          ownerTransition: entry.ownerTransition
+        });
         if (record.aggregate === undefined) {
           if (!Buffer.from(record.snapshot.payload).equals(payload)) {
             throw new Error('Normalized aggregate participant payload changed.');
