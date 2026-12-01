@@ -1398,12 +1398,17 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (existing.Record.State != "preparing")
                 return await ReconcileExistingAggregateAsync(
                         fence,
-                        existing.Record,
+                        existing,
                         request,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
         }
+        if (
+            request.Relocation is not null && request.Participants.Count == 0
+            || !ZLinkAuthorityRelocation.IsInitialAggregateAttempt(request.Relocation)
+        )
+            return new ZLinkAggregatePrepareResult.Conflict();
         await EnsureAggregateStagingRecoveryAsync(cancellationToken).ConfigureAwait(false);
         var staging = existing;
 
@@ -1502,7 +1507,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 if (raced.Record.State != "preparing")
                     return await ReconcileExistingAggregateAsync(
                             fence,
-                            raced.Record,
+                            raced,
                             request,
                             cancellationToken
                         )
@@ -1659,13 +1664,15 @@ internal sealed partial class ZLinkProviderLocationRepository
     public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
-        CancellationToken cancellationToken
-    ) => CommitAggregateCoreAsync(fence, acceptedReplies, cancellationToken);
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
+    ) => CommitAggregateCoreAsync(fence, acceptedReplies, cancellationToken, attempt);
 
     private async ValueTask<ZLinkAggregateCommitResult> CommitAggregateCoreAsync(
         ZLinkAggregateFence fence,
         IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
     )
     {
         for (; ; )
@@ -1683,9 +1690,13 @@ internal sealed partial class ZLinkProviderLocationRepository
             }
             if (aggregate.Record.State == "committed")
             {
-                await NormalizeCommittedAggregateAsync(fence, aggregate.Record, cancellationToken)
+                return await ConfirmCommittedAggregateAsync(
+                        fence,
+                        aggregate.Record,
+                        attempt,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-                return ZLinkAggregateCommitResult.AlreadyCommitted;
             }
             var participants = await ReadAggregateParticipantsAsync(
                     fence,
@@ -1740,6 +1751,37 @@ internal sealed partial class ZLinkProviderLocationRepository
                     targetOwner.Value
                 ),
             };
+            if (request.Participants.Count == 0)
+            {
+                if (attempt.HasValue)
+                    return ZLinkAggregateCommitResult.Stale;
+            }
+            else
+            {
+                var representativeIndex = ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(
+                    request.Participants,
+                    static participant => participant.Key
+                );
+                var representativeKey = request.Participants[representativeIndex].Key;
+                var representative = authorities[representativeIndex]!;
+                if (
+                    attempt.HasValue && attempt.Value.RepresentativeKey != representativeKey
+                    || !ZLinkAuthorityRelocation.MatchesAggregateCommitAttempt(
+                        representative.Snapshot.Relocation,
+                        fence.AggregateId,
+                        attempt?.Generation,
+                        committed: false
+                    )
+                )
+                    return ZLinkAggregateCommitResult.Stale;
+                if (attempt.HasValue)
+                    conditions.Add(
+                        new ZLinkStoreCondition.Version(
+                            AuthorityMetaKey(representativeKey),
+                            representative.Version
+                        )
+                    );
+            }
             for (var index = 0; index < request.Participants.Count; index++)
             {
                 var participant = request.Participants[index];
@@ -1840,12 +1882,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                 using var normalization = new AmbiguousStoreDeadline(_time);
                 return await normalization
                     .RunAsync(
-                        async token =>
-                        {
-                            await NormalizeCommittedAggregateAsync(fence, reconciled.Record, token)
-                                .ConfigureAwait(false);
-                            return ZLinkAggregateCommitResult.AlreadyCommitted;
-                        },
+                        token =>
+                            ConfirmCommittedAggregateAsync(
+                                fence,
+                                reconciled.Record,
+                                attempt,
+                                token
+                            ),
                         $"Normalization of committed aggregate '{fence.AggregateId:N}' exceeded its internal deadline."
                     )
                     .ConfigureAwait(false);
@@ -1856,13 +1899,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                     .ConfigureAwait(false);
                 if (reconciled?.Record.State == "committed")
                 {
-                    await NormalizeCommittedAggregateAsync(
+                    return await ConfirmCommittedAggregateAsync(
                             fence,
                             reconciled.Record,
+                            attempt,
                             cancellationToken
                         )
                         .ConfigureAwait(false);
-                    return ZLinkAggregateCommitResult.AlreadyCommitted;
                 }
                 if (reconciled?.Record.State == "prepared")
                 {
@@ -1881,6 +1924,37 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false);
             return ZLinkAggregateCommitResult.Committed;
         }
+    }
+
+    private async ValueTask<ZLinkAggregateCommitResult> ConfirmCommittedAggregateAsync(
+        ZLinkAggregateFence fence,
+        Aggregate aggregate,
+        ZLinkAggregateCommitAttempt? attempt,
+        CancellationToken cancellationToken
+    )
+    {
+        if (attempt is { } expected)
+        {
+            var row = await ReadAuthorityRecordAsync(
+                    expected.RepresentativeKey,
+                    null,
+                    false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (
+                !ZLinkAuthorityRelocation.MatchesAggregateCommitAttempt(
+                    row?.Snapshot.Relocation,
+                    fence.AggregateId,
+                    expected.Generation,
+                    committed: true
+                )
+            )
+                return ZLinkAggregateCommitResult.Stale;
+        }
+        await NormalizeCommittedAggregateAsync(fence, aggregate, cancellationToken)
+            .ConfigureAwait(false);
+        return ZLinkAggregateCommitResult.AlreadyCommitted;
     }
 
     private async ValueTask NormalizeCommittedAggregateAsync(
@@ -2296,7 +2370,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 {
                     return await ReconcileExistingAggregateAsync(
                             fence,
-                            aggregate.Record,
+                            aggregate,
                             request,
                             cancellationToken
                         )
@@ -2760,16 +2834,53 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private async ValueTask<ZLinkAggregatePrepareResult> ReconcileExistingAggregateAsync(
         ZLinkAggregateFence fence,
-        Aggregate aggregate,
+        StoredRecord<Aggregate> stored,
         ZLinkAggregatePrepareRequest request,
         CancellationToken cancellationToken
     )
     {
+        var aggregate = stored.Record;
         if (aggregate.State is not ("prepared" or "committed"))
             return new ZLinkAggregatePrepareResult.Conflict();
         if (aggregate.State == "prepared")
             await ReadAggregateParticipantsAsync(fence, aggregate, cancellationToken)
                 .ConfigureAwait(false);
+        if (request.Participants.Count > 0)
+        {
+            var participant = request.Participants[
+                ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(
+                    request.Participants,
+                    static p => p.Key
+                )
+            ];
+            var current = await ReadAuthorityRecordAsync(
+                    participant.Key,
+                    null,
+                    false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (
+                (
+                    request.Relocation is not null
+                    || current?.Snapshot.Relocation?.RelocationId == fence.AggregateId
+                )
+                && (
+                    current is null
+                    || !await ReconcileAggregateAttemptAsync(
+                            participant.Key,
+                            current,
+                            fence,
+                            stored,
+                            participant.ExpectedStoreVersion,
+                            request.Relocation,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+            )
+                return new ZLinkAggregatePrepareResult.Conflict();
+        }
         var generations = await ReadCurrentAuthorityGenerationsAsync(
                 request.Participants,
                 cancellationToken
@@ -2779,6 +2890,94 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             TargetAuthorityOwnerGenerations = generations,
         };
+    }
+
+    public async ValueTask<bool> ReplacePreparedAggregateAttemptAsync(
+        ZLinkAggregateFence fence,
+        ZLinkAuthorityKey representative,
+        string expectedStoreVersion,
+        ZLinkAuthorityRelocation relocation,
+        CancellationToken cancellationToken
+    )
+    {
+        var current = await ReadAuthorityRecordAsync(representative, null, false, cancellationToken)
+            .ConfigureAwait(false);
+        if (
+            current?.Meta.AggregateFence != fence
+            || current.Meta.VisibleStoreVersion != expectedStoreVersion
+        )
+            return false;
+        var aggregate = await ReadAggregateAsync(AggregateKey(Prefix, fence), cancellationToken)
+            .ConfigureAwait(false);
+        if (aggregate?.Record.State != "prepared")
+            return false;
+        var entries = await ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken)
+            .ConfigureAwait(false);
+        var index = ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(
+            entries,
+            static entry => new ZLinkAuthorityKey(entry.AuthorityKey)
+        );
+        return entries[index].AuthorityKey == representative.Value
+            && await ReconcileAggregateAttemptAsync(
+                    representative,
+                    current,
+                    fence,
+                    aggregate,
+                    expectedStoreVersion,
+                    relocation,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> ReconcileAggregateAttemptAsync(
+        ZLinkAuthorityKey representative,
+        StoredAuthority current,
+        ZLinkAggregateFence fence,
+        StoredRecord<Aggregate> aggregate,
+        string expectedVersion,
+        ZLinkAuthorityRelocation? requested,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !ZLinkAuthorityRelocation.TryReconcilePreparedAttempt(
+                current.Snapshot.Relocation,
+                requested,
+                out var replacement
+            )
+        )
+            return false;
+        if (replacement is null)
+            return true;
+        if (
+            aggregate.Record.State != "prepared"
+            || current.Meta.AggregateFence != fence
+            || current.Meta.VisibleStoreVersion != expectedVersion
+        )
+            return false;
+
+        var key = AuthorityMetaKey(representative);
+        var meta = current.Meta with
+        {
+            Aggregate = ZLinkAuthorityAggregateCodec.Replace(current.Meta.Aggregate, replacement),
+        };
+        var write = await _provider
+            .WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [
+                        new ZLinkStoreCondition.Version(key, current.Version),
+                        new ZLinkStoreCondition.Version(
+                            AggregateKey(Prefix, fence),
+                            aggregate.Version
+                        ),
+                    ],
+                    [new ZLinkStoreMutation.Put(key, Encode(meta), null)]
+                ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        return write is ZLinkStoreWriteResult.Applied;
     }
 
     private sealed class AmbiguousStoreDeadline(TimeProvider time) : IDisposable
@@ -2830,12 +3029,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         var stored = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
         return stored is null || !SameAggregateRequest(stored.Record, expected)
             ? new ZLinkAggregatePrepareResult.Conflict()
-            : await ReconcileExistingAggregateAsync(
-                    fence,
-                    stored.Record,
-                    request,
-                    cancellationToken
-                )
+            : await ReconcileExistingAggregateAsync(fence, stored, request, cancellationToken)
                 .ConfigureAwait(false);
     }
 

@@ -285,6 +285,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePublication.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregateCommitNormalization.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AttemptReplacement.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
         <!-- Generated with git archive framework-dotnet/v0.34.1 and verify.sh legacy-dump (DumpV0341FormatMigrationFixture). -->
@@ -401,6 +402,7 @@
         <Compile Include="Runtime/RelocationRuntimeTests.Publication.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.AbortedTargetReconciliation.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.StagedAuthority.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.PreparedRestore.cs"/>
         <Compile Include="Runtime/RouteCodecTests.cs"/>
         <Compile Include="Runtime/RouteMeshEndedRouteClaimTests.cs"/>
         <Compile Include="Runtime/RouteMeshReceiveFlowTests.cs"/>

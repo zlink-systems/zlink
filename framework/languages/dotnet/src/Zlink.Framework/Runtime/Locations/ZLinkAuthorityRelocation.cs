@@ -84,11 +84,11 @@ internal sealed record ZLinkAuthorityRelocation(
     internal static bool MatchesCommittedTarget(
         ZLinkAuthoritySnapshot authority,
         Guid relocationId,
-        ulong attemptGeneration
+        ulong? attemptGeneration
     ) =>
         authority.Relocation is { Target: { } target } relocation
         && relocation.RelocationId == relocationId
-        && target.AttemptGeneration == attemptGeneration
+        && (!attemptGeneration.HasValue || target.AttemptGeneration == attemptGeneration)
         && IsCommittedTargetAuthority(
             authority,
             relocation.Phase,
@@ -114,15 +114,6 @@ internal sealed record ZLinkAuthorityRelocation(
         && targetOwnerId == authority.OwnerId
         && authority.OwnerLeaseGeneration > 0
         && targetOwnerLeaseGeneration == (ulong)authority.OwnerLeaseGeneration;
-
-    internal bool HoldsCapturedSource(
-        Guid relocationId,
-        ZLinkAuthoritySnapshot authority,
-        Fence coordinator,
-        string originalStoreVersion
-    ) =>
-        Phase == ServiceWireCodec.RelocationPhase.Captured
-        && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
 
     internal bool HoldsRestoreSource(
         Guid relocationId,
@@ -163,8 +154,51 @@ internal sealed record ZLinkAuthorityRelocation(
             Target?.AttemptGeneration is { } current
                 ? target.AttemptGeneration == current
                     || current < long.MaxValue && target.AttemptGeneration == current + 1
-                : target.AttemptGeneration == 1
+                : target.AttemptGeneration == FirstAttempt
         );
+
+    internal const ulong FirstAttempt = 1;
+
+    internal static bool IsInitialAggregateAttempt(ZLinkAuthorityRelocation? relocation) =>
+        relocation is null
+        || relocation
+            is {
+                Phase: ServiceWireCodec.RelocationPhase.Prepared,
+                Target.AttemptGeneration: FirstAttempt
+            };
+
+    internal static bool TryReconcilePreparedAttempt(
+        ZLinkAuthorityRelocation? current,
+        ZLinkAuthorityRelocation? requested,
+        out ZLinkAuthorityRelocation? replacement
+    )
+    {
+        replacement = null;
+        if (current is null || requested is null)
+            return current == requested;
+        if (current with { Phase = requested.Phase } == requested)
+            return true;
+        if (
+            current.Phase != ServiceWireCodec.RelocationPhase.Prepared
+            || requested.Phase != ServiceWireCodec.RelocationPhase.Prepared
+            || requested.Target is not { } target
+            || !current.AcceptsAttempt(target)
+            || current with { Target = target } != requested
+        )
+            return false;
+        replacement = requested;
+        return true;
+    }
+
+    internal static bool MatchesAggregateCommitAttempt(
+        ZLinkAuthorityRelocation? relocation,
+        Guid aggregateId,
+        ulong? attempt,
+        bool committed
+    ) =>
+        relocation?.RelocationId == aggregateId
+            ? attempt.HasValue && relocation.Target?.AttemptGeneration == attempt
+            : committed || !attempt.HasValue;
 
     internal static ZLinkAuthorityRelocation FromState(
         Guid id,
