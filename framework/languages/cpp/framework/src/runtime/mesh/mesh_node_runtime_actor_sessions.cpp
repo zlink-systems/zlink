@@ -281,12 +281,11 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
                   framework_error_kind_t::not_found,
                   "Actor message follow target Spot generation is unavailable");
             }
-            auto origin = co_await get_or_create_spot_async ("__zlink-route-origin-"
-                                                             + local_routing_id->to_hex ());
+            const auto origin_spot_id = "__zlink-route-origin-" + local_routing_id->to_hex ();
             host::pending_operation_t operation;
-            auto submission = origin.request_to_spot (
-              target_node, follow_target.route.spot_id, *target_generation, request_parts.items (),
-              operation, zlink::send_flags_t::none, timeout);
+            auto submission = _node->request_to_spot_from (
+              origin_spot_id, target_node, follow_target.route.spot_id, *target_generation,
+              request_parts.items (), operation, zlink::send_flags_t::none, timeout);
             auto admitted = co_await detail::request_admission_source_t{};
             observe_request_failure (operation, admitted, "Actor message follow route request");
             const auto submitted = co_await submission;

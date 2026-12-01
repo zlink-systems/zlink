@@ -23,7 +23,11 @@ import {
   spotTypeDimension
 } from './capacity-counters';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import { readStoreCounter, validateStoreWriteRequest } from './provider-write-request';
+import {
+  deleteVersionedStoreItems,
+  readStoreCounter,
+  validateStoreWriteRequest
+} from './provider-write-request';
 import {
   AGGREGATE_PREFIX,
   decodeLegacyAggregate,
@@ -314,17 +318,9 @@ export class ZLinkLocationStoreFormat {
     items: readonly ZLinkStoreScanItem[]
   ): Promise<void> {
     if (items.length === 0) return;
-    const request: ZLinkStoreWriteRequest = {
-      conditions: [
-        { kind: 'version', key: root.key, expected: root.value.version },
-        ...items.map(({ key, value }) => ({
-          kind: 'version' as const,
-          key,
-          expected: value.version
-        }))
-      ],
-      mutations: items.map(({ key }) => ({ kind: 'delete', key }))
-    };
+    const request = deleteVersionedStoreItems(items, [
+      { kind: 'version', key: root.key, expected: root.value.version }
+    ]);
     await this.writeAggregateBatch(root, request);
   }
 

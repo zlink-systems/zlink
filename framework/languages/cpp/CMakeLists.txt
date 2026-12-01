@@ -1915,6 +1915,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_registration.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_route_owner_lease.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_shutdown_seal.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_source_id.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_startup.cpp
     tests/support/mesh_node_vertical_transport_fixture.cpp)
   target_include_directories(zlink_cpp_framework_mesh_node_vertical_test PRIVATE
@@ -2678,6 +2679,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_async_task.cpp
     "framework-unit;framework-regression;async")
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_async_task)
+  add_zlink_framework_test(
+    test_cpp_framework_observe_until
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_observe_until.cpp
+    "framework-unit;framework-regression;async")
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_coroutine_executor_capture_lifetime
     COMMAND test_cpp_framework_async_task --coroutine-executor-capture-lifetime
@@ -2730,6 +2735,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_receive_role_completion PRIVATE
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_receive_role_completion)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    add_zlink_framework_test(
+      test_cpp_framework_receive_management
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_management.cpp
+      "framework-unit;framework-regression;execution"
+      unit)
+    target_use_zlink_gtest_main(test_cpp_framework_receive_management)
+    target_include_directories(test_cpp_framework_receive_management PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  endif()
   # The wait-entry hook uses GNU's 64-bit libstdc++ chrono ABI.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
      AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
@@ -2959,6 +2974,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_executable(test_cpp_framework_in_memory_location_store
     tests/Zlink.Framework.UnitTests/test_cpp_framework_in_memory_location_store.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_standalone_actor_inventory.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_singleton_spot_inventory.cpp
     tests/support/m6c_public_authority_fixture.cpp)
   target_compile_features(test_cpp_framework_in_memory_location_store PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_in_memory_location_store)

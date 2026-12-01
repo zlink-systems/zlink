@@ -20,7 +20,7 @@ namespace m6c_test
 
 using namespace zlink::framework::runtime::stateful;
 
-class public_memory_authority_store_t final
+class public_memory_authority_store_t
     : public zlink::framework::runtime::in_memory_location_repository_t
 {
   public:

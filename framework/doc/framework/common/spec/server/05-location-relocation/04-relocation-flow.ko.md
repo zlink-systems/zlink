@@ -235,7 +235,7 @@ Source는 target의 relay 수신 준비 reply를 받은 뒤, capture 뒤 ingress
 현재까지 수락한 message 뒤에 one-way cutover control을 `[send]`로 넣는다. Cutover는 target에
 **boundary보다 앞선 relay를 모두 보냈으므로 Location Store owner CAS, queue 병합과 application
 dispatch 개방을 진행할 수 있다**고 알린다. Cutover control에는 `RelocationId`, boundary 전에
-보낸 relay record 수와 그 relay 전체의 CRC-32C checksum을 함께 싣는다. Target은 cutover
+보낸 relay record 수와 그 relay 전체의 CRC-32C checksum을 함께 싣는다(checksum의 입력은 [Wire protocol의 CRC-32C 규약](../02-channel-transport/06-wire-protocol.ko.md#crc-32c-규약과-capability)이 정한다). Target은 cutover
 reply를 보내지 않는다. 이 control을 보내는 동안 새 message가 계속 도착해도 boundary 뒤
 구간에 넣으므로 cutover가 mailbox drain을 기다리지 않는다.
 

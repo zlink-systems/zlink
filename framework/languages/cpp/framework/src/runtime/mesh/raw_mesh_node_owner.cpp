@@ -4524,6 +4524,12 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
 
 void raw_mesh_node_owner_t::signal_activity () noexcept
 {
+    _activity_sequence.fetch_add (1, std::memory_order_release);
+    wake_activity_waiter ();
+}
+
+void raw_mesh_node_owner_t::wake_activity_waiter () noexcept
+{
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     try {
         std::lock_guard lock (_lifecycle_mutex);
