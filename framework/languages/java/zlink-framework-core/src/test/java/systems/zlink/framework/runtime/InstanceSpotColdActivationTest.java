@@ -4,6 +4,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -11,15 +17,21 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +61,185 @@ final class InstanceSpotColdActivationTest {
                         "systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer")
                 .removeHandler(flowLog);
         flowLog.close();
+    }
+
+    @Test
+    void requestDeadlineEndsFirstAuthorityRead() throws Exception {
+        checkAuthorityReadDeadline(false);
+    }
+
+    @Test
+    void requestDeadlineEndsCreatingAuthorityRead() throws Exception {
+        checkAuthorityReadDeadline(true);
+    }
+
+    private void checkAuthorityReadDeadline(boolean creating) throws Exception {
+        String spotId = "resolve-deadline-" + UUID.randomUUID();
+        var store = new ZLinkInMemoryLocationStore();
+        var gate = new AuthorityReadGate(store, spotId, creating);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+        options.addLocationStore(store);
+        options.addRelocationStore(new InMemoryRelocationStore());
+        options.addRouteMesh("cold-test")
+                .listen("inproc://" + spotId)
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "cold", Instance.class, factory -> factory.disableRelocation());
+        initialized = new AtomicInteger();
+        var backend =
+                new InstanceActivationObserverBackend(
+                        envelope -> gate.sideEffect.complete("activation"),
+                        route -> gate.sideEffect.complete("route submission"));
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        backend,
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .spotLocationStore(gate.repository)
+                                .spotOperationAuthorityStore(gate.repository))) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            try (var payload = Message.from(new byte[] {'{', '}'})) {
+                var producer = new CompletableFuture<CompletionStage<?>>();
+                var resolver =
+                        new SpotTransportAddressResolver() {
+                            @Override
+                            public CompletionStage<Optional<SpotTransportAddress>> resolve(
+                                    String id) {
+                                return CompletableFuture.completedFuture(Optional.empty());
+                            }
+
+                            @Override
+                            public <T> CompletionStage<T> observeTerminal(
+                                    String id, CompletionStage<T> stage) {
+                                producer.complete(stage);
+                                return SpotTransportAddressResolver.super.observeTerminal(
+                                        id, stage);
+                            }
+                        };
+                var request =
+                        ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                        runtime,
+                                        spotId,
+                                        "cold",
+                                        "cold-test",
+                                        payload,
+                                        Optional.empty(),
+                                        "application/json",
+                                        Map.of(),
+                                        Duration.ofMillis(250),
+                                        null,
+                                        resolver,
+                                        new CompletableFuture<>())
+                                .toCompletableFuture();
+                var cancellation = gate.entered.get(2, TimeUnit.SECONDS);
+                assertEquals(creating ? 2 : 1, gate.reads.get());
+                if (creating) {
+                    assertSame(gate.cancellations.get(0), gate.cancellations.get(1));
+                }
+                // The registry may finish its caller before the resolve-and-submit stage ends.
+                var resolvingRequest = producer.get(2, TimeUnit.SECONDS).toCompletableFuture();
+                assertDeadlineExceeded(resolvingRequest);
+                assertDeadlineExceeded(request);
+                assertTrue(cancellation.isCancellationRequested());
+                assertFalse(gate.heldRead.isDone(), "The Store read must still be pending");
+                assertTrue(gate.release());
+                assertThrows(
+                        TimeoutException.class,
+                        () -> gate.sideEffect.get(100, TimeUnit.MILLISECONDS));
+                assertEquals(0, initialized.get());
+                assertEquals(creating ? 2 : 1, gate.reads.get());
+            } finally {
+                gate.release();
+            }
+        }
+    }
+
+    private static void assertDeadlineExceeded(CompletableFuture<?> request) {
+        var failure =
+                assertThrows(ExecutionException.class, () -> request.get(2, TimeUnit.SECONDS));
+        assertEquals(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+    }
+
+    private static final class AuthorityReadGate {
+        final CompletableFuture<ZLinkStoreCancellation> entered = new CompletableFuture<>();
+        final CompletableFuture<ZLinkAuthorityReadResult> heldRead = new CompletableFuture<>();
+        final CompletableFuture<String> sideEffect = new CompletableFuture<>();
+        final AtomicInteger reads = new AtomicInteger();
+        final java.util.List<ZLinkStoreCancellation> cancellations =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        final ZLinkLocationRepository repository;
+
+        AuthorityReadGate(ZLinkInMemoryLocationStore store, String spotId, boolean creating) {
+            var delegate = new ZLinkProviderLocationRepository(store);
+            String authorityKey = ZLinkAuthorityKeyCodec.spot(spotId);
+            int heldReadNumber = creating ? 2 : 1;
+            repository =
+                    (ZLinkLocationRepository)
+                            Proxy.newProxyInstance(
+                                    ZLinkLocationRepository.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkLocationRepository.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("read")
+                                                && authorityKey.equals(args[0])) {
+                                            int readNumber = reads.incrementAndGet();
+                                            cancellations.add((ZLinkStoreCancellation) args[1]);
+                                            if (readNumber == heldReadNumber) {
+                                                entered.complete((ZLinkStoreCancellation) args[1]);
+                                                return heldRead;
+                                            }
+                                            if (creating && readNumber == 1) {
+                                                return CompletableFuture.completedFuture(
+                                                        creatingWithoutLiveHost(spotId));
+                                            }
+                                        }
+                                        if (method.getName().equals("reserve")) {
+                                            sideEffect.complete("reservation");
+                                        }
+                                        try {
+                                            return method.invoke(delegate, args);
+                                        } catch (InvocationTargetException failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
+        }
+
+        boolean release() {
+            return heldRead.complete(new ZLinkAuthorityMissing(Instant.now()));
+        }
+
+        private static ZLinkAuthoritySnapshot creatingWithoutLiveHost(String spotId) {
+            var rid = RoutingId.from("unavailable-host");
+            byte[] payload =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .encodeInstance(
+                                    ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                                    "cold",
+                                    spotId,
+                                    "owner",
+                                    1,
+                                    "cold-test",
+                                    rid,
+                                    1);
+            var allocation =
+                    new ZLinkPlacementAllocation(
+                            ZLinkPlacementAllocationState.PENDING,
+                            ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                            "cold",
+                            new ZLinkMeshNodeDescriptorKey("cold-test", rid),
+                            1,
+                            ZLinkPlacementCapacityBundle.spot(
+                                    ZLinkPlacementObjectKind.INSTANCE_SPOT, "cold", 1));
+            return new ZLinkAuthoritySnapshot(
+                    "creating", payload, 1, 1, "owner", 1, allocation, Instant.now());
+        }
     }
 
     @Test
