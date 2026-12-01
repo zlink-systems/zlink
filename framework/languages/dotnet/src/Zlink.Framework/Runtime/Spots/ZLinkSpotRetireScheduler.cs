@@ -862,18 +862,8 @@ internal sealed class ZLinkSpotRetireScheduler(
                     await WriteSourceProgressAsync(current, progress, clear: true, token)
                         .ConfigureAwait(false);
                 }
-                try
-                {
-                    await authorityStore
-                        .DiscardUnclaimedAggregateInventoryAsync(fence, token)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    ZLinkFrameworkDebugLog.SpotDiscovery(
-                        $"precommit_abort_inventory_cleanup_failed error={exception.GetType().Name}: {exception.Message}"
-                    );
-                }
+                await ClearAbortedSourceInventoryAsync(authorityStore, fence, token)
+                    .ConfigureAwait(false);
             }
 
             async ValueTask<ZLinkAuthoritySnapshot> WriteSourceProgressAsync(
@@ -1226,6 +1216,26 @@ internal sealed class ZLinkSpotRetireScheduler(
         }
         if (afterSourceResume is not null)
             await afterSourceResume().ConfigureAwait(false);
+    }
+
+    internal static async ValueTask ClearAbortedSourceInventoryAsync(
+        IZLinkLocationRepository authorityStore,
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await authorityStore
+                .DiscardUnclaimedAggregateInventoryAsync(fence, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            ZLinkFrameworkDebugLog.SpotDiscovery(
+                $"precommit_abort_inventory_cleanup_failed error={exception.GetType().Name}: {exception.Message}"
+            );
+        }
     }
 
     private static ZLinkAggregateParticipant SourceParticipant(

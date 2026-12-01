@@ -8563,6 +8563,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var store = new InventoryDeleteConflictLocationStore(fixture.Provider);
         var repository = new ZLinkProviderLocationRepository(store);
+        var cleanupFailure = await Assert.ThrowsAsync<IOException>(async () =>
+            await repository.DiscardUnclaimedAggregateInventoryAsync(
+                fixture.Prepared.Fence,
+                CancellationToken.None
+            )
+        );
+        Assert.Equal(
+            "Aggregate inventory cleanup repeatedly expired or conflicted.",
+            cleanupFailure.Message
+        );
+        Assert.NotEmpty(
+            await ScanKeysAsync(fixture.Provider, AggregatePrefix(fixture.Prepared.Fence))
+        );
         var sourceAcceptedWork = false;
 
         await ZLinkSpotRetireScheduler.ExecutePrecommitAbortAsync(
@@ -8576,7 +8589,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             },
             static () => ValueTask.CompletedTask,
             () =>
-                repository.DiscardUnclaimedAggregateInventoryAsync(
+                ZLinkSpotRetireScheduler.ClearAbortedSourceInventoryAsync(
+                    repository,
                     fixture.Prepared.Fence,
                     CancellationToken.None
                 )
