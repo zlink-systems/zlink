@@ -3973,6 +3973,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     aggregate: AggregateRecord,
     signal?: AbortSignal
   ): Promise<void> {
+    if (!(await this.aggregateInventory.hasRoot(fence, signal))) return;
     const entries = await this.aggregateInventory.read(
       fence,
       Buffer.from(aggregate.inventoryDigestSha256, 'hex'),

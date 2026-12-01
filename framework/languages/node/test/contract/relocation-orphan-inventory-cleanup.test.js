@@ -507,7 +507,7 @@ for (const backend of ['InMemory', 'provider repository']) {
   }
 
   for (const state of ['committed', 'aborted']) {
-    test(`${backend}: orphan cleanup preserves inventory when the aggregate is ${state}`, async (t) => {
+    test(`${backend}: progress cleanup removes inventory after ${state}`, async (t) => {
       const { store, deletes, inventoryProvider } = fixture(t, backend);
       const source = await registerNode(store, 'source');
       const target = await registerNode(store, 'target');
@@ -528,11 +528,47 @@ for (const backend of ['InMemory', 'provider repository']) {
       assert.equal((await store[settle](prepared.fence)).kind, state);
 
       await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
-      assert.deepEqual(deletes, []);
+      assertDeleteOrder(deletes, sealed);
+      assert.deepEqual(await inventoryKeys(provider), []);
+      assert.equal((await store[settle](prepared.fence)).kind, 'stale');
+    });
+
+    test(`${backend}: ${state} still settles when inventory deletion fails`, async (t) => {
+      const deletionFailure = new Error('inventory delete rejected');
+      const { store, inventoryProvider } = fixture(t, backend, async () => {
+        throw deletionFailure;
+      });
+      const source = await registerNode(store, 'source');
+      const target = await registerNode(store, 'target');
+      const spot = await createReadyUserSpot(store, spotId, source);
+      const request = aggregateRequest(
+        { value: '00000000-0000-4000-8000-000000005355' },
+        1n,
+        [spot],
+        target
+      );
+      const digest = await store.storeAggregateInventory(request);
+      const provider = inventoryProvider();
+      const sealed = await inventoryKeys(provider);
+      const prepared = await store.prepareAggregate({ ...request, sealedInventoryDigest: digest });
+      assert.equal(prepared.kind, 'prepared');
+
+      const settle = state === 'committed' ? 'commitAggregate' : 'abortAggregate';
+      assert.equal((await store[settle](prepared.fence)).kind, state);
+      await assert.rejects(
+        store.deleteAggregateInventoryIfUnclaimed(prepared.fence),
+        (error) =>
+          error.message ===
+          (backend === 'InMemory'
+            ? deletionFailure.message
+            : 'Location Store provider is unavailable.')
+      );
       assert.deepEqual(await inventoryKeys(provider), sealed);
       assert.equal((await store.readAggregateInventory(prepared.fence, digest)).length, 1);
-      const repeated = state === 'committed' ? 'alreadyCommitted' : 'alreadyAborted';
-      assert.equal((await store[settle](prepared.fence)).kind, repeated);
+      assert.equal(
+        (await store[settle](prepared.fence)).kind,
+        state === 'committed' ? 'alreadyCommitted' : 'alreadyAborted'
+      );
     });
   }
 
@@ -600,8 +636,7 @@ test('Redis-backed repository deletes only the requested orphan inventory', asyn
     assert.equal((await inventoryKeys(provider)).length, 8);
     await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
     await store.deleteAggregateInventoryIfUnclaimed(orphan);
-    assert.deepEqual(await inventoryKeys(provider), retained);
-    assert.equal((await store.readAggregateInventory(prepared.fence, digest)).length, 1);
+    assert.deepEqual(await inventoryKeys(provider), []);
   } finally {
     await provider.dispose();
     for await (const keys of client.scanIterator({ MATCH: `${keyPrefix}:*` })) {

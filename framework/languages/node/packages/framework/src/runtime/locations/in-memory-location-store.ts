@@ -104,8 +104,14 @@ export class ZLinkInMemoryLocationStore
   private ownerLeaseGeneration = 0n;
   private readonly authority: ZLinkInMemoryAuthorityStore;
   protected readonly aggregateInventory: ZLinkAggregateInventoryStore =
-    new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore(), (fence) =>
-      this.authority.hasAggregate(fence)
+    new ZLinkAggregateInventoryStore(
+      new ZLinkInMemoryProviderLocationStore(),
+      (fence) => this.authority.aggregateState(fence),
+      (fence) => {
+        const state = this.authority.aggregateState(fence);
+        if (state === 'committed' || state === 'aborted')
+          this.authority.deleteTerminalAggregate(fence, state);
+      }
     );
 
   async storeAggregateInventory(

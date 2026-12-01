@@ -3670,14 +3670,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       ) {
         await this.releaseParticipantAuthority(participant, latest);
       }
-      try {
-        await this.requireLocationStore().deleteAggregateInventoryIfUnclaimed?.(inventoryFence);
-      } catch (error) {
-        this.diagnostic('warn', '[zlink.runtime.relocation.inventory_cleanup_failed]', {
-          detail: { relocationId: inventoryFence.aggregateId.value },
-          error
-        });
-      }
+      await this.clearAggregateInventory(inventoryFence);
     };
   }
 
@@ -4452,11 +4445,27 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       stage.staging.primaryAuthorityKey.value,
       signal
     );
-    return this.releaseParticipantAuthority(
+    const cleared = await this.releaseParticipantAuthority(
       { key: stage.staging.primaryAuthorityKey.value, objectKind: primary.allocation.objectKind },
       primary,
       signal
     );
+    await this.clearAggregateInventory({
+      aggregateId: { value: stage.staging.envelope.aggregateId } as ZLinkAggregateId,
+      aggregateGeneration: stage.staging.envelope.aggregateGeneration
+    });
+    return cleared;
+  }
+
+  private async clearAggregateInventory(fence: ZLinkAggregateFence): Promise<void> {
+    try {
+      await this.requireLocationStore().deleteAggregateInventoryIfUnclaimed?.(fence);
+    } catch (error) {
+      this.diagnostic('warn', '[zlink.runtime.relocation.inventory_cleanup_failed]', {
+        detail: { relocationId: fence.aggregateId.value },
+        error
+      });
+    }
   }
 
   private async handleReplyRelay(
