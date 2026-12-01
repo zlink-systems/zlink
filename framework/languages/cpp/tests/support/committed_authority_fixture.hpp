@@ -34,7 +34,8 @@ class committed_authority_fixture_t final : public runtime::stateful::authority_
              location_owner_token_t,
              const runtime::protocol::relocation_prepare_t *,
              const std::optional<runtime::stateful::actor_relocation_spot_t> &,
-             std::vector<std::byte>) override
+             std::vector<std::byte>,
+             std::span<const zlink::framework::store_put_t>) override
     {
         throw std::logic_error ("confirmed authority fixture does not publish");
     }

@@ -1513,7 +1513,8 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
 
 bool spot_node_runtime_t::commit_relocation_materialization (
   const std::vector<runtime::stateful::object_ref_t> &targets,
-  const std::function<void ()> &before_actor_join_completion)
+  const std::function<void ()> &before_actor_join_completion,
+  const std::function<void ()> &actor_join_dispatch_open)
 {
     end_relocation_activation_admissions (targets);
     std::vector<std::shared_ptr<spot_context_state_t>> ready;
@@ -1589,7 +1590,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             return true;
         })
         .get ();
-    if (!prepared)
+    if (!prepared || (actor_join_dispatch_open && actor_join_completions.empty ()))
         return false;
     if (!owner_fences.empty () && !authority_store)
         return false;
@@ -1702,7 +1703,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                   .exception = failed.exception ()};
             });
         };
-        auto fail_commit = [node = _state, completion_record,
+        auto fail_commit = [node = _state, completion_record, actor_join_dispatch_open,
                             report_join_failure] (result_t<void> failed) noexcept {
             try {
                 (void) node->actor_transfer_coordinator->fail_commit (completion_record->handoff_id,
@@ -1711,10 +1712,12 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             catch (...) {
                 failed = detail::current_exception_result<void> ();
             }
+            if (actor_join_dispatch_open)
+                actor_join_dispatch_open ();
             report_join_failure (std::move (failed));
         };
-        auto complete_join = [node = _state, completion_record, fail_commit,
-                              report_join_failure] () mutable {
+        auto complete_join = [node = _state, completion_record, fail_commit, report_join_failure,
+                              actor_join_dispatch_open] () mutable {
             auto &completion = *completion_record;
             std::shared_ptr<join_completion_delivery_fence_scope_t> delivery_scope;
             try {
@@ -1740,7 +1743,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 delivery_scope->settle (std::move (failed), fail_commit);
             };
             auto finish_join = [node, completion_record, delivery_scope, fail_join, fail_commit,
-                                report_join_failure] (result_t<void> joined) mutable {
+                                report_join_failure,
+                                actor_join_dispatch_open] (result_t<void> joined) mutable {
                 auto &completion = *completion_record;
                 auto runtime = spot_node_runtime_t (node);
                 std::optional<message_t> reply;
@@ -1850,15 +1854,16 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 try {
                     runtime.deliver_actor_join_completion_async (
                       actor, std::move (outcome), completion.target_spot_id,
-                      [node, completion_record, joined = std::move (joined),
-                       fail_commit] (result_t<void> delivered) mutable noexcept {
+                      [node, completion_record, joined = std::move (joined), fail_commit,
+                       actor_join_dispatch_open] (result_t<void> delivered) mutable noexcept {
                           if (!joined) {
                               fail_commit (!delivered ? std::move (delivered) : std::move (joined));
                               return;
                           }
                           try {
                               const auto commit = [] (auto node, auto completion_record,
-                                                      result_t<void> delivered) -> task_t<void> {
+                                                      result_t<void> delivered,
+                                                      auto dispatch_open) -> task_t<void> {
                                   const auto &completion = *completion_record;
                                   const auto key = actor_key (completion.actor);
                                   auto &coordinator = *node->actor_transfer_coordinator;
@@ -1899,6 +1904,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                       throw framework_exception_t (
                                         framework_error_kind_t::internal_failure,
                                         "Actor Join completion commit failed");
+                                  if (dispatch_open)
+                                      dispatch_open ();
                                   if (!delivered) {
                                       fail_handoff_backlog (node, std::move (*replay),
                                                             &completion.actor);
@@ -1932,7 +1939,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                   co_return;
                               };
                               auto committed =
-                                commit (node, completion_record, std::move (delivered));
+                                commit (node, completion_record, std::move (delivered),
+                                        actor_join_dispatch_open);
                               detail::observe_task_completion (
                                 committed, [fail_commit] (const result_t<void> &result) {
                                     if (!result)

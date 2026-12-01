@@ -1,18 +1,23 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_authority_fixture.hpp"
-#include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/spot_runtime_internal.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/public_store_adapters.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 
@@ -260,7 +265,7 @@ void test_instance_spot_relocation (test_context_t &test)
       .descriptor =
         {"mesh", {'t'}, 1, 1, "tcp://127.0.0.1:0", {}, mesh::service_node_state_t::preparing},
       .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()});
-    stateful::raw_relocation_replay_coordinator_t coordinator (transport, 1ms, 1ms);
+    stateful::raw_relocation_replay_coordinator_t coordinator (transport, 1ms);
     stateful::stateful_object_runtime_t objects;
     auto dispatch = stateful::raw_stateful_dispatch_t (
       objects, transport,
@@ -440,20 +445,36 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
             runtime::application_job_queue_configuration_t{}),
           .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()};
     };
+    constexpr auto spot_kind = fw::placement_object_kind_t::instance_spot;
+    runtime::in_memory_location_store_t store;
+    runtime::provider_location_repository_t locations (store);
+    runtime::live_location_reader_t reader (locations);
+    runtime::in_memory_relocation_store_t blob_store;
+    runtime::provider_relocation_repository_t blobs (blob_store);
+    locations.ensure_store_format ({}).result ().value ();
+    const auto claim = [&] (std::string owner) {
+        return std::get<fw::owner_lease_claimed_t> (
+                 await_task (locations.claim_owner_lease (std::move (owner), 30s)))
+          .token;
+    };
     mesh::raw_mesh_node_owner_t source (options ("source", 7));
     mesh::raw_mesh_node_owner_t requester (options ("client", 7));
     auto target =
       std::make_shared<host::public_host_runtime_t> (host::host_options_t{options ("target", 13)});
-    auto authority = std::make_shared<m6c_test::memory_authority_store_t> ();
-    target->configure_relocation (authority,
-                                  std::make_shared<m6c_test::memory_relocation_repository_t> ());
+    auto authority = std::make_shared<stateful::public_authority_store_adapter_t> (locations);
+    target->configure_relocation (
+      authority, std::make_shared<stateful::public_relocation_store_adapter_t> (blobs));
+    const auto source_lease = claim ("source-owner");
+    const auto target_lease = claim ("target-owner");
+    const auto requester_lease =
+      std::make_shared<const fw::location_owner_token_t> (claim ("client-owner"));
+    requester.configure_request_sources (&reader, [requester_lease] { return requester_lease; });
     target->configure_stateful_dispatch (
       [] (stateful::accepted_record_authority_query_t)
         -> fw::task_t<std::optional<stateful::accepted_record_authority_t>> {
           co_return std::nullopt;
       });
-    target->configure_session_route_owner (
-      [] { return std::optional<fw::location_owner_token_t>{{"target-owner", 23}}; });
+    target->configure_session_route_owner ([target_lease] { return std::optional{target_lease}; });
     const auto application = [&] (const host::ready_record_t &owner,
                                   const host::receive_record_t &record, auto parts, auto) {
         runtime::serial_work_options_t submission;
@@ -569,12 +590,38 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
     target->start ();
     const auto from = source.topology ().local_descriptor ();
     const auto to = target->transport ().topology ().local_descriptor ();
+    const auto publish_host = [&] (const auto &peer, const fw::location_owner_token_t &lease) {
+        fw::mesh_node_descriptor_t descriptor;
+        descriptor.mesh_name = peer.mesh_name;
+        descriptor.rid = zlink::routing_id_t::from (peer.node_routing_id);
+        descriptor.lifecycle_generation = peer.lifecycle_generation;
+        descriptor.descriptor_revision = 1;
+        descriptor.endpoint = peer.advertised_endpoint;
+        descriptor.application_version = 1;
+        descriptor.object_role = fw::object_role_t::server;
+        descriptor.object_capabilities = {
+          {spot_kind, "Room", fw::maintenance_policy_kind_t::recreate, false, 1}};
+        descriptor.capacity.spots.limit = 1;
+        descriptor.capacity.spot_types = {{spot_kind, "Room", {0, 0, 1}}};
+        descriptor.state = fw::framework_runtime_state_t::serving;
+        descriptor.security_identity = peer.security_identity;
+        descriptor.owner_id = lease.owner_id;
+        descriptor.lease_generation = lease.lease_generation;
+        test.require (await_task (locations.update_mesh_node (
+                                    descriptor, fw::location_write_intent_t::new_claim))
+                          .status
+                        == fw::location_write_status_t::stored,
+                      "replay peers must publish their current owner lease");
+    };
+    publish_host (from, source_lease);
+    publish_host (to, target_lease);
+    (void) await_task (reader.poll_mesh_sources (to.mesh_name));
     (void) source.connect_peer (to.advertised_endpoint, to);
     (void) requester.connect_peer (to.advertised_endpoint, to);
 
     stateful::raw_relocation_replay_coordinator_t original_requester (requester);
     std::optional<fw::task_t<replay_result>> requester_turn;
-    unsigned replies = 0;
+    std::atomic_uint replies{0};
     const auto pump = [&] {
         (void) await_task (source.pump_one (std::chrono::steady_clock::now ()));
         const auto requester_result =
@@ -624,21 +671,65 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
     if (!connected)
         return;
 
+    const auto source_rid = zlink::routing_id_t::from (from.node_routing_id).to_string ();
+    const auto target_rid = zlink::routing_id_t::from (to.node_routing_id).to_string ();
+    fw::object_reserve_request_t creation;
+    creation.key = {spot_kind, "room"};
+    creation.intent.stable_type = "Room";
+    creation.target = {from.mesh_name, fw::node_rid_t::from_string (source_rid),
+                       from.lifecycle_generation, source_lease};
+    creation.capacity_bundle = {0, 1, fw::spot_type_capacity_delta_t{spot_kind, "Room", 1}};
+    const auto reserved =
+      std::get<fw::object_reserved_t> (await_task (locations.reserve (creation)));
+    const auto ready_payload = runtime::encode_instance_spot_authority_payload (
+      {.state = runtime::instance_spot_authority_state_t::ready,
+       .stable_type = "Room",
+       .spot_id = "room",
+       .owner_id = source_lease.owner_id,
+       .owner_lease_generation = static_cast<std::uint64_t> (source_lease.lease_generation),
+       .mesh_name = from.mesh_name,
+       .node_rid = creation.target.node_rid,
+       .node_generation = from.lifecycle_generation});
+    const auto original = std::get<fw::object_committed_t> (
+      await_task (locations.commit ({creation.key, reserved.fence, ready_payload})));
     const stateful::object_ref_t source_spot{
-      stateful::object_kind_t::instance_spot,
-      "room",
-      17,
-      19,
-      "mesh",
-      zlink::routing_id_t::from (from.node_routing_id).to_string ()};
-    authority->participant_identities = {{source_spot, "Room", std::nullopt}};
+      stateful::object_kind_t::instance_spot,    "room",         original.ready.object_generation,
+      original.ready.authority_owner_generation, from.mesh_name, source_rid};
     const wire::relocation_id_t relocation{1, 2};
     const wire::relocation_object_t object{wire::relocation_object_kind_t::instance_spot, "Room",
-                                           "room", 17, 0};
+                                           "room", source_spot.object_generation, 0};
     const wire::relocation_coordinator_fence_t coordinator{
-      "source-owner", 11, from.node_routing_id, from.lifecycle_generation, "store-version"};
-    const auto send = wire::decode_frozen_record (java_record (false));
-    const auto request = wire::decode_frozen_record (java_record (true, "client"));
+      source_lease.owner_id, static_cast<std::uint64_t> (source_lease.lease_generation),
+      from.node_routing_id, from.lifecycle_generation, original.ready.store_version};
+    const auto client = requester.topology ().local_descriptor ();
+    const wire::request_source_fence_t request_source{
+      requester_lease->owner_id, static_cast<std::uint64_t> (requester_lease->lease_generation),
+      client.node_routing_id, client.lifecycle_generation};
+    const wire::request_source_fence_t send_source{coordinator.owner_id,
+                                                   coordinator.lease_generation,
+                                                   from.node_routing_id, from.lifecycle_generation};
+    const auto frozen_record = [&] (bool is_request, const wire::request_source_fence_t &sender) {
+        const auto golden = wire::decode_frozen_record (java_record (is_request));
+        auto route = golden.instance_route.value ();
+        route.target.object_generation = source_spot.object_generation;
+        route.target.authority_owner_generation = source_spot.authority_owner_generation;
+        route.target.owner_lease_generation =
+          static_cast<std::uint64_t> (target_lease.lease_generation);
+        route.target.store_version = original.ready.store_version;
+        return wire::encode_frozen_application_record (
+          {.kind = golden.kind,
+           .source_kind = golden.source_kind,
+           .source = sender,
+           .source_spot_id = golden.source_spot_id,
+           .metadata = golden.instance_metadata,
+           .operation = golden.operation,
+           .operation_kind = golden.operation_kind,
+           .reply_route_id = golden.reply_route_id,
+           .body = wire::frozen_instance_spot_application_body_t{std::move (route), is_request,
+                                                                 golden.application.value ()}});
+    };
+    const auto send = frozen_record (false, send_source);
+    const auto request = frozen_record (true, request_source);
     auto payload =
       wire::encode_relocation_envelope ({relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}});
     if (!use_spot_ingress) {
@@ -661,7 +752,8 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       relocation,
       to.lifecycle_generation,
       coordinator,
-      {to.node_routing_id, to.lifecycle_generation, "target-owner", 23},
+      {to.node_routing_id, to.lifecycle_generation, target_lease.owner_id,
+       static_cast<std::uint64_t> (target_lease.lease_generation)},
       wire::relocation_role_t::source,
       object,
       from.node_routing_id,
@@ -671,6 +763,11 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       manifest.checksum_crc32c,
       1,
       static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
+    const auto preparing = await_task (authority->begin_source_capture (
+      {source_spot}, stateful::relocation_authority_fence_t::from_prepare (source_spot, prepare),
+      target_rid, to.lifecycle_generation, 1));
+    test.require (preparing && await_task (authority->capture_source (source_spot, *preparing)),
+                  "the Location Store must record source capture before Restore");
     auto ready =
       source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
     for (std::uint32_t index = 0; index < manifest.chunk_count; ++index)
@@ -684,29 +781,35 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
     if (!relay_ready)
         return;
 
-    auto request_source = request.source;
+    requester.set_operation_owner_resolver ([&] (auto operation, auto route) {
+        test.require (operation == runtime::foundation::call_id_t{0x8000000000000000ULL, 37}
+                        && route == 41,
+                      "host must deliver the reply with the original operation and route");
+        return requester.local_operation_owner (operation, route);
+    });
+    const runtime::foundation::call_id_t slot{client.lifecycle_generation,
+                                              request.reply_route_id.value ()};
     test.require (
-      original_requester.register_terminal_source (
-        {relocation, coordinator, request.operation, request_source, to.node_routing_id,
-         to.lifecycle_generation, to.lifecycle_generation, 1, request.operation.low,
-         *request.reply_route_id,
-         [&] (const wire::reply_relay_t &relay,
-              const std::optional<wire::application_payload_t> &reply) {
-             ++replies;
-             test.require (
-               relay.terminal_result == 0
-                 && relay.operation == wire::wire_operation_id_t{0x8000000000000000ULL, 37}
-                 && relay.reply_route_id == std::optional<std::uint64_t>{41} && reply.has_value (),
-               "host must deliver the reply with the original operation and route");
-             if (reply) {
-                 const auto response = wire::decode_application_parts (*reply);
-                 test.require (response.size () == 2
-                                 && response.back ().to_string () == "one reply",
-                               "host must deliver the original request's application reply");
-             }
-             return true;
-         }}),
+      requester.operation_registry ()->register_operation (
+        slot, std::chrono::steady_clock::now () + relocation_wait_budget,
+        [&] (runtime::foundation::operation_terminal_t terminal,
+             fw::result_t<zlink::message_t> reply) {
+            ++replies;
+            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply,
+                          "host must deliver a successful terminal with an application reply");
+            if (reply) {
+                const auto response = wire::decode_application_parts (
+                  wire::decode_application_payload (reply.value ().to_bytes ()));
+                test.require (response.size () == 2 && response.back ().to_string () == "one reply",
+                              "host must deliver the original request's application reply");
+            }
+        },
+        {}, {},
+        runtime::foundation::operation_registry_t::request_identity_t{
+          {request.operation.high, request.operation.low}, requester_lease}),
       "requester must register its original reply route");
+    const fw::test::scope_exit_t release_request (
+      [&] { (void) requester.unregister_local_operation (slot); });
     const wire::relocation_data_t data{relocation,  to.lifecycle_generation,
                                        coordinator, wire::relocation_role_t::source,
                                        object,      request};
@@ -733,7 +836,8 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         test.require (await_task (source.send_relocation_control (to.node_routing_id, cutover)),
                       "host must submit cutover for the Instance Spot ingress request");
         const auto done = until ([&] {
-            return replies == 1 && !requester_turn && target->pending_operation_count () == 0;
+            return replies == 1 && !requester_turn && target->pending_operation_count () == 0
+                   && target->relocation_wire ().pending_terminal_relays () == 0;
         });
         test.require (done,
                       "registered Spot handler must finish the kind 14 request and reply once");
@@ -825,9 +929,11 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         return;
     test.require (handlers.size () == 3 && replies == 1,
                   "the replaced partial batch must add no duplicate send or reply");
-    test.require (
-      until ([&] { return !requester_turn && target->pending_operation_count () == 0; }),
-      "target must process the requester's ACK before closing the host");
+    test.require (until ([&] {
+                      return !requester_turn && target->pending_operation_count () == 0
+                             && target->relocation_wire ().pending_terminal_relays () == 0;
+                  }),
+                  "target must process the requester's ACK before closing the host");
 }
 
 } // namespace

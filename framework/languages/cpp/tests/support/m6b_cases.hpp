@@ -94,6 +94,7 @@ void verify_logical_multicast_continues_after_one_target_failure ();
 void verify_relocated_source_reply_failure_keeps_terminal_record ();
 void verify_raw_terminal_reply_relay ();
 void verify_durable_reply_relay_single_winner ();
+void verify_reply_relay_rechecks_source_lease_on_retry ();
 void verify_aggregate_saved_request_terminal_identity ();
 void verify_restored_request_completes_local_native_alias ();
 void verify_public_host_dispatches_durable_reply_relay ();
