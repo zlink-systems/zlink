@@ -213,8 +213,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join rejected completion callback failed");
     }
-    s->completion_root_reference = reply.value ().completion_root_reference;
-    s->completion_root_checksum = reply.value ().completion_root_checksum;
     s->admission_payload = reply.value ().payload;
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }
@@ -942,8 +940,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   failures->report (std::current_exception ());
                   throw;
               }
-              // Keep the gateway's source reference when settlement ends without a commit.
-              throw framework_exception_t (unsettled_error, unsettled_message);
           }(this, s, cleanup, target_actor);
       }};
 }

@@ -331,6 +331,12 @@ fw::task_t<probe_t> room_t::probe (actor_t &actor, fw::message_context_t &, cons
         }
     }
     observations->changed.notify_all ();
+    if (request.value == 2 && _context.spot_id () == suffix_spot
+        && observations->suffix_request_join_target)
+        actor.context ()
+          .join_spot (fw::spot_id_t (*observations->suffix_request_join_target))
+          .timeout (wait_budget)
+          .defer ();
     if (observations->before_room_probe_reply)
         co_await observations->before_room_probe_reply ();
     co_return request.value == instance_probe ? probe_t{actor.instance} : request;
@@ -366,6 +372,10 @@ fw::task_t<fw::spot_actor_join_result_t> room_t::on_actor_join (std::string_view
 
 fw::task_t<void> room_t::on_actor_joined (actor_t &actor)
 {
+    if (observations->fail_joined_callback && _context.spot_id () == local_spot) {
+        observations->joined_callback_failed.complete (fw::result_t<void>::success ());
+        throw std::runtime_error ("target OnJoinedActor failed");
+    }
     if (observations->joined_view)
         co_await observations->joined_view (actor.context ().actor_id ());
     if (observations->joined_sender && _context.spot_id () == local_spot) {
