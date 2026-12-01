@@ -1,0 +1,141 @@
+#include "zlink_udp_client.h"
+#include "../../server/message.hpp"
+#include <boost/asio.hpp>
+#include <array>
+#include <deque>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <cstdlib>
+#ifdef ZLINK_UDP_TEST_HOOKS
+#include <fstream>
+#include <string>
+#endif
+
+using boost::asio::ip::udp;
+struct zlink_udp_client {
+    boost::asio::io_context io;
+    udp::socket socket{io};
+    udp::endpoint server, from;
+    std::array<uint8_t, yojimbo::MaxAdapterPacketBytes> rx{};
+    std::deque<zlink_udp_event> events;
+    zlink_udp::Adapter adapter;
+    std::unique_ptr<yojimbo::Client> client;
+    bool was_connected = false, was_disconnected = false;
+    uint64_t client_id;
+#ifdef ZLINK_UDP_TEST_HOOKS
+    std::string capture_path;
+    bool captured = false;
+    bool drop_packets = false;
+#endif
+
+    zlink_udp_client(const char *host, uint16_t port, uint64_t protocol, uint64_t id)
+        : server(boost::asio::ip::make_address(host), port),
+          adapter([this](const yojimbo::Address &to, const uint8_t *data, int size) {
+#ifdef ZLINK_UDP_TEST_HOOKS
+              Capture(data, static_cast<size_t>(size));
+              if (drop_packets) return;
+#endif
+              auto ip = boost::asio::ip::address_v4::bytes_type{
+                  to.GetAddress4()[0], to.GetAddress4()[1], to.GetAddress4()[2], to.GetAddress4()[3]};
+              auto packet = std::make_shared<std::vector<uint8_t>>(data, data + size);
+              socket.async_send_to(boost::asio::buffer(*packet), udp::endpoint(boost::asio::ip::address_v4(ip), to.GetPort()),
+                  [packet](boost::system::error_code, size_t) {});
+          }), client_id(id) {
+#ifdef ZLINK_UDP_TEST_HOOKS
+        if (const char *path = std::getenv("ZLINK_UDP_CAPTURE_REQUEST")) capture_path = path;
+        if (const char *drop = std::getenv("ZLINK_UDP_DROP_PACKETS")) drop_packets = std::strcmp(drop, "1") == 0;
+#endif
+        socket.open(udp::v4());
+        socket.bind(udp::endpoint(udp::v4(), 0));
+        client.reset(new yojimbo::Client(yojimbo::GetDefaultAllocator(), yojimbo::Address("0.0.0.0", 0),
+                                         zlink_udp::Config(protocol), adapter, zlink_udp::Now()));
+        Receive();
+    }
+    void Receive() {
+        socket.async_receive_from(boost::asio::buffer(rx), from, [this](boost::system::error_code ec, size_t n) {
+            if (!ec) {
+                auto b = from.address().to_v4().to_bytes();
+                char ip[32]; std::snprintf(ip, sizeof ip, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+                adapter.Push(yojimbo::Address(ip, from.port()), rx.data(), n);
+            }
+            Receive();
+        });
+    }
+#ifdef ZLINK_UDP_TEST_HOOKS
+    void Capture(const uint8_t *data, size_t size) {
+        if (captured || capture_path.empty()) return;
+        std::ofstream out(capture_path, std::ios::binary); out.write(reinterpret_cast<const char *>(data), size); captured = out.good();
+    }
+#endif
+};
+
+extern "C" {
+zlink_udp_client *zlink_udp_client_create(const char *host, uint16_t port, uint64_t protocol, uint64_t id) {
+    if (!host || !port || !InitializeYojimbo()) return nullptr;
+    try { return new zlink_udp_client(host, port, protocol, id); }
+    catch (...) { ShutdownYojimbo(); return nullptr; }
+}
+void zlink_udp_client_destroy(zlink_udp_client *c) {
+    if (!c) return;
+    c->client->Disconnect(); c->io.poll();
+    for (const auto &event : c->events) std::free(event.data);
+    delete c; ShutdownYojimbo();
+}
+int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t len) {
+    if (!c || !token || len != ZLINK_UDP_CONNECT_TOKEN_BYTES) return -1;
+    try {
+        std::vector<uint8_t> copy(token, token + len);
+        if (!c->client->Connect(c->client_id, copy.data())) return -1;
+        c->was_connected = false; c->was_disconnected = false;
+        return 0;
+    }
+    catch (...) { return -1; }
+}
+int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data, size_t len) {
+    if (!c || channel < 0 || channel > 1 || (len && !data) || len > zlink_udp::MaxPayloadBytes) return -1;
+    auto *m = static_cast<zlink_udp::PayloadMessage *>(c->client->CreateMessage(zlink_udp::PayloadMessageType));
+    if (!m) return -1;
+    try { if (len) m->bytes.assign(data, data + len); }
+    catch (...) { c->client->ReleaseMessage(m); return -1; }
+    c->client->SendMessage(channel, m); return 0;
+}
+int zlink_udp_client_update(zlink_udp_client *c, double time) {
+    if (!c) return -1;
+    try {
+        c->io.restart(); c->io.poll(); c->client->ReceivePackets(); c->client->AdvanceTime(time); c->client->SendPackets();
+        bool connected = c->client->IsConnected();
+        if (connected && !c->was_connected) c->events.push_back({ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0});
+        if (!connected && !c->was_disconnected && (c->client->ConnectionFailed() || c->client->IsDisconnected())) {
+            c->events.push_back({ZLINK_UDP_DISCONNECTED, c->client->GetDisconnectReason(), 0, nullptr, 0});
+            c->was_disconnected = true;
+        }
+        c->was_connected = connected;
+        for (int channel = 0; c->client->IsConnected() && channel != 2; ++channel) while (auto *base = c->client->ReceiveMessage(channel)) {
+            auto *m = static_cast<zlink_udp::PayloadMessage *>(base); uint8_t *data = nullptr;
+            if (!m->bytes.empty()) {
+                data = static_cast<uint8_t *>(std::malloc(m->bytes.size()));
+                if (!data) { c->client->ReleaseMessage(m); return -1; }
+                std::memcpy(data, m->bytes.data(), m->bytes.size());
+            }
+            c->events.push_back({ZLINK_UDP_MESSAGE, 0, channel, data, m->bytes.size()});
+            c->client->ReleaseMessage(m);
+        }
+        return 0;
+    } catch (...) { return -1; }
+}
+size_t zlink_udp_client_poll(zlink_udp_client *c, zlink_udp_event *events, size_t max) {
+    if (!c || (!events && max)) return 0;
+    size_t count = 0;
+    while (count < max && !c->events.empty()) { events[count++] = c->events.front(); c->events.pop_front(); }
+    return count;
+}
+const char *zlink_udp_client_disconnect_reason_string(int reason) {
+    return yojimbo::GetClientDisconnectReasonString(reason);
+}
+void zlink_udp_event_release(zlink_udp_event *event) {
+    if (!event) return; std::free(event->data); std::memset(event, 0, sizeof *event);
+}
+}

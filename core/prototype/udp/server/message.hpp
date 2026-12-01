@@ -1,0 +1,60 @@
+#pragma once
+#include "yojimbo.h"
+#include <vector>
+#include <deque>
+#include <functional>
+#include <utility>
+#include <cstring>
+#include <chrono>
+
+namespace zlink_udp {
+static const uint32_t MaxPayloadBytes = 65536;
+struct PayloadMessage : yojimbo::Message {
+    std::vector<uint8_t> bytes;
+    template <typename Stream> bool Serialize(Stream &stream) {
+        uint32_t size = static_cast<uint32_t>(bytes.size());
+        serialize_bits(stream, size, 32);
+        if (Stream::IsReading) {
+            if (size > MaxPayloadBytes) return false;
+            bytes.resize(size);
+        }
+        if (size) serialize_bytes(stream, bytes.data(), size);
+        return true;
+    }
+    YOJIMBO_VIRTUAL_SERIALIZE_FUNCTIONS()
+};
+enum { PayloadMessageType, PayloadMessageCount };
+YOJIMBO_MESSAGE_FACTORY_START(PayloadFactory, PayloadMessageCount);
+YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
+YOJIMBO_MESSAGE_FACTORY_FINISH();
+class Adapter : public yojimbo::Adapter {
+public:
+    using Send = std::function<void(const yojimbo::Address &, const uint8_t *, int)>;
+    explicit Adapter(Send send) : send_(std::move(send)) {}
+    yojimbo::MessageFactory *CreateMessageFactory(yojimbo::Allocator &a) override {
+        return YOJIMBO_NEW(a, PayloadFactory, a);
+    }
+    bool UseCustomPacketIO() const override { return true; }
+    void SendPacket(const yojimbo::Address &to, const uint8_t *data, int size) override { send_(to, data, size); }
+    int ReceivePacket(yojimbo::Address &from, uint8_t *data, int capacity) override {
+        if (received_.empty()) return 0;
+        auto packet = std::move(received_.front()); received_.pop_front();
+        if (static_cast<int>(packet.data.size()) > capacity) return 0;
+        from = packet.from; std::memcpy(data, packet.data.data(), packet.data.size());
+        return static_cast<int>(packet.data.size());
+    }
+    void Push(const yojimbo::Address &from, const uint8_t *data, size_t size) {
+        Packet p{from, std::vector<uint8_t>(data, data + size)}; received_.push_back(std::move(p));
+    }
+private:
+    struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };
+    Send send_; std::deque<Packet> received_;
+};
+inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
+    yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;
+    c.channel[0].type = yojimbo::CHANNEL_TYPE_RELIABLE_ORDERED;
+    c.channel[1].type = yojimbo::CHANNEL_TYPE_UNRELIABLE_UNORDERED;
+    c.networkSimulator = false; return c;
+}
+inline double Now() { using C=std::chrono::steady_clock; static auto start=C::now(); return 100.0+std::chrono::duration<double>(C::now()-start).count(); }
+}
