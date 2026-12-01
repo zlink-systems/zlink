@@ -2866,7 +2866,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
         var store = requireUserSpotLocationStore();
         String key = systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId);
-        return store.read(key, () -> false)
+        return readInstanceSpotAuthority(store, key, requestDeadline)
                 .thenCompose(
                         current ->
                                 resolveInstanceSpotAuthority(
@@ -2997,16 +2997,40 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 meshName, requestedType, spotId, activationDeadline, terminal);
     }
 
+    private static CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotAuthority(
+            ZLinkLocationRepository store, String key, OptionalLong requestDeadline) {
+        if (requestDeadline.isEmpty()) {
+            return store.read(key, () -> false);
+        }
+        long deadline = requestDeadline.getAsLong();
+        ZLinkStoreCancellation cancellation = () -> System.currentTimeMillis() >= deadline;
+        CompletionStage<ZLinkAuthorityReadResult> read;
+        try {
+            read = store.read(key, cancellation);
+        } catch (CancellationException failure) {
+            read = CompletableFuture.failedFuture(failure);
+        }
+        long remainingMillis = Math.max(0, deadline - System.currentTimeMillis());
+        // Bound the derived stage, and check success in case the timer has not run yet.
+        var boundedRead =
+                read.thenApply(
+                                result -> {
+                                    if (cancellation.isCancellationRequested()) {
+                                        throw new CancellationException();
+                                    }
+                                    return result;
+                                })
+                        .toCompletableFuture()
+                        .orTimeout(remainingMillis, TimeUnit.MILLISECONDS);
+        return ZLinkObjectCreationDeadline.classify(boundedRead, deadline);
+    }
+
     private CompletionStage<ZLinkAuthorityReadResult> awaitAuthorityChange(
             ZLinkLocationRepository locations,
             String key,
             String observedVersion,
             String spotId,
             OptionalLong requestDeadline) {
-        ZLinkStoreCancellation cancellation =
-                () ->
-                        requestDeadline.isPresent()
-                                && System.currentTimeMillis() >= requestDeadline.getAsLong();
         return delayForAuthorityPoll(requestDeadline)
                 .thenCompose(
                         ignored -> {
@@ -3014,17 +3038,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             if (closingFailure != null) {
                                 return CompletableFuture.failedFuture(closingFailure);
                             }
-                            CompletionStage<ZLinkAuthorityReadResult> read;
-                            try {
-                                read = locations.read(key, cancellation);
-                            } catch (CancellationException failure) {
-                                read = CompletableFuture.failedFuture(failure);
-                            }
-                            if (requestDeadline.isPresent()) {
-                                read =
-                                        ZLinkObjectCreationDeadline.classify(
-                                                read, requestDeadline.getAsLong());
-                            }
+                            var read = readInstanceSpotAuthority(locations, key, requestDeadline);
                             return read.thenCompose(
                                     current -> {
                                         if (!(current instanceof ZLinkAuthoritySnapshot snapshot)
