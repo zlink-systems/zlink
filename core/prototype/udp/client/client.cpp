@@ -41,7 +41,7 @@ struct zlink_udp_client {
     std::unique_ptr<yojimbo::Client> client;
     bool was_connected = false, was_disconnected = false;
     bool send_failed = false;
-    static constexpr size_t MaxEvents = 4096;
+    size_t max_events = 4096;
     uint64_t client_id;
     zlink_udp::ChannelLayer channels{[] { return zlink_udp::ChannelClockMilliseconds(); }};
 #ifdef ZLINK_UDP_TEST_HOOKS
@@ -67,6 +67,7 @@ struct zlink_udp_client {
 #ifdef ZLINK_UDP_TEST_HOOKS
         if (const char *path = std::getenv("ZLINK_UDP_CAPTURE_REQUEST")) capture_path = path;
         if (const char *drop = std::getenv("ZLINK_UDP_DROP_PACKETS")) drop_packets = std::strcmp(drop, "1") == 0;
+        if (const char *cap = std::getenv("ZLINK_UDP_MAX_EVENTS")) max_events = std::strtoull(cap, nullptr, 10);
 #endif
         socket.open(udp::v4());
         socket.bind(udp::endpoint(udp::v4(), 0));
@@ -142,13 +143,19 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
         c->client->SendPackets();
         if (c->send_failed) return -1;
         bool connected = c->client->IsConnected();
-        if (connected && !c->was_connected && c->events.size() < zlink_udp_client::MaxEvents) c->events.push_back({ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0});
+        // Status events bypass the cap: at most one CONNECTED and one DISCONNECTED per connect.
+        if (connected && !c->was_connected) c->events.push_back({ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0});
         if (!connected && !c->was_disconnected && (c->client->ConnectionFailed() || c->client->IsDisconnected())) {
-            if (c->events.size() < zlink_udp_client::MaxEvents) c->events.push_back({ZLINK_UDP_DISCONNECTED, c->client->GetDisconnectReason(), 0, nullptr, 0});
+            c->events.push_back({ZLINK_UDP_DISCONNECTED, c->client->GetDisconnectReason(), 0, nullptr, 0});
             c->was_disconnected = true;
         }
         c->was_connected = connected;
-        for (int channel = 0; c->client->IsConnected() && channel != 2; ++channel) while (auto *base = c->client->ReceiveMessage(channel)) {
+        // A full queue leaves messages in yojimbo (reliable ones are kept and stay in order);
+        // they are taken on a later update once the application has polled.
+        for (int channel = 0; c->client->IsConnected() && channel != 2; ++channel)
+            while (c->events.size() < c->max_events) {
+            auto *base = c->client->ReceiveMessage(channel);
+            if (!base) break;
             auto *m = static_cast<zlink_udp::PayloadMessage *>(base);
             const uint8_t *source = m->bytes.data(); size_t length = m->bytes.size();
             zlink_udp::UnreliableFrame frame;
@@ -162,7 +169,6 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
                 if (!data) { c->client->ReleaseMessage(m); return -1; }
                 std::memcpy(data, source, length);
             }
-            if (c->events.size() >= zlink_udp_client::MaxEvents) { std::free(data); c->client->ReleaseMessage(m); continue; }
             c->events.push_back({ZLINK_UDP_MESSAGE, 0, channel, data, length});
             c->client->ReleaseMessage(m);
         }

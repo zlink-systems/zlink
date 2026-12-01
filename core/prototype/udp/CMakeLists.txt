@@ -58,6 +58,8 @@ add_executable(udp_auth_probe tools/auth_probe.cpp)
 target_link_libraries(udp_auth_probe PRIVATE zlink_udp_client_test)
 add_executable(udp_client_lifecycle_tests tests/client_lifecycle.cpp)
 target_link_libraries(udp_client_lifecycle_tests PRIVATE zlink_udp_client_test)
+add_executable(udp_client_backpressure_tests tests/client_backpressure.cpp)
+target_link_libraries(udp_client_backpressure_tests PRIVATE zlink_udp_client_test)
 
 add_executable(udp_crypto_tests tests/crypto_tests.c)
 target_link_libraries(udp_crypto_tests PRIVATE zlink_udp_crypto)
@@ -106,6 +108,7 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
     add_test(NAME udp_auth_security
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth.py"
             "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>"
-            "$<TARGET_FILE:udp_auth_probe>" "$<TARGET_FILE:udp_client_lifecycle_tests>")
+            "$<TARGET_FILE:udp_auth_probe>" "$<TARGET_FILE:udp_client_lifecycle_tests>"
+            "$<TARGET_FILE:udp_client_backpressure_tests>")
     set_tests_properties(udp_auth_security PROPERTIES TIMEOUT 45)
 endif()

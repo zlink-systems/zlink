@@ -3,6 +3,7 @@ import os, pathlib, socket, subprocess, sys, tempfile, time, signal
 
 server, issuer, probe = map(str, sys.argv[1:4])
 lifecycle = str(sys.argv[4]) if len(sys.argv) > 4 else None
+backpressure = str(sys.argv[5]) if len(sys.argv) > 5 else None
 key = "00" * 32
 protocol, client_id = 0x11223344556677, 0x1020304050607080
 
@@ -73,6 +74,10 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
             second=make_token(tmp,port,suffix="life-b",ident=client_id+21)
             result=subprocess.run([lifecycle,"127.0.0.1",str(port),hex(protocol),str(client_id+20),str(first),str(second)],timeout=8)
             assert_case("two-client process lifetime",result.returncode==0,f"pre-connect send rejected; second client echoed after first destroy; exit={result.returncode}")
+        if backpressure:
+            bp=make_token(tmp,port,suffix="backpressure",ident=client_id+30)
+            result=subprocess.run([backpressure,hex(protocol),str(client_id+30),str(bp)],env=dict(os.environ,ZLINK_UDP_MAX_EVENTS="3"),timeout=10)
+            assert_case("full event queue keeps reliable messages and status events",result.returncode==0,f"exit={result.returncode}")
 
         held_token = make_token(tmp, port, suffix="held", ident=client_id+4)
         held_ready = pathlib.Path(tmp)/"held.ready"
