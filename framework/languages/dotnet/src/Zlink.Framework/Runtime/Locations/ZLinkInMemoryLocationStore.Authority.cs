@@ -125,6 +125,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                         expectedStoreVersion,
                         StringComparison.Ordinal
                     )
+                    || !mutation.MatchesRelocationToRemove(current)
                     || IsAuthorityInPreparedAggregate(key)
                 )
                 {
@@ -1198,7 +1199,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 {
                     StoreVersion = Next(ref _authorityRevision).ToString(),
                     Payload = committedPayloads[index],
-                    Relocation = aggregate.Request.ApplyRelocation(current.Relocation),
+                    Relocation = aggregate.Request.ApplyCommittedRelocation(current.Relocation),
                     AuthorityOwnerGeneration = changesOwner
                         ? aggregate.TargetAuthorityOwnerGenerations[participant.Key]
                         : current.AuthorityOwnerGeneration,
@@ -1596,7 +1597,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             || left.Capacity != right.Capacity
             || left.AllowPreparingTarget != right.AllowPreparingTarget
             || left.Relocation != right.Relocation
-            || left.ClearRelocation != right.ClearRelocation
             || !left.InventoryDigest.Span.SequenceEqual(right.InventoryDigest.Span)
             || left.Participants.Count != right.Participants.Count
         )
