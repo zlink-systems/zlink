@@ -41,18 +41,6 @@ print("OnAdmissionQueued precedes OnAdmissionPosition for second and third")
 PYTHON
 }
 
-start_login_queue_dotnet() {
-  local name="$1"; shift
-  local dll="${ZLINK_DOTNET_TEST_HOST_DLL:-${DOTNET_TEST_HOST%/*}/bin/Debug/net8.0/Zlink.Framework.TestHost.dll}"
-  if [[ ! -f "${dll}" ]]; then
-    echo "Build ${DOTNET_TEST_HOST} or set ZLINK_DOTNET_TEST_HOST_DLL" >&2
-    return 1
-  fi
-  dotnet "${dll}" "$@" --ready-file "${RUN_DIR}/${name}.ready" \
-    --stop-file "${RUN_DIR}/${name}.stop" >"${RUN_DIR}/${name}.log" 2>&1 &
-  PIDS+=("$!")
-}
-
 run_login_queue_cell() {
   local spot="$1" stream="$2" connector="$3" redis="$4"
   local redis_prefix="cross-login-queue-${RUN_DIR##*/}-${spot}-${stream}-${connector}"
@@ -68,7 +56,7 @@ run_login_queue_cell() {
     local language role mesh_port stream_port
     IFS=: read -r language role mesh_port stream_port <<<"${launch}"
     if [[ "${language}" == dotnet ]]; then
-      ZLINK_LOGIN_QUEUE_ROLE="${role}" start_login_queue_dotnet "${role}" login-admission-queue-server "${common[@]}" \
+      ZLINK_LOGIN_QUEUE_ROLE="${role}" start_login_dotnet_host "${role}" login-admission-queue-server "${common[@]}" \
         --bind-endpoint "tcp://127.0.0.1:${mesh_port}" --stream-endpoint "ws://127.0.0.1:${stream_port}" || return
     else
       ZLINK_LOGIN_QUEUE_ROLE="${role}" "start_${language}" "${role}" login-admission-queue-server "${common[@]}" \
@@ -81,7 +69,7 @@ run_login_queue_cell() {
   wait_for_ready "${RUN_DIR}/object-server.ready" 60 "${pid_a}" || return
   wait_for_ready "${RUN_DIR}/object-client.ready" 60 "${pid_b}" || return
   if [[ "${connector}" == dotnet ]]; then
-    start_login_queue_dotnet queue-connector login-admission-queue-connector \
+    start_login_dotnet_host queue-connector login-admission-queue-connector \
       --stream-endpoint "${endpoint_a}" --peer-stream-endpoint "${endpoint_b}" || return
   else
     "start_${connector}" queue-connector login-admission-queue-connector \
@@ -106,10 +94,14 @@ run_login_queue_cell() {
 
 stage_login_admission_queue() {
   export ZLINK_LOGIN_QUEUE_PACKET=Login
-  export ZLINK_LOGIN_QUEUE_KEY=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+  local fixture="${REPO_ROOT}/framework/runtime/conformance/login-admission-queue-v1.json"
+  ZLINK_LOGIN_QUEUE_KEY="$("${PYTHON_BIN[@]}" -c \
+    'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["ticketVectors"][0]["given"]["keyBase64Url"])' \
+    "${fixture}")" || return
+  export ZLINK_LOGIN_QUEUE_KEY
   export ZLINK_LOGIN_QUEUE_LOCAL_LIMIT=8 ZLINK_LOGIN_QUEUE_GLOBAL_LIMIT=1
   export ZLINK_LOGIN_QUEUE_TIMEOUT_MS=30000
-  local redis="${ZLINK_REDIS_TEST_ENDPOINT:-}" result=0 spot stream connector server label cell log
+  local redis="${ZLINK_REDIS_TEST_ENDPOINT:-}" result=0 ran=0 spot stream connector server label cell log
   if [[ -z "${redis}" ]]; then
     local redis_port
     redis_port="$(free_port)" || return
@@ -122,6 +114,7 @@ stage_login_admission_queue() {
       && [[ $'\n'"${ZLINK_LOGIN_QUEUE_CELLS}"$'\n' != *$'\n'"${cell}"$'\n'* ]]; then
       continue
     fi
+    ran=$((ran + 1))
     server="${spot}"
     if [[ "${spot}" != "${stream}" ]]; then server="${spot}+${stream}"; fi
     export ZLINK_LOGIN_QUEUE_DIR="${RUN_DIR}/${server}-${connector}"
@@ -171,5 +164,9 @@ dotnet cpp cpp
 java cpp cpp
 node cpp cpp
 MATRIX
+  if ((ran == 0)); then
+    echo "No login-admission-queue cell matched ZLINK_LOGIN_QUEUE_CELLS" >&2
+    return 1
+  fi
   return "${result}"
 }

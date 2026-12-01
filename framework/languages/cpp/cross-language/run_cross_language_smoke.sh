@@ -253,6 +253,20 @@ start_cpp() {
   PIDS+=("$!")
 }
 
+# The login admission stages run the built TestHost DLL directly.
+start_login_dotnet_host() {
+  local name="$1"
+  shift
+  local dll="${ZLINK_DOTNET_TEST_HOST_DLL:-${DOTNET_TEST_HOST%/*}/bin/Debug/net8.0/Zlink.Framework.TestHost.dll}"
+  if [[ ! -f "${dll}" ]]; then
+    echo "Build ${DOTNET_TEST_HOST} or set ZLINK_DOTNET_TEST_HOST_DLL" >&2
+    return 1
+  fi
+  dotnet "${dll}" "$@" --ready-file "${RUN_DIR}/${name}.ready" \
+    --stop-file "${RUN_DIR}/${name}.stop" >"${RUN_DIR}/${name}.log" 2>&1 &
+  PIDS+=("$!")
+}
+
 start_dotnet() {
   local name="$1"
   shift
