@@ -346,16 +346,17 @@ int main (int argc, char **argv)
         zlink::framework::runtime::configure_handler_coroutine_executor (
           handler_coroutine_worker_count);
         const bool accepted = verify_join_commit_does_not_wait_for_joined_callback ();
-        const bool failed = verify_join_commit_does_not_wait_for_joined_callback (true);
-        const bool callback_failed =
+        const bool joined_failure = verify_join_commit_does_not_wait_for_joined_callback (true);
+        const bool completion_failure =
+          verify_join_commit_does_not_wait_for_joined_callback (false, true);
+        const bool both_failures =
           verify_join_commit_does_not_wait_for_joined_callback (true, true);
-        const bool passed = accepted && failed && callback_failed;
-        std::cout << "materialized Join: accepted=" << accepted << " failed=" << failed
-                  << " callback-failed=" << callback_failed << '\n';
+        const bool passed = accepted && joined_failure && completion_failure && both_failures;
+        std::cerr << "materialized Join: accepted=" << accepted
+                  << " joined-failure=" << joined_failure
+                  << " completion-failure=" << completion_failure
+                  << " both-failures=" << both_failures << '\n';
         zlink::framework::runtime::shutdown_handler_coroutine_executor ();
-        if (!passed)
-            std::cerr << "materialized Actor Join lifecycle failure lost its Failed completion or "
-                         "barrier\n";
         return passed ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (!verify_cpu_worker_completes_in_ordinary_turn ()) {
@@ -640,9 +641,9 @@ int main (int argc, char **argv)
         return 140;
     }
     if (!verify_join_commit_does_not_wait_for_joined_callback (true)
+        || !verify_join_commit_does_not_wait_for_joined_callback (false, true)
         || !verify_join_commit_does_not_wait_for_joined_callback (true, true)) {
-        std::cerr
-          << "materialized Actor Join lifecycle failure lost its Failed completion or barrier\n";
+        std::cerr << "materialized Actor Join callback failure breached its commit contract\n";
         return 141;
     }
     if (!verify_target_commit_stages_source_prefix_before_live_dispatch ()) {

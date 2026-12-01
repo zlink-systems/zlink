@@ -1960,6 +1960,18 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     fail_join (detail::current_exception_result<void> ());
                 }
             };
+            // The location is committed: a callback failure is only reported.
+            auto finish_join_callback = [finish_join, fail_join, report_join_failure] (
+                                          result_t<void> callback_result) mutable {
+                if (!callback_result)
+                    report_join_failure (std::move (callback_result));
+                try {
+                    finish_join (result_t<void>::success ());
+                }
+                catch (...) {
+                    fail_join (detail::current_exception_result<void> ());
+                }
+            };
             if (completion.admission.on_actor_joined) {
                 auto context = completion.target_context;
                 auto callback = completion.admission.on_actor_joined;
@@ -1970,17 +1982,12 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                       [context, callback, actor] {
                           return callback (context->spot_instance.get (), actor.get ());
                       },
-                      [finish_join, fail_join] (result_t<void> value) mutable {
-                          try {
-                              finish_join (std::move (value));
-                          }
-                          catch (...) {
-                              fail_join (detail::current_exception_result<void> ());
-                          }
+                      [finish_join_callback] (result_t<void> value) mutable {
+                          finish_join_callback (std::move (value));
                       });
                 }
                 catch (...) {
-                    finish_join (detail::current_exception_result<void> ());
+                    finish_join_callback (detail::current_exception_result<void> ());
                 }
                 return;
             }
