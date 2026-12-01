@@ -376,6 +376,7 @@
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorPreflight.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SpotPreflight.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceCapture.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.JoinPublication.cs"/>
         <Compile Include="Runtime/RelocationSourceRestoreTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTestRestoration.cs"/>
