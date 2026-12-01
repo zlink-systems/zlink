@@ -1695,7 +1695,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
           saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
             const auto &target = staging->targets[index];
-            if (target.kind == stateful::object_kind_t::user_spot)
+            if (!_stateful_dispatch && target.kind != stateful::object_kind_t::actor)
                 continue;
             for (auto &turn : restored_state[index].pending_application) {
                 if (target.kind == stateful::object_kind_t::instance_spot
