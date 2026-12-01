@@ -193,13 +193,15 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (normalization is not null)
             {
                 await normalization.NormalizationFailed.Task.WaitAsync(timeout);
-                Assert.Equal(
-                    ZLinkAggregateCommitResult.Committed,
+                Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
                     await normalization.NormalizationRetried.Task.WaitAsync(timeout)
                 );
-                var (firstPrepare, retryPrepare) =
-                    await normalization.SecondActorNormalizationPrepare.Task.WaitAsync(timeout);
-                Assert.Same(firstPrepare, retryPrepare);
+                var (first, retry) = await normalization.SecondActorNormalization.Task.WaitAsync(
+                    timeout
+                );
+                Assert.Equal(first.StoreVersion, retry.StoreVersion);
+                Assert.Equal(first.Mutation.Relocation, retry.Mutation.Relocation);
+                Assert.Equal(first.Mutation.Payload.ToArray(), retry.Mutation.Payload.ToArray());
                 Assert.True(target.Runtime.TryGetActorState(actorId, out var targetActorState));
                 await WaitUntilAsync(() => targetActorState._deferredJoinPending == 1, timeout);
             }

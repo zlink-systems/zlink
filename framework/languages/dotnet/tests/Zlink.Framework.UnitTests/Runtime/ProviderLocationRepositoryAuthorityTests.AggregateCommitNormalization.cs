@@ -313,7 +313,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
 
         var participantKey = new ZLinkStoreKey(
-            AggregatePrefix(prepared.Fence) + ":participant:0:payload"
+            InventoryPrefix(AggregatePrefix(prepared.Fence)) + "participant:0:authorityPayload"
         );
         var sealedRecord = Assert
             .IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(participantKey))
@@ -602,7 +602,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 {
                     var shouldStall = stallBeforeConfirmation
                         ? key == aggregateKey
-                        : key.Value.Contains(":inventory:", StringComparison.Ordinal);
+                        : key.Value.Contains(":page:", StringComparison.Ordinal);
                     if (!shouldStall)
                         return Task.CompletedTask;
                     readStarted.TrySetResult();
