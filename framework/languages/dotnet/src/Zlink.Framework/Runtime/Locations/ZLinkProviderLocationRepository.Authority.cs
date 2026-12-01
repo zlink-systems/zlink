@@ -1485,8 +1485,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         try
         {
             staging ??= await ClaimAggregateStagingAsync(
-                    key,
+                    fence,
                     expected,
+                    inventory,
                     reconciliationDeadline,
                     cancellationToken
                 )
@@ -1508,15 +1509,6 @@ internal sealed partial class ZLinkProviderLocationRepository
                         .ConfigureAwait(false);
                 staging = raced;
             }
-            await inventory
-                .SealAsync(
-                    _provider,
-                    Prefix,
-                    fence,
-                    cancellationToken,
-                    new ZLinkStoreCondition.Version(key, staging.Version)
-                )
-                .ConfigureAwait(false);
             var generations = await InstallAggregateParticipantFencesAsync(
                     fence,
                     request,
@@ -2190,12 +2182,25 @@ internal sealed partial class ZLinkProviderLocationRepository
     }
 
     private async ValueTask<StoredRecord<Aggregate>?> ClaimAggregateStagingAsync(
-        ZLinkStoreKey key,
+        ZLinkAggregateFence fence,
         Aggregate expected,
+        ZLinkAggregateInventory.PlanData inventory,
         AmbiguousStoreDeadline reconciliationDeadline,
         CancellationToken cancellationToken
     )
     {
+        var key = AggregateKey(Prefix, fence);
+        try
+        {
+            await inventory
+                .SealAsync(_provider, Prefix, fence, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ZLinkAggregateInventory.SealConflictException)
+        {
+            return null;
+        }
+
         try
         {
             var claimed = await _provider

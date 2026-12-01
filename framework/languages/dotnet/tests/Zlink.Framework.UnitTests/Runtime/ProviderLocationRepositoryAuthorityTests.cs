@@ -6632,7 +6632,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         provider.ThrowAfterNextWrite = true;
-        // Claim, page, payload, membership bytes, inventory root and authority marker
+        // The page, payload, membership bytes, inventory root, claim and authority marker
         // precede the final Prepared response.
         provider.SkipWritesBeforeThrow = 6;
         var reconciled = Assert.IsType<ZLinkAggregatePrepareResult.AlreadyPrepared>(
@@ -7798,8 +7798,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
 
         provider.ThrowAfterNextWrite = true;
-        // Claim and all five child records succeed before the inventory root reply is lost.
-        provider.SkipWritesBeforeThrow = 6;
+        // All five child records succeed before the inventory root reply is lost.
+        provider.SkipWritesBeforeThrow = 5;
         provider.BlockWritesAfterThrownResponse = true;
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.PrepareAggregateAsync(request)
@@ -9131,7 +9131,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var keys = new List<string>();
-        var aggregate = prefix.StartsWith("zlink:v11:aggregate:", StringComparison.Ordinal);
+        var aggregate =
+            prefix.StartsWith(V11AggregatePrefix, StringComparison.Ordinal)
+            && Guid.TryParseExact(prefix.Split(':').ElementAtOrDefault(3), "D", out _);
         var scanPrefix = aggregate ? InventoryPrefix(prefix) : prefix;
         ZLinkStoreScanCursor? cursor = null;
         do
@@ -9157,6 +9159,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         public int SkipWritesBeforeThrow { get; set; }
         public bool BlockWritesAfterThrownResponse { get; set; }
         public bool BlockWrites { get; set; }
+        public Func<ZLinkStoreWriteRequest, bool>? WriteToInterrupt { get; set; }
+        public Func<ZLinkStoreWriteRequest, Task>? BeforeWrite { get; set; }
+        public Action? OnWriteInterrupted { get; init; }
         public int DeleteBatchCalls { get; private set; }
         private int _inventoryReadCount;
 
@@ -9183,8 +9188,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 throw new IOException("The provider is unavailable.");
             if (request.Mutations.Any(static mutation => mutation is ZLinkStoreMutation.Delete))
                 DeleteBatchCalls++;
+            if (BeforeWrite is not null)
+                await BeforeWrite(request);
             var result = await inner.WriteAsync(request, cancellationToken);
-            if (ThrowAfterNextWrite)
+            if (ThrowAfterNextWrite && (WriteToInterrupt?.Invoke(request) ?? true))
             {
                 if (SkipWritesBeforeThrow > 0)
                 {
@@ -9193,6 +9200,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 }
                 ThrowAfterNextWrite = false;
                 BlockWrites = BlockWritesAfterThrownResponse;
+                OnWriteInterrupted?.Invoke();
                 throw new IOException("The provider response was lost.");
             }
             return result;

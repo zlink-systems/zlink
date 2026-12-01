@@ -354,9 +354,8 @@ internal static class ZLinkAggregateInventory
             IZLinkLocationStore store,
             string prefix,
             ZLinkAggregateFence fence,
-            CancellationToken cancellationToken,
-            ZLinkStoreCondition.Version? claim = null
-        ) => WriteAsync(store, prefix, fence, _tree, _participants, cancellationToken, claim);
+            CancellationToken cancellationToken
+        ) => WriteAsync(store, prefix, fence, _tree, _participants, cancellationToken);
     }
 
     internal static PlanData PlanPrepared(IReadOnlyList<Participant> participants) =>
@@ -472,15 +471,12 @@ internal static class ZLinkAggregateInventory
             )
         );
 
-    private static IEnumerable<(ZLinkStoreKey Key, ReadOnlyMemory<byte> Bytes)> ChildRecords(
+    private static IEnumerable<(ZLinkStoreKey Key, ReadOnlyMemory<byte> Bytes)> ParticipantRecords(
         string prefix,
         ZLinkAggregateFence fence,
-        Tree tree,
         IReadOnlyList<Participant> participants
     )
     {
-        foreach (var (page, bytes) in tree.Pages)
-            yield return (PageKey(prefix, fence, page.Level, page.Index), bytes);
         foreach (var participant in participants)
         {
             yield return (
@@ -503,8 +499,20 @@ internal static class ZLinkAggregateInventory
     )
     {
         var plan = PlanPrepared(Prepare(participants));
-        await plan.SealAsync(store, prefix, fence, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await plan.SealAsync(store, prefix, fence, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SealConflictException error)
+        {
+            throw DataLost(error.Key);
+        }
         return plan.Digest;
+    }
+
+    internal sealed class SealConflictException(ZLinkStoreKey key) : Exception
+    {
+        internal ZLinkStoreKey Key { get; } = key;
     }
 
     private static async ValueTask WriteAsync(
@@ -513,8 +521,7 @@ internal static class ZLinkAggregateInventory
         ZLinkAggregateFence fence,
         Tree tree,
         IReadOnlyList<Participant> participants,
-        CancellationToken cancellationToken,
-        ZLinkStoreCondition.Version? claim
+        CancellationToken cancellationToken
     )
     {
         var rootKey = RootKey(prefix, fence);
@@ -525,11 +532,17 @@ internal static class ZLinkAggregateInventory
             existingRoot is ZLinkStoreReadResult.Found foundRoot
             && !foundRoot.Value.Bytes.Span.SequenceEqual(rootBytes)
         )
-            throw DataLost(rootKey);
+            throw new SealConflictException(rootKey);
+
+        // Check pages in index order so competing plans cannot interleave writes past
+        // the first page that differs. The page entries fix both participant byte records.
+        foreach (var (page, bytes) in tree.Pages)
+            await PutAsync(PageKey(prefix, fence, page.Level, page.Index), bytes, cancellationToken)
+                .ConfigureAwait(false);
 
         await Parallel
             .ForEachAsync(
-                ChildRecords(prefix, fence, tree, participants),
+                ParticipantRecords(prefix, fence, participants),
                 new ParallelOptions
                 {
                     CancellationToken = cancellationToken,
@@ -554,8 +567,6 @@ internal static class ZLinkAggregateInventory
                 {
                     new ZLinkStoreCondition.Missing(rootKey),
                 };
-                if (claim is not null)
-                    conditions.Add(claim);
                 if (key != rootKey)
                     conditions.Add(new ZLinkStoreCondition.Missing(key));
                 var write = await store
@@ -571,9 +582,12 @@ internal static class ZLinkAggregateInventory
                     return;
             }
 
-            var existing = await ReadBytesAsync(store, key, token).ConfigureAwait(false);
-            if (!existing.Span.SequenceEqual(bytes.Span))
-                throw DataLost(key);
+            var existing = await store.ReadAsync(key, token).ConfigureAwait(false);
+            if (
+                existing is not ZLinkStoreReadResult.Found found
+                || !found.Value.Bytes.Span.SequenceEqual(bytes.Span)
+            )
+                throw new SealConflictException(key);
         }
     }
 

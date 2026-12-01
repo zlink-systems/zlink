@@ -565,7 +565,13 @@ internal sealed partial class ZLinkProviderLocationRepository
             version = normalizedRoot.Value.Version;
         }
 
-        foreach (var chunk in plan.Children.Chunk(ZLinkLocationStoreLimits.MaximumUniqueKeys - 1))
+        foreach (
+            var chunk in plan
+                .Children.OrderBy(static row =>
+                    row.Key.Value.EndsWith(":meta", StringComparison.Ordinal)
+                )
+                .Chunk(ZLinkLocationStoreLimits.MaximumUniqueKeys - 1)
+        )
         {
             if (
                 !await WriteLegacyAggregateBatchAsync(

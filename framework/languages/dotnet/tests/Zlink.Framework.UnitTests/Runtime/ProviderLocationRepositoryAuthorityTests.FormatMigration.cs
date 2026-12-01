@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
@@ -48,6 +49,135 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(
             ZLinkAggregateCommitResult.Stale,
             await repository.CommitAggregateAsync(fence)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AggregatePrepareRestartsAfterInterruptedPublication(bool interruptAtClaim)
+    {
+        var clock = new ManualTimeProvider();
+        var inner = new ZLinkInMemoryProviderLocationStore(clock);
+        var provider = new ApplyThenThrowLocationStore(inner);
+        var repository = new ZLinkProviderLocationRepository(provider, clock);
+        var abandoned = await CreateRuntimeAggregateRequestAsync(
+            repository,
+            TimeSpan.FromSeconds(30)
+        );
+        var key = AggregatePrefix(new(abandoned.AggregateId, abandoned.AggregateGeneration));
+        var nextOwner = await ClaimAsync(repository, "next-owner");
+        var nextDescriptor = Descriptor("next", nextOwner);
+        _ = await repository.UpdateMeshNodeAsync(nextDescriptor, ZLinkLocationWriteIntent.NewClaim);
+
+        provider.ThrowAfterNextWrite = true;
+        provider.BlockWritesAfterThrownResponse = true;
+        provider.WriteToInterrupt = write =>
+            write
+                .Mutations.OfType<ZLinkStoreMutation.Put>()
+                .Any(put =>
+                    interruptAtClaim
+                        ? put.Key.Value == key
+                        : put.Key.Value.StartsWith(
+                            InventoryPrefix(key) + "page:",
+                            StringComparison.Ordinal
+                        )
+                );
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await repository.PrepareAggregateAsync(abandoned)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.True(provider.BlockWrites);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var restarted = new ZLinkProviderLocationRepository(inner, clock);
+        var next = AggregateRequest(abandoned.Participants, nextDescriptor, nextOwner);
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await restarted.PrepareAggregateAsync(next)
+        );
+
+        if (interruptAtClaim)
+        {
+            var record = Assert.IsType<ZLinkStoreReadResult.Found>(await inner.ReadAsync(new(key)));
+            Assert.Equal(
+                "aborted",
+                JsonNode.Parse(record.Value.Bytes.Span)!["state"]!.GetValue<string>()
+            );
+            Assert.Equal([key], await ScanKeysAsync(inner, key));
+        }
+        else
+        {
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await inner.ReadAsync(new(key)));
+            Assert.NotEmpty(await ScanKeysAsync(inner, key));
+            Assert.IsType<ZLinkStoreReadResult.Missing>(
+                await inner.ReadAsync(new(InventoryPrefix(key) + "root"))
+            );
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AggregatePrepareConflictsWithDifferentRequestForSameFence(bool raceClaim)
+    {
+        var inner = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ApplyThenThrowLocationStore(inner);
+        var repository = new ZLinkProviderLocationRepository(provider);
+        var competitor = new ZLinkProviderLocationRepository(inner);
+        var request = await CreateRuntimeAggregateRequestAsync(repository);
+        var key = AggregatePrefix(new(request.AggregateId, request.AggregateGeneration));
+        var changed = request with
+        {
+            Participants =
+            [
+                request.Participants[0] with
+                {
+                    MembershipMutation = new byte[] { 0x94 },
+                },
+            ],
+        };
+        if (!raceClaim)
+        {
+            Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+                await repository.PrepareAggregateAsync(request)
+            );
+            Assert.IsType<ZLinkAggregatePrepareResult.Conflict>(
+                await competitor.PrepareAggregateAsync(changed)
+            );
+            return;
+        }
+
+        var claiming = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        provider.BeforeWrite = async write =>
+        {
+            if (
+                !write
+                    .Conditions.OfType<ZLinkStoreCondition.Missing>()
+                    .Any(condition => condition.Key.Value == key)
+            )
+                return;
+            claiming.SetResult();
+            await resume.Task.WaitAsync(deadline.Token);
+        };
+
+        var pending = repository.PrepareAggregateAsync(request, deadline.Token).AsTask();
+        ZLinkAggregatePrepareResult raced;
+        try
+        {
+            await claiming.Task.WaitAsync(deadline.Token);
+            raced = await competitor.PrepareAggregateAsync(changed, deadline.Token);
+        }
+        finally
+        {
+            resume.SetResult();
+            await pending;
+        }
+        Assert.IsType<ZLinkAggregatePrepareResult.Conflict>(raced);
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await pending);
+        Assert.IsType<ZLinkAggregatePrepareResult.AlreadyPrepared>(
+            await repository.PrepareAggregateAsync(request)
         );
     }
 
@@ -277,6 +407,136 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
     }
 
+    [Theory]
+    [InlineData("staging")]
+    [InlineData("prepared")]
+    [InlineData("committed")]
+    public async Task FormatMigrationRestartsAfterEachV11Write(string state)
+    {
+        var clock = new ManualTimeProvider();
+        var reference = new ZLinkInMemoryProviderLocationStore(clock);
+        await SeedV0341RowsAsync(reference, clock, state);
+        var writeCount = 0;
+        var observer = new ApplyThenThrowLocationStore(reference)
+        {
+            BeforeWrite = _ =>
+            {
+                writeCount++;
+                return Task.CompletedTask;
+            },
+        };
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await new ZLinkProviderLocationRepository(observer).EnsureStoreFormatAsync(
+            CancellationToken.None
+        );
+        var expected = await SnapshotAsync(reference);
+        Assert.True(writeCount >= 7);
+
+        for (var index = 0; index < writeCount; index++)
+        {
+            var restartClock = new ManualTimeProvider();
+            var inner = new ZLinkInMemoryProviderLocationStore(restartClock);
+            await SeedV0341RowsAsync(inner, restartClock, state);
+            restartClock.Advance(TimeSpan.FromMinutes(2));
+            using var stop = new CancellationTokenSource();
+            var provider = new ApplyThenThrowLocationStore(inner)
+            {
+                ThrowAfterNextWrite = true,
+                SkipWritesBeforeThrow = index,
+                BlockWritesAfterThrownResponse = true,
+                OnWriteInterrupted = stop.Cancel,
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await new ZLinkProviderLocationRepository(provider).EnsureStoreFormatAsync(
+                    stop.Token
+                )
+            );
+            Assert.True(provider.BlockWrites);
+            await new ZLinkProviderLocationRepository(inner).EnsureStoreFormatAsync(
+                CancellationToken.None
+            );
+            Assert.Empty(await ScanKeysAsync(inner, V11AggregatePrefix));
+            var actual = await SnapshotAsync(inner);
+            Assert.Equal(expected.Select(row => row.Key), actual.Select(row => row.Key));
+            foreach (var (before, after) in expected.Zip(actual))
+            {
+                Assert.Equal(before.Value.ExpiresAt, after.Value.ExpiresAt);
+                Assert.Equal(before.Value.Bytes.ToArray(), after.Value.Bytes.ToArray());
+            }
+        }
+    }
+
+    [Fact]
+    public async Task FormatMigrationRestartsAfterFirstV11AggregateChildDeleteBatch()
+    {
+        const int participantCount = 1100;
+        var clock = new ManualTimeProvider();
+        var inner = new ZLinkInMemoryProviderLocationStore(clock);
+        var rows = ReadV0341Rows("committed");
+        var rootTemplate = ReadV0341Rows("aborted").Single(row => row.Key == V11AggregateRoot);
+        var root = JsonNode.Parse(rootTemplate.Bytes)!;
+        root["participantCount"] = participantCount;
+        await SeedCounterAsync(inner, new(V11AggregateRoot), root.ToJsonString());
+        var meta = JsonNode.Parse(
+            rows.Single(row => row.Key == V11AggregateRoot + ":participant:0:meta").Bytes
+        )!;
+        meta["requestFingerprint"] = root["requestFingerprint"]!.DeepClone();
+        var payload = rows.Single(row =>
+            row.Key == V11AggregateRoot + ":participant:0:payload"
+        ).Bytes;
+        for (var index = 0; index < participantCount; index++)
+        {
+            var key = FormattableString.Invariant($"{V11AggregateRoot}:participant:{index}");
+            meta["index"] = index;
+            meta["key"] = ZLinkActorAuthorityPayloadCodec
+                .AuthorityKey(FormattableString.Invariant($"actor:legacy-{index}"))
+                .Value;
+            Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await inner.WriteAsync(
+                    new(
+                        [],
+                        [
+                            new ZLinkStoreMutation.Put(
+                                new(key + ":meta"),
+                                JsonSerializer.SerializeToUtf8Bytes(meta),
+                                null
+                            ),
+                            new ZLinkStoreMutation.Put(new(key + ":payload"), payload, null),
+                        ]
+                    )
+                )
+            );
+        }
+
+        var prefix = V11AggregateRoot + ":participant:";
+        using var stop = new CancellationTokenSource();
+        var provider = new ApplyThenThrowLocationStore(inner)
+        {
+            ThrowAfterNextWrite = true,
+            BlockWritesAfterThrownResponse = true,
+            WriteToInterrupt = write =>
+                write
+                    .Mutations.OfType<ZLinkStoreMutation.Delete>()
+                    .Any(delete => delete.Key.Value.StartsWith(prefix, StringComparison.Ordinal)),
+            OnWriteInterrupted = stop.Cancel,
+        };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await new ZLinkProviderLocationRepository(provider).EnsureStoreFormatAsync(stop.Token)
+        );
+        Assert.True(provider.BlockWrites);
+        Assert.Equal(1, provider.DeleteBatchCalls);
+        Assert.Equal(
+            2 * participantCount - (ZLinkLocationStoreLimits.MaximumUniqueKeys - 1),
+            (await ScanKeysAsync(inner, prefix)).Count
+        );
+
+        await new ZLinkProviderLocationRepository(inner).EnsureStoreFormatAsync(
+            CancellationToken.None
+        );
+        Assert.Empty(await ScanKeysAsync(inner, V11AggregatePrefix));
+        Assert.Equal("converted", await ReadCounterAsync(inner, new("zlink:v12:format")));
+    }
+
     [Fact]
     public async Task FormatMigrationSettlesV11PreparedAggregateWithoutCapacity()
     {
@@ -456,8 +716,30 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
+        var abandoned = (await CreateRuntimeAggregateRequestAsync(repository)) with
+        {
+            AggregateId = Guid.Parse("00000000-0000-4000-8000-000000000001"),
+        };
+        provider.ThrowAfterNextWrite = true;
+        // Interrupt before the first authority marker can be installed.
+        provider.SkipWritesBeforeThrow = 4;
+        provider.BlockWritesAfterThrownResponse = true;
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await repository.PrepareAggregateAsync(abandoned)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.IsType<IOException>(failure.InnerException);
+        provider.BlockWrites = false;
+        return abandoned;
+    }
+
+    private static async Task<ZLinkAggregatePrepareRequest> CreateRuntimeAggregateRequestAsync(
+        ZLinkProviderLocationRepository repository,
+        TimeSpan? targetLease = null
+    )
+    {
         var sourceOwner = await ClaimAsync(repository, "source-owner");
-        var targetOwner = await ClaimAsync(repository, "target-owner");
+        var targetOwner = await ClaimAsync(repository, "target-owner", targetLease);
         var sourceDescriptor = Descriptor("source", sourceOwner);
         var targetDescriptor = Descriptor("target", targetOwner);
         _ = await repository.UpdateMeshNodeAsync(
@@ -484,20 +766,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             new byte[] { 0x92 },
             new byte[] { 0x93 }
         );
-        var abandoned = AggregateRequest([participant], targetDescriptor, targetOwner) with
-        {
-            AggregateId = Guid.Parse("00000000-0000-4000-8000-000000000001"),
-        };
-        provider.ThrowAfterNextWrite = true;
-        // Interrupt after the inventory root is present and before the first authority marker.
-        provider.SkipWritesBeforeThrow = 4;
-        provider.BlockWritesAfterThrownResponse = true;
-        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await repository.PrepareAggregateAsync(abandoned)
-        );
-        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
-        Assert.IsType<IOException>(failure.InnerException);
-        provider.BlockWrites = false;
-        return abandoned;
+        return AggregateRequest([participant], targetDescriptor, targetOwner);
     }
 }
