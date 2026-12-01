@@ -408,13 +408,20 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
               relocation_authority_key (object_ref_t{.kind = fence.kind, .key = fence.key});
             const auto read = co_await _store->read_authority (key);
             const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-            if (!snapshot || !snapshot->aggregate || !snapshot->aggregate->relocation)
+            if (!snapshot || !snapshot->aggregate || !snapshot->aggregate->relocation) {
+                co_await delete_relocation_inventory_after_progress_removal (fence.kind,
+                                                                             fence.relocation);
                 co_return true;
+            }
             const auto &record = *snapshot->aggregate->relocation;
             if (record.relocation_id
-                  != authority_aggregate_codec::wire_uuid (fence.relocation.high,
-                                                           fence.relocation.low)
-                || !source_precommit (record.phase))
+                != authority_aggregate_codec::wire_uuid (fence.relocation.high,
+                                                         fence.relocation.low)) {
+                co_await delete_relocation_inventory_after_progress_removal (fence.kind,
+                                                                             fence.relocation);
+                co_return true;
+            }
+            if (!source_precommit (record.phase))
                 co_return true;
             if (!holds_source_fence (*snapshot, fence.key, fence.relocation, fence.source_owner,
                                      fence.expected_store_version, fence.source_node_routing_id,
@@ -818,15 +825,17 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
           && (!*mutation.replace_aggregate || !(*mutation.replace_aggregate)->relocation);
         auto result = co_await _store->compare_exchange_authority (key, snapshot.store_version,
                                                                    std::move (mutation));
-        if (removes_progress && kind != object_kind_t::actor
-            && std::holds_alternative<authority_stored_t> (result))
-            co_await delete_relocation_inventory_after_progress_removal (relocation);
+        if (removes_progress && std::holds_alternative<authority_stored_t> (result))
+            co_await delete_relocation_inventory_after_progress_removal (kind, relocation);
         co_return result;
     }
 
     task_t<void>
-    delete_relocation_inventory_after_progress_removal (const protocol::relocation_id_t &relocation)
+    delete_relocation_inventory_after_progress_removal (object_kind_t kind,
+                                                        const protocol::relocation_id_t &relocation)
     {
+        if (kind == object_kind_t::actor)
+            co_return;
         const auto fence = sealed_inventory_fence (relocation);
         std::string error;
         try {

@@ -479,6 +479,40 @@ class observed_commit_store_t final : public location_store_t
     location_store_t &inner;
 };
 
+class fail_preparing_authority_store_t final : public location_store_t
+{
+  public:
+    explicit fail_preparing_authority_store_t (location_store_t &store) : inner (store) {}
+
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        return inner.read (std::move (key));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        return inner.scan (std::move (request));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        for (const auto &mutation : request.mutations) {
+            const auto *put = std::get_if<store_put_t> (&mutation);
+            if (!put || !put->key.value.starts_with ("authority"))
+                continue;
+            const auto record = nlohmann::json::parse (put->bytes.begin (), put->bytes.end ());
+            if (!record.at ("aggregate").is_null ()
+                && record.at ("aggregate").at ("relocation").at ("phase") == "preparing") {
+                co_return store_write_conflict_t{};
+            }
+        }
+        co_return co_await inner.write (std::move (request));
+    }
+
+  private:
+    location_store_t &inner;
+};
+
 class ActorAuthorityRelocation : public ::testing::Test
 {
   protected:
@@ -961,6 +995,42 @@ TEST_F (SpotWideAuthorityRelocation, CancellationRemovesSealedProviderInventory)
     EXPECT_FALSE (snapshot.aggregate);
     EXPECT_EQ (snapshot.owner.owner_id, spot_original.owner.owner_id);
     EXPECT_EQ (snapshot.authority_owner_generation, spot_original.authority_owner_generation);
+}
+
+TEST_F (SpotWideAuthorityRelocation, FailedPreparingWriteCancellationRemovesInventory)
+{
+    const auto current =
+      std::get<authority_snapshot_t> (repository.read_authority (spot_key).result ().value ());
+    authority_put_t clear_progress{current.payload};
+    clear_progress.replace_aggregate = std::shared_ptr<const authority_aggregate_t>{};
+    ASSERT_TRUE (std::holds_alternative<authority_stored_t> (
+      repository
+        .compare_exchange_authority (spot_key, current.store_version, std::move (clear_progress))
+        .result ()
+        .value ()));
+    prepare.coordinator.expected_authority_store_version =
+      std::get<authority_snapshot_t> (repository.read_authority (spot_key).result ().value ())
+        .store_version;
+    fail_preparing_authority_store_t failing_store (provider);
+    provider_location_repository_t failing_repository (failing_store);
+    auto failing_authority =
+      std::make_shared<public_authority_store_adapter_t> (failing_repository);
+    const std::vector<object_ref_t> participants{actor, spot};
+    const auto fence = relocation_authority_fence_t::from_prepare (spot, prepare);
+    const auto preparing =
+      failing_authority->begin_source_capture (participants, fence, "t", 4, 1).result ().value ();
+    ASSERT_FALSE (preparing);
+
+    const auto id =
+      authority_aggregate_codec::wire_uuid (prepare.relocation.high, prepare.relocation.low);
+    const auto prefix =
+      "zlink:v11:aggregate-inventory:"
+      + aggregate_inventory::key_suffix (id, aggregate_inventory::sealed_inventory_generation)
+      + ":";
+    EXPECT_GT (count_rows (provider, prefix, [] (const auto &) { return true; }), 0u);
+
+    ASSERT_TRUE (failing_authority->cancel_source_capture (fence).result ().value ());
+    EXPECT_EQ (count_rows (provider, prefix, [] (const auto &) { return true; }), 0u);
 }
 
 TEST_F (SpotWideAuthorityRelocation, AcceptsForeignRepresentativeCaptureWithSteadyMember)
