@@ -43,6 +43,7 @@ from perf_multi_common import (
 from perf_multi_dealer_dealer_server import (
     dealer_dealer_active_poll_timeout_ms,
 )
+from perf_multi_measurement import PHASE_ACTIVE, metric_header
 from perf_multi_reqrep_client import submit_managed_request
 from perf_multi_reqrep_server import submit_reqrep_reply
 from perf_multi_stream_server import classify_control_line, wait_connection_ready_count
@@ -69,6 +70,19 @@ import zlink
 
 
 class PerfMultiRunnerTests(unittest.TestCase):
+    def test_metric_header_returns_only_validated_fields(self):
+        payload = stamp_payload(
+            new_payload(64),
+            phase=PHASE_ACTIVE,
+            run_id=7,
+            seq=11,
+            sent_ts_ns=13,
+        )
+
+        self.assertEqual(metric_header(payload, 64, 7), (PHASE_ACTIVE, 11, 13))
+        self.assertIsNone(metric_header(payload, 64, 8))
+        self.assertIsNone(metric_header(payload, 65, 7))
+
     def test_routed_reply_sender_closes_forwarded_received_envelope(self):
         async def scenario():
             with zlink.create_context() as context:
@@ -349,10 +363,9 @@ class PerfMultiRunnerTests(unittest.TestCase):
             wait_connection_ready_count(monitor, 3, 1000)
         self.assertEqual(wait_event.call_count, 3)
 
-    def test_python_multi_default_io_threads_match_the_c_reference(self):
-        # bindings/c/perf/run_comparison.py:1255 and the C++ runner both default
-        # to 4. Python ran with 1 until the runner alignment in b93b176061.
-        self.assertEqual(PYTHON_MULTI_DEFAULT_IO_THREADS, 4)
+    def test_python_multi_default_io_threads_avoid_gil_contention(self):
+        # PERF_POLICY.md §2.1 gives Python multi the one-thread GIL exception.
+        self.assertEqual(PYTHON_MULTI_DEFAULT_IO_THREADS, 1)
 
     def test_routed_sendsend_clients_recalculate_hwm_before_active_phase(self):
         multi_dir = PERF_DIR / "multi"
@@ -654,12 +667,10 @@ class PerfMultiRunnerTests(unittest.TestCase):
                 return RequestOperation(self)
 
         socket = Socket()
-        logical_parts = (b"payload", b"")
+        logical_payload = b"payload"
 
         async def scenario():
-            submission = submit_managed_request(
-                socket, logical_parts, timeout_s=0.2
-            )
+            submission = submit_managed_request(socket, logical_payload, timeout_s=0.2)
             self.assertIs(await submission.reply, reply)
 
         asyncio.run(scenario())
@@ -684,9 +695,7 @@ class PerfMultiRunnerTests(unittest.TestCase):
                 return RequestOperation()
 
         with self.assertRaises(zlink.SubmitError):
-            submit_managed_request(
-                Socket(), (b"payload", b""), timeout_s=0.2
-            )
+            submit_managed_request(Socket(), b"payload", timeout_s=0.2)
 
     def test_routed_send_waits_for_backpressured_admission_without_retry(self):
         class CompletionPoller:
