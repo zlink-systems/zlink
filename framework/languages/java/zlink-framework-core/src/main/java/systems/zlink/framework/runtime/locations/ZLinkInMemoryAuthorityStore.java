@@ -1058,7 +1058,7 @@ final class ZLinkInMemoryAuthorityStore {
                     if (!ownerLeaseIsLive.test(state.request.targetOwner())) {
                         return completed(ZLinkAggregateCommitResult.STALE);
                     }
-                    if (!aggregateStateIsCurrent(
+                    if (!aggregateStoreVersionsAreCurrent(
                             state.request, representativeKey, representativeStoreVersion)) {
                         return completed(ZLinkAggregateCommitResult.STALE);
                     }
@@ -1841,22 +1841,10 @@ final class ZLinkInMemoryAuthorityStore {
         return increments >= 0 && current <= Long.MAX_VALUE - increments;
     }
 
-    private boolean aggregateStateIsCurrent(
+    private boolean aggregateStoreVersionsAreCurrent(
             ZLinkAggregatePrepareRequest request,
             String representativeKey,
             String representativeStoreVersion) {
-        ZLinkMeshNodeDescriptor target =
-                descriptorLookup.find(
-                        request.targetDescriptor(),
-                        request.targetDescriptorLifecycleGeneration(),
-                        request.targetOwner());
-        if (target == null
-                || target.state()
-                        != systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING
-                || target.objectRole() != ZLinkMeshNodeObjectRole.SERVER
-                || target.placementWeight() <= 0) {
-            return false;
-        }
         for (ZLinkAggregateParticipant participant : request.participants()) {
             Row current = rows.get(participant.authorityKey());
             String expected =
@@ -1864,12 +1852,6 @@ final class ZLinkInMemoryAuthorityStore {
                             ? representativeStoreVersion
                             : participant.casStoreVersion();
             if (current == null || !current.storeVersion.equals(expected)) {
-                return false;
-            }
-            if (participant.ownerTransition() != ZLinkAuthorityGenerationTransition.NEW_OWNER) {
-                continue;
-            }
-            if (!targetSupportsAllocation(request, current.allocation)) {
                 return false;
             }
         }
