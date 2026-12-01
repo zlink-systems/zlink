@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 final class ZLinkInMemoryAggregateCapacityTest {
@@ -330,7 +331,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .toCompletableFuture()
                         .get());
 
-        fixture.targetDescriptorLive.set(false);
+        fixture.targetLive.set(false);
         assertEquals(
                 ZLinkAggregateCommitResult.STALE,
                 fixture.store
@@ -360,6 +361,154 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .get());
         assertEquals(fixture.current.storeVersion(), current(fixture).storeVersion());
         assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+    }
+
+    @Test
+    void aggregateCommitConsumesCapacityAfterTargetDescriptorRemoval() throws Exception {
+        Fixture fixture = fixture();
+        fixture.sourceLive.set(false);
+
+        ZLinkAggregatePrepareRequest request =
+                aggregateRequest(
+                        UUID.randomUUID(),
+                        fixture.current,
+                        fixture.target,
+                        sourceActorPayload(fixture, "actor-1"));
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
+                                .toCompletableFuture()
+                                .get());
+        assertEquals(1, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+
+        assertInstanceOf(
+                ZLinkAggregateAlreadyPrepared.class,
+                fixture.store
+                        .prepareAggregate(
+                                aggregateRequest(
+                                        request.aggregateId(),
+                                        fixture.current,
+                                        fixture.target,
+                                        sourceActorPayload(fixture, "actor-1")),
+                                () -> false)
+                        .toCompletableFuture()
+                        .get());
+        assertInstanceOf(
+                ZLinkAggregateConflict.class,
+                fixture.store
+                        .prepareAggregate(
+                                aggregateRequest(
+                                        request.aggregateId(),
+                                        fixture.current,
+                                        fixture.target,
+                                        new byte[] {9}),
+                                () -> false)
+                        .toCompletableFuture()
+                        .get());
+        assertInstanceOf(
+                ZLinkAggregateConflict.class,
+                fixture.store
+                        .prepareAggregate(
+                                aggregateRequest(
+                                        UUID.randomUUID(),
+                                        fixture.current,
+                                        fixture.target,
+                                        new byte[] {2}),
+                                () -> false)
+                        .toCompletableFuture()
+                        .get());
+
+        fixture.targetDescriptor.set(null);
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED,
+                fixture.store
+                        .commitAggregate(
+                                prepared.fence(),
+                                java.util.List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
+                        .toCompletableFuture()
+                        .get());
+        assertEquals(fixture.target.ownerId(), current(fixture).ownerId());
+        assertEquals(0, fixture.store.activeCapacity(SOURCE_DESCRIPTOR, 7));
+        assertEquals(1, fixture.store.activeCapacity(TARGET_DESCRIPTOR, 9));
+        assertEquals(0, fixture.store.pendingCapacity(TARGET_DESCRIPTOR, 9));
+    }
+
+    @Test
+    void aggregateCommitAllowsTargetDescriptorNewLifecycleAfterPrepare() throws Exception {
+        Fixture fixture = fixture();
+        var request =
+                aggregateRequest(
+                        UUID.randomUUID(),
+                        fixture.current,
+                        fixture.target,
+                        sourceActorPayload(fixture, "actor-1"));
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
+                                .toCompletableFuture()
+                                .get());
+        fixture.targetDescriptor.set(descriptor(TARGET_DESCRIPTOR, 10, fixture.target));
+
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED,
+                fixture.store
+                        .commitAggregate(
+                                prepared.fence(),
+                                List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
+                        .toCompletableFuture()
+                        .get());
+    }
+
+    @Test
+    void aggregateCommitAllowsStoppedTargetDescriptorAfterPrepare() throws Exception {
+        Fixture fixture = fixture();
+        var request =
+                aggregateRequest(
+                        UUID.randomUUID(),
+                        fixture.current,
+                        fixture.target,
+                        sourceActorPayload(fixture, "actor-1"));
+        var prepared =
+                assertInstanceOf(
+                        ZLinkAggregatePrepared.class,
+                        fixture.store
+                                .prepareAggregate(
+                                        withPreparedAttempt(request, fixture.current), () -> false)
+                                .toCompletableFuture()
+                                .get());
+        fixture.targetDescriptor.set(
+                descriptor(
+                        TARGET_DESCRIPTOR,
+                        9,
+                        fixture.target,
+                        systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.STOPPED));
+
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED,
+                fixture.store
+                        .commitAggregate(
+                                prepared.fence(),
+                                List.of(),
+                                () -> false,
+                                fixture.key,
+                                1,
+                                fixture.current.storeVersion())
+                        .toCompletableFuture()
+                        .get());
     }
 
     @Test
@@ -638,7 +787,9 @@ final class ZLinkInMemoryAggregateCapacityTest {
     private static Fixture fixture() throws Exception {
         AtomicBoolean sourceLive = new AtomicBoolean(true);
         AtomicBoolean targetLive = new AtomicBoolean(true);
-        AtomicBoolean targetDescriptorLive = new AtomicBoolean(true);
+        AtomicReference<ZLinkMeshNodeDescriptor> targetDescriptor =
+                new AtomicReference<>(
+                        descriptor(TARGET_DESCRIPTOR, 9, new ZLinkLocationOwnerToken("target", 2)));
         ZLinkLocationOwnerToken source = new ZLinkLocationOwnerToken("source", 1);
         ZLinkLocationOwnerToken target = new ZLinkLocationOwnerToken("target", 2);
         ZLinkInMemoryAuthorityStore store =
@@ -648,14 +799,21 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                 owner.equals(source)
                                         ? sourceLive.get()
                                         : !owner.equals(target) || targetLive.get(),
-                        (descriptor, generation, owner) ->
-                                descriptor.equals(TARGET_DESCRIPTOR) && !targetDescriptorLive.get()
-                                        ? null
-                                        : descriptor(descriptor, generation, owner));
+                        (descriptor, generation, owner) -> {
+                            var current = targetDescriptor.get();
+                            if (descriptor.equals(TARGET_DESCRIPTOR)) {
+                                return current != null
+                                                && current.lifecycleGeneration() == generation
+                                                && current.ownerId().equals(owner.ownerId())
+                                        ? current
+                                        : null;
+                            }
+                            return descriptor(descriptor, generation, owner);
+                        });
         String key = ZLinkAuthorityKeyCodec.actor("actor-1");
         ZLinkAuthoritySnapshot current = createActive(store, key, source);
         return new Fixture(
-                store, key, source, target, current, sourceLive, targetLive, targetDescriptorLive);
+                store, key, source, target, current, sourceLive, targetLive, targetDescriptor);
     }
 
     private static ZLinkAuthoritySnapshot createActive(
@@ -742,6 +900,18 @@ final class ZLinkInMemoryAggregateCapacityTest {
             ZLinkMeshNodeDescriptorKey key,
             long lifecycleGeneration,
             ZLinkLocationOwnerToken owner) {
+        return descriptor(
+                key,
+                lifecycleGeneration,
+                owner,
+                systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING);
+    }
+
+    private static ZLinkMeshNodeDescriptor descriptor(
+            ZLinkMeshNodeDescriptorKey key,
+            long lifecycleGeneration,
+            ZLinkLocationOwnerToken owner,
+            systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState state) {
         return new ZLinkMeshNodeDescriptor(
                 key.meshName(),
                 key.rid(),
@@ -766,7 +936,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         List.of()),
                 new ZLinkActivationConcurrency(0, 128),
                 Optional.empty(),
-                systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING,
+                state,
                 "security",
                 owner.ownerId(),
                 owner.leaseGeneration(),
@@ -787,5 +957,5 @@ final class ZLinkInMemoryAggregateCapacityTest {
             ZLinkAuthoritySnapshot current,
             AtomicBoolean sourceLive,
             AtomicBoolean targetLive,
-            AtomicBoolean targetDescriptorLive) {}
+            AtomicReference<ZLinkMeshNodeDescriptor> targetDescriptor) {}
 }
