@@ -2678,6 +2678,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_async_task.cpp
     "framework-unit;framework-regression;async")
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_async_task)
+  add_zlink_framework_test(
+    test_cpp_framework_observe_until
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_observe_until.cpp
+    "framework-unit;framework-regression;async")
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_coroutine_executor_capture_lifetime
     COMMAND test_cpp_framework_async_task --coroutine-executor-capture-lifetime

@@ -5,6 +5,7 @@
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 
 #include "runtime/execution/task_result.hpp"
+#include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -225,7 +226,28 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         return select_target ();
     };
     while (std::chrono::steady_clock::now () < deadline) {
-        const auto reserved = co_await _location_store->reserve (reserve);
+        auto pending_reservation = _location_store->reserve (reserve);
+        const auto reservation = co_await observe_until (
+          std::move (pending_reservation), deadline, {}, std::chrono::steady_clock::now,
+          [services = *_services, dispatcher = _completion_dispatcher, store = _location_store,
+           failures = _runtime_failures,
+           key = reserve.key] (const object_reserve_result_t &reserved) {
+              if (const auto *winner = std::get_if<object_reserved_t> (&reserved)) {
+                  failures->capture ([&] {
+                      auto aborted = store->abort ({key, winner->fence});
+                      // Keep the Store services and host completion dispatcher through cleanup.
+                      detail::observe_task_terminal (aborted,
+                                                     [services, dispatcher] (const auto &) {
+                                                         (void) services;
+                                                         (void) dispatcher;
+                                                     });
+                  });
+              }
+          });
+        if (!reservation)
+            co_return detail::propagate_failure<actor_create_result_t> (
+              reservation, "Actor reservation timed out");
+        const auto &reserved = reservation.value ();
         if (const auto *existing = std::get_if<object_already_exists_t> (&reserved)) {
             if (auto result = complete_existing (existing->current))
                 co_return std::move (*result);
@@ -292,9 +314,13 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                   std::chrono::duration_cast<std::chrono::milliseconds> (
                     operation_deadline.time_since_epoch ())
                     .count ());
+                const auto remaining = std::max (deadline - std::chrono::steady_clock::now (),
+                                                 std::chrono::steady_clock::duration::zero ());
+                const auto remaining_timeout =
+                  std::chrono::ceil<std::chrono::milliseconds> (remaining);
                 auto remote = co_await await_result (complete_remote_actor_creation (
-                  *source_runtime, target, std::move (command), timeout, actor_id, stable_type,
-                  reserve.key, winner->fence, operation));
+                  *source_runtime, target, std::move (command), remaining_timeout, actor_id,
+                  stable_type, reserve.key, winner->fence, operation));
                 if (!remote)
                     co_return detail::propagate_failure<actor_create_result_t> (
                       remote, "Remote Actor creation failed");
