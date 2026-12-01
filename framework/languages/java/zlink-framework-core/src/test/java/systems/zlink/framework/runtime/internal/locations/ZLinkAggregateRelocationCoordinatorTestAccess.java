@@ -122,6 +122,12 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         handler(coordinator).standaloneCommit = Objects.requireNonNull(interceptor, "interceptor");
     }
 
+    public static void interceptPrepare(
+            ZLinkAggregateRelocationCoordinator coordinator,
+            java.util.function.Supplier<CompletionStage<ZLinkAggregatePrepareResult>> prepare) {
+        handler(coordinator).prepare = Objects.requireNonNull(prepare, "prepare");
+    }
+
     public static void interceptCommit(
             ZLinkAggregateRelocationCoordinator coordinator,
             AggregateCommitInterceptor interceptor) {
@@ -165,6 +171,8 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         private final ZLinkLocationRepository delegate;
         private volatile CommitInterceptor standaloneCommit;
         private volatile AggregateCommitInterceptor commit;
+        private volatile java.util.function.Supplier<CompletionStage<ZLinkAggregatePrepareResult>>
+                prepare;
 
         private volatile ReadInterceptor read;
 
@@ -183,6 +191,10 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
                         (ZLinkAuthorityExpectation) arguments[1],
                         (ZLinkAuthorityNewOwner) arguments[2],
                         (ZLinkStoreCancellation) arguments[3]);
+            }
+            var prepareInterceptor = prepare;
+            if (prepareInterceptor != null && method.getName().equals("prepareAggregate")) {
+                return prepareInterceptor.get();
             }
             var current = commit;
             if (current != null && method.getName().equals("commitAggregate")) {
