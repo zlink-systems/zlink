@@ -70,6 +70,7 @@ abstract class InstanceSpotHostRelocationFixture {
         Room.additionalHandlers = List.of();
         Room.restoreEntered = new CompletableFuture<>();
         Room.targetCreations.set(0);
+        Room.targetClosings.set(0);
         Room.releaseRestore = CompletableFuture.completedFuture(null);
     }
 
@@ -177,6 +178,7 @@ abstract class InstanceSpotHostRelocationFixture {
 
     public static final class Room implements ZLinkInstanceSpot {
         static final AtomicInteger targetCreations = new AtomicInteger();
+        static final AtomicInteger targetClosings = new AtomicInteger();
         static List<Class<?>> additionalHandlers;
         static CompletableFuture<ZLinkInstanceSpotContext> sourceContext;
         static CompletableFuture<Void> closingEntered;
@@ -210,6 +212,7 @@ abstract class InstanceSpotHostRelocationFixture {
                 closingEntered.complete(null);
                 return releaseClose;
             }
+            if (context.nodeRid().equals(TARGET)) targetClosings.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
     }

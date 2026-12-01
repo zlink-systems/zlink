@@ -922,42 +922,44 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         java.util.function.Predicate<
                                                                         InstanceRouteFence>
                                                                 stageIngress) {
-                                                    var existing =
-                                                            instanceSpotActivations.get(
-                                                                    message.route().targetSpotId());
-                                                    // Close can replace the incarnation after the
-                                                    // authority read.
-                                                    var current =
-                                                            existing != null
-                                                                            && existing.context
-                                                                                            .objectGeneration()
-                                                                                    > currentRoute
-                                                                                            .objectGeneration()
-                                                                    ? existing.authorityRouteFence()
-                                                                    : currentRoute;
+                                                    var requested =
+                                                            (InstanceRouteFence) message.route();
                                                     var rejection =
                                                             instanceApplicationAdmissionFailure(
-                                                                    current,
-                                                                    (systems.zlink.framework.runtime
-                                                                                    .internal
-                                                                                    .service
-                                                                                    .ZLinkServiceM6BWireCodec
-                                                                                    .InstanceRouteFence)
-                                                                            message.route(),
+                                                                    currentRoute,
+                                                                    requested,
                                                                     message.followed());
+                                                    if (rejection == null
+                                                            && stageIngress.test(currentRoute)) {
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
+                                                    }
+                                                    // Staging can stop accepting once the
+                                                    // activation is registered and owns the
+                                                    // backlog.
+                                                    var existing =
+                                                            instanceSpotActivations.get(
+                                                                    requested.targetSpotId());
+                                                    // Close can replace the incarnation after the
+                                                    // authority read.
+                                                    if (existing != null
+                                                            && existing.context.objectGeneration()
+                                                                    > currentRoute
+                                                                            .objectGeneration()) {
+                                                        rejection =
+                                                                instanceApplicationAdmissionFailure(
+                                                                        existing
+                                                                                .authorityRouteFence(),
+                                                                        requested,
+                                                                        message.followed());
+                                                    }
                                                     if (rejection != null) {
                                                         received.close();
                                                         return CompletableFuture.failedFuture(
                                                                 rejection);
                                                     }
-                                                    if (existing == null) {
-                                                        return null;
-                                                    }
-                                                    // Staging fixes the queue position while the
-                                                    // activation registry owns the dispatch target.
-                                                    return stageIngress.test(current)
-                                                            ? CompletableFuture.completedFuture(
-                                                                    null)
+                                                    return existing == null
+                                                            ? null
                                                             : existing.admitRoute(received);
                                                 }
                                             }));
@@ -3718,8 +3720,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .registerInstanceIntent(allocation.stableType(), route);
     }
 
-    CompletionStage<Void> registerRelocatedInstanceSpot(ZLinkInstanceSpotActivation activation) {
-        // The Store can route a committed target before its publication continuation runs.
+    CompletionStage<Void> publishRelocatedInstanceSpot(ZLinkInstanceSpotActivation activation) {
         return activation
                 .context
                 .ownerQueue()
@@ -3727,14 +3728,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         () -> {
                             registerInstanceActivation(activation);
                             return null;
-                        });
-    }
-
-    CompletionStage<Void> publishRelocatedInstanceSpot(ZLinkInstanceSpotActivation activation) {
-        startInstanceIdleEviction(activation);
-        return activation
-                .context
-                .confirmReady()
+                        })
+                .thenCompose(ignored -> activation.context.confirmReady())
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
     }
 
@@ -3743,9 +3738,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             recordInstanceCount(activation, 1);
             signalCountChanged();
         }
-    }
-
-    private void startInstanceIdleEviction(ZLinkInstanceSpotActivation activation) {
         activation.startIdleEviction(
                 instanceSpotIdleTimeouts.getOrDefault(
                         activation.context.meshName(), Duration.ZERO));
@@ -3769,7 +3761,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     restoreFirst.apply(activation.backendSpot, admission),
                                     "first record terminal");
                             registerInstanceActivation(activation);
-                            startInstanceIdleEviction(activation);
                             return null;
                         })
                 .thenCompose(
