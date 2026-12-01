@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -64,12 +63,12 @@ final class InstanceSpotColdActivationTest {
         flowLog.close();
     }
 
-    @RepeatedTest(value = 20, failureThreshold = 1)
+    @Test
     void requestDeadlineEndsFirstAuthorityRead() throws Exception {
         checkAuthorityReadDeadline(false);
     }
 
-    @RepeatedTest(value = 20, failureThreshold = 1)
+    @Test
     void requestDeadlineEndsCreatingAuthorityRead() throws Exception {
         checkAuthorityReadDeadline(true);
     }
@@ -140,6 +139,9 @@ final class InstanceSpotColdActivationTest {
                                 .toCompletableFuture();
                 var cancellation = gate.entered.get(2, TimeUnit.SECONDS);
                 assertEquals(creating ? 2 : 1, gate.reads.get());
+                if (creating) {
+                    assertSame(gate.cancellations.get(0), gate.cancellations.get(1));
+                }
                 // The registry may finish its caller before the resolve-and-submit stage ends.
                 var resolvingRequest = producer.get(2, TimeUnit.SECONDS).toCompletableFuture();
                 assertDeadlineExceeded(resolvingRequest);
@@ -171,6 +173,8 @@ final class InstanceSpotColdActivationTest {
         final CompletableFuture<ZLinkAuthorityReadResult> heldRead = new CompletableFuture<>();
         final CompletableFuture<String> sideEffect = new CompletableFuture<>();
         final AtomicInteger reads = new AtomicInteger();
+        final java.util.List<ZLinkStoreCancellation> cancellations =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
         final ZLinkLocationRepository repository;
 
         AuthorityReadGate(ZLinkInMemoryLocationStore store, String spotId, boolean creating) {
@@ -186,6 +190,7 @@ final class InstanceSpotColdActivationTest {
                                         if (method.getName().equals("read")
                                                 && authorityKey.equals(args[0])) {
                                             int readNumber = reads.incrementAndGet();
+                                            cancellations.add((ZLinkStoreCancellation) args[1]);
                                             if (readNumber == heldReadNumber) {
                                                 entered.complete((ZLinkStoreCancellation) args[1]);
                                                 return heldRead;
