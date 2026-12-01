@@ -2,11 +2,13 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <string>
 #include <thread>
 #include <vector>
 
 int main(int argc, char **argv) {
-    if (argc != 8) return 64;
+    if (argc != 8 && argc != 9) return 64;
+    const bool hold_connected = argc == 9 && std::string(argv[8]) == "--hold";
     const bool expected = argv[6][0] == '1';
     std::vector<uint8_t> token(ZLINK_UDP_CONNECT_TOKEN_BYTES);
     std::ifstream f(argv[5], std::ios::binary); f.read(reinterpret_cast<char *>(token.data()), token.size());
@@ -24,6 +26,10 @@ int main(int argc, char **argv) {
             zlink_udp_event event{};
             while (zlink_udp_client_poll(c, &event, 1)) {
                 if (event.type == ZLINK_UDP_CONNECTED) {
+                    if (const char *ready_path = std::getenv("ZLINK_UDP_AUTH_READY_FILE")) {
+                        std::ofstream ready(ready_path, std::ios::binary);
+                        ready.put('1');
+                    }
                     connected = true;
                     if (!sent) {
                         uint8_t reliable[]={'r','l'}, unreliable[]={'u','n'};
@@ -38,7 +44,7 @@ int main(int argc, char **argv) {
                 }
                 zlink_udp_event_release(&event);
             }
-            if (connected && expected && sent && received_mask==3) break;
+            if (connected && expected && sent && received_mask==3 && !hold_connected) break;
             if (rejected) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }

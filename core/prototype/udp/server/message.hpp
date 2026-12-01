@@ -1,4 +1,5 @@
 #pragma once
+#include "../channel/channel.hpp"
 #include "yojimbo.h"
 #include <vector>
 #include <deque>
@@ -9,13 +10,14 @@
 
 namespace zlink_udp {
 static const uint32_t MaxPayloadBytes = 65536;
+static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
 struct PayloadMessage : yojimbo::Message {
     std::vector<uint8_t> bytes;
     template <typename Stream> bool Serialize(Stream &stream) {
         uint32_t size = static_cast<uint32_t>(bytes.size());
         serialize_bits(stream, size, 32);
         if (Stream::IsReading) {
-            if (size > MaxPayloadBytes) return false;
+            if (size > MaxWireBytes) return false;
             bytes.resize(size);
         }
         if (size) serialize_bytes(stream, bytes.data(), size);
@@ -52,6 +54,9 @@ private:
 };
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;
+    c.clientMemory = 1024 * 1024;
+    c.serverGlobalMemory = 10 * 1024 * 1024;
+    c.serverPerClientMemory = 1024 * 1024;
     c.channel[0].type = yojimbo::CHANNEL_TYPE_RELIABLE_ORDERED;
     c.channel[1].type = yojimbo::CHANNEL_TYPE_UNRELIABLE_UNORDERED;
     c.networkSimulator = false; return c;

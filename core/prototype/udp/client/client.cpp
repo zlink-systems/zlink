@@ -1,5 +1,6 @@
 #include "zlink_udp_client.h"
 #include "../../server/message.hpp"
+#include "../channel/channel.hpp"
 #include <boost/asio.hpp>
 #include <array>
 #include <deque>
@@ -25,6 +26,7 @@ struct zlink_udp_client {
     std::unique_ptr<yojimbo::Client> client;
     bool was_connected = false, was_disconnected = false;
     uint64_t client_id;
+    zlink_udp::ChannelLayer channels{[] { return zlink_udp::ChannelClockMilliseconds(); }};
 #ifdef ZLINK_UDP_TEST_HOOKS
     std::string capture_path;
     bool captured = false;
@@ -96,6 +98,8 @@ int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t l
 }
 int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data, size_t len) {
     if (!c || channel < 0 || channel > 1 || (len && !data) || len > zlink_udp::MaxPayloadBytes) return -1;
+    if (channel == 1)
+        return c->channels.QueueUnreliable(0, 0, 0, data, len) ? 0 : -1;
     auto *m = static_cast<zlink_udp::PayloadMessage *>(c->client->CreateMessage(zlink_udp::PayloadMessageType));
     if (!m) return -1;
     try { if (len) m->bytes.assign(data, data + len); }
@@ -105,7 +109,16 @@ int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data,
 int zlink_udp_client_update(zlink_udp_client *c, double time) {
     if (!c) return -1;
     try {
-        c->io.restart(); c->io.poll(); c->client->ReceivePackets(); c->client->AdvanceTime(time); c->client->SendPackets();
+        c->io.restart(); c->io.poll(); c->client->ReceivePackets(); c->client->AdvanceTime(time);
+        bool send_failed = false;
+        c->channels.SendPending([&](const std::vector<uint8_t> &wire) {
+            auto *message = static_cast<zlink_udp::PayloadMessage *>(c->client->CreateMessage(zlink_udp::PayloadMessageType));
+            if (!message) { send_failed = true; return; }
+            message->bytes = wire;
+            c->client->SendMessage(1, message);
+        });
+        if (send_failed) return -1;
+        c->client->SendPackets();
         bool connected = c->client->IsConnected();
         if (connected && !c->was_connected) c->events.push_back({ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0});
         if (!connected && !c->was_disconnected && (c->client->ConnectionFailed() || c->client->IsDisconnected())) {
@@ -114,13 +127,20 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
         }
         c->was_connected = connected;
         for (int channel = 0; c->client->IsConnected() && channel != 2; ++channel) while (auto *base = c->client->ReceiveMessage(channel)) {
-            auto *m = static_cast<zlink_udp::PayloadMessage *>(base); uint8_t *data = nullptr;
-            if (!m->bytes.empty()) {
-                data = static_cast<uint8_t *>(std::malloc(m->bytes.size()));
-                if (!data) { c->client->ReleaseMessage(m); return -1; }
-                std::memcpy(data, m->bytes.data(), m->bytes.size());
+            auto *m = static_cast<zlink_udp::PayloadMessage *>(base);
+            const uint8_t *source = m->bytes.data(); size_t length = m->bytes.size();
+            zlink_udp::UnreliableFrame frame;
+            if (channel == 1) {
+                if (!c->channels.ReceiveUnreliable(source, length, 0, frame)) { c->client->ReleaseMessage(m); continue; }
+                source = frame.body.data(); length = frame.body.size();
             }
-            c->events.push_back({ZLINK_UDP_MESSAGE, 0, channel, data, m->bytes.size()});
+            uint8_t *data = nullptr;
+            if (length) {
+                data = static_cast<uint8_t *>(std::malloc(length));
+                if (!data) { c->client->ReleaseMessage(m); return -1; }
+                std::memcpy(data, source, length);
+            }
+            c->events.push_back({ZLINK_UDP_MESSAGE, 0, channel, data, length});
             c->client->ReleaseMessage(m);
         }
         return 0;

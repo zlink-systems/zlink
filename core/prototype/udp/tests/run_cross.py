@@ -35,7 +35,7 @@ def yojimbo_interop(server, client):
         port = str(sock.getsockname()[1])
     server_proc = subprocess.Popen([server, port], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     client_proc = None
-    deadline = time.monotonic() + 10.0
+    deadline = time.monotonic() + 60.0
     try:
         client_proc = subprocess.Popen([client, port], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         while time.monotonic() < deadline:
@@ -50,11 +50,11 @@ def yojimbo_interop(server, client):
             server_proc.kill()
         client_out = client_proc.communicate(timeout=1)[0]
         server_out = server_proc.communicate(timeout=1)[0]
-        if client_proc.returncode != 0 or "client completed reliable and unreliable round trips" not in client_out:
+        if client_proc.returncode != 0 or "client verified reliable=10000 unreliable_last=10000" not in client_out:
             raise RuntimeError(f"yojimbo client failed ({client_proc.returncode}):\n{client_out}\n{server_out}")
-        if server_proc.returncode != 0 or "server received and replied to both channels" not in server_out:
+        if server_proc.returncode != 0 or "server verified reliable=10000 unreliable=10000" not in server_out:
             raise RuntimeError(f"yojimbo server failed ({server_proc.returncode}):\n{server_out}\n{client_out}")
-        print("PASS yojimbo OpenSSL server <-> sodium client; reliable and unreliable messages round-trip")
+        print("PASS yojimbo OpenSSL server <-> sodium client; reliable=10000 ordered (max frame=65536B), unreliable monotonic/final, simulator loss=5% RTT=80ms")
     finally:
         for proc in (client_proc, server_proc):
             if proc is not None and proc.poll() is None:
@@ -78,6 +78,10 @@ def main():
     result = run([sys.executable, str(source / "tests" / "test_auth.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
                   str(dirs["sodium"] / "udp_auth_probe")], timeout=60)
+    print(result.stdout, end="")
+    result = run([sys.executable, str(source / "tests" / "test_server_capacity.py"),
+                  str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
+                  str(dirs["sodium"] / "udp_auth_probe")], timeout=180)
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_expired_request.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
