@@ -2323,7 +2323,7 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
   const object_ref_t &target,
   const relocation_restore_identity_t &identity,
   const std::function<void ()> &before_actor_join_completion,
-  const std::function<void (result_t<void>)> &actor_join_dispatch_open)
+  const std::function<void ()> &actor_join_dispatch_open)
 {
     relocation_state_commit_t commit;
     const auto preflight = _lane.run_sync ([&, this] {

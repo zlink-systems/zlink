@@ -1505,7 +1505,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     // Location §9.3: accepted replies retain their own rows after dispatch opens.
     const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
     std::function<void ()> before_actor_join_completion;
-    std::function<void (result_t<void>)> actor_join_dispatch_open;
+    std::function<void ()> actor_join_dispatch_open;
     if (normalize_before_join) {
         before_actor_join_completion = [&] {
             try {
@@ -1529,27 +1529,20 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         });
         actor_join_dispatch_open = [weak = weak_from_this (), key,
                                     committed_at = attempt.authority_committed_at,
-                                    kind = attempt.sources.front ().kind] (result_t<void> result) {
+                                    kind = attempt.sources.front ().kind] {
             if (const auto host = weak.lock ()) {
                 try {
-                    std::shared_ptr<task_completion_source_t<void>> failure;
                     const auto opened = host->_relocation_session_terminal_lane.run_sync ([&] {
                         const auto found = host->_relocation_target_attempts.find (key);
                         if (found == host->_relocation_target_attempts.end ()
                             || relocation_target_terminal (found->second)
                             || found->second.phase != relocation_target_phase_t::cutover_received)
                             return false;
-                        if (!result) {
-                            failure = found->second.terminal;
-                            return false;
-                        }
                         found->second.phase = relocation_target_phase_t::dispatch_open;
                         host->set_relocation_finalize_at_on_lane (
                           found->second, std::chrono::steady_clock::now ());
                         return true;
                     });
-                    if (failure)
-                        failure->complete (std::move (result));
                     if (opened) {
                         host->record_relocation_target_resume (kind, committed_at);
                         host->signal_dispatch_activity ();

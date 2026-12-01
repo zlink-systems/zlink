@@ -1514,7 +1514,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
 bool spot_node_runtime_t::commit_relocation_materialization (
   const std::vector<runtime::stateful::object_ref_t> &targets,
   const std::function<void ()> &before_actor_join_completion,
-  const std::function<void (result_t<void>)> &actor_join_dispatch_open)
+  const std::function<void ()> &actor_join_dispatch_open)
 {
     end_relocation_activation_admissions (targets);
     std::vector<std::shared_ptr<spot_context_state_t>> ready;
@@ -1713,7 +1713,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 failed = detail::current_exception_result<void> ();
             }
             if (actor_join_dispatch_open)
-                actor_join_dispatch_open (failed);
+                actor_join_dispatch_open ();
             report_join_failure (std::move (failed));
         };
         auto complete_join = [node = _state, completion_record, fail_commit, report_join_failure,
@@ -1905,7 +1905,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                         framework_error_kind_t::internal_failure,
                                         "Actor Join completion commit failed");
                                   if (dispatch_open)
-                                      dispatch_open (result_t<void>::success ());
+                                      dispatch_open ();
                                   if (!delivered) {
                                       fail_handoff_backlog (node, std::move (*replay),
                                                             &completion.actor);

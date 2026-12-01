@@ -9,6 +9,7 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <memory>
@@ -29,15 +30,16 @@ struct publication_observation_t
     fw::task_completion_source_t<void> release_normalization;
 };
 
-class ActorJoinCallbackPublication : public testing::TestWithParam<std::tuple<bool, bool>>
+class ActorJoinCallbackPublication : public testing::TestWithParam<std::tuple<bool, bool, bool>>
 {
 };
 
 TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
 {
-    const auto [remote, capture_request] = GetParam ();
+    const auto [remote, capture_request, fail_joined] = GetParam ();
     auto evidence = std::make_shared<observations_t> ();
     evidence->hold_join_admission = capture_request;
+    evidence->fail_joined_callback = fail_joined;
     auto store = std::make_shared<observed_location_store_t> ();
     auto repository = std::make_shared<fw::runtime::provider_location_repository_t> (*store);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
@@ -130,6 +132,36 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
           << "Join completion ran before the finishing CAS";
         publication->release_normalization.complete (fw::result_t<void>::success ());
     }
+    const auto authority_is_steady = [&] {
+        auto row = repository->read_authority (key).result ().value ();
+        const auto &snapshot = std::get<fw::authority_snapshot_t> (row);
+        return !snapshot.aggregate || !snapshot.aggregate->relocation;
+    };
+
+    if (fail_joined) {
+        ASSERT_TRUE (evidence->joined_callback_failed.task ().result_for (wait_budget));
+        const auto pending_row = repository->read_authority (key).result ();
+        ASSERT_TRUE (pending_row);
+        const auto &pending = std::get<fw::authority_snapshot_t> (pending_row.value ());
+        const auto finishing = fw::runtime::finishing_relocation (pending);
+        ASSERT_TRUE (finishing);
+        const auto registration =
+          fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ()).front ();
+        const auto native =
+          fw::detail::spot_node_runtime_t (registration->spot_state).native_node ();
+        const auto publication_wait = native
+                                        ->await_relocation_publication (
+                                          pending, std::chrono::steady_clock::now () + wait_budget)
+                                        .result_for (wait_budget);
+        ASSERT_TRUE (publication_wait && *publication_wait);
+        EXPECT_TRUE (host_lifecycle::wait_until (authority_is_steady, wait_budget));
+        const auto rows = store->scan ({fw::runtime::relocation_completion::prefix (finishing->id)})
+                            .result ()
+                            .value ();
+        ASSERT_TRUE (std::holds_alternative<fw::store_scan_page_t> (rows));
+        EXPECT_EQ (std::get<fw::store_scan_page_t> (rows).items.size (), 1u);
+        return;
+    }
 
     const auto callback = publication->at_callback.task ().result_for (wait_budget);
     ASSERT_TRUE (callback && *callback);
@@ -138,11 +170,6 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     const auto finishing = fw::runtime::finishing_relocation (at_callback);
     EXPECT_EQ (finishing.has_value (), remote && capture_request)
       << "Actor authority is finishing at Join completion";
-    const auto authority_is_steady = [&] {
-        auto row = repository->read_authority (key).result ().value ();
-        const auto &snapshot = std::get<fw::authority_snapshot_t> (row);
-        return !snapshot.aggregate || !snapshot.aggregate->relocation;
-    };
 
     if (request) {
         const auto entered = publication->handler_entered.task ().result_for (wait_budget);
@@ -179,12 +206,18 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
 
 INSTANTIATE_TEST_SUITE_P (LocalAndRemote,
                           ActorJoinCallbackPublication,
-                          testing::Combine (testing::Bool (), testing::Bool ()),
+                          testing::Values (std::make_tuple (false, false, false),
+                                           std::make_tuple (false, true, false),
+                                           std::make_tuple (true, false, false),
+                                           std::make_tuple (true, true, false),
+                                           std::make_tuple (true, true, true)),
                           [] (const auto &info) {
                               const bool remote = std::get<0> (info.param);
                               const bool capture_request = std::get<1> (info.param);
+                              const bool fail_joined = std::get<2> (info.param);
                               return std::string (remote ? "Remote" : "Local")
-                                     + (capture_request ? "OneRequest" : "ZeroRequests");
+                                     + (capture_request ? "OneRequest" : "ZeroRequests")
+                                     + (fail_joined ? "JoinCallbackFailure" : "");
                           });
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join
