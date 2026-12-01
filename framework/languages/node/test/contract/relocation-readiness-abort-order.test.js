@@ -231,8 +231,8 @@ for (const failedPhase of ['preparing', 'captured']) {
     assert.deepEqual(
       events,
       failedPhase === 'preparing'
-        ? ['preparing', 'aborted', 'clear', 'rollback']
-        : ['preparing', 'captured', 'aborted', 'clear', 'rollback']
+        ? ['preparing', 'aborted', 'rollback', 'clear']
+        : ['preparing', 'captured', 'aborted', 'rollback', 'clear']
     );
     assert.equal(current.relocation, undefined);
   });

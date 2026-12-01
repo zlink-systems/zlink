@@ -5,8 +5,30 @@ import {
   ZLINK_PROVIDER_MAX_WRITE_BYTES,
   ZLINK_PROVIDER_MAX_WRITE_KEYS,
   type ZLinkStoreCondition,
+  type ZLinkStoreScanItem,
   type ZLinkStoreWriteRequest
 } from '../../contracts/Locations/Stores';
+
+export type VersionedStoreItem = Pick<ZLinkStoreScanItem, 'key'> & {
+  readonly value: Pick<ZLinkStoreScanItem['value'], 'version'>;
+};
+
+export function deleteVersionedStoreItems(
+  items: readonly VersionedStoreItem[],
+  conditions: readonly ZLinkStoreCondition[]
+): ZLinkStoreWriteRequest {
+  return {
+    conditions: [
+      ...conditions,
+      ...items.map(({ key, value }) => ({
+        kind: 'version' as const,
+        key,
+        expected: value.version
+      }))
+    ],
+    mutations: items.map(({ key }) => ({ kind: 'delete' as const, key }))
+  };
+}
 
 export class StoreBatchBoundError extends RangeError {
   constructor(message: string) {
