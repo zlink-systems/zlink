@@ -82,6 +82,7 @@ import {
 } from './provider-write-request';
 import {
   encodeAggregateStorageJson,
+  ZLinkAggregateInventoryConflictError,
   ZLinkAggregateInventoryError,
   ZLinkAggregateInventoryStore,
   type StoredAggregateInventoryEntry
@@ -894,6 +895,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       );
       if (reconciled !== undefined) return reconciled;
     } else {
+      try {
+        await inventory?.write(signal);
+      } catch (error) {
+        if (error instanceof ZLinkAggregateInventoryConflictError) return { kind: 'conflict' };
+        throw error;
+      }
       const claimed = await this.provider.write(
         {
           conditions: [{ kind: 'missing', key: rowKey }],
@@ -916,7 +923,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
     }
     try {
-      await inventory?.write(signal);
+      if (aggregateRead.kind === 'found') await inventory?.write(signal);
       const entries =
         inventory?.entries ??
         (await this.aggregateInventory.read(fence, Buffer.from(digest, 'hex'), signal));
