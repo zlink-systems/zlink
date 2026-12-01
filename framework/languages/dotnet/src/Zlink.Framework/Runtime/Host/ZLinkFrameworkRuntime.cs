@@ -592,12 +592,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal async ValueTask DrainAcceptedTargetAttemptsAsync(CancellationToken cancellationToken)
     {
         var actorDrain = _standaloneActorRelocationRuntime
-            .SealAndDrainTargetAttemptsAsync(cancellationToken)
+            .SealAndDrainTargetAttemptsAsync(CancellationToken.None)
             .AsTask();
         var spotDrain =
             Services
                 .GetService<ZLinkSpotRetireTargetRuntime>()
-                ?.DrainTargetAttemptsAsync(cancellationToken)
+                ?.DrainTargetAttemptsAsync(ForceStopToken)
                 .AsTask()
             ?? Task.CompletedTask;
         await Task.WhenAll(actorDrain, spotDrain).ConfigureAwait(false);

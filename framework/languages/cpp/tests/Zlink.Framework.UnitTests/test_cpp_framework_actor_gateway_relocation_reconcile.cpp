@@ -78,7 +78,8 @@ class fixed_reconcile_authority_store_t final
       zlink::framework::location_owner_token_t = {},
       const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
       const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
-      std::vector<std::byte> = {}) override
+      std::vector<std::byte> = {},
+      std::span<const zlink::framework::store_put_t> = {}) override
     {
         return {};
     }
@@ -765,7 +766,8 @@ int early_zero_generation_leave_waits_for_source_transfer_completion (bool no_fo
           location_owner_token_t = {},
           const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
           const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
-          std::vector<std::byte> = {}) override
+          std::vector<std::byte> = {},
+          std::span<const zlink::framework::store_put_t> = {}) override
         {
             return {};
         }

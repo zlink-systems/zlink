@@ -38,6 +38,8 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#include <process.h>
 #endif
 
 #ifndef ZLINK_FRAMEWORK_HTTP_TEST_HTTP_ENDPOINT
@@ -62,6 +64,13 @@ static_assert (
 namespace
 {
 
+struct observed_logs_t
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<zlink::framework::log_record_t> records;
+};
+
 struct failure_trace_t
 {
     const char *phase = "startup";
@@ -73,6 +82,43 @@ struct failure_trace_t
             std::cerr << "app host test failed during phase: " << phase << '\n';
         }
     }
+};
+
+class app_host_test_temp_directory_t
+{
+  public:
+    app_host_test_temp_directory_t ()
+    {
+#ifdef _WIN32
+        const auto process_id = static_cast<std::uint64_t> (::_getpid ());
+#else
+        const auto process_id = static_cast<std::uint64_t> (::getpid ());
+#endif
+        const auto root = std::filesystem::temp_directory_path ();
+        const auto timestamp = std::chrono::steady_clock::now ().time_since_epoch ().count ();
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            const auto suffix = std::to_string (process_id) + "_" + std::to_string (timestamp) + "_"
+                                + std::to_string (attempt);
+            _path = root / ("zlink_cpp_framework_app_host_" + suffix);
+            if (std::filesystem::create_directory (_path)) {
+                return;
+            }
+        }
+        throw std::filesystem::filesystem_error (
+          "cannot create unique app host test temp directory", root,
+          std::make_error_code (std::errc::file_exists));
+    }
+
+    ~app_host_test_temp_directory_t ()
+    {
+        std::error_code error;
+        std::filesystem::remove_all (_path, error);
+    }
+
+    const std::filesystem::path &path () const noexcept { return _path; }
+
+  private:
+    std::filesystem::path _path;
 };
 
 class blocking_stop_service_t final : public zlink::framework::hosted_service_t
@@ -1698,9 +1744,9 @@ int main (int test_argc, char **test_argv)
         }
     }
 
+    const app_host_test_temp_directory_t app_host_temp_directory;
     auto app = zlink::framework::app_t::create ();
-    const auto config_path =
-      std::filesystem::temp_directory_path () / "zlink_cpp_framework_app.json";
+    const auto config_path = app_host_temp_directory.path () / "zlink_cpp_framework_app.json";
     {
         std::ofstream config (config_path);
         config
@@ -1738,9 +1784,9 @@ int main (int test_argc, char **test_argv)
     if (!missing_required_json_rejected) {
         return 40;
     }
-    const auto log_path = std::filesystem::temp_directory_path () / "zlink_cpp_framework_app.log";
+    const auto log_path = app_host_temp_directory.path () / "zlink_cpp_framework_app.log";
     const auto rotating_log_path =
-      std::filesystem::temp_directory_path () / "zlink_cpp_framework_app_rotating.log";
+      app_host_temp_directory.path () / "zlink_cpp_framework_app_rotating.log";
     std::error_code log_cleanup_error;
     std::filesystem::remove (log_path, log_cleanup_error);
     if (log_cleanup_error) {
@@ -1750,14 +1796,19 @@ int main (int test_argc, char **test_argv)
         std::ofstream existing_rotating_log (rotating_log_path);
         existing_rotating_log << "old";
     }
-    auto observed_logs = std::make_shared<std::vector<zlink::framework::log_record_t>> ();
+    auto observed_logs = std::make_shared<observed_logs_t> ();
     app.logging ()
       .use_console ()
       .use_file (log_path.string ())
       .use_rotating_file (rotating_log_path.string (), {.max_file_size = 1, .max_files = 2})
       .use_callback_sink ([observed_logs] (const zlink::framework::log_record_t &record) {
-          if (record.category == "app-host-test" || record.category == "app-default-logger")
-              observed_logs->push_back (record);
+          if (record.category == "app-host-test" || record.category == "app-default-logger") {
+              {
+                  const std::lock_guard lock (observed_logs->mutex);
+                  observed_logs->records.push_back (record);
+              }
+              observed_logs->changed.notify_all ();
+          }
       })
       .use_async ({.queue_capacity = 128})
       .use_backend (zlink::framework::logging_backend_t::structured)
@@ -1769,13 +1820,27 @@ int main (int test_argc, char **test_argv)
     if (!app.logging ().console_enabled () || app.logging ().level () != "debug") {
         return 6;
     }
-    const auto app_host_log =
-      std::find_if (observed_logs->begin (), observed_logs->end (), [] (const auto &record) {
+    std::vector<zlink::framework::log_record_t> observed_log_snapshot;
+    {
+        std::unique_lock lock (observed_logs->mutex);
+        if (!observed_logs->changed.wait_for (lock, std::chrono::seconds (2), [&] {
+                return std::any_of (observed_logs->records.begin (), observed_logs->records.end (),
+                                    [] (const auto &record) {
+                                        return record.category == "app-host-test"
+                                               && record.message == "startup";
+                                    });
+            })) {
+            return 7;
+        }
+        observed_log_snapshot = observed_logs->records;
+    }
+    const auto app_host_log = std::find_if (
+      observed_log_snapshot.begin (), observed_log_snapshot.end (), [] (const auto &record) {
           return record.category == "app-host-test" && record.message == "startup";
       });
     if (!app.logging ().async_enabled ()
         || app.logging ().backend () != zlink::framework::logging_backend_t::structured
-        || app.logging ().file_paths ().empty () || app_host_log == observed_logs->end ()
+        || app.logging ().file_paths ().empty () || app_host_log == observed_log_snapshot.end ()
         || app_host_log->fields.empty () || app_host_log->fields.front ().key != "node"
         || app.logging ().captured_records ().empty ()) {
         return 7;
@@ -2357,9 +2422,17 @@ int main (int test_argc, char **test_argv)
     provider.get_required<zlink::framework::logger_factory_t> ()
       .create ("app-default-logger")
       .info ("resolved");
-    if (std::none_of (observed_logs->begin (), observed_logs->end (), [] (const auto &record) {
-            return record.category == "app-default-logger";
-        })) {
+    bool default_logger_observed = false;
+    {
+        std::unique_lock lock (observed_logs->mutex);
+        default_logger_observed =
+          observed_logs->changed.wait_for (lock, std::chrono::seconds (2), [&] {
+              return std::any_of (
+                observed_logs->records.begin (), observed_logs->records.end (),
+                [] (const auto &record) { return record.category == "app-default-logger"; });
+          });
+    }
+    if (!default_logger_observed) {
         return 42;
     }
 

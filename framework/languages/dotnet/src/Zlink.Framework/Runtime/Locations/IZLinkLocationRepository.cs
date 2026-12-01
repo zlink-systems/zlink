@@ -167,6 +167,14 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<bool> ReplacePreparedAggregateAttemptAsync(
+        ZLinkAggregateFence fence,
+        ZLinkAuthorityKey representative,
+        string expectedStoreVersion,
+        ZLinkAuthorityRelocation relocation,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(false);
+
     ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken = default
@@ -175,7 +183,8 @@ internal interface IZLinkLocationRepository
     ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
     ) =>
         acceptedReplies.Count == 0
             ? CommitAggregateAsync(fence, cancellationToken)
@@ -193,11 +202,6 @@ internal interface IZLinkLocationRepository
         Guid relocationId,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
-
-    ValueTask<ZLinkAggregateCommitResult> CommitAggregateForRecoveryAsync(
-        ZLinkAggregateFence fence,
-        CancellationToken cancellationToken = default
-    ) => CommitAggregateAsync(fence, cancellationToken);
 
     ValueTask<ZLinkAggregateAbortResult> AbortAggregateAsync(
         ZLinkAggregateFence fence,

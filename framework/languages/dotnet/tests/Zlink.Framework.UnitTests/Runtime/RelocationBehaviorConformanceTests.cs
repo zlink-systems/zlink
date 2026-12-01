@@ -3421,6 +3421,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+        await WaitUntilAsync(() =>
+            sourceState.Handoff._lane.RunAsync(() => sourceState.Handoff._frames.Count != 0)
+        );
         Assert.False(saved.IsCompleted);
         trace.ReleaseJoinHandler.TrySetResult();
         _ = await join.WaitAsync(TimeSpan.FromSeconds(15));
@@ -5072,6 +5076,9 @@ internal sealed class CanonicalRelocationTransportProbe
             )
             .AggregateId;
     private int _targetRollbackDestroyCount;
+    private int _activeRollbackDestroyCallbacks;
+    internal int ActiveRollbackDestroyCallbacks =>
+        Volatile.Read(ref _activeRollbackDestroyCallbacks);
     private int _targetPrepareCallCount;
     private int _targetAbortCallCount;
 
@@ -5403,19 +5410,29 @@ internal sealed class CanonicalRelocationTransportProbe
         CancellationToken cancellationToken
     )
     {
-        var attempt = Interlocked.Increment(ref _targetRollbackDestroyCount);
-        TargetRollbackDestroyStarted.TrySetResult();
-        if (attempt == 2)
-            RetriedTargetRollbackDestroyStarted.TrySetResult();
-        await (
-            attempt == 2 && _holdRetriedTargetRollbackDestroy
-                ? ReleaseRetriedTargetRollbackDestroy.Task
-                : ReleaseTargetRollbackDestroy.Task
-        ).WaitAsync(cancellationToken);
-        await transport.DestroyActorAsync(actor, timeout, cancellationToken).ConfigureAwait(false);
-        TargetRollbackDestroyCompleted.TrySetResult();
-        if (attempt == 2)
-            RetriedTargetRollbackDestroyCompleted.TrySetResult();
+        Interlocked.Increment(ref _activeRollbackDestroyCallbacks);
+        try
+        {
+            var attempt = Interlocked.Increment(ref _targetRollbackDestroyCount);
+            TargetRollbackDestroyStarted.TrySetResult();
+            if (attempt == 2)
+                RetriedTargetRollbackDestroyStarted.TrySetResult();
+            await (
+                attempt == 2 && _holdRetriedTargetRollbackDestroy
+                    ? ReleaseRetriedTargetRollbackDestroy.Task
+                    : ReleaseTargetRollbackDestroy.Task
+            ).WaitAsync(cancellationToken);
+            await transport
+                .DestroyActorAsync(actor, timeout, cancellationToken)
+                .ConfigureAwait(false);
+            TargetRollbackDestroyCompleted.TrySetResult();
+            if (attempt == 2)
+                RetriedTargetRollbackDestroyCompleted.TrySetResult();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeRollbackDestroyCallbacks);
+        }
     }
 
     private static TaskCompletionSource Signal() =>

@@ -508,6 +508,25 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
+    public boolean handleReadyInstanceSpot(
+            ZLinkInternalMeshNode.PeerAuthorityFence source,
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            Supplier<byte[]> acceptedJournalRecord,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            Runnable release,
+            Runnable admitted) {
+        return handleSpotIngress(
+                instanceIngress(route.spotFence()),
+                source,
+                acceptedJournalRecord,
+                reply,
+                failure,
+                release,
+                admitted);
+    }
+
+    @Override
     public boolean handleInstanceSpotFollow(
             Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
                     sourceAuthority,
@@ -515,17 +534,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             byte[] metadata,
             byte[] payload,
             Consumer<Throwable> failure) {
-        var route = follow.target();
-        var ingress =
-                new IngressRoute(
-                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
-                        route.spotId(),
-                        route.spotGeneration(),
-                        route.targetNodeRid(),
-                        route.targetNodeGeneration(),
-                        route.authorityOwnerGeneration(),
-                        route.ownerLeaseGeneration(),
-                        true);
+        var ingress = instanceIngress(follow.target());
         for (TargetStage target : stages.values()) {
             var participant =
                     ingress.participant(target.request(), null, target.authority() != null);
@@ -571,6 +580,18 @@ final class ZLinkUserSpotRetireTargetEndpoint
             return true;
         }
         return false;
+    }
+
+    private static IngressRoute instanceIngress(ZLinkServiceM6BWireCodec.SpotRouteFence route) {
+        return new IngressRoute(
+                ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                route.spotId(),
+                route.spotGeneration(),
+                route.targetNodeRid(),
+                route.targetNodeGeneration(),
+                route.authorityOwnerGeneration(),
+                route.ownerLeaseGeneration(),
+                true);
     }
 
     @Override
@@ -620,6 +641,24 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         route.authorityOwnerGeneration(),
                         route.ownerLeaseGeneration(),
                         header.request() && header.messageFollowHopCount() == 0);
+        return handleSpotIngress(
+                ingress,
+                source,
+                acceptedJournalRecord,
+                reply,
+                failure,
+                () -> parts.forEach(Message::close),
+                admitted);
+    }
+
+    private boolean handleSpotIngress(
+            IngressRoute ingress,
+            ZLinkInternalMeshNode.PeerAuthorityFence source,
+            Supplier<byte[]> acceptedJournalRecord,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            Runnable release,
+            Runnable admitted) {
         for (TargetStage target : stages.values()) {
             var participant =
                     ingress.participant(target.request(), source, target.authority() != null);
@@ -629,7 +668,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     target.staged(), acceptedJournalRecord, reply, failure, confirmation)) {
                 return false;
             }
-            parts.forEach(Message::close);
+            release.run();
             confirmIngress(
                     target.authority(),
                     target.request(),

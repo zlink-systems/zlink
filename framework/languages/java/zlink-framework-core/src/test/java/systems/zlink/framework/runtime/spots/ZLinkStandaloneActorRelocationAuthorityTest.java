@@ -196,6 +196,44 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
         assertEquals("committed", after.relocation().phase());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void standaloneCommitAllowsTargetLivenessToEndWhenCapacityIsAvailable(
+            boolean inMemoryAuthority) {
+        var fixture = standaloneAuthorityFixture(inMemoryAuthority);
+        var prepared = prepareStandalone(fixture);
+        var request = prepared.request();
+        var target =
+                descriptor(
+                        request.targetDescriptor().rid(),
+                        request.targetDescriptorLifecycleGeneration(),
+                        request.targetOwner(),
+                        "target-entry",
+                        systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.STOPPED,
+                        2);
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                fixture.locations()
+                        .updateMeshNode(target, ZLinkLocationWriteIntent.RENEW)
+                        .toCompletableFuture()
+                        .join()
+                        .status());
+
+        var published =
+                new ZLinkAggregateRelocationCoordinator(fixture.locations())
+                        .commit(prepared, List.of(), OPEN)
+                        .toCompletableFuture()
+                        .join();
+
+        var after = readActorAuthority(fixture);
+        assertEquals(request.targetOwner().ownerId(), after.ownerId());
+        assertEquals(request.targetDescriptor(), after.allocation().descriptor());
+        assertEquals(
+                published.targetOwnerGenerations().get(fixture.authorityKey()),
+                after.authorityOwnerGeneration());
+        assertEquals("committed", after.relocation().phase());
+    }
+
     private static void republishTargetDescriptor(
             ZLinkLocationRepository locations,
             ZLinkAggregateRelocationCoordinator.Request request) {

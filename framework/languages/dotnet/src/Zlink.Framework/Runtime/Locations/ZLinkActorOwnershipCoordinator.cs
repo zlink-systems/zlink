@@ -1243,13 +1243,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         CancellationToken cancellationToken = default
     )
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var canonical = actorId;
         var release = await _lane
             .RunAsync(() =>
             {
                 if (!_actors.TryGetValue(canonical, out var tracked))
                     return null;
+                cancellationToken.ThrowIfCancellationRequested();
                 TaskCompletionSource? releaseCompletion = null;
                 if (tracked.ReleaseTask is null)
                 {

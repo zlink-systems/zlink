@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -181,6 +182,35 @@ void report_stateful_dispatch_error (
             // Spec 26 §6: optional diagnostic metadata must not replace the
             // original dispatch exception already retained by this event.
         }
+        return event;
+    });
+}
+
+void report_local_admission_drop (const dispatch_options_t &options,
+                                  const local_application_dispatch_t &dispatch,
+                                  bool has_admitted,
+                                  std::string_view reason) noexcept
+{
+    if (has_admitted
+        || (dispatch.record.kind != record_kind_t::spot_send
+            && dispatch.record.kind != record_kind_t::actor_send))
+        return;
+    detail::dispatch_error_reporter_t (options).report_lazy ([&] {
+        const bool actor = is_actor_application (dispatch.record.kind);
+        message_dispatch_error_event_t event{
+          .surface =
+            actor ? dispatch_error_surface_t::spot_actor : dispatch_error_surface_t::spot_route,
+          .message_kind =
+            actor ? dispatch_message_kind_t::actor_send : dispatch_message_kind_t::send,
+          .reason = dispatch_error_reason_t::shutdown,
+          .action = dispatch_error_action_t::drop,
+          .source_rid = dispatch.record.source_node_rid.to_string (),
+          .error_type = "unavailable",
+          .error_message = std::string (reason)};
+        if (actor && dispatch.record.actor_route)
+            event.actor_id = dispatch.record.actor_route->actor_id;
+        else if (!actor && dispatch.record.spot_route)
+            event.spot_id = dispatch.record.spot_route->spot_id;
         return event;
     });
 }
@@ -824,7 +854,6 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
         throw std::invalid_argument ("framework public host dispatch callback is required");
     const auto now = mesh::service_liveness_registry_t::clock_t::now ();
     (void) co_await _relocation_wire->retry_terminal_relays (now);
-    (void) _relocation_wire->reap_terminal_tombstones (now);
     (void) _transport->tick_liveness (now);
     std::size_t count = 0;
     count += co_await dispatch_user_spot_operations ();
@@ -963,6 +992,20 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
 task_t<bool> public_host_runtime_t::notify_stateful_owner (const stateful::object_ref_t &object)
 {
     try {
+        if (object.kind == stateful::object_kind_t::instance_spot) {
+            return [] (std::shared_ptr<public_host_runtime_t> self,
+                       stateful::object_ref_t owner) -> task_t<bool> {
+                const auto [locate, resume] =
+                  co_await self->_lifecycle_configuration_lane.run_task (
+                    [&] { return std::pair{self->_relocation_gate, self->_relocation_resume}; });
+                if (!locate || !resume)
+                    co_return false; // Standalone dispatch claims the same queue on its next turn.
+                auto gate = co_await locate (owner);
+                if (!gate)
+                    co_return false;
+                co_return co_await self->dispatch_stateful_owner (owner, resume, std::move (gate));
+            }(shared_from_this (), object);
+        }
         if (object.kind != stateful::object_kind_t::actor)
             return task_t<bool> (result_t<bool>::success (false));
         return _transport->mailbox ().notify_stateful_ready (
@@ -1006,7 +1049,7 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
                                               std::move (claim.stable_type), dispatch);
     };
     try {
-        if (!restoring)
+        if (!gate)
             return continue_task<bool> (
               _stateful_dispatch->try_claim_async (object), [deliver] (claim_t claim) {
                   return task_t<bool> (result_t<bool>::success (deliver (claim)));
@@ -1015,7 +1058,7 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
     catch (...) {
         return task_t<bool> (detail::current_exception_result<bool> ());
     }
-    // Restoring: the prefix enters the FIFO before the seal is released.
+    // Import the ordered replay prefix into the Spot gate.
     return [] (public_host_runtime_t *self, const stateful::object_ref_t &object,
                decltype (deliver) deliver, std::shared_ptr<runtime::serial_execution_queue_t> gate,
                std::shared_ptr<stateful::relocation_seal_binding_t> restoring) -> task_t<bool> {
@@ -1023,7 +1066,8 @@ task_t<bool> public_host_runtime_t::dispatch_stateful_owner (
         for (;;) {
             auto claim = co_await self->_stateful_dispatch->try_claim_async (object);
             if (claim.error != stateful::stateful_error_t::none || !claim.delivery) {
-                (void) co_await gate->release_relocation_seal (std::move (restoring));
+                if (restoring)
+                    (void) co_await gate->release_relocation_seal (std::move (restoring));
                 co_return dispatched;
             }
             dispatched = deliver (claim) || dispatched;
@@ -1091,6 +1135,11 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 owner.owner_kind = owner_kind_t::spot;
                 record.kind = record_kind_t::spot_request;
                 break;
+            case protocol::frozen_record_kind_t::instance_spot_activation:
+                owner.owner_kind = owner_kind_t::spot;
+                record.kind =
+                  delivery->request ? record_kind_t::spot_request : record_kind_t::spot_send;
+                break;
             default:
                 throw protocol::service_wire_error_t ("unsupported stateful application record");
         }
@@ -1101,14 +1150,9 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             owner.spot_id = object.key;
         }
         auto application_record = delivery->application_record;
-        auto parts = with_accepted_application (
-          delivery->turn,
-          [] (protocol::frozen_record_kind_t, const protocol::application_payload_t &application) {
-              return protocol::decode_application_parts (application);
-          },
-          capture_flow ());
         const auto sequence = delivery->turn.sequence;
-        {
+        const auto adopt = [&] (auto &&decode_parts, auto &&assign_payload) {
+            auto parts = decode_parts ();
             if (application_record && application_record->admission.durable ()) {
                 auto previous = std::move (application_record);
                 application_record = std::make_shared<runtime::serial_application_record_t> ();
@@ -1120,7 +1164,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 application_record = std::make_shared<runtime::serial_application_record_t> ();
             }
             application_record->admission.jobs = _options.mesh.application_jobs;
-            application_record->payload () = std::move (delivery->turn);
+            assign_payload (*application_record, parts);
             application_record->transferred = [weak = weak_from_this (), owner = delivery->owner,
                                                sequence] {
                 if (const auto host = weak.lock ()) {
@@ -1144,7 +1188,38 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 }
             };
             record.application_record = application_record;
-        }
+            return parts;
+        };
+        auto parts = with_accepted_application (
+          delivery->turn,
+          [&] (protocol::frozen_record_kind_t kind,
+               const protocol::application_payload_t &application) {
+              if (kind != protocol::frozen_record_kind_t::instance_spot_activation)
+                  return adopt ([&] { return protocol::decode_application_parts (application); },
+                                [&] (auto &accepted, const auto &) {
+                                    accepted.payload () = std::move (delivery->turn);
+                                });
+              return adopt (
+                [&] {
+                    auto payload = messaging::decode_instance_spot_application (
+                                     application,
+                                     delivery->request ? messaging::message_kind_t::request
+                                                       : messaging::message_kind_t::command,
+                                     capture_flow ())
+                                     .value ();
+                    for (const auto &entry : frozen.instance_metadata)
+                        payload.header.metadata.insert_or_assign (entry.key, entry.value);
+                    return messaging::envelope_codec_t{}
+                      .encode_raw_body_parts (payload.header, std::move (payload.body))
+                      .take_items ();
+                },
+                [&] (auto &accepted, const auto &parts) {
+                    accepted.set_frozen_invocation (std::move (delivery->turn),
+                                                    parts.front ().copy (),
+                                                    {parts.back ().copy (), {}});
+                });
+          },
+          capture_flow ());
         delivery->turn = {};
         delivery->turn.sequence = sequence;
         delivery->application_record.reset ();
@@ -2198,10 +2273,13 @@ void public_host_runtime_t::admit_local_application (
     auto register_supply = waiter ? &application_job_queue_t::register_request_supply
                                   : &application_job_queue_t::register_supply;
     auto registration = (_options.mesh.application_jobs.get ()->*register_supply) (
-      [weak, waiter = pending, application,
+      [weak, waiter = pending, application, dispatch_options = _local_drop_dispatch_options,
        admitted] (std::optional<application_job_queue_t::permit_t> reserved) mutable {
           auto waiting = std::move (waiter);
           if (!reserved) {
+              report_local_admission_drop (*dispatch_options, *application,
+                                           static_cast<bool> (admitted),
+                                           "application queue stopped before admission");
               if (admitted)
                   admitted->complete (
                     result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -2210,6 +2288,9 @@ void public_host_runtime_t::admit_local_application (
           }
           auto host = weak.lock ();
           if (!host) {
+              report_local_admission_drop (*dispatch_options, *application,
+                                           static_cast<bool> (admitted),
+                                           "application owner closed before admission");
               if (admitted)
                   admitted->complete (
                     result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -2217,9 +2298,12 @@ void public_host_runtime_t::admit_local_application (
               return;
           }
           application->application_permit = std::move (*reserved);
-          auto publish = [weak, waiting, application, admitted] () mutable {
+          auto publish = [weak, waiting, application, admitted, dispatch_options] () mutable {
               auto host = weak.lock ();
               if (!host || !host->_transport->started ()) {
+                  report_local_admission_drop (*dispatch_options, *application,
+                                               static_cast<bool> (admitted),
+                                               "application owner closed before admission");
                   if (admitted)
                       admitted->complete (
                         result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -2245,10 +2329,14 @@ void public_host_runtime_t::admit_local_application (
           };
           if (host->_local_dispatch_completion_lane.is_on_lane ())
               publish ();
-          else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))
-                   && admitted)
-              admitted->complete (result_t<void>::failure (framework_error_kind_t::unavailable,
-                                                           "application admission lane closed"));
+          else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))) {
+              report_local_admission_drop (*dispatch_options, *application,
+                                           static_cast<bool> (admitted),
+                                           "application admission lane closed");
+              if (admitted)
+                  admitted->complete (result_t<void>::failure (
+                    framework_error_kind_t::unavailable, "application admission lane closed"));
+          }
       },
       application_job_queue_t::origin_t::local);
     *pending = std::move (registration.waiter);

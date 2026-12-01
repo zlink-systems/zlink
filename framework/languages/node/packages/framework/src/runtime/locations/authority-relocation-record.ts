@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { decodeRoutingId, routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from './authority-key-codec';
@@ -71,13 +72,56 @@ export function isPreparedAuthorityRelocation(
 
 export function commitAuthorityRelocation(
   relocation: AuthorityRelocation | undefined,
-  aggregateId: string
+  aggregateId: string,
+  targetAttemptGeneration?: bigint
 ): AuthorityRelocation | undefined {
-  if (!isPreparedAuthorityRelocation(relocation, aggregateId)) return undefined;
+  if (
+    !isPreparedAuthorityRelocation(relocation, aggregateId) ||
+    (targetAttemptGeneration !== undefined &&
+      relocation.target?.attemptGeneration !== targetAttemptGeneration)
+  )
+    return undefined;
   return {
     ...relocation,
     phase: 'committed'
   };
+}
+
+/** Replaces only the representative's same-target Prepared attempt. */
+export function replaceAuthorityRelocationAttempt(
+  current: AuthorityRelocation | undefined,
+  replacement: AuthorityRelocation | undefined
+): AuthorityRelocation | undefined {
+  // The same request stays the same request in any phase.
+  if (isDeepStrictEqual(current, replacement)) return current;
+  if (
+    current?.phase !== 'prepared' ||
+    replacement?.phase !== 'prepared' ||
+    replacement.relocationId !== current.relocationId ||
+    current.target === null ||
+    replacement.target === null ||
+    (replacement.target.attemptGeneration !== current.target.attemptGeneration &&
+      replacement.target.attemptGeneration !== current.target.attemptGeneration + 1n) ||
+    current.source.nodeRid !== replacement.source.nodeRid ||
+    current.source.nodeGeneration !== replacement.source.nodeGeneration ||
+    current.source.ownerId !== replacement.source.ownerId ||
+    current.source.ownerLeaseGeneration !== replacement.source.ownerLeaseGeneration ||
+    current.target.nodeRid !== replacement.target.nodeRid ||
+    current.target.nodeGeneration !== replacement.target.nodeGeneration ||
+    current.target.ownerId !== replacement.target.ownerId ||
+    current.target.ownerLeaseGeneration !== replacement.target.ownerLeaseGeneration ||
+    current.coordinator.nodeRid !== replacement.coordinator.nodeRid ||
+    current.coordinator.nodeGeneration !== replacement.coordinator.nodeGeneration ||
+    current.coordinator.ownerId !== replacement.coordinator.ownerId ||
+    current.coordinator.ownerLeaseGeneration !== replacement.coordinator.ownerLeaseGeneration ||
+    current.coordinator.expectedStoreVersion !== replacement.coordinator.expectedStoreVersion ||
+    current.sourceInventorySha256 !== replacement.sourceInventorySha256 ||
+    current.applicationVersion !== replacement.applicationVersion
+  )
+    return undefined;
+  return replacement.target.attemptGeneration === current.target.attemptGeneration
+    ? current
+    : replacement;
 }
 
 /** NewOwner validates the prepared identity and the payload published for it. */

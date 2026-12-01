@@ -122,6 +122,11 @@ internal abstract record ZLinkAuthorityMutation
     internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
     internal bool ClearRelocation { get; init; }
 
+    internal bool MatchesRelocationToRemove(ZLinkAuthoritySnapshot current) =>
+        !ClearRelocation
+        || Relocation is null
+        || Relocation.RelocationId == current.Relocation?.RelocationId;
+
     internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? ApplyRelocation(
         ZLinkAuthoritySnapshot current
     ) => ClearRelocation ? null : Relocation ?? current.Relocation;
@@ -385,13 +390,14 @@ internal sealed record ZLinkAggregatePrepareRequest(
 )
 {
     internal ZLinkAuthorityRelocation? Relocation { get; init; }
-    internal bool ClearRelocation { get; init; }
-
-    internal ZLinkAuthorityRelocation? ApplyRelocation(ZLinkAuthorityRelocation? current) =>
-        ClearRelocation ? null : Relocation ?? current;
 }
 
 internal readonly record struct ZLinkAggregateFence(Guid AggregateId, ulong AggregateGeneration);
+
+internal readonly record struct ZLinkAggregateCommitAttempt(
+    ZLinkAuthorityKey RepresentativeKey,
+    ulong Generation
+);
 
 internal abstract record ZLinkAggregatePrepareResult
 {

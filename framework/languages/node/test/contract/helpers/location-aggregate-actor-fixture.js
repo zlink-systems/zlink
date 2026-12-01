@@ -5,6 +5,7 @@ const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../../packages/framework/dist/internal');
 const { aggregateDescriptor } = require('./location-aggregate-fixture');
+let nextActorCreationOperation = 1n;
 
 async function registerAggregateActorNode(repository, node, ownerId, stableType, ttl = 60_000) {
   const claimed = await repository.claimOwnerLease(ownerId, ttl);
@@ -66,7 +67,7 @@ async function createReadyActor(repository, actorId, stableType, target, readyPa
         operation: {
           sourceNodeRid: target.nodeRid,
           sourceNodeGeneration: target.nodeLifecycleGeneration,
-          operationId: { high: 1n, low: reserved.creating.objectGeneration }
+          operationId: { high: nextActorCreationOperation++, low: reserved.creating.objectGeneration }
         },
         terminalEnvelope: Buffer.from('created'),
         operationDeadline: new Date(Date.now() + 60_000)

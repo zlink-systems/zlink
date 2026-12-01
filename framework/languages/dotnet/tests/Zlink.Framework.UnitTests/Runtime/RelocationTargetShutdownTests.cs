@@ -355,12 +355,11 @@ public sealed partial class RelocationBehaviorConformanceTests
                 settlement.Release.TrySetResult();
                 await cutover!.WaitAsync(TimeSpan.FromSeconds(5));
                 await settlement.Settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                // Location runtime §10: a definitive conflict is also settlement.
-                // The observed Draining descriptor precedes this delayed Spot CAS, so
-                // the provider rejects its target placement. Response-loss tests
-                // instead apply the CAS before seal and confirm it with a read.
+                // Location runtime §9.1: the target owner lease and capacity
+                // determine commit; a Draining descriptor does not invalidate it.
+                // Response-loss tests apply the CAS before seal and confirm it with a read.
                 if (spot && order == 1)
-                    Assert.Equal(ZLinkAggregateCommitResult.Stale, settlement.CommitResult);
+                    Assert.Equal(ZLinkAggregateCommitResult.Committed, settlement.CommitResult);
                 else
                     Assert.True(
                         settlement.CommitResult
@@ -471,10 +470,11 @@ public class ShutdownSettlementRepository : DispatchProxy
                     ZLinkAggregateFence fence,
                     IReadOnlyList<ZLinkRelocationCompletionEntry> replies,
                     CancellationToken cancellationToken,
+                    ZLinkAggregateCommitAttempt attempt,
                 ]
         )
             return CommitAsync(
-                () => _inner.CommitAggregateAsync(fence, replies, cancellationToken),
+                () => _inner.CommitAggregateAsync(fence, replies, cancellationToken, attempt),
                 cancellationToken
             );
         if (method.Name == nameof(IZLinkLocationRepository.ReadAuthorityAsync))

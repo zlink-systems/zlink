@@ -125,6 +125,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                         expectedStoreVersion,
                         StringComparison.Ordinal
                     )
+                    || !mutation.MatchesRelocationToRemove(current)
                     || IsAuthorityInPreparedAggregate(key)
                 )
                 {
@@ -256,6 +257,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 if (needsOwner)
                 {
                     var targetAllocation = put.TargetAllocation!;
+                    var targetDescriptorExists = _meshNodes.Rows.TryGetValue(
+                        ZLinkLocationKeyCodec.EncodeMeshNodeKey(targetAllocation.Descriptor),
+                        out var targetDescriptor
+                    );
                     if (
                         targetAllocation.ObjectKind != current.Allocation.ObjectKind
                         || !StringComparer.Ordinal.Equals(
@@ -263,16 +268,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                             current.Allocation.StableType
                         )
                         || targetAllocation.Capacity != current.Allocation.Capacity
-                        || !TryGetEligibleTarget(
-                            targetAllocation.Descriptor,
-                            targetAllocation.DescriptorLifecycleGeneration,
-                            requiredOwner,
-                            targetAllocation.ObjectKind,
-                            targetAllocation.StableType,
-                            now,
-                            out var targetDescriptor,
-                            requireNewPlacementEligibility: false
-                        )
+                        || !targetDescriptorExists
                     )
                     {
                         return new ZLinkAuthorityCompareExchangeResult.Conflict(
@@ -1014,19 +1010,33 @@ internal sealed partial class ZLinkInMemoryLocationStore
         return _lane.RunAsync<ZLinkAggregatePrepareResult>(() =>
         {
             var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
+            var representative = Representative(request.Participants);
             if (_authorityAggregates.TryGetValue(fence, out var existing))
             {
-                return
-                    (existing.Status is AggregateStatus.Prepared or AggregateStatus.Committed)
-                    && AggregateRequestsEqual(existing.Request, request)
-                    ? new ZLinkAggregatePrepareResult.AlreadyPrepared(fence)
-                    {
-                        TargetAuthorityOwnerGenerations = existing.TargetAuthorityOwnerGenerations,
-                    }
-                    : new ZLinkAggregatePrepareResult.Conflict();
+                var current = _authorities.GetValueOrDefault(representative.Key.Value);
+                if (
+                    existing.Status is AggregateStatus.Aborted
+                    || !AggregateRequestsEqual(existing.Request, request)
+                    || (
+                        request.Relocation is not null
+                        || current?.Relocation?.RelocationId == fence.AggregateId
+                    )
+                        && !ReconcileAggregateAttempt(
+                            existing,
+                            representative,
+                            current,
+                            request.Relocation
+                        )
+                )
+                    return new ZLinkAggregatePrepareResult.Conflict();
+                return new ZLinkAggregatePrepareResult.AlreadyPrepared(fence)
+                {
+                    TargetAuthorityOwnerGenerations = existing.TargetAuthorityOwnerGenerations,
+                };
             }
             if (
-                request.Participants.Any(participant =>
+                !ZLinkAuthorityRelocation.IsInitialAggregateAttempt(request.Relocation)
+                || request.Participants.Any(participant =>
                     !_authorities.TryGetValue(participant.Key.Value, out var current)
                     || current.StoreVersion != participant.ExpectedStoreVersion
                 )
@@ -1081,9 +1091,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner
                         ? checked((ulong)Next(ref _authorityOwnerGeneration))
                         : current.AuthorityOwnerGeneration;
+                if (request.Relocation is { } relocation)
+                    _authorities[participant.Key.Value] = current with { Relocation = relocation };
             }
             _authorityAggregates[fence] = new AggregateState(
-                CloneAggregateRequest(request),
+                CloneAggregateRequest(request with { Relocation = null }),
                 AggregateStatus.Prepared,
                 targetAuthorityOwnerGenerations
             );
@@ -1115,7 +1127,8 @@ internal sealed partial class ZLinkInMemoryLocationStore
     public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
     )
     {
         ArgumentNullException.ThrowIfNull(acceptedReplies);
@@ -1127,7 +1140,19 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 || aggregate.Status == AggregateStatus.Aborted
             )
                 return ZLinkAggregateCommitResult.Stale;
-            if (aggregate.Status == AggregateStatus.Committed)
+            var representative = Representative(aggregate.Request.Participants);
+            var committed = aggregate.Status == AggregateStatus.Committed;
+            if (
+                attempt.HasValue && attempt.Value.RepresentativeKey != representative.Key
+                || !ZLinkAuthorityRelocation.MatchesAggregateCommitAttempt(
+                    _authorities.GetValueOrDefault(representative.Key.Value)?.Relocation,
+                    fence.AggregateId,
+                    attempt?.Generation,
+                    committed
+                )
+            )
+                return ZLinkAggregateCommitResult.Stale;
+            if (committed)
                 return ZLinkAggregateCommitResult.AlreadyCommitted;
 
             if (_authorityRevision > long.MaxValue - aggregate.Request.Participants.Count)
@@ -1171,14 +1196,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 replyRows.Add(row);
             }
             var now = _time.GetUtcNow();
-            if (
-                !MatchesLiveTarget(
-                    aggregate.Request.TargetDescriptor,
-                    aggregate.Request.TargetDescriptorLifecycleGeneration,
-                    aggregate.Request.TargetOwner,
-                    now
-                )
-            )
+            if (!MatchesLiveOwnerLease(aggregate.Request.TargetOwner, now))
                 return ZLinkAggregateCommitResult.Stale;
 
             var participants = aggregate.Request.Participants;
@@ -1210,7 +1228,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 {
                     StoreVersion = Next(ref _authorityRevision).ToString(),
                     Payload = committedPayloads[index],
-                    Relocation = aggregate.Request.ApplyRelocation(current.Relocation),
+                    Relocation =
+                        current.Relocation is { } relocation
+                        && relocation.RelocationId == fence.AggregateId
+                            ? relocation.ProjectCommitted()
+                            : current.Relocation,
                     AuthorityOwnerGeneration = changesOwner
                         ? aggregate.TargetAuthorityOwnerGenerations[participant.Key]
                         : current.AuthorityOwnerGeneration,
@@ -1443,6 +1465,63 @@ internal sealed partial class ZLinkInMemoryLocationStore
             && aggregate.Request.Participants.Any(participant => participant.Key == key)
         );
 
+    private static ZLinkAggregateParticipant Representative(
+        IReadOnlyList<ZLinkAggregateParticipant> participants
+    ) =>
+        participants[
+            ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(participants, static p => p.Key)
+        ];
+
+    public ValueTask<bool> ReplacePreparedAggregateAttemptAsync(
+        ZLinkAggregateFence fence,
+        ZLinkAuthorityKey representative,
+        string expectedStoreVersion,
+        ZLinkAuthorityRelocation relocation,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _lane.RunAsync(() =>
+        {
+            if (
+                !_authorityAggregates.TryGetValue(fence, out var aggregate)
+                || aggregate.Status != AggregateStatus.Prepared
+                || !_authorities.TryGetValue(representative.Value, out var current)
+                || current.StoreVersion != expectedStoreVersion
+            )
+                return false;
+            var participant = Representative(aggregate.Request.Participants);
+            return participant.Key == representative
+                && ReconcileAggregateAttempt(aggregate, participant, current, relocation);
+        });
+    }
+
+    private bool ReconcileAggregateAttempt(
+        AggregateState aggregate,
+        ZLinkAggregateParticipant representative,
+        ZLinkAuthoritySnapshot? current,
+        ZLinkAuthorityRelocation? requested
+    )
+    {
+        if (
+            !ZLinkAuthorityRelocation.TryReconcilePreparedAttempt(
+                current?.Relocation,
+                requested,
+                out var replacement
+            )
+        )
+            return false;
+        if (replacement is null)
+            return true;
+        if (
+            aggregate.Status != AggregateStatus.Prepared
+            || current!.StoreVersion != representative.ExpectedStoreVersion
+        )
+            return false;
+        _authorities[representative.Key.Value] = current with { Relocation = replacement };
+        return true;
+    }
+
     private bool AggregateCapacityMatchesParticipants(
         ZLinkAggregatePrepareRequest request,
         IReadOnlyList<ZLinkAggregateParticipant> relocating
@@ -1607,8 +1686,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             || left.TargetDescriptorLifecycleGeneration != right.TargetDescriptorLifecycleGeneration
             || left.Capacity != right.Capacity
             || left.AllowPreparingTarget != right.AllowPreparingTarget
-            || left.Relocation != right.Relocation
-            || left.ClearRelocation != right.ClearRelocation
             || !left.InventoryDigest.Span.SequenceEqual(right.InventoryDigest.Span)
             || left.Participants.Count != right.Participants.Count
         )

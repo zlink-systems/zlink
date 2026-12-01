@@ -293,8 +293,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
 
             normalization.Release.TrySetResult();
-            Assert.Equal(
-                ZLinkAggregateCommitResult.Committed,
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
                 await normalization.Settled.Task.WaitAsync(timeout)
             );
             Assert.Equal(opened, await spots.FindAsync(spotId));
@@ -341,16 +340,13 @@ public class SpotWideNormalizationGate : DispatchProxy
     private (ulong ObjectGeneration, RoutingId TargetRid)? _sourceReadTarget;
     private int _sourceReadClaimed;
     private ZLinkAuthorityKey? _actorNormalizationKey;
-    private Guid? _actorNormalizationAggregateId;
     private int _failActorNormalization;
-    private int _actorNormalizationPrepareCount;
-    private ZLinkAggregatePrepareRequest? _firstActorNormalizationPrepare;
+    private (string StoreVersion, ZLinkAuthorityMutation.Put Mutation)? _firstActorNormalization;
 
     internal TaskCompletionSource<(
-        ZLinkAggregatePrepareRequest First,
-        ZLinkAggregatePrepareRequest Second
-    )> SecondActorNormalizationPrepare { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (string StoreVersion, ZLinkAuthorityMutation.Put Mutation) First,
+        (string StoreVersion, ZLinkAuthorityMutation.Put Mutation) Second
+    )> SecondActorNormalization { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal Guid? NormalizationAggregateId { get; set; }
 
@@ -363,11 +359,11 @@ public class SpotWideNormalizationGate : DispatchProxy
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Release { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal TaskCompletionSource<ZLinkAggregateCommitResult> Settled { get; } =
+    internal TaskCompletionSource<ZLinkAuthorityCompareExchangeResult> Settled { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource NormalizationFailed { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal TaskCompletionSource<ZLinkAggregateCommitResult> NormalizationRetried { get; } =
+    internal TaskCompletionSource<ZLinkAuthorityCompareExchangeResult> NormalizationRetried { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal void FailNextActorNormalization(ZLinkAuthorityKey actorKey)
@@ -403,44 +399,55 @@ public class SpotWideNormalizationGate : DispatchProxy
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
-        var actorNormalizationPrepare =
-            method!.Name == nameof(IZLinkLocationRepository.PrepareAggregateAsync)
-            && args![0] is ZLinkAggregatePrepareRequest prepare
-            && prepare.ClearRelocation
-            && _actorNormalizationKey is { } actorKey
-            && prepare.Participants.Any(participant => participant.Key == actorKey);
-        if (actorNormalizationPrepare && args![0] is ZLinkAggregatePrepareRequest request)
-        {
-            _actorNormalizationAggregateId = request.AggregateId;
-            if (Interlocked.Increment(ref _actorNormalizationPrepareCount) == 1)
-                _firstActorNormalizationPrepare = request;
-            else if (_firstActorNormalizationPrepare is { } first)
-                SecondActorNormalizationPrepare.TrySetResult((first, request));
-        }
         if (
-            method.Name == nameof(IZLinkLocationRepository.CommitAggregateForRecoveryAsync)
-            && args![0] is ZLinkAggregateFence normalizationFence
-            && normalizationFence.AggregateId == _actorNormalizationAggregateId
+            method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
+            && args![0] is ZLinkAuthorityKey key
+            && args[1] is string version
+            && args[2]
+                is ZLinkAuthorityMutation.Put
+                {
+                    ClearRelocation: true,
+                    Relocation: { } relocation,
+                } mutation
         )
         {
-            if (Interlocked.Exchange(ref _failActorNormalization, 0) != 0)
+            var cancellationToken = (CancellationToken)args[3]!;
+            if (_actorNormalizationKey == key)
             {
-                NormalizationFailed.TrySetResult();
-                return ValueTask.FromException<ZLinkAggregateCommitResult>(
-                    new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        "Injected SPOT normalization CAS unavailability.",
-                        ZLinkRetryAdvice.RetryAfterBackoff
-                    )
-                );
+                if (Interlocked.Exchange(ref _failActorNormalization, 0) != 0)
+                {
+                    _firstActorNormalization = (version, mutation);
+                    NormalizationFailed.TrySetResult();
+                    return ValueTask.FromException<ZLinkAuthorityCompareExchangeResult>(
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "Injected SPOT normalization CAS unavailability.",
+                            ZLinkRetryAdvice.RetryAfterBackoff
+                        )
+                    );
+                }
+                if (_firstActorNormalization is { } first)
+                {
+                    SecondActorNormalization.TrySetResult((first, (version, mutation)));
+                    return ObserveNormalizationRetryAsync(
+                        _store.CompareExchangeAuthorityAsync(
+                            key,
+                            version,
+                            mutation,
+                            cancellationToken
+                        )
+                    );
+                }
             }
-            if (NormalizationFailed.Task.IsCompleted)
-                return ObserveNormalizationRetryAsync(
-                    _store.CommitAggregateForRecoveryAsync(
-                        normalizationFence,
-                        (CancellationToken)args[1]!
-                    )
-                );
+            if (
+                _sourceReadTarget is null
+                && _actorNormalizationKey is null
+                && (
+                    NormalizationAggregateId is null
+                    || NormalizationAggregateId == relocation.RelocationId
+                )
+            )
+                return NormalizeAsync(key, version, mutation, cancellationToken);
         }
         if (
             method!.Name == nameof(IZLinkLocationRepository.ReadAuthorityAsync)
@@ -449,13 +456,6 @@ public class SpotWideNormalizationGate : DispatchProxy
             && !ReleaseLocalFence.Task.IsCompleted
         )
             return ReadBeforeLocalFenceAsync(spot, (CancellationToken)args[1]!);
-        if (
-            _sourceReadTarget is null
-            && method.Name == nameof(IZLinkLocationRepository.CommitAggregateForRecoveryAsync)
-            && args![0] is ZLinkAggregateFence fence
-            && (NormalizationAggregateId is null || NormalizationAggregateId == fence.AggregateId)
-        )
-            return CommitNormalizationAsync(fence, (CancellationToken)args[1]!);
         try
         {
             var result = method.Invoke(_store, args);
@@ -497,8 +497,8 @@ public class SpotWideNormalizationGate : DispatchProxy
         return result;
     }
 
-    private async ValueTask<ZLinkAggregateCommitResult> ObserveNormalizationRetryAsync(
-        ValueTask<ZLinkAggregateCommitResult> commit
+    private async ValueTask<ZLinkAuthorityCompareExchangeResult> ObserveNormalizationRetryAsync(
+        ValueTask<ZLinkAuthorityCompareExchangeResult> commit
     )
     {
         var result = await commit;
@@ -506,14 +506,21 @@ public class SpotWideNormalizationGate : DispatchProxy
         return result;
     }
 
-    private async ValueTask<ZLinkAggregateCommitResult> CommitNormalizationAsync(
-        ZLinkAggregateFence fence,
+    private async ValueTask<ZLinkAuthorityCompareExchangeResult> NormalizeAsync(
+        ZLinkAuthorityKey key,
+        string version,
+        ZLinkAuthorityMutation.Put mutation,
         CancellationToken cancellationToken
     )
     {
         Entered.TrySetResult();
         await Release.Task.WaitAsync(cancellationToken);
-        var result = await _store.CommitAggregateForRecoveryAsync(fence, cancellationToken);
+        var result = await _store.CompareExchangeAuthorityAsync(
+            key,
+            version,
+            mutation,
+            cancellationToken
+        );
         Settled.TrySetResult(result);
         return result;
     }

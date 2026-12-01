@@ -254,9 +254,16 @@ export class ZLinkInMemoryLocationStore
 
   async commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
-    return this.authority.commitAggregate(fence, signal);
+    return this.authority.commitAggregate(
+      fence,
+      signal,
+      targetAttemptGeneration,
+      representativeAuthorityKey
+    );
   }
 
   async abortAggregate(
