@@ -69,7 +69,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     private int _reconciliationRunning;
     private TaskCompletionSource _reconciliationWake = NewReconciliationWake();
 
-    internal int ActiveStageCount => _staged.Values.OfType<TargetStage>().Count();
+    internal IReadOnlyList<TargetStage> ActiveStages =>
+        _staged.Values.OfType<TargetStage>().ToArray();
+
+    internal int ActiveStageCount => ActiveStages.Count;
 
     internal int TerminalTombstoneCount => _staged.Values.OfType<TargetStageTombstone>().Count();
 
