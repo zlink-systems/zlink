@@ -34,6 +34,8 @@ import java.util.zip.CRC32C;
  * §4.2) — no store round-trip.
  */
 public final class ZLinkAggregateRelocationCoordinator {
+    private static final java.util.logging.Logger LOGGER =
+            java.util.logging.Logger.getLogger(ZLinkAggregateRelocationCoordinator.class.getName());
     private static final ZLinkStoreCancellation NEVER_CANCELLED = () -> false;
 
     final ZLinkLocationRepository authorityStore;
@@ -871,15 +873,8 @@ public final class ZLinkAggregateRelocationCoordinator {
             String ownerId,
             long ownerLeaseGeneration,
             ZLinkStoreCancellation cancellation) {
-        return sourceTerminal(
-                        primary,
-                        fence.aggregateId(),
-                        ownerId,
-                        ownerLeaseGeneration,
-                        null,
-                        cancellation)
-                .thenCompose(
-                        ignored -> authorityStore.deleteAggregateInventory(fence, cancellation));
+        return startSourceProgressClear(
+                primary, fence.aggregateId(), ownerId, ownerLeaseGeneration, cancellation, fence);
     }
 
     public CompletionStage<Void> clearStandaloneSourceProgress(
@@ -888,8 +883,38 @@ public final class ZLinkAggregateRelocationCoordinator {
             String ownerId,
             long ownerLeaseGeneration,
             ZLinkStoreCancellation cancellation) {
-        return sourceTerminal(
-                primary, relocationId, ownerId, ownerLeaseGeneration, null, cancellation);
+        return startSourceProgressClear(
+                primary, relocationId, ownerId, ownerLeaseGeneration, cancellation, null);
+    }
+
+    private CompletionStage<Void> startSourceProgressClear(
+            ExpectedParticipant primary,
+            UUID relocationId,
+            String ownerId,
+            long ownerLeaseGeneration,
+            ZLinkStoreCancellation cancellation,
+            ZLinkAggregateFence inventoryFence) {
+        CompletionStage<Void> clear =
+                sourceTerminal(
+                        primary, relocationId, ownerId, ownerLeaseGeneration, null, cancellation);
+        if (inventoryFence != null) {
+            clear =
+                    clear.thenCompose(
+                            ignored ->
+                                    authorityStore.deleteAggregateInventory(
+                                            inventoryFence, cancellation));
+        }
+        clear.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) {
+                        LOGGER.log(
+                                java.util.logging.Level.WARNING,
+                                "Best-effort source progress cleanup failed for relocation "
+                                        + relocationId,
+                                failure);
+                    }
+                });
+        return CompletableFuture.completedFuture(null);
     }
 
     private CompletionStage<Void> sourceTerminal(
