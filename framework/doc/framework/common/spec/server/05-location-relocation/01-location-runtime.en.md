@@ -1899,6 +1899,14 @@ aggregate record `committed` or `aborted` without an inventory root treats clean
 finds the aggregate record `preparing` or `prepared` without its root or a page treats the records as
 corrupt.
 
+**Whoever removes the progress info also deletes an inventory left without an aggregate record.** After the §8.1
+progress-info removal change succeeds, if the relocation has no aggregate record (it was cancelled after the inventory
+was written at seal and before the aggregate record was written), the remover deletes the page and participant change
+records of the same `(aggregateId, aggregateGeneration)` first and then the inventory root. If that runtime is still
+writing these records, it deletes them after the writes finish. Records left because the process ended first or a delete
+failed are kept as they are. No runtime uses the inventory of a relocation that has no progress info, and there is no
+scan, timer, or expiry that finds and deletes the leftover records.
+
 ## 9. Restore, Completion Records, and Their Relationship to the Store
 
 Queue stopping, the number of concurrent moves, payload composition, and timer/Session
@@ -2108,6 +2116,8 @@ Explicit cancellation before the relay-ready reply is accepted follows this orde
 6. The source starts accepting new work again.
 
 The source must not accept new work before the cleanup above finishes.
+The §8.1 change that removes the progress info from the Location Store, and the inventory cleanup that follows it
+(§8.3), are not part of the order above and are not conditions for the source to accept new work.
 
 After relay-ready, source resumption follows a successful `Preserve` fence under
 [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).

@@ -1182,6 +1182,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<bool> dispatch_bound_session_send (const mesh::service_mailbox_record_t &record);
 
     host_options_t _options;
+    // A local admission can report a drop after the host is gone; its callbacks share
+    // this one immutable copy instead of copying the options for every record.
+    const std::shared_ptr<const dispatch_options_t> _local_drop_dispatch_options{
+      std::make_shared<const dispatch_options_t> (_options.mesh.dispatch)};
     instance_spot_metrics_t _instance_activation_metrics{_options.mesh.descriptor.mesh_name};
     std::function<bool ()> _flow_capture;
     detail::delay_owner_t *_delay_owner = nullptr;

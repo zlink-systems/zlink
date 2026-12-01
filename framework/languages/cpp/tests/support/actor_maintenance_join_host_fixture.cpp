@@ -57,6 +57,32 @@ class room_state_t final : public fw::spot_relocation_adapter_t<room_t>
     }
 };
 
+class gated_actor_relocation_t final : public fw::actor_relocation_adapter_t<actor_t>
+{
+  public:
+    fw::task_t<std::vector<std::byte>> capture (actor_t &actor, std::stop_token) override
+    {
+        co_await hold (actor.observations->actor_capture);
+        co_return std::vector<std::byte>{std::byte{1}};
+    }
+
+    fw::task_t<void>
+    restore (actor_t &actor, std::vector<std::byte> payload, std::stop_token) override
+    {
+        EXPECT_EQ (payload, std::vector<std::byte>{std::byte{1}});
+        co_await hold (actor.observations->actor_restore);
+    }
+
+  private:
+    static fw::task_t<void> hold (std::shared_ptr<actor_relocation_gate_t> gate)
+    {
+        if (gate) {
+            gate->entered.complete (fw::result_t<void>::success ());
+            co_await gate->release.task ();
+        }
+    }
+};
+
 release_callbacks_t::~release_callbacks_t ()
 {
     {
@@ -210,8 +236,12 @@ void configure (host_t &host,
                 factory.set_stable_type_limit (spot_limit);
         })
       .add_actor_factory<actor_t, factory_t> (
-        actor_type, std::make_shared<factory_t> (observations),
-        [] (auto &factory) { factory.recreate_on_relocation (); });
+        actor_type, std::make_shared<factory_t> (observations), [observations] (auto &factory) {
+            if (observations->actor_capture || observations->actor_restore)
+                factory.template preserve_state_with<gated_actor_relocation_t> ();
+            else
+                factory.recreate_on_relocation ();
+        });
     for (const auto &registration :
          fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ()))
         registration->spot_state->handler_invocation_for_tests =
