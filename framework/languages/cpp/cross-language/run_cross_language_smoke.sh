@@ -133,7 +133,7 @@ REDIS_CONTAINERS=()
 RESULTS=()
 
 stop_all() {
-  local container pid
+  local container pid keep_redis="${1:-no}"
   # Location Store must remain available until every role has finished teardown.
   for pid in "${PIDS[@]}"; do
     kill "$pid" >/dev/null 2>&1 || true
@@ -142,6 +142,7 @@ stop_all() {
     wait "$pid" >/dev/null 2>&1 || true
   done
   PIDS=()
+  [[ "${keep_redis}" == "keep-redis" ]] && return 0
   for container in "${REDIS_CONTAINERS[@]}"; do
     docker rm -f "${container}" >/dev/null 2>&1 || true
   done
@@ -188,6 +189,7 @@ if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "java-cross" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "user-spot-join-java-node" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "actor-destroy" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission" ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission-queue" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != actor-join-sealed-remote-* ]] \
   && [[ ! -x "${CPP_HOST}" ]]; then
   echo "cross-language host is missing: ${CPP_HOST}" >&2
@@ -251,6 +253,20 @@ start_cpp() {
   PIDS+=("$!")
 }
 
+# The login admission stages run the built TestHost DLL directly.
+start_login_dotnet_host() {
+  local name="$1"
+  shift
+  local dll="${ZLINK_DOTNET_TEST_HOST_DLL:-${DOTNET_TEST_HOST%/*}/bin/Debug/net8.0/Zlink.Framework.TestHost.dll}"
+  if [[ ! -f "${dll}" ]]; then
+    echo "Build ${DOTNET_TEST_HOST} or set ZLINK_DOTNET_TEST_HOST_DLL" >&2
+    return 1
+  fi
+  dotnet "${dll}" "$@" --ready-file "${RUN_DIR}/${name}.ready" \
+    --stop-file "${RUN_DIR}/${name}.stop" >"${RUN_DIR}/${name}.log" 2>&1 &
+  PIDS+=("$!")
+}
+
 start_dotnet() {
   local name="$1"
   shift
@@ -307,18 +323,27 @@ wait_for_ready() {
   local file="$1"
   local timeout_seconds="${2:-60}"
   local pid="${3:-}"
+  local started=$SECONDS state exit_code pid_entry
+  local -a remaining_pids=()
   local deadline=$((SECONDS + timeout_seconds))
   while ((SECONDS < deadline)); do
     if [[ -f "${file}" ]]; then
       return 0
     fi
-    if [[ -n "${pid}" ]] && ! kill -0 "${pid}" 2>/dev/null; then
-      echo "host exited before writing ready file ${file}" >&2
+    state="$(ps -o stat= -p "${pid}" 2>/dev/null || true)"
+    if [[ -n "${pid}" ]] && { ! kill -0 "${pid}" 2>/dev/null || [[ "${state}" == Z* ]]; }; then
+      exit_code=0
+      wait "${pid}" >/dev/null 2>&1 || exit_code=$?
+      for pid_entry in "${PIDS[@]}"; do
+        [[ "${pid_entry}" == "${pid}" ]] || remaining_pids+=("${pid_entry}")
+      done
+      PIDS=("${remaining_pids[@]}")
+      echo "host exited before writing ready file ${file} pid=${pid} exit=${exit_code} elapsed=$((SECONDS - started))s" >&2
       return 1
     fi
     sleep 0.2
   done
-  echo "timed out waiting for ready file ${file}" >&2
+  echo "timed out waiting for ready file ${file} pid=${pid:-unknown} elapsed=$((SECONDS - started))s" >&2
   return 1
 }
 
@@ -2369,6 +2394,11 @@ case "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" in
     stage_login_admission
     exit 0
     ;;
+  login-admission-queue)
+    source "${SCRIPT_DIR}/login_admission_queue.sh"
+    stage_login_admission_queue
+    exit 0
+    ;;
   outage-relocation-node-dotnet-descriptor-first|outage-relocation-node-dotnet-cas-first|\
   outage-relocation-dotnet-java-descriptor-first|outage-relocation-dotnet-java-cas-first|\
   outage-relocation-java-cpp-descriptor-first|outage-relocation-java-cpp-cas-first|\
@@ -2655,6 +2685,9 @@ stage_dotnet_source_java_target_remote_actor_create
 source "${SCRIPT_DIR}/login_admission.sh"
 stage_login_admission
 RESULTS+=("login admission: C++/.NET/Java/Node servers x (wire probe + four connectors)")
+source "${SCRIPT_DIR}/login_admission_queue.sh"
+stage_login_admission_queue
+RESULTS+=("login admission queue: cross-language server x connector matrix")
 
 for result in "${RESULTS[@]}"; do
   echo "ok - ${result}"
