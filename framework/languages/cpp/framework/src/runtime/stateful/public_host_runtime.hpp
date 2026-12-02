@@ -1264,10 +1264,21 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       const std::function<void (const std::vector<std::uint8_t> &)> &reconcile);
     using relocation_attempt_key_t = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
     task_t<std::optional<stateful::accepted_record_authority_t>>
-    accept_committed_actor_request (stateful::accepted_record_authority_query_t query,
+    accept_committed_actor_message (stateful::accepted_record_authority_query_t query,
                                     live_location_reader_t &sources) const;
     struct relocation_target_attempt_t;
     task_t<bool> try_finalize_relocation_target (relocation_attempt_key_t key);
+    void start_relocation_target_finalize (relocation_attempt_key_t key);
+    task_t<bool>
+    accept_relocated_instance_spot_send (const protocol::instance_spot_activation_header_t &header,
+                                         const std::optional<std::vector<std::uint8_t>> &metadata,
+                                         const zlink::message_t &payload,
+                                         const std::vector<std::uint8_t> &peer,
+                                         std::uint64_t peer_generation);
+    static protocol::frozen_application_record_t
+    freeze_ready_instance_spot (const protocol::instance_activation_recovery_t &command,
+                                protocol::request_source_fence_t source,
+                                bool capture_flow);
     bool normalize_relocation_target (const relocation_target_attempt_t &attempt);
     task_t<bool> finish_relocation_target (relocation_attempt_key_t key,
                                            const relocation_target_attempt_t &attempt,

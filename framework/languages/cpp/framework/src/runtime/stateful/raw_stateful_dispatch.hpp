@@ -53,7 +53,7 @@ struct accepted_record_authority_query_t
     // Packet address fence; target remains the exact native mailbox owner.
     std::uint64_t requested_authority_owner_generation = 0;
     std::uint64_t requested_object_generation = 0;
-    bool direct_request = false;
+    bool direct_actor_message = false;
 };
 
 struct accepted_record_authority_t
@@ -195,7 +195,8 @@ class raw_stateful_dispatch_t
     task_t<stateful_error_t> stage_relocated (
       const object_ref_t &owner,
       turn_record_t turn,
-      std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal);
+      std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
+      const relocation_restore_identity_t *temporary = nullptr);
     task_t<bool>
     complete_relocated_source_async (const object_ref_t &owner,
                                      std::uint64_t sequence,

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_host_relocation_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -431,7 +432,7 @@ static void verify_same_target_activation_order (
               .result ()
               .value ();
         });
-        const auto batch_status = batch.wait_for (1s);
+        const auto batch_status = batch.wait_for (fw::test::spot_host_relocation::wait_budget);
         EXPECT_EQ (std::future_status::ready, batch_status);
         EXPECT_TRUE (next_ready_preparation.task ().await_ready ());
         next_ready_preparation.complete (fw::result_t<void>::success ());

@@ -409,6 +409,9 @@ class raw_mesh_node_owner_t
                                       protocol::application_payload_t application_payload,
                                       std::chrono::milliseconds timeout,
                                       foundation::operation_registry_t::callback_t callback);
+    task_t<bool> relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
+                                           std::optional<std::vector<std::uint8_t>> metadata,
+                                           protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_follow (const protocol::instance_spot_activation_header_t &source,
                                const protocol::spot_route_fence_t &target,

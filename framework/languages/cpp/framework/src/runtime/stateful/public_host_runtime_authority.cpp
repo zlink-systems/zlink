@@ -408,10 +408,10 @@ public_host_runtime_t::accepted_record_authority (
             && query.requested_object_generation == query.target.object_generation
             && query.requested_authority_owner_generation
                  != query.target.authority_owner_generation) {
-            if (query.direct_request && owner && _local_lease_observation && sources
+            if (query.direct_actor_message && owner && _local_lease_observation && sources
                 && query.requested_authority_owner_generation
                      > query.target.authority_owner_generation)
-                return accept_committed_actor_request (std::move (query), *sources);
+                return accept_committed_actor_message (std::move (query), *sources);
             throw detail_make_boundary_exception (detail::boundary_error_t::stale_generation,
                                                   "accepted target fence is stale");
         }
@@ -492,7 +492,7 @@ public_host_runtime_t::accepted_record_authority (
 }
 
 task_t<std::optional<stateful::accepted_record_authority_t>>
-public_host_runtime_t::accept_committed_actor_request (
+public_host_runtime_t::accept_committed_actor_message (
   stateful::accepted_record_authority_query_t query, live_location_reader_t &sources) const
 {
     auto expected = query.target;
@@ -2123,9 +2123,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
           });
         return output;
     };
-    const auto decode_current_authority = [] (const authority_read_result_t &read) {
+    const auto decode_current_authority =
+      [] (const authority_read_result_t &read) -> std::optional<instance_spot_authority_payload_t> {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-        return snapshot ? decode_instance_spot_authority_payload (snapshot->payload) : std::nullopt;
+        if (!snapshot)
+            return std::nullopt;
+        if (auto state = decode_instance_spot_authority_payload (snapshot->payload))
+            return state;
+        authority_snapshot_t application{.payload = snapshot->payload};
+        stateful::authority_relocation_payload_codec_t::project_application_payload (application);
+        return decode_instance_spot_authority_payload (application.payload);
     };
     const auto validate_retransmission =
       [&] (const protocol::instance_activation_recovery_t &stored) {
@@ -2837,6 +2844,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
     {
         std::vector<zlink::message_t> parts;
         std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply;
+        std::uint64_t peer_generation;
     };
     for (std::size_t index = 0; index < claim->claimed_messages; ++index) {
         const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
@@ -2850,7 +2858,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     protocol::message_bytes (original.parts ().front ()));
                   if (activation->target.authority_owner_generation == 0)
                       return std::nullopt;
-                  instance_input_t input{{}, original.reply_source ()};
+                  instance_input_t input{
+                    {}, original.reply_source (), original.source_node_generation};
                   input.parts.reserve (original.parts ().size ());
                   for (const auto &part : original.parts ())
                       input.parts.push_back (part.copy ());
@@ -2892,6 +2901,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (request.has_metadata)
                     metadata = parts[1].to_bytes ();
                 const auto &payload = parts.back ();
+                if (ready_input && !request.request) {
+                    const auto &peer = ready_input->reply->source_routing_id;
+                    const auto peer_generation = ready_input->peer_generation;
+                    if (co_await accept_relocated_instance_spot_send (request, metadata, payload,
+                                                                      peer, peer_generation)) {
+                        (void) _transport->mailbox ().take (slot);
+                        continue;
+                    }
+                    if (request.source_node_routing_id != peer
+                        || (peer_generation != 0
+                            && request.source_node_generation != peer_generation))
+                        throw protocol::service_wire_error_t (
+                          "Instance Spot relay has no matching target attempt");
+                }
                 if (!request.request && request.target.authority_owner_generation != 0) {
                     const bool invalid_follow =
                       followed
@@ -3323,7 +3346,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         mismatched = take_relocation_target_discard (found->second);
                     });
                     if (staged)
-                        (void) co_await try_finalize_relocation_target (key);
+                        start_relocation_target_finalize (key);
                 }
                 if (mismatched) {
                     std::vector<relocation_target_attempt_t> cleanup;

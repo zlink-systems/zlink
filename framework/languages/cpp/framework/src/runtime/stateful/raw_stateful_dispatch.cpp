@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
@@ -538,6 +539,36 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
 
     if (!application.application)
         co_return false;
+    if (application.kind == protocol::frozen_record_kind_t::instance_spot_activation) {
+        if (!can_forward || application.reply_route_id || !application.instance_route)
+            co_return false;
+
+        std::map<std::string, std::string> entries;
+        for (auto &entry : application.instance_metadata)
+            entries.emplace (std::move (entry.key), std::move (entry.value));
+        std::optional<std::vector<std::uint8_t>> metadata;
+        if (!entries.empty ())
+            metadata = detail::mesh_metadata_codec_t::encode (entries);
+        protocol::instance_spot_activation_header_t header{
+          .target = std::move (application.instance_route->target),
+          .source_node_generation = application.instance_route->source_node_generation,
+          .source_node_routing_id = std::move (application.source.node_routing_id),
+          .source_spot_id = std::move (application.source_spot_id),
+          .operation = application.operation,
+          .has_metadata = metadata.has_value ()};
+        if (advances) {
+            const protocol::spot_route_fence_t target{
+              owner.key,         owner.object_generation,      target_routing_id,
+              target_generation, *target_authority_generation, target_lease_generation};
+            co_return co_await _transport->send_instance_spot_follow (
+              header, target, hop, std::move (metadata),
+              protocol::encode_application_payload_message (*application.application));
+        }
+        header.target.target_node_routing_id = std::move (target_routing_id);
+        header.target.target_node_generation = target_generation;
+        co_return co_await _transport->relay_instance_spot_send (
+          std::move (header), std::move (metadata), std::move (*application.application));
+    }
     const auto sequence = turn.sequence;
     if (!can_forward) {
         if (!application.reply_route_id) {
@@ -1080,8 +1111,7 @@ raw_stateful_dispatch_t::accepted_actor_authority (
     query.target = std::move (owner);
     query.requested_authority_owner_generation = actor.target.authority_owner_generation;
     query.requested_object_generation = actor.target.object_generation;
-    query.direct_request =
-      actor.correlation && !actor.bound_session_source && actor.message_follow_hop_count == 0;
+    query.direct_actor_message = !actor.bound_session_source && actor.message_follow_hop_count == 0;
     query.source_node_routing_id = std::move (source_node_routing_id);
     query.source_node_generation = source_node_generation;
     query.source_original = std::move (source_original);
@@ -1262,14 +1292,19 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
 task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
   const object_ref_t &owner,
   turn_record_t turn,
-  std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal)
+  std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
+  const relocation_restore_identity_t *temporary)
 {
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
     try {
         /* flow-correlation §4: the frozen application flow pair is
          * observation-only — skip validation/materialization at Off. */
-        frozen = protocol::decode_frozen_record (turn.payload, capture_flow ());
+        frozen =
+          turn.application_record
+            ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
+            : protocol::decode_frozen_record (turn.payload, capture_flow ());
+        turn.application_record.reset ();
         if (!frozen.application)
             co_return stateful_error_t::invalid;
         turn.application_payload_bytes =
@@ -1294,7 +1329,7 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
           owner,
           admit_accepted_ingress (owner, turn, pending, take, stateful_error_t::already_exists,
                                   admission),
-          true);
+          !temporary, nullptr, temporary);
         co_return finish_accepted_ingress (owner, std::move (outcome), admission);
     }
     catch (...) {
