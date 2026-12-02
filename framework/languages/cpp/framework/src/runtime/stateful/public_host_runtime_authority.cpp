@@ -2125,7 +2125,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     };
     const auto decode_current_authority = [] (const authority_read_result_t &read) {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-        return snapshot ? decode_instance_spot_authority_payload (snapshot->payload) : std::nullopt;
+        if (!snapshot)
+            return std::optional<instance_spot_authority_payload_t>{};
+        auto application = *snapshot;
+        stateful::authority_relocation_payload_codec_t::project_application_payload (application);
+        return decode_instance_spot_authority_payload (application.payload);
     };
     const auto validate_retransmission =
       [&] (const protocol::instance_activation_recovery_t &stored) {

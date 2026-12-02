@@ -1182,23 +1182,13 @@ public_host_runtime_t::submit_relocation_target_authority (
             for (std::size_t index = 0; index != attempt.sources.size (); ++index) {
                 const auto read = _relocation_authority->read (attempt.sources[index].kind,
                                                                attempt.sources[index].key);
-                if (!read || read->source != attempt.sources[index])
+                if (!read)
                     return false;
-                const auto &staged = attempt.targets[index];
-                const auto &committed = read->target;
-                if (committed.kind != staged.kind || committed.key != staged.key
-                    || committed.object_generation != staged.object_generation
-                    || committed.mesh_name != staged.mesh_name
-                    || committed.node_id != staged.node_id
-                    || committed.authority_owner_generation
-                         <= read->source.authority_owner_generation
-                    || read->target_owner.owner_id != target_owner.owner_id
-                    || read->target_owner.lease_generation != target_owner.lease_generation
-                    || read->relocation_reference != attempt.restore_identity.reference
-                    || read->checksum_crc32c != attempt.restore_identity.checksum_crc32c
-                    || read->inventory_digest != attempt.restore_identity.inventory_digest) {
+                if (!stateful::authority_relocation_payload_codec_t::matches_restore_identity (
+                      *read, attempt.sources[index], attempt.targets[index],
+                      attempt.prepare.target.target_node_generation, target_owner,
+                      attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c))
                     return false;
-                }
                 current.push_back (*read);
             }
             for (std::size_t index = 0; index != current.size (); ++index) {
@@ -1213,7 +1203,6 @@ public_host_runtime_t::submit_relocation_target_authority (
             attempt.ready.clear ();
             for (std::size_t index = 0; index != current.size (); ++index) {
                 attempt.ready.push_back (current[index].ready);
-                attempt.sources[index] = current[index].source;
                 attempt.targets[index] = current[index].target;
             }
             return true;
@@ -1228,8 +1217,7 @@ public_host_runtime_t::submit_relocation_target_authority (
               attempt.prepare.target.target_node_generation, target_owner};
             const auto published = _relocation_authority->publish (
               attempt.sources.front (), attempt.targets.front (), target_owner, target_placement,
-              attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c,
-              attempt.restore_identity.inventory_digest,
+              attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c, {},
               attempt.prepare.coordinator.expected_authority_store_version,
               attempt.prepare.relocation,
               {attempt.prepare.coordinator.owner_id,
@@ -1240,21 +1228,15 @@ public_host_runtime_t::submit_relocation_target_authority (
             if (published.status == stateful::authority_publish_status_t::reply_batch_rejected)
                 return relocation_target_settlement_t::reply_batch_rejected;
             if (published.status != stateful::authority_publish_status_t::published
-                || !published.current || published.current->source != attempt.sources.front ())
+                || !published.current)
                 return adopt_store_fences () ? relocation_target_settlement_t::committed
                                              : relocation_target_settlement_t::retry;
             const auto &committed = published.current->target;
             const auto &staged = attempt.targets.front ();
-            if (committed.kind != staged.kind || committed.key != staged.key
-                || committed.object_generation != staged.object_generation
-                || committed.mesh_name != staged.mesh_name || committed.node_id != staged.node_id
-                || committed.authority_owner_generation
-                     <= published.current->source.authority_owner_generation
-                || published.current->target_owner.owner_id != target_owner.owner_id
-                || published.current->target_owner.lease_generation != target_owner.lease_generation
-                || published.current->relocation_reference != attempt.restore_identity.reference
-                || published.current->checksum_crc32c != attempt.restore_identity.checksum_crc32c
-                || published.current->inventory_digest != attempt.restore_identity.inventory_digest)
+            if (!stateful::authority_relocation_payload_codec_t::matches_restore_identity (
+                  *published.current, attempt.sources.front (), staged,
+                  attempt.prepare.target.target_node_generation, target_owner,
+                  attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c))
                 return relocation_target_settlement_t::retry;
             if (committed != staged
                 && _objects.reconcile_relocation_restore_authority (staged, committed,
@@ -1262,7 +1244,6 @@ public_host_runtime_t::submit_relocation_target_authority (
                      != stateful::stateful_error_t::none)
                 return relocation_target_settlement_t::retry;
             attempt.ready = {published.current->ready};
-            attempt.sources.front () = published.current->source;
             attempt.targets.front () = committed;
             return relocation_target_settlement_t::committed;
         }
@@ -1272,9 +1253,8 @@ public_host_runtime_t::submit_relocation_target_authority (
         if (!attempt.authority_fence) {
             const auto prepared = _aggregate_relocation_authority->prepare (
               attempt.sources, attempt.targets.front ().node_id, target_owner,
-              attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c,
-              attempt.restore_identity.inventory_digest, relocation_target_fence (attempt),
-              *attempt.replies);
+              attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c, {},
+              relocation_target_fence (attempt), *attempt.replies);
             if (prepared.status != stateful::aggregate_publish_status_t::prepared)
                 return relocation_target_settlement_t::retry;
             attempt.authority_fence = prepared.fence;
@@ -2440,17 +2420,6 @@ void public_host_runtime_t::complete_relocation_assembly (
             return;
         }
 
-        /* No wrapper digest travels with the stream any more: the derived
-     * inventory digest is recomputed from the reconstructed participants,
-     * the same value every source computes before publishing an authority
-     * row (an unpublished row's all-zero digest is the pending sentinel). */
-        std::vector<stateful::object_ref_t> digest_owners;
-        digest_owners.reserve (frozen.size ());
-        for (const auto &saved : frozen)
-            digest_owners.push_back (saved.owner);
-        const auto inventory_digest =
-          stateful::maintenance_runtime_t::compute_inventory_digest (digest_owners);
-
         for (const auto &binding : envelope->session_bindings) {
             if (binding.participant_id == 0 || binding.participant_id > frozen.size ()) {
                 reply_failure ();
@@ -2482,10 +2451,11 @@ void public_host_runtime_t::complete_relocation_assembly (
             staging.session_routes.push_back (std::move (route));
         }
 
-        staging.restore_identity = {"direct:" + std::to_string (pending.prepare.relocation.high)
-                                      + ":" + std::to_string (pending.prepare.relocation.low) + ":"
-                                      + std::to_string (pending.prepare.target_attempt_generation),
-                                    pending.prepare.payload_checksum_crc32c, inventory_digest};
+        staging.restore_identity = {
+          stateful::authority_relocation_payload_codec_t::make_restore_identity_reference (
+            pending.prepare.relocation.high, pending.prepare.relocation.low,
+            pending.prepare.target_attempt_generation),
+          pending.prepare.payload_checksum_crc32c};
         std::size_t registered_count = 0;
         for (; registered_count != targets.size (); ++registered_count) {
             if (register_relocation_target_queue (pending.prepare, targets[registered_count],

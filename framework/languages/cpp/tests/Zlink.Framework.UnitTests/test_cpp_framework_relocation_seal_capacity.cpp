@@ -70,7 +70,7 @@ TEST (FrameworkRelocationSealContract, restored_actor_owns_active_capacity_until
     auto target = source;
     target.node_id = "target";
     ++target.authority_owner_generation;
-    const stateful::relocation_restore_identity_t identity{"restore-capacity", 1, {}};
+    const stateful::relocation_restore_identity_t identity{"restore-capacity", 1};
     ASSERT_EQ (objects.restore_relocation ({source, "actor"}, target, identity).result ().value (),
                stateful::stateful_error_t::none);
     ASSERT_EQ (objects.commit_relocation_restore (target, identity),
@@ -114,7 +114,7 @@ TEST (FrameworkRelocationSealContract, restored_aggregate_releases_each_active_o
         ++target.authority_owner_generation;
         targets.push_back (target);
     }
-    const stateful::relocation_restore_identity_t identity{"aggregate-capacity", 1, {}};
+    const stateful::relocation_restore_identity_t identity{"aggregate-capacity", 1};
     ASSERT_EQ (objects.restore_relocation_aggregate (frozen, targets, identity).result ().value (),
                stateful::stateful_error_t::none);
     ASSERT_EQ (objects.commit_relocation_restore_aggregate (targets, identity),

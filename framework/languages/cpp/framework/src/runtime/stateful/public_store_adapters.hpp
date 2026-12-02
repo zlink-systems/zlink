@@ -15,6 +15,7 @@
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 
+#include <charconv>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -207,24 +208,18 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 || projection->actor.object_generation () != target.object_generation)
                 return {authority_publish_status_t::failed, std::nullopt};
         }
-        if (prepare && source.kind == object_kind_t::user_spot) {
+        if (source.kind == object_kind_t::user_spot) {
             auto placed =
               target_authority_payload (source.kind, *snapshot, target_placement, target_spot);
             if (!placed)
                 return {authority_publish_status_t::failed, std::nullopt};
             reference.application_payload = std::move (*placed);
         }
-        authority_retarget_t mutation{source.kind == object_kind_t::actor
-                                        ? reference.application_payload
-                                        : authority_relocation_payload_codec_t::encode (reference),
-                                      target_placement};
+        authority_retarget_t mutation{std::move (reference.application_payload), target_placement};
         if (prepare) {
             mutation.relocation_replies.assign (replies.begin (), replies.end ());
-            mutation.replace_aggregate =
-              source.kind == object_kind_t::instance_spot
-                ? authority_aggregate_codec::without_capture (snapshot->aggregate)
-                : authority_aggregate_codec::replace (
-                    snapshot->aggregate, target_record (*snapshot, *prepare, "committed"));
+            mutation.replace_aggregate = authority_aggregate_codec::replace (
+              snapshot->aggregate, target_record (*snapshot, *prepare, "committed"));
         }
         const auto exchanged = infrastructure_result ([&] {
                                    return exchange_relocation_authority (
@@ -233,7 +228,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         if (std::holds_alternative<relocation_reply_batch_rejected_t> (exchanged))
             return {authority_publish_status_t::reply_batch_rejected, std::nullopt};
         if (const auto *stored = std::get_if<authority_stored_t> (&exchanged)) {
-            if (source.kind == object_kind_t::actor) {
+            if (source.kind == object_kind_t::actor && !prepare) {
                 reference.application_payload = stored->snapshot.payload;
                 reference.ready = stored->snapshot;
                 if (!same_owner (stored->snapshot.owner, target_owner))
@@ -242,7 +237,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                   stored->snapshot.authority_owner_generation;
                 return {authority_publish_status_t::published, std::move (reference)};
             }
-            auto current = authority_relocation_payload_codec_t::decode (stored->snapshot);
+            auto current = decode_current (authority_read_result_t{stored->snapshot});
             if (!current || !same_owner (stored->snapshot.owner, target_owner)) {
                 if (std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE") != nullptr) {
                     std::cerr << "zlink authority-publish stage=stored-owner-mismatch key="
@@ -1054,7 +1049,65 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     decode_current (const authority_read_result_t &current)
     {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
-        return snapshot ? authority_relocation_payload_codec_t::decode (*snapshot) : std::nullopt;
+        if (!snapshot)
+            return std::nullopt;
+        if (!snapshot->aggregate || !snapshot->aggregate->relocation) {
+            if (auto legacy = authority_relocation_payload_codec_t::decode (*snapshot))
+                return legacy;
+            if (snapshot->allocation.object_kind == placement_object_kind_t::user_spot) {
+                const auto ready =
+                  runtime::decode_direct_user_spot_authority_payload (snapshot->payload);
+                if (!ready || ready->state != runtime::user_spot_authority_state_t::ready)
+                    return std::nullopt;
+                const object_ref_t current{object_kind_t::user_spot,
+                                           ready->spot_id,
+                                           snapshot->object_generation,
+                                           snapshot->authority_owner_generation,
+                                           ready->mesh_name,
+                                           std::string (ready->node_rid.value ())};
+                return authority_relocation_reference_t{.source = current,
+                                                        .target = current,
+                                                        .target_owner = snapshot->owner,
+                                                        .application_payload = snapshot->payload,
+                                                        .ready = *snapshot};
+            }
+            if (snapshot->allocation.object_kind != placement_object_kind_t::instance_spot)
+                return std::nullopt;
+            const auto ready = runtime::decode_instance_spot_authority_payload (snapshot->payload);
+            if (!ready || ready->state != runtime::instance_spot_authority_state_t::ready)
+                return std::nullopt;
+            const object_ref_t current{object_kind_t::instance_spot,
+                                       ready->spot_id,
+                                       snapshot->object_generation,
+                                       snapshot->authority_owner_generation,
+                                       snapshot->allocation.target.mesh_name,
+                                       std::string (snapshot->allocation.target.node_rid.value ())};
+            return authority_relocation_reference_t{.source = current,
+                                                    .target = current,
+                                                    .target_owner = snapshot->owner,
+                                                    .application_payload = snapshot->payload,
+                                                    .ready = *snapshot};
+        }
+        const auto kind = snapshot->allocation.object_kind == placement_object_kind_t::actor
+                            ? object_kind_t::actor
+                          : snapshot->allocation.object_kind == placement_object_kind_t::user_spot
+                            ? object_kind_t::user_spot
+                            : object_kind_t::instance_spot;
+        std::string key;
+        if (kind == object_kind_t::actor) {
+            if (auto actor = runtime::decode_direct_actor_authority_payload (snapshot->payload))
+                key = actor->actor_id;
+        } else if (kind == object_kind_t::user_spot) {
+            if (auto spot = runtime::decode_direct_user_spot_authority_payload (snapshot->payload))
+                key = spot->spot_id;
+        } else if (auto spot = runtime::decode_instance_spot_authority_payload (snapshot->payload))
+            key = spot->spot_id;
+        if (key.empty ())
+            return std::nullopt;
+        if (auto committed =
+              authority_relocation_payload_codec_t::decode_committed (*snapshot, kind, key))
+            return committed;
+        return authority_relocation_payload_codec_t::decode (*snapshot);
     }
 
     zlink::framework::location_repository_t *_store;
@@ -1075,7 +1128,7 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
                                         location_owner_token_t target_owner,
                                         std::string,
                                         std::uint32_t,
-                                        inventory_digest_t inventory_digest,
+                                        inventory_digest_t,
                                         relocation_authority_fence_t source_fence,
                                         std::span<const store_put_t> replies = {}) override
     {
@@ -1154,8 +1207,16 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
           participants.begin (), participants.end (),
           [] (const auto &left, const auto &right) { return left.key.value < right.key.value; });
         zlink::framework::inventory_digest_t public_digest;
-        for (std::size_t index = 0; index != public_digest.value.size (); ++index)
-            public_digest.value[index] = static_cast<std::byte> (inventory_digest[index]);
+        if (sealed_digest.size () != public_digest.value.size () * 2)
+            return {aggregate_publish_status_t::conflict, {}, {}};
+        for (std::size_t index = 0; index != public_digest.value.size (); ++index) {
+            const auto first = sealed_digest.data () + index * 2;
+            unsigned value = 0;
+            const auto parsed = std::from_chars (first, first + 2, value, 16);
+            if (parsed.ec != std::errc{} || parsed.ptr != first + 2)
+                return {aggregate_publish_status_t::conflict, {}, {}};
+            public_digest.value[index] = static_cast<std::byte> (value);
+        }
         aggregate_prepare_request_t request;
         request.aggregate_id = fence.aggregate_id;
         request.aggregate_generation = fence.aggregate_generation;

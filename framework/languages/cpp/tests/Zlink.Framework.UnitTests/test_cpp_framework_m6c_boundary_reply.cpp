@@ -102,7 +102,7 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
     raw_stateful_dispatch_t ingress (objects, source, resolver);
     raw_stateful_dispatch_t destination (restored, target, resolver);
     const auto sealed = await_task (objects.try_seal_relocation_aggregate ({actor}));
-    const relocation_restore_identity_t identity{"late-reply", 1, {}};
+    const relocation_restore_identity_t identity{"late-reply", 1};
     test.require (
       sealed.error == stateful_error_t::none
         && restored.restore_relocation (sealed.seal.participants.front (), relocated, identity, {})
