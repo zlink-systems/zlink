@@ -6355,6 +6355,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
     [Theory]
     [InlineData("small-3", true)]
+    [InlineData("small-3", false)]
     [InlineData("empty-0", false)]
     public async Task AggregateStorageGolden_provider_writes_and_reclaims_inventory(
         string name,
@@ -6408,9 +6409,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                         authorityKey,
                         created.StoreVersion,
                         ZLinkAuthorityGenerationTransition.Preserve,
-                        Convert.FromHexString(
-                            input.GetProperty("authorityPayloadHex").GetString()!
-                        ),
+                        commit
+                            ? payload
+                            : Convert.FromHexString(
+                                input.GetProperty("authorityPayloadHex").GetString()!
+                            ),
                         Convert.FromHexString(
                             input.GetProperty("membershipMutationHex").GetString()!
                         )
@@ -6462,6 +6465,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             {
                 entries[index]!["expectedStoreVersion"] = participants[index].ExpectedStoreVersion;
                 entries[index]!["ownerTransition"] = "preserve";
+                if (commit)
+                    entries[index]!["authorityPayloadSha256"] = Convert
+                        .ToHexString(SHA256.HashData(participants[index].AuthorityPayload.Span))
+                        .ToLowerInvariant();
             }
             var pageBytes = Encoding.UTF8.GetBytes(expectedPage.ToJsonString());
             var storedPage = Assert.IsType<ZLinkStoreReadResult.Found>(
@@ -7590,20 +7597,26 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.InRange(root.Value.Bytes.Length, 1, 1024 * 1024 - 1);
         await AssertStagedAggregatePayloadsAsync(provider, prefix, participants, 1024 * 1024);
 
-        Assert.Equal(
-            ZLinkAggregateCommitResult.Committed,
-            await repository.CommitAggregateAsync(prepared.Fence)
+        var inventoryPrefix = InventoryPrefix(prefix);
+        var inventoryKeys = await ScanKeysAsync(provider, inventoryPrefix);
+        Assert.Contains(inventoryPrefix + "root", inventoryKeys);
+        Assert.Contains(
+            inventoryKeys,
+            key => key.StartsWith(inventoryPrefix + "page:", StringComparison.Ordinal)
         );
-        foreach (var participant in participants)
-        {
-            var authority = Assert
-                .IsType<ZLinkAuthorityReadResult.Found>(
-                    await repository.ReadAuthorityAsync(participant.Key)
-                )
-                .Snapshot;
-            Assert.Equal(1024 * 1024, authority.Payload.Length);
-            Assert.Equal(participant.AuthorityPayload.ToArray(), authority.Payload.ToArray());
-        }
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            repository.CommitAggregateAsync(prepared.Fence).AsTask()
+        );
+        Assert.Equal(
+            ZLinkAggregateAbortResult.Aborted,
+            await repository.AbortAggregateAsync(prepared.Fence)
+        );
+        var terminal = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(new ZLinkStoreKey(prefix))
+        );
+        using var body = JsonDocument.Parse(terminal.Value.Bytes);
+        Assert.Equal("aborted", body.RootElement.GetProperty("state").GetString());
+        Assert.Empty(await ScanKeysAsync(provider, inventoryPrefix));
     }
 
     [Fact]
@@ -7986,7 +7999,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var owner = await ClaimAsync(repository, "normalizing-owner");
         var descriptor = Descriptor("normalizing-target", owner);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
-        var creation = Reservation("actor:normalizing", descriptor, owner);
+        const string actorId = "actor:normalizing";
+        var creation = Reservation(actorId, descriptor, owner);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(creation)
         );
@@ -8000,13 +8014,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             DescriptorRevision = descriptor.DescriptorRevision + 1,
             State = ZLinkFrameworkRuntimeState.Draining,
         };
+        var payload = ActorPayload(actorId, descriptor, owner, ZLinkActorAuthorityState.Ready);
         var request = AggregateRequest(
             [
                 new ZLinkAggregateParticipant(
                     creation.Key,
                     initial.StoreVersion,
                     ZLinkAuthorityGenerationTransition.Preserve,
-                    new byte[] { 0x32 },
+                    payload,
                     ReadOnlyMemory<byte>.Empty
                 ),
             ],
@@ -8033,7 +8048,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await repository.ReadAuthorityAsync(creation.Key)
             )
             .Snapshot;
-        Assert.Equal(new byte[] { 0x32 }, normalized.Payload.ToArray());
+        Assert.Equal(payload, normalized.Payload.ToArray());
         Assert.Equal(initial.ObjectGeneration, normalized.ObjectGeneration);
         Assert.Equal(initial.AuthorityOwnerGeneration, normalized.AuthorityOwnerGeneration);
         Assert.Equal(initial.OwnerId, normalized.OwnerId);

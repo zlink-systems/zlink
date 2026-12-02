@@ -283,6 +283,7 @@
         <Compile Include="Runtime/OwnerLeaseTrackerTests.cs"/>
         <Compile Include="Runtime/SpotNodeInitializerTests.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePreserve.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePublication.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregateCommitNormalization.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>

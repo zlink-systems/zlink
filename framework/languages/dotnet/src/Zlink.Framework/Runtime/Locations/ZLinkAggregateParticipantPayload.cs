@@ -14,64 +14,115 @@ internal static class ZLinkAggregateParticipantPayload
         ulong nodeGeneration
     )
     {
-        if (transition == ZLinkAuthorityGenerationTransition.Preserve)
-            return ZLinkRelocationAuthorityPayloadCodec
-                .ApplicationPayloadOrOriginal(sourcePayload)
-                .ToArray();
-
+        var preserve = transition == ZLinkAuthorityGenerationTransition.Preserve;
         var ownerGeneration = checked((ulong)owner.LeaseGeneration);
+        (
+            string OwnerId,
+            ulong LeaseGeneration,
+            string MeshName,
+            RoutingId NodeRid,
+            ulong NodeGeneration
+        ) sourceLocation;
+
         if (
             kind == ZLinkPlacementObjectKind.Actor
             && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(sourcePayload, out var actor)
         )
-            return ZLinkActorAuthorityPayloadCodec.Encode(
-                actor with
-                {
-                    OwnerId = owner.OwnerId,
-                    OwnerLeaseGeneration = ownerGeneration,
-                    MeshName = descriptor.MeshName,
-                    NodeRid = descriptor.Rid,
-                    NodeGeneration = nodeGeneration,
-                }
-            );
+        {
+            if (!preserve)
+                return ZLinkActorAuthorityPayloadCodec.Encode(
+                    actor with
+                    {
+                        OwnerId = owner.OwnerId,
+                        OwnerLeaseGeneration = ownerGeneration,
+                        MeshName = descriptor.MeshName,
+                        NodeRid = descriptor.Rid,
+                        NodeGeneration = nodeGeneration,
+                    }
+                );
 
-        if (kind is ZLinkPlacementObjectKind.UserSpot or ZLinkPlacementObjectKind.InstanceSpot)
             sourcePayload = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(
                 sourcePayload
             );
+            sourceLocation = (
+                actor.OwnerId,
+                actor.OwnerLeaseGeneration,
+                actor.MeshName,
+                actor.NodeRid,
+                actor.NodeGeneration
+            );
+        }
+        else
+        {
+            sourcePayload = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(
+                sourcePayload
+            );
+            if (
+                kind == ZLinkPlacementObjectKind.UserSpot
+                && ZLinkUserSpotAuthorityPayloadCodec.TryDecode(sourcePayload, out var user)
+            )
+            {
+                if (!preserve)
+                    return ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                        user with
+                        {
+                            OwnerId = owner.OwnerId,
+                            OwnerLeaseGeneration = ownerGeneration,
+                            MeshName = descriptor.MeshName,
+                            NodeRid = descriptor.Rid,
+                            NodeGeneration = nodeGeneration,
+                        }
+                    );
+
+                sourceLocation = (
+                    user.OwnerId,
+                    user.OwnerLeaseGeneration,
+                    user.MeshName,
+                    user.NodeRid,
+                    user.NodeGeneration
+                );
+            }
+            else if (
+                kind == ZLinkPlacementObjectKind.InstanceSpot
+                && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(sourcePayload, out var instance)
+            )
+            {
+                if (!preserve)
+                    return ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                        instance with
+                        {
+                            OwnerId = owner.OwnerId,
+                            OwnerLeaseGeneration = ownerGeneration,
+                            MeshName = descriptor.MeshName,
+                            NodeRid = descriptor.Rid,
+                            NodeGeneration = nodeGeneration,
+                        }
+                    );
+
+                sourceLocation = (
+                    instance.OwnerId,
+                    instance.OwnerLeaseGeneration,
+                    instance.MeshName,
+                    instance.NodeRid,
+                    instance.NodeGeneration
+                );
+            }
+            else
+            {
+                throw new ZLinkRelocationDataLostException(
+                    $"Relocation participant kind '{kind}' has an invalid authority payload."
+                );
+            }
+        }
 
         if (
-            kind == ZLinkPlacementObjectKind.UserSpot
-            && ZLinkUserSpotAuthorityPayloadCodec.TryDecode(sourcePayload, out var user)
+            sourceLocation
+            != (owner.OwnerId, ownerGeneration, descriptor.MeshName, descriptor.Rid, nodeGeneration)
         )
-            return ZLinkUserSpotAuthorityPayloadCodec.Encode(
-                user with
-                {
-                    OwnerId = owner.OwnerId,
-                    OwnerLeaseGeneration = ownerGeneration,
-                    MeshName = descriptor.MeshName,
-                    NodeRid = descriptor.Rid,
-                    NodeGeneration = nodeGeneration,
-                }
+            throw new ZLinkRelocationDataLostException(
+                $"Preserved relocation participant kind '{kind}' has an authority owner location that differs from the aggregate target."
             );
 
-        if (
-            kind == ZLinkPlacementObjectKind.InstanceSpot
-            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(sourcePayload, out var instance)
-        )
-            return ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
-                instance with
-                {
-                    OwnerId = owner.OwnerId,
-                    OwnerLeaseGeneration = ownerGeneration,
-                    MeshName = descriptor.MeshName,
-                    NodeRid = descriptor.Rid,
-                    NodeGeneration = nodeGeneration,
-                }
-            );
-
-        throw new ZLinkRelocationDataLostException(
-            $"Relocation participant kind '{kind}' has an invalid authority payload."
-        );
+        return sourcePayload.ToArray();
     }
 }

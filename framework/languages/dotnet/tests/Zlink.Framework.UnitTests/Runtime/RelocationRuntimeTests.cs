@@ -3447,11 +3447,9 @@ public sealed partial class RelocationRuntimeTests
         var owner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await store.ClaimOwnerLeaseAsync("aggregate-owner", TimeSpan.FromMinutes(1))
         );
-        var descriptor = new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("aggregate-owner"));
-        await store.UpdateMeshNodeAsync(
-            AuthorityDescriptor("aggregate-owner", owner.Token),
-            ZLinkLocationWriteIntent.NewClaim
-        );
+        var target = AuthorityDescriptor("aggregate-owner", owner.Token);
+        var descriptor = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid);
+        await store.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
 
         var key = new ZLinkAuthorityKey("actor:mesh:aggregate-preserve");
         var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
@@ -3462,6 +3460,21 @@ public sealed partial class RelocationRuntimeTests
         var ready = Assert.IsType<ZLinkObjectCommitResult.Committed>(
             await store.CommitAsync(reservation.Reservation, new byte[] { 0x01 })
         );
+        var payload = ZLinkActorAuthorityPayloadCodec.Encode(
+            new ZLinkActorAuthorityPayload(
+                ZLinkActorAuthorityState.Ready,
+                "Game.Actor",
+                "aggregate-preserve",
+                target.EntrySpotId!,
+                1,
+                ZLinkSpotKind.Entry,
+                owner.Token.OwnerId,
+                checked((ulong)owner.Token.LeaseGeneration),
+                target.MeshName,
+                target.Rid,
+                target.LifecycleGeneration
+            )
+        );
         var request = new ZLinkAggregatePrepareRequest(
             Guid.NewGuid(),
             1,
@@ -3470,13 +3483,13 @@ public sealed partial class RelocationRuntimeTests
                     key,
                     ready.Snapshot.StoreVersion,
                     ZLinkAuthorityGenerationTransition.Preserve,
-                    new byte[] { 0x02 },
+                    payload,
                     ReadOnlyMemory<byte>.Empty
                 ),
             ],
             Enumerable.Repeat((byte)0x5a, 32).ToArray(),
             descriptor,
-            1,
+            target.LifecycleGeneration,
             new ZLinkCapacityVector(0, 0, null),
             owner.Token
         );
@@ -3508,7 +3521,7 @@ public sealed partial class RelocationRuntimeTests
         var normalized = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await store.ReadAuthorityAsync(key)
         );
-        Assert.Equal(new byte[] { 0x02 }, normalized.Snapshot.Payload.ToArray());
+        Assert.Equal(payload, normalized.Snapshot.Payload.ToArray());
         Assert.Equal(owner.Token.OwnerId, normalized.Snapshot.OwnerId);
         Assert.Equal(
             (0L, 1L),
