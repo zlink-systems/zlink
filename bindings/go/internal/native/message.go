@@ -9,6 +9,18 @@ package native
 #include "zlink.h"
 _Static_assert(offsetof(zlink_routing_id_t, size) == 0, "routing id size offset");
 _Static_assert(offsetof(zlink_routing_id_t, data) == 1, "routing id data offset");
+
+typedef struct {
+    void *data;
+    size_t size;
+} go_msg_view_t;
+
+static inline go_msg_view_t go_msg_view(zlink_msg_t *msg) {
+    go_msg_view_t view = {NULL, zlink_msg_size(msg)};
+    if (view.size != 0)
+        view.data = zlink_msg_data(msg);
+    return view;
+}
 */
 import "C"
 
@@ -59,13 +71,8 @@ type Message struct {
 
 func NewMessage(data []byte) (*Message, error) {
 	m := &Message{}
-	rc21, errno21 := C.zlink_msg_init_size(&m.msg, C.size_t(len(data)))
-	if err := configErrorFromCall(rc21, errno21); err != nil {
+	if err := initNativeMessageFromBytes(&m.msg, data); err != nil {
 		return nil, err
-	}
-	if len(data) > 0 {
-		ptr := C.zlink_msg_data(&m.msg)
-		copy(unsafe.Slice((*byte)(ptr), len(data)), data)
 	}
 	return m, nil
 }
@@ -132,12 +139,8 @@ func (m *Message) Data() []byte {
 	if m == nil || m.closed {
 		return nil
 	}
-	size := int(C.zlink_msg_size(&m.msg))
-	if size == 0 {
-		return nil
-	}
-	ptr := C.zlink_msg_data(&m.msg)
-	return unsafe.Slice((*byte)(ptr), size)
+	view := C.go_msg_view(&m.msg)
+	return unsafe.Slice((*byte)(view.data), int(view.size))
 }
 
 // Bytes returns a snapshot copy of the message payload.

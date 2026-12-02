@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -115,6 +117,7 @@ func TestRawCore11AllowlistMatchesHeadersAndCgo(t *testing.T) {
 	}
 
 	var source strings.Builder
+	var preambles strings.Builder
 	for _, path := range implementationGoFiles(t) {
 		content, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -122,8 +125,16 @@ func TestRawCore11AllowlistMatchesHeadersAndCgo(t *testing.T) {
 		}
 		source.Write(content)
 		source.WriteByte('\n')
+		file, parseErr := parser.ParseFile(token.NewFileSet(), path, content, parser.ImportsOnly|parser.ParseComments)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		for _, decl := range file.Decls {
+			preambles.WriteString(cgoPreamble(decl))
+		}
 	}
 	allSymbols := regexp.MustCompile(`\bC\.(zlink_[A-Za-z0-9_]+)\b`).FindAllStringSubmatch(source.String(), -1)
+	allSymbols = append(allSymbols, cgoPreambleCall.FindAllStringSubmatch(preambles.String(), -1)...)
 	actualPublic := make(map[string]struct{})
 	actualLocal := make(map[string]struct{})
 	localSet := make(map[string]struct{}, len(allowlist.LocalSymbols))
