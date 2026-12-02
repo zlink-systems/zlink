@@ -893,10 +893,21 @@ session_actor_manager_t &stream_t::actors ()
     return *actors;
 }
 
+namespace
+{
+task_t<void> await_stream_connection_closed (std::shared_ptr<detail::stream_state_t> state)
+{
+    co_await state->connection_closed.task ();
+}
+}
+
 task_t<void> stream_t::close ()
 {
     _state->closed.request_stop ();
-    return task_t<void> (result_t<void>::success ());
+    const auto executor = _state->session_serial_executor;
+    if (executor && executor->is_current_turn ())
+        return task_t<void> (result_t<void>::success ());
+    return await_stream_connection_closed (_state);
 }
 
 namespace detail
@@ -1887,6 +1898,16 @@ task_t<void> stream_runtime_t::write_admission_packet (stream_t stream,
 std::stop_token stream_runtime_t::session_closed (const stream_t &stream) const noexcept
 {
     return stream._state->closed.get_token ();
+}
+
+void stream_runtime_t::mark_connection_closed (stream_t &stream) const
+{
+    stream._state->connection_closed.complete (result_t<void>::success ());
+}
+
+void stream_runtime_t::mark_connection_open (stream_t &stream) const
+{
+    stream._state->connection_closed = task_completion_source_t<void> ();
 }
 
 void stream_runtime_t::send_control_frame (stream_t &stream,

@@ -3,6 +3,7 @@
 
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include <functional>
 #include <memory>
@@ -70,6 +71,12 @@ class session_serial_executor_t
     {
         if (_queue)
             _queue->drain ();
+    }
+
+    bool is_current_turn () const noexcept
+    {
+        const auto turn = detail::capture_current_serial_turn ();
+        return turn && turn->belongs_to (_queue.get ());
     }
 
   private:

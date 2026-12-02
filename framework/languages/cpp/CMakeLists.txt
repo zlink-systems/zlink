@@ -3586,6 +3586,24 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER contract
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_close_completion
+    COMMAND test_cpp_framework_stream_framework --stream-close-completion
+    LABELS "framework-unit;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_close_from_connected
+    COMMAND test_cpp_framework_stream_framework --stream-close-from-connected
+    LABELS "framework-unit;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_close_from_packet
+    COMMAND test_cpp_framework_stream_framework --stream-close-from-packet
+    LABELS "framework-unit;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_binding_submission_order
     COMMAND test_cpp_framework_stream_framework --binding-submission-order
     LABELS "framework-unit;framework-contract;stream;stream-session"

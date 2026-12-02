@@ -153,6 +153,12 @@ int main (int argc, char **argv)
     if (descriptor_unavailable_replacement_records_drop () != 0)
         return 202;
     metric_test::provider_t metric_provider;
+    if (argc == 2 && std::string_view (argv[1]) == "--stream-close-completion")
+        return stream_close_completion (metric_provider, false, false);
+    if (argc == 2 && std::string_view (argv[1]) == "--stream-close-from-connected")
+        return stream_close_completion (metric_provider, true, false);
+    if (argc == 2 && std::string_view (argv[1]) == "--stream-close-from-packet")
+        return stream_close_completion (metric_provider, false, true);
     using zlink::framework::framework_error_kind_t;
     using zlink::framework::stream_codec_t;
     using zlink::framework::detail::stream_header_flags_t;

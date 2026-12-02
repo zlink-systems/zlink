@@ -26,6 +26,9 @@ int core_session_lifecycle_boundaries (core_lifecycle_case_t scenario);
 #endif
 
 int core_disconnect_reason_contract (metric_test::provider_t &metrics);
+int stream_close_completion (metric_test::provider_t &metrics,
+                             bool close_on_connect,
+                             bool close_on_packet);
 
 int expired_core_disconnect_not_found_does_not_report_or_stop_next_session ();
 

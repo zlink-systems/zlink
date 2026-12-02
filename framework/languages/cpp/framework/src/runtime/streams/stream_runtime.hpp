@@ -62,9 +62,12 @@ class stream_state_t
     std::optional<std::string> local_address;
     std::optional<std::string> remote_address;
     std::stop_source closed;
+    task_completion_source_t<void> connection_closed;
     std::stop_token shutdown_cancellation;
     std::atomic<stream_codec_t> application_codec{stream_codec_t::raw};
     std::vector<stream_header_t> written_headers;
+
+    stream_state_t () { connection_closed.complete (result_t<void>::success ()); }
     std::vector<zlink::message_t> written_payloads;
     mutable std::mutex state_mutex;
     mutable std::mutex dispatch_mutex;
@@ -159,6 +162,8 @@ class stream_runtime_t
                                          const nlohmann::json &payload,
                                          const stream_header_t *request = nullptr) const;
     std::stop_token session_closed (const stream_t &stream) const noexcept;
+    void mark_connection_open (stream_t &stream) const;
+    void mark_connection_closed (stream_t &stream) const;
 
     static void propagate_flow (stream_header_t &header);
     static result_t<void> validate_header (const stream_header_t &header);
