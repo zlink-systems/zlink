@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Native stand-in for the Unity test app (same behaviour, no Unity): used when the Unity editor is unavailable.
+ * usage: device_probe <tokens.bin> <first_token_index> <duration_s> <unreliable_hz> <exit_mode: destroy|abort> [protocol_hex] [clientbase]
+ * Logs "ZLINK-UDP ..." lines to stdout. Reconnects with the next token after a disconnect. */
+#include "zlink_udp_client.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#ifdef _WIN32
+#include <windows.h>
+static double now_s(void){ LARGE_INTEGER f,c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return (double)c.QuadPart/(double)f.QuadPart; }
+static void sleep_ms(int ms){ Sleep(ms); }
+#else
+#include <time.h>
+#include <unistd.h>
+static double now_s(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9; }
+static void sleep_ms(int ms){ usleep(ms*1000); }
+#endif
+static long rss_kb(void){
+#ifdef _WIN32
+    return 0;
+#else
+    FILE*f=fopen("/proc/self/status","r"); char l[256]; long v=0; if(!f)return 0;
+    while(fgets(l,sizeof l,f)) if(!strncmp(l,"VmRSS:",6)){ v=atol(l+6); break; } fclose(f); return v;
+#endif
+}
+static volatile int g_term;
+static void on_term(int s){ (void)s; g_term=1; }
+int main(int argc,char**argv){
+    if(argc<6) return 64;
+    const char*tokfile=argv[1]; int idx=atoi(argv[2]); double duration=atof(argv[3]); int hz=atoi(argv[4]);
+    int abort_exit=!strcmp(argv[5],"abort");
+    unsigned long long proto=argc>6?strtoull(argv[6],NULL,16):0x7a11ULL, base=argc>7?strtoull(argv[7],NULL,10):5000ULL;
+    signal(SIGINT,on_term); signal(SIGTERM,on_term);
+    setvbuf(stdout,NULL,_IONBF,0);
+    static uint8_t tok[2048]; zlink_udp_client*c=NULL; int connected=0, want=1; double t0=now_s(), next_conn=0, next_u=0, next_r=0, next_stat=10, conn_at=0;
+    long tx0=0,tx1=0,rx0=0,rx1=0,conns=0,discs=0; unsigned su=0,sr=0; zlink_udp_event ev[32];
+    printf("ZLINK-UDP start duration=%.0f hz=%d exit=%s pid=%d\n",duration,hz,argv[5],
+#ifdef _WIN32
+        (int)GetCurrentProcessId()
+#else
+        (int)getpid()
+#endif
+    );
+    for(;;){
+        double now=now_s()-t0;
+        if(g_term){ printf("ZLINK-UDP SIGTERM received t=%.1f\n",now); break; }
+        if(duration>0 && now>=duration){ printf("ZLINK-UDP duration reached t=%.1f\n",now); break; }
+        if(want && now>=next_conn){
+            FILE*f=fopen(tokfile,"rb"); if(!f){ printf("ZLINK-UDP token file open failed\n"); return 2; }
+            fseek(f,(long)idx*2048,SEEK_SET); size_t n=fread(tok,1,2048,f); fclose(f);
+            if(n!=2048){ printf("ZLINK-UDP tokens exhausted idx=%d\n",idx); return 3; }
+            c=zlink_udp_client_create(proto,base+idx); if(!c){ printf("ZLINK-UDP create failed\n"); return 4; }
+            int rc=zlink_udp_client_connect(c,tok,2048);
+            printf("ZLINK-UDP connect token=%d clientId=%llu rc=%d t=%.2f\n",idx,base+idx,rc,now); idx++; want=0; connected=0;
+        }
+        if(c){
+            int rc=zlink_udp_client_update(c,100.0+now); if(rc) printf("ZLINK-UDP update rc=%d\n",rc);
+            size_t n=zlink_udp_client_poll(c,ev,32); int dropped=0;
+            for(size_t i=0;i<n;i++){
+                if(ev[i].type==ZLINK_UDP_CONNECTED){ connected=1; conns++; conn_at=now; next_u=now; next_r=now; printf("ZLINK-UDP CONNECTED t=%.2f\n",now); }
+                else if(ev[i].type==ZLINK_UDP_DISCONNECTED){ discs++; printf("ZLINK-UDP DISCONNECTED reason=%d (%s) connected_for=%.1fs\n",ev[i].reason,zlink_udp_client_disconnect_reason_string(ev[i].reason),now-conn_at); dropped=1; }
+                else if(ev[i].type==ZLINK_UDP_MESSAGE){ if(ev[i].channel==0){ rx0++; if(rx0<=5||rx0%60==0) printf("ZLINK-UDP MESSAGE ch=0 len=%zu n=%ld\n",ev[i].len,rx0);} else { rx1++; if(rx1<=3) printf("ZLINK-UDP MESSAGE ch=1 len=%zu n=%ld\n",ev[i].len,rx1);} }
+                zlink_udp_event_release(&ev[i]);
+            }
+            if(dropped){ zlink_udp_client_destroy(c); c=NULL; connected=0; want=1; next_conn=now+1.0; }
+            else if(connected){
+                uint8_t b[48]; memset(b,0x5a,sizeof b);
+                int guard=0; while(now>=next_u && guard++<10){ next_u+=1.0/hz; memcpy(b,&su,4); su++; if(!zlink_udp_client_send(c,1,b,32)) tx1++; }
+                if(now>=next_u+1) next_u=now;
+                if(now>=next_r){ next_r+=1.0; if(next_r<now) next_r=now+1.0; memcpy(b,&sr,4); sr++; if(!zlink_udp_client_send(c,0,b,48)) tx0++; }
+            }
+        }
+        if(now>=next_stat){ next_stat+=10; printf("ZLINK-UDP STAT t=%.0f connected=%d tx0=%ld tx1=%ld rx0=%ld rx1=%ld connects=%ld disconnects=%ld rss_kb=%ld\n",now,connected,tx0,tx1,rx0,rx1,conns,discs,rss_kb()); }
+        sleep_ms(8);
+    }
+    printf("ZLINK-UDP exiting mode=%s connected=%d tx0=%ld tx1=%ld rx0=%ld rx1=%ld connects=%ld disconnects=%ld\n",argv[5],connected,tx0,tx1,rx0,rx1,conns,discs);
+    if(abort_exit) _exit(0);
+    if(c){ printf("ZLINK-UDP destroy begin\n"); zlink_udp_client_destroy(c); printf("ZLINK-UDP destroy done\n"); }
+    return 0;
+}
