@@ -55,6 +55,22 @@ async function until(ready) {
   }
 }
 
+// Closes client then server (the order the pair used before), and still tries the
+// server when the client close fails.
+async function closeHosts(client, server) {
+  const errors = [];
+  for (const app of [client, server]) {
+    if (!app) continue;
+    try {
+      await app.close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, 'frameworkPair host close failed');
+}
+
 async function frameworkPair(messageFlow) {
   class BenchPayload {
     constructor(body) {
@@ -107,7 +123,11 @@ async function frameworkPair(messageFlow) {
     const topology = client.get(nest.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
     await until(() => topology.snapshot('bp').readyPeerCount === 1);
   } catch (error) {
-    await Promise.allSettled([client?.close(), server?.close()].filter(Boolean));
+    try {
+      await closeHosts(client, server);
+    } catch (closeError) {
+      throw new AggregateError([error, closeError], 'frameworkPair setup and cleanup failed');
+    }
     throw error;
   }
   const route = client.get(nest.ZLINK_ROUTE_CLIENT, { strict: false });
@@ -127,10 +147,7 @@ async function frameworkPair(messageFlow) {
       assert.equal(reply.body, BODY);
     },
     status,
-    close: async () => {
-      await client.close();
-      await server.close();
-    }
+    close: () => closeHosts(client, server)
   };
 }
 
