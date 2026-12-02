@@ -186,6 +186,27 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
                    std::stoull (expected.at ("objectGeneration").get<std::string> ()));
         EXPECT_EQ (snapshot->payload,
                    zlink::framework::tests::from_hex (expected.at ("payload").get<std::string> ()));
+
+        auto expected_relocation = participant_row.at ("record").at ("aggregate").at ("relocation");
+        expected_relocation["phase"] = "committed";
+        const auto expect_committed_relocation = [&] (const authority_snapshot_t &authority) {
+            ASSERT_TRUE (authority.aggregate && authority.aggregate->relocation);
+            EXPECT_EQ (authority.aggregate->relocation->phase, "committed");
+            EXPECT_EQ (nlohmann::json (authority.aggregate->encoded.at ("relocation")),
+                       expected_relocation);
+        };
+        {
+            SCOPED_TRACE ("before v11 conversion");
+            expect_committed_relocation (*snapshot);
+        }
+        {
+            SCOPED_TRACE ("after v11 conversion");
+            repository.ensure_store_format ({}).result ().value ();
+            const auto normalized = repository.read_authority (authority_key).result ().value ();
+            const auto *authority = std::get_if<authority_snapshot_t> (&normalized);
+            ASSERT_NE (authority, nullptr);
+            expect_committed_relocation (*authority);
+        }
     }
 }
 
