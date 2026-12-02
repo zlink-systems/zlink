@@ -58,16 +58,8 @@ func adoptReceivedParts(native []C.zlink_msg_t, count int, reuse []*Message) ([]
 		if msg == nil {
 			msg = &Message{}
 		}
-		rc71, errno71 := C.zlink_msg_init(&msg.msg)
-		if err := configErrorFromCall(rc71, errno71); err != nil {
-			closeMessageSlice(parts)
-			closeNativeMultipart(native, count)
-			return nil, err
-		}
-		rc72, errno72 := C.zlink_msg_move(&msg.msg, &native[i])
-		if err := configErrorFromCall(rc72, errno72); err != nil {
-			rc73, errno73 := C.zlink_msg_close(&msg.msg)
-			_ = configErrorFromCall(rc73, errno73)
+		result, cerr := C.zlink_msg_adopt(&msg.msg, &native[i])
+		if err := configErrorFromCall(result, cerr); err != nil {
 			msg.closed = true
 			closeMessageSlice(parts)
 			closeNativeMultipart(native, count)

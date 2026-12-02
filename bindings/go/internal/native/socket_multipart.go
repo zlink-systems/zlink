@@ -5,7 +5,16 @@ package native
 /*
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "zlink.h"
+
+static inline zlink_config_result_t go_msg_init_bytes(
+    zlink_msg_t *msg, const void *data, size_t size) {
+    zlink_config_result_t result = zlink_msg_init_size(msg, size);
+    if (result == ZLINK_CONFIG_OK && size != 0)
+        memcpy(zlink_msg_data(msg), data, size);
+    return result;
+}
 */
 import "C"
 
@@ -53,14 +62,8 @@ func initNativeMessageFromBytes(native *C.zlink_msg_t, data []byte) error {
 	if native == nil {
 		return newConfigError(ConfigInvalidArgument, int(C.EINVAL))
 	}
-	rc57, errno57 := C.zlink_msg_init_size(native, C.size_t(len(data)))
-	if err := configErrorFromCall(rc57, errno57); err != nil {
-		return err
-	}
-	if len(data) > 0 {
-		copy(unsafe.Slice((*byte)(C.zlink_msg_data(native)), len(data)), data)
-	}
-	return nil
+	result, cerr := C.go_msg_init_bytes(native, unsafe.Pointer(unsafe.SliceData(data)), C.size_t(len(data)))
+	return configErrorFromCall(result, cerr)
 }
 
 func submitMultipartFromClones(parts []*Message, consumeOriginal bool, submit multipartSubmitFunc) error {

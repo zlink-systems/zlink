@@ -14,6 +14,20 @@ import (
 	"testing"
 )
 
+var cgoPreambleCall = regexp.MustCompile(`\b(zlink_[A-Za-z0-9_]+)\s*\(`)
+
+func cgoPreamble(decl ast.Decl) string {
+	imports, ok := decl.(*ast.GenDecl)
+	if !ok || imports.Tok != token.IMPORT || len(imports.Specs) != 1 {
+		return ""
+	}
+	spec := imports.Specs[0].(*ast.ImportSpec)
+	if spec.Path.Value != `"C"` {
+		return ""
+	}
+	return imports.Doc.Text() + spec.Doc.Text()
+}
+
 func TestEveryPackagedCoreExportHasAnOwner(t *testing.T) {
 	export := regexp.MustCompile(`(?m)^ZLINK_EXPORT\s+[^;#]*?\b(zlink_[A-Za-z0-9_]+)\s*\(`)
 	include := os.DirFS(filepath.Join(moduleRoot(t), "include"))
@@ -50,7 +64,6 @@ func TestEveryPackagedCoreExportHasAnOwner(t *testing.T) {
 		delete(exports, name)
 	}
 
-	coreCall := regexp.MustCompile(`\b(zlink_[A-Za-z0-9_]+)\s*\(`)
 	files, err := filepath.Glob(filepath.Join(bindingRoot(t), "*.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -71,18 +84,14 @@ func TestEveryPackagedCoreExportHasAnOwner(t *testing.T) {
 						delete(exports, sel.Sel.Name)
 					}
 				}
-			case *ast.GenDecl:
-				if n.Tok == token.IMPORT && len(n.Specs) == 1 {
-					spec := n.Specs[0].(*ast.ImportSpec)
-					if spec.Path.Value == `"C"` {
-						for _, match := range coreCall.FindAllStringSubmatch(n.Doc.Text()+spec.Doc.Text(), -1) {
-							delete(exports, match[1])
-						}
-					}
-				}
 			}
 			return true
 		})
+		for _, decl := range file.Decls {
+			for _, match := range cgoPreambleCall.FindAllStringSubmatch(cgoPreamble(decl), -1) {
+				delete(exports, match[1])
+			}
+		}
 	}
 	for symbol, path := range exports {
 		t.Errorf("%s exports %s without an owning Go call or cgo bridge", path, symbol)
