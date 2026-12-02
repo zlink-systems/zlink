@@ -228,9 +228,15 @@ async function trace({ registryOnly = false } = {}) {
       }
     };
   } finally {
-    session.disconnect();
-    registrationRegistry.close();
-    await pair?.close();
+    try {
+      session.disconnect();
+    } finally {
+      try {
+        registrationRegistry.close();
+      } finally {
+        await pair?.close();
+      }
+    }
   }
 }
 module.exports = { trace };
