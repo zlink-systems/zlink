@@ -1658,7 +1658,8 @@ public_host_runtime_t::create_reserved_actor_async (std::string actor_type,
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
   protocol::instance_activation_recovery_t command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
-  std::function<void (instance_spot_activation_result_t)> done)
+  std::function<void (instance_spot_activation_result_t)> done,
+  std::optional<mesh::service_mailbox_t::claim_handle_t> slot)
 {
     auto lifetime = shared_from_this ();
     auto owned_command =
@@ -1860,7 +1861,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                       record_activation (result);
                   deliver_terminal (std::move (result));
               },
-              nullptr, nullptr);
+              nullptr, nullptr, slot);
         }
         catch (...) {
             fail_activation (std::current_exception ());
@@ -1948,24 +1949,48 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                     "Instance Spot activation deadline expired"));
           });
     }
-    const auto result = co_await runtime::await_result (dispatch_instance_spot_activation_core (
-      owned_command, mailbox_record, reply_terminal, admission, previous_admission));
-    if (!result) {
-        const auto failure =
-          messaging::request_failure_mapper_t{}.target_failure_reply (result.exception ());
-        reply_terminal (
-          {failure->terminal_result, failure->failure_code, std::nullopt, {}, result.exception ()});
+    const auto finish = [&] {
+        auto dispatch =
+          dispatch_instance_spot_activation_core (owned_command, mailbox_record, reply_terminal,
+                                                  admission, previous_admission, std::nullopt);
+        return [] (auto host, auto operation, auto previous, std::string spot_id,
+                   auto reply_terminal, task_t<void> dispatch,
+                   task_t<void> observed) -> task_t<void> {
+            const auto result = co_await runtime::await_result (std::move (dispatch));
+            if (!result) {
+                const auto failure =
+                  messaging::request_failure_mapper_t{}.target_failure_reply (result.exception ());
+                reply_terminal ({failure->terminal_result,
+                                 failure->failure_code,
+                                 std::nullopt,
+                                 {},
+                                 result.exception ()});
+            }
+            const auto observed_result = co_await runtime::await_result (std::move (observed));
+            if (previous)
+                co_await previous->terminal.task ();
+            co_await host->_lifecycle_configuration_lane.run_task ([&] {
+                auto &admissions = host->_instance_spot_activation_admissions;
+                const auto found = admissions.find (spot_id);
+                if (found != admissions.end () && found->second == operation)
+                    admissions.erase (found);
+            });
+            operation->terminal.complete (result_t<void>::success ());
+            observed_result.value ();
+        }(lifetime, std::move (operation), std::move (previous), spot_id, reply_terminal,
+                                          std::move (dispatch), std::move (observed));
+    };
+    if (slot) {
+        // The existing activation admission owns this input while creation is pending.
+        (void) _transport->mailbox ().take (*slot);
+        auto completion = finish ();
+        detail::observe_task_terminal (completion, [lifetime] (const result_t<void> &result) {
+            if (!result)
+                lifetime->_options.mesh.runtime_failures->report (result.exception ());
+        });
+        co_return;
     }
-    const auto observed_result = co_await runtime::await_result (std::move (observed));
-    if (previous)
-        co_await previous->terminal.task ();
-    co_await _lifecycle_configuration_lane.run_task ([&] {
-        const auto found = _instance_spot_activation_admissions.find (spot_id);
-        if (found != _instance_spot_activation_admissions.end () && found->second == operation)
-            _instance_spot_activation_admissions.erase (found);
-    });
-    operation->terminal.complete (result_t<void>::success ());
-    observed_result.value ();
+    co_await finish ();
 }
 
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
@@ -1973,7 +1998,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
   std::function<void (instance_spot_activation_result_t)> reply_terminal,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
-  std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission)
+  std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
+  std::optional<mesh::service_mailbox_t::claim_handle_t> slot)
 {
     auto lifetime = shared_from_this ();
     auto &request = owned_command->activation;
@@ -2118,6 +2144,68 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
       };
     struct join_existing_instance_t
     {
+        static task_t<void>
+        dispatch_materialized (std::decay_t<decltype (instance_materializer)> instance_materializer,
+                               std::decay_t<decltype (owned_command)> owned_command,
+                               authority_snapshot_t snapshot,
+                               bool closing,
+                               std::decay_t<decltype (resume_missing)> resume_missing,
+                               std::function<void ()> accept_activation,
+                               std::decay_t<decltype (accepted_activation)> accepted_activation,
+                               std::decay_t<decltype (reply_terminal)> reply_terminal)
+        {
+            auto activation_terminal = std::make_shared<activation_terminal_t> ();
+            bool prepared = false;
+            std::exception_ptr preparation_error;
+            try {
+                prepared = closing;
+                if (!prepared)
+                    prepared = co_await instance_materializer->prepare (
+                      owned_command->activation, snapshot, activation_terminal->preparation);
+            }
+            catch (...) {
+                preparation_error = std::current_exception ();
+            }
+            if (!prepared) {
+                co_await activation_terminal->finish (false);
+                if (preparation_error)
+                    std::rethrow_exception (preparation_error);
+                reply_terminal (
+                  {105,
+                   static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed),
+                   std::nullopt});
+                co_return;
+            }
+            auto running = std::make_shared<task_t<instance_spot_activation_result_t>> (
+              instance_materializer->dispatch (owned_command, resume_missing,
+                                               std::move (accept_activation)));
+            detail::observe_task_terminal (
+              *running, [running, reply_terminal, activation_terminal, accepted_activation] (
+                          const result_t<instance_spot_activation_result_t> &result) {
+                  if (result) {
+                      auto terminal = result.value ();
+                      activation_terminal->accepted = std::move (terminal.accepted_turn_terminal);
+                      terminal.accepted_turn_terminal = [activation_terminal, accepted_activation] {
+                          activation_terminal->finish (accepted_activation ());
+                      };
+                      reply_terminal (std::move (terminal));
+                  } else {
+                      auto cleanup =
+                        std::make_shared<task_t<void>> (activation_terminal->finish (false));
+                      detail::observe_task_terminal (
+                        *cleanup, [cleanup, reply_terminal] (const result_t<void> &cleaned) {
+                            if (!cleaned)
+                                trace_mesh_host ("instance-activation-terminal",
+                                                 cleaned.error ()->what ());
+                            reply_terminal ({105,
+                                             static_cast<std::uint32_t> (
+                                               protocol::framework_error_code::requestFailed),
+                                             std::nullopt});
+                        });
+                  }
+              });
+        }
+
         static task_t<bool>
         run (std::decay_t<decltype (lifetime)> self,
              std::decay_t<decltype (owned_command)> owned_command,
@@ -2128,6 +2216,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
              std::decay_t<decltype (accept_activation)> accept_activation,
              std::decay_t<decltype (accepted_activation)> accepted_activation,
              std::decay_t<decltype (reject_activation)> reject_activation,
+             std::decay_t<decltype (slot)> slot,
+             std::decay_t<decltype (mailbox_record)> mailbox_record,
              authority_read_result_t current,
              std::optional<instance_spot_authority_payload_t> ready_state)
         {
@@ -2251,58 +2341,51 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     reject_activation ();
                     co_return true;
                 }
-                auto activation_terminal = std::make_shared<activation_terminal_t> ();
-                bool prepared = false;
-                std::exception_ptr preparation_error;
-                try {
-                    prepared = ready_state->state == instance_spot_authority_state_t::closing;
-                    if (!prepared)
-                        prepared = co_await instance_materializer->prepare (
-                          request, *snapshot, activation_terminal->preparation);
-                }
-                catch (...) {
-                    preparation_error = std::current_exception ();
-                }
-                if (!prepared) {
-                    co_await activation_terminal->finish (false);
-                    if (preparation_error)
-                        std::rethrow_exception (preparation_error);
-                    reply_terminal ({105,
-                                     static_cast<std::uint32_t> (
-                                       protocol::framework_error_code::spotCreateFailed),
-                                     std::nullopt});
+                // The Ready authority may already name a successor while its initializer
+                // is running. The existing lifecycle preparation owns that application's FIFO.
+                if (slot && self->_stateful_dispatch && self->_relocation_gate
+                    && self->_relocation_resume
+                    && ready_state->state == instance_spot_authority_state_t::ready
+                    && instance_materializer->matches_local
+                    && instance_materializer->matches_local (request, *snapshot)) {
+                    const auto admitted = co_await self->dispatch_ready_instance_spot (
+                      *owned_command, *slot, std::move (mailbox_record));
+                    if (admitted == stateful::stateful_error_t::none) {
+                        accept_activation (*snapshot) ();
+                    } else {
+                        const auto [terminal, failure] = stateful_failure_pair (admitted);
+                        reply_terminal ({terminal, failure, std::nullopt});
+                    }
                     co_return true;
                 }
-                auto running = std::make_shared<task_t<instance_spot_activation_result_t>> (
-                  instance_materializer->dispatch (owned_command, resume_missing,
-                                                   accept_activation (*snapshot)));
-                detail::observe_task_terminal (
-                  *running, [running, reply_terminal, activation_terminal, accepted_activation] (
-                              const result_t<instance_spot_activation_result_t> &result) {
-                      if (result) {
-                          auto terminal = result.value ();
-                          activation_terminal->accepted =
-                            std::move (terminal.accepted_turn_terminal);
-                          terminal.accepted_turn_terminal = [activation_terminal,
-                                                             accepted_activation] {
-                              activation_terminal->finish (accepted_activation ());
-                          };
-                          reply_terminal (std::move (terminal));
-                      } else {
-                          auto cleanup =
-                            std::make_shared<task_t<void>> (activation_terminal->finish (false));
-                          detail::observe_task_terminal (
-                            *cleanup, [cleanup, reply_terminal] (const result_t<void> &cleaned) {
-                                if (!cleaned)
-                                    trace_mesh_host ("instance-activation-terminal",
-                                                     cleaned.error ()->what ());
-                                reply_terminal ({105,
-                                                 static_cast<std::uint32_t> (
-                                                   protocol::framework_error_code::requestFailed),
-                                                 std::nullopt});
-                            });
-                      }
-                  });
+                const auto materialize = [&] {
+                    return dispatch_materialized (instance_materializer, owned_command, *snapshot,
+                                                  ready_state->state
+                                                    == instance_spot_authority_state_t::closing,
+                                                  resume_missing, accept_activation (*snapshot),
+                                                  accepted_activation, reply_terminal);
+                };
+                if (slot) {
+                    // Preparation can wait for an initializer. Transfer the input before
+                    // starting preparation so the pump can visit the remaining claim slots.
+                    (void) self->_transport->mailbox ().take (*slot);
+                    auto pending = materialize ();
+                    detail::observe_task_terminal (
+                      pending, [reply_terminal] (const result_t<void> &result) {
+                          if (!result) {
+                              const auto failure =
+                                messaging::request_failure_mapper_t{}.target_failure_reply (
+                                  result.exception ());
+                              reply_terminal ({failure->terminal_result,
+                                               failure->failure_code,
+                                               std::nullopt,
+                                               {},
+                                               result.exception ()});
+                          }
+                      });
+                } else {
+                    co_await materialize ();
+                }
                 co_return true;
             }
             // Local Creating work joins through the admission owner. Reserve
@@ -2313,10 +2396,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     const auto join_existing =
       [&] (const authority_read_result_t &current,
            std::optional<instance_spot_authority_payload_t> ready_state) -> task_t<bool> {
-        return join_existing_instance_t::run (lifetime, owned_command, instance_metric,
-                                              reply_terminal, instance_materializer, resume_missing,
-                                              accept_activation, accepted_activation,
-                                              reject_activation, current, std::move (ready_state));
+        return join_existing_instance_t::run (
+          lifetime, owned_command, instance_metric, reply_terminal, instance_materializer,
+          resume_missing, accept_activation, accepted_activation, reject_activation, slot,
+          mailbox_record, current, std::move (ready_state));
     };
     authority_read_result_t current;
     if (previous_admission) {
@@ -2750,13 +2833,40 @@ public_host_runtime_t::dispatch_user_spot_batch (
   std::size_t count,
   std::shared_ptr<mesh::service_mailbox_claim_t> claim)
 {
+    struct instance_input_t
+    {
+        std::vector<zlink::message_t> parts;
+        std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply;
+    };
     for (std::size_t index = 0; index < claim->claimed_messages; ++index) {
-        auto original = _transport->mailbox ().take ({claim, index});
-        if (!original)
+        const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
+        std::optional<protocol::instance_spot_activation_header_t> activation;
+        auto ingress = _transport->mailbox ().take_unless (
+          slot, [&activation] (const auto &original) -> std::optional<instance_input_t> {
+              try {
+                  if (original.service_header ().kind != protocol::command::instanceSpot)
+                      return std::nullopt;
+                  activation = protocol::decode_instance_spot_activation_header (
+                    protocol::message_bytes (original.parts ().front ()));
+                  if (activation->target.authority_owner_generation == 0)
+                      return std::nullopt;
+                  instance_input_t input{{}, original.reply_source ()};
+                  input.parts.reserve (original.parts ().size ());
+                  for (const auto &part : original.parts ())
+                      input.parts.push_back (part.copy ());
+                  return input;
+              }
+              catch (const protocol::service_wire_error_t &) {
+                  return std::nullopt; // The ordinary infrastructure path owns rejection.
+              }
+          });
+        auto *original = std::get_if<mesh::service_mailbox_record_t> (&ingress);
+        const auto *ready_input = std::get_if<instance_input_t> (&ingress);
+        if (!original && !ready_input)
             continue;
-        auto &mailbox_record = *original;
+        const auto &parts = ready_input ? ready_input->parts : original->parts ();
         std::size_t record_bytes = 0;
-        for (const auto &part : mailbox_record.parts ())
+        for (const auto &part : parts)
             record_bytes = part.size () > std::numeric_limits<std::size_t>::max () - record_bytes
                              ? std::numeric_limits<std::size_t>::max ()
                              : record_bytes + part.size ();
@@ -2765,6 +2875,63 @@ public_host_runtime_t::dispatch_user_spot_batch (
         activation_terminal_t preparation_terminal;
         std::optional<std::pair<std::uint32_t, std::uint32_t>> dispatch_failure;
         try {
+            const auto kind =
+              ready_input ? protocol::command::instanceSpot : original->service_header ().kind;
+            if (kind == protocol::command::instanceSpot
+                || kind == protocol::command::instanceSpotFollow) {
+                const auto header = protocol::message_bytes (parts.front ());
+                const bool followed = kind == protocol::command::instanceSpotFollow;
+                auto request = activation ? std::move (*activation)
+                               : followed
+                                 ? protocol::decode_instance_spot_follow_header (header)
+                                 : protocol::decode_instance_spot_activation_header (header);
+                if (parts.size () != (request.has_metadata ? 3u : 2u))
+                    throw protocol::service_wire_error_t (
+                      "Instance Spot activation has an invalid part count");
+                std::optional<std::vector<std::uint8_t>> metadata;
+                if (request.has_metadata)
+                    metadata = parts[1].to_bytes ();
+                const auto &payload = parts.back ();
+                if (!request.request && request.target.authority_owner_generation != 0) {
+                    const bool invalid_follow =
+                      followed
+                      && (request.target.target_node_routing_id
+                            != _options.mesh.descriptor.node_routing_id
+                          || request.target.target_node_generation
+                               != _options.mesh.descriptor.lifecycle_generation);
+                    auto route = stateful::stateful_error_t::conflict;
+                    if (!invalid_follow)
+                        route = co_await _objects.forward_committed_instance_spot (
+                          request, metadata, payload);
+                    if (route != stateful::stateful_error_t::not_found) {
+                        if (ready_input)
+                            (void) _transport->mailbox ().take (slot);
+                        if (route != stateful::stateful_error_t::none)
+                            stateful::report_instance_spot_follow_drop (*_transport, request,
+                                                                        payload);
+                        continue;
+                    }
+                }
+                auto application = protocol::decode_application_payload (
+                  protocol::message_bytes (payload), capture_flow ());
+                auto running = dispatch_instance_spot_activation (
+                  {std::move (request), std::move (metadata), std::move (application)},
+                  ready_input ? ready_input->reply : original->reply_source (), {},
+                  ready_input ? std::make_optional (slot) : std::nullopt);
+                if (ready_input) {
+                    // Admission must own the original before visiting the next claim slot.
+                    co_await std::move (running);
+                    (void) _transport->mailbox ().take (slot);
+                } else {
+                    detail::observe_task_terminal (
+                      running, [self = shared_from_this ()] (const result_t<void> &result) {
+                          if (!result)
+                              self->_options.mesh.runtime_failures->report (result.exception ());
+                      });
+                }
+                continue;
+            }
+            auto &mailbox_record = *original;
             const auto wire = mailbox_record.service_header ();
             if (wire.kind == protocol::command::actorDestroy) {
                 if (actor_destroy_target) {
@@ -3176,9 +3343,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 && wire.kind != protocol::command::userSpotCreate
                 && wire.kind != protocol::command::userSpotClose
                 && wire.kind != protocol::command::actorCreate
-                && wire.kind != protocol::command::actorJoin
-                && wire.kind != protocol::command::instanceSpot
-                && wire.kind != protocol::command::instanceSpotFollow)
+                && wire.kind != protocol::command::actorJoin)
                 throw protocol::service_wire_error_t ("unsupported infrastructure mailbox command");
 
             if (wire.kind == protocol::command::sessionRelocationSeal) {
@@ -3440,51 +3605,6 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            if (wire.kind == protocol::command::instanceSpot
-                || wire.kind == protocol::command::instanceSpotFollow) {
-                const auto header = protocol::message_bytes (mailbox_record.parts ().front ());
-                auto request = wire.kind == protocol::command::instanceSpot
-                                 ? protocol::decode_instance_spot_activation_header (header)
-                                 : protocol::decode_instance_spot_follow_header (header);
-                const auto expected_parts = request.has_metadata ? 3u : 2u;
-                if (mailbox_record.parts ().size () != expected_parts)
-                    throw protocol::service_wire_error_t (
-                      "Instance Spot activation has an invalid part count");
-                std::optional<std::vector<std::uint8_t>> metadata;
-                if (request.has_metadata)
-                    metadata = mailbox_record.parts ()[1].to_bytes ();
-                const auto &payload = mailbox_record.parts ().back ();
-                if (!request.request && request.target.authority_owner_generation != 0) {
-                    if (wire.kind == protocol::command::instanceSpotFollow
-                        && (request.target.target_node_routing_id
-                              != _options.mesh.descriptor.node_routing_id
-                            || request.target.target_node_generation
-                                 != _options.mesh.descriptor.lifecycle_generation)) {
-                        stateful::report_instance_spot_follow_drop (*_transport, request, payload);
-                        continue;
-                    }
-                    const auto route = co_await _objects.forward_committed_instance_spot (
-                      request, metadata, payload);
-                    if (route != stateful::stateful_error_t::not_found) {
-                        if (route != stateful::stateful_error_t::none)
-                            stateful::report_instance_spot_follow_drop (*_transport, request,
-                                                                        payload);
-                        continue;
-                    }
-                }
-                auto application = protocol::decode_application_payload (
-                  protocol::message_bytes (payload), capture_flow ());
-                auto reply_record = mailbox_record.reply_source ();
-                auto running = std::make_shared<task_t<void>> (dispatch_instance_spot_activation (
-                  {std::move (request), std::move (metadata), std::move (application)},
-                  reply_record));
-                detail::observe_task_terminal (
-                  *running, [self = shared_from_this (), running] (const result_t<void> &result) {
-                      if (!result)
-                          self->_options.mesh.runtime_failures->report (result.exception ());
-                  });
-                continue;
-            }
             if (wire.kind == protocol::command::userSpotCreate) {
                 const auto request = protocol::decode_user_spot_create_header (
                   protocol::message_bytes (mailbox_record.parts ().front ()));
@@ -3921,9 +4041,15 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (failure)
                     dispatch_failure = {failure->terminal_result, failure->failure_code};
             }
-            if (mailbox_record.reply_token () && mailbox_record.correlation)
-                (void) _transport->reply_failure (mailbox_record, dispatch_failure->first,
+            if (ready_input) {
+                (void) _transport->mailbox ().take (slot);
+                (void) _transport->reply_instance_spot_activation (
+                  *ready_input->reply, dispatch_failure->first, dispatch_failure->second,
+                  std::nullopt);
+            } else if (original->reply_token () && original->correlation) {
+                (void) _transport->reply_failure (*original, dispatch_failure->first,
                                                   dispatch_failure->second);
+            }
         }
     }
     co_return std::pair{count, infrastructure_budget};

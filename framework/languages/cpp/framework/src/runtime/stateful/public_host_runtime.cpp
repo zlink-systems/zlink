@@ -10,6 +10,7 @@
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/activation_admission.hpp"
@@ -1165,28 +1166,30 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             }
             application_record->admission.jobs = _options.mesh.application_jobs;
             assign_payload (*application_record, parts);
-            application_record->transferred = [weak = weak_from_this (), owner = delivery->owner,
-                                               sequence] {
-                if (const auto host = weak.lock ()) {
-                    if (owner.kind == stateful::object_kind_t::actor) {
-                        (void) host->_stateful_dispatch->transfer_application_claim (owner,
-                                                                                     sequence);
-                    } else {
-                        auto pending = std::make_shared<task_t<stateful::stateful_error_t>> (
-                          host->_stateful_dispatch->transfer_application_claim_async (owner,
-                                                                                      sequence));
-                        detail::observe_task_completion (
-                          *pending,
-                          [pending, host] (const result_t<stateful::stateful_error_t> &result) {
-                              host->_options.mesh.runtime_failures->capture ([&] {
-                                  if (result.value () != stateful::stateful_error_t::none)
-                                      throw std::logic_error (
-                                        "restored Spot claim transfer lost its owner");
+            if (!application_record->transferred) {
+                application_record->transferred = [weak = weak_from_this (),
+                                                   owner = delivery->owner, sequence] {
+                    if (const auto host = weak.lock ()) {
+                        if (owner.kind == stateful::object_kind_t::actor) {
+                            (void) host->_stateful_dispatch->transfer_application_claim (owner,
+                                                                                         sequence);
+                        } else {
+                            auto pending = std::make_shared<task_t<stateful::stateful_error_t>> (
+                              host->_stateful_dispatch->transfer_application_claim_async (
+                                owner, sequence));
+                            detail::observe_task_completion (
+                              *pending,
+                              [pending, host] (const result_t<stateful::stateful_error_t> &result) {
+                                  host->_options.mesh.runtime_failures->capture ([&] {
+                                      if (result.value () != stateful::stateful_error_t::none)
+                                          throw std::logic_error (
+                                            "restored Spot claim transfer lost its owner");
+                                  });
                               });
-                          });
+                        }
                     }
-                }
-            };
+                };
+            }
             record.application_record = application_record;
             return parts;
         };
@@ -1214,8 +1217,12 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                       .take_items ();
                 },
                 [&] (auto &accepted, const auto &parts) {
+                    auto original_header =
+                      application.packet_name () == protocol::framework_multipart_packet_name
+                        ? protocol::decode_application_header (application)
+                        : parts.front ().copy ();
                     accepted.set_frozen_invocation (std::move (delivery->turn),
-                                                    parts.front ().copy (),
+                                                    std::move (original_header),
                                                     {parts.back ().copy (), {}});
                 });
           },
@@ -1246,8 +1253,9 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 return false;
             try {
                 if (delivery.owner.kind != stateful::object_kind_t::actor
-                    && delivery.turn.sequence == 0 && accepted_record) {
-                    accepted_record->release_native_claim ();
+                    && delivery.turn.sequence == 0) {
+                    if (accepted_record)
+                        accepted_record->release_native_claim ();
                     return !native_terminal || native_terminal (std::move (reply));
                 }
                 return (accepted_record
@@ -1309,6 +1317,36 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
     return false;
 }
 
+namespace
+{
+using native_spot_admission_t = std::pair<std::shared_ptr<runtime::serial_execution_queue_t>,
+                                          std::shared_ptr<runtime::serial_application_target_t>>;
+
+task_t<native_spot_admission_t>
+prepare_native_spot_application (const stateful::object_ref_t &object,
+                                 const protocol::spot_route_fence_t &route,
+                                 const public_host_runtime_t::native_spot_target_t &prepare,
+                                 const public_host_runtime_t::relocation_gate_t &locate)
+{
+    std::shared_ptr<runtime::serial_execution_queue_t> gate;
+    std::shared_ptr<runtime::serial_application_target_t> target;
+    if (prepare) {
+        try {
+            target = co_await prepare (object.key, route);
+            if (target)
+                gate = target->queue;
+        }
+        catch (const framework_exception_t &error) {
+            target = std::make_shared<runtime::serial_application_target_t> ();
+            target->context = error;
+        }
+    }
+    if (!gate && locate)
+        gate = co_await locate (object);
+    co_return native_spot_admission_t{std::move (gate), std::move (target)};
+}
+} // namespace
+
 task_t<bool> public_host_runtime_t::dispatch_native_spot (
   const stateful::object_ref_t &object,
   mesh::service_mailbox_t::claim_handle_t slot,
@@ -1338,10 +1376,6 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     header.target.owner_lease_generation = authority->target_owner_lease_generation;
     // Configured before transport start; the lifecycle lane rejects later writes
     // while the host is running or closing.
-    const auto &locate = _relocation_gate;
-    const auto &prepare = _native_spot_target;
-    std::shared_ptr<runtime::serial_execution_queue_t> gate;
-    std::shared_ptr<runtime::serial_application_target_t> target;
     std::vector<zlink::message_t> parts;
     try {
         if (!application) {
@@ -1353,25 +1387,12 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     catch (const protocol::service_wire_error_t &) {
         co_return false; // Existing ingress owns protocol rejection and its reply.
     }
-    if (prepare) {
-        try {
-            target = co_await prepare (object.key, header.target);
-            if (target)
-                gate = target->queue;
-        }
-        catch (const framework_exception_t &error) {
-            target = std::make_shared<runtime::serial_application_target_t> ();
-            target->context = error;
-        }
-    }
-    if (!gate && locate)
-        gate = co_await locate (object);
+    auto [gate, target] = co_await prepare_native_spot_application (
+      object, header.target, _native_spot_target, _relocation_gate);
     if (!gate && !target)
         co_return false;
     bool native = false;
-    const auto publish = [&] (bool after_cut) {
-        if (after_cut)
-            return; // The existing ingress takes the canonical slot directly into hold.
+    const auto publish = [&] {
         native = true;
         auto original = _transport->mailbox ().take (slot);
         if (!original)
@@ -1456,16 +1477,149 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
             throw;
         }
     };
-    if (gate) {
-        auto restoring = co_await gate->admit_native_application (publish);
-        while (restoring) {
-            (void) co_await dispatch_stateful_owner (object, dispatch, gate, std::move (restoring));
-            restoring = co_await gate->admit_native_application (publish);
-        }
-    } else {
-        publish (false);
-    }
+    co_await admit_spot_application (object, gate, dispatch, publish);
     co_return native;
+}
+
+task_t<void> public_host_runtime_t::admit_spot_application (
+  const stateful::object_ref_t &object,
+  const std::shared_ptr<runtime::serial_execution_queue_t> &gate,
+  const mesh::service_mailbox_t::application_dispatch_t &dispatch,
+  std::function<void ()> publish)
+{
+    if (!gate) {
+        publish ();
+        co_return;
+    }
+    const auto publish_before_cut = [&publish] (bool after_cut) {
+        if (!after_cut)
+            publish ();
+    };
+    auto restoring = co_await gate->admit_native_application (publish_before_cut);
+    while (restoring) {
+        (void) co_await dispatch_stateful_owner (object, dispatch, gate, std::move (restoring));
+        restoring = co_await gate->admit_native_application (publish_before_cut);
+    }
+}
+
+task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instance_spot (
+  const protocol::instance_activation_recovery_t &command,
+  const mesh::service_mailbox_t::claim_handle_t &slot,
+  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target)
+{
+    using error_t = stateful::stateful_error_t;
+    const auto &activation = command.activation;
+    const auto &route = activation.target;
+    const auto object =
+      co_await _objects.find_async (stateful::object_kind_t::instance_spot, route.spot_id);
+    if (!object)
+        co_return error_t::not_found;
+
+    protocol::spot_message_header_t spot;
+    spot.target = {route.spot_id,
+                   route.object_generation,
+                   route.target_node_routing_id,
+                   route.target_node_generation,
+                   route.authority_owner_generation,
+                   route.owner_lease_generation};
+    if (activation.source_spot_id)
+        spot.source_spot_id = *activation.source_spot_id;
+    const auto [validation, authority] = co_await _stateful_dispatch->accepted_spot_authority (
+      *object, spot, activation.source_node_routing_id, activation.source_node_generation,
+      std::nullopt, std::nullopt);
+    if (validation != error_t::none)
+        co_return validation;
+    spot.target.owner_lease_generation = authority->target_owner_lease_generation;
+    auto [gate, target] = co_await prepare_native_spot_application (
+      *object, spot.target, _native_spot_target, _relocation_gate);
+    if (!gate)
+        co_return error_t::not_found;
+
+    std::map<std::string, std::string> metadata;
+    if (command.metadata && !detail::mesh_metadata_codec_t::decode (*command.metadata, metadata))
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "Invalid Instance Spot metadata");
+    // Validate the application before accepting its original. The same frozen
+    // record is used for native dispatch, relocation relay and source Preserve.
+    messaging::decode_instance_spot_application (
+      command.application_payload,
+      activation.request ? messaging::message_kind_t::request : messaging::message_kind_t::command,
+      capture_flow ())
+      .value ();
+    protocol::frozen_application_record_t frozen;
+    frozen.kind = protocol::frozen_record_kind_t::instance_spot_activation;
+    frozen.source = authority->source;
+    if (activation.source_spot_id) {
+        frozen.source_kind = protocol::frozen_source_kind_t::spot;
+        frozen.source_spot_id = activation.source_spot_id;
+    }
+    frozen.operation = activation.operation;
+    frozen.message_follow_hop_count = activation.message_follow_hop_count;
+    if (activation.request) {
+        frozen.operation_kind = static_cast<std::uint32_t> (
+          protocol::generated::detail::mesh_operation_kind_t::instanceSpotRequest);
+        frozen.reply_route_id = activation.reply_route_id;
+    }
+    for (auto &[name, value] : metadata)
+        frozen.metadata.push_back ({name, std::move (value)});
+    // The Ready wire variant projects only the address fence. Factory fields
+    // used by authority validation are absent from its canonical record.
+    protocol::instance_spot_activation_target_t frozen_route{
+      .target_node_routing_id = route.target_node_routing_id,
+      .target_node_generation = route.target_node_generation,
+      .spot_id = route.spot_id,
+      .object_generation = route.object_generation,
+      .authority_owner_generation = route.authority_owner_generation,
+      .owner_id = route.owner_id,
+      .owner_lease_generation = route.owner_lease_generation,
+      .store_version = route.store_version,
+      .instance_intent = route.instance_intent};
+    frozen.body = protocol::frozen_instance_spot_application_body_t{
+      {std::move (frozen_route), activation.source_node_generation},
+      activation.request,
+      command.application_payload};
+
+    auto accepted = std::make_shared<runtime::serial_application_record_t> ();
+    accepted->admission.jobs = _options.mesh.application_jobs;
+    accepted->payload ().emplace ().application_record = std::move (frozen);
+    const auto terminal = [transport = _transport, reply_target = std::move (reply_target)] (
+                            const std::optional<protocol::application_payload_t> &reply) {
+        const auto failure = reply ? messaging::instance_spot_reply_failure (*reply)
+                                   : messaging::request_failure_mapper_t{}.target_failure_reply (
+                                       framework_error_kind_t::internal_failure);
+        return transport->reply_instance_spot_activation (
+          *reply_target, failure ? failure->terminal_result : 0,
+          failure ? failure->failure_code : 0, failure ? std::nullopt : reply);
+    };
+    bool published = false;
+    const auto publish = [&] {
+        auto original = _transport->mailbox ().take (slot);
+        if (!original)
+            return;
+        published = true;
+        accepted->target = std::move (target);
+        auto turn = std::move (*accepted->payload ());
+        accepted->payload ().reset ();
+        auto summary = protocol::summarize_frozen_application_record (*turn.application_record);
+        accepted->transferred = std::exchange (original->transferred, {});
+        if (activation.request)
+            accepted->native_reply = terminal;
+        (void) dispatch_stateful_delivery (
+          *object, {*object, std::move (turn), std::move (summary), activation.request, accepted},
+          std::move (original->before_application_handler), {}, _relocation_resume);
+    };
+    co_await admit_spot_application (*object, gate, _relocation_resume, publish);
+    if (published)
+        co_return error_t::none;
+    std::optional<mesh::service_mailbox_record_t> taken;
+    const auto result = co_await _stateful_dispatch->accept_local (
+      *object, std::move (accepted), slot, taken,
+      activation.request
+        ? terminal
+        : std::function<bool (const std::optional<protocol::application_payload_t> &)>{});
+    if (result == error_t::none)
+        (void) co_await dispatch_stateful_owner (*object, _relocation_resume);
+    co_return result;
 }
 
 task_t<std::size_t> public_host_runtime_t::dispatch_application_claim (

@@ -1034,14 +1034,15 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<void> dispatch_instance_spot_activation (
       protocol::instance_activation_recovery_t command,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_record,
-      std::function<void (instance_spot_activation_result_t)> done = {});
+      std::function<void (instance_spot_activation_result_t)> done = {},
+      std::optional<mesh::service_mailbox_t::claim_handle_t> slot = {});
     task_t<void> dispatch_instance_spot_activation_core (
       std::shared_ptr<protocol::instance_activation_recovery_t> command,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_record,
       std::function<void (instance_spot_activation_result_t)> done,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
-      std::shared_ptr<task_completion_source_t<instance_activation_admission_t>>
-        previous_admission);
+      std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
+      std::optional<mesh::service_mailbox_t::claim_handle_t> slot);
     friend class spot_handle_t;
     friend class actor_handle_t;
     friend class actor_transfer_token_t;
@@ -1158,6 +1159,15 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     fail_application_claim (const std::shared_ptr<application_claim_batch_t> &batch,
                             std::exception_ptr error,
                             mesh::service_mailbox_settlement_t release_mailbox_reservation = {});
+    task_t<void>
+    admit_spot_application (const stateful::object_ref_t &object,
+                            const std::shared_ptr<runtime::serial_execution_queue_t> &gate,
+                            const mesh::service_mailbox_t::application_dispatch_t &dispatch,
+                            std::function<void ()> publish);
+    task_t<stateful::stateful_error_t> dispatch_ready_instance_spot (
+      const protocol::instance_activation_recovery_t &command,
+      const mesh::service_mailbox_t::claim_handle_t &slot,
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target);
     task_t<bool>
     // The awaiting record continuation owns the owner, query and callback.
     dispatch_native_spot (const stateful::object_ref_t &object,
