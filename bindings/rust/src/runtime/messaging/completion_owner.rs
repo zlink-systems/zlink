@@ -29,6 +29,7 @@ use crate::runtime::errors::native_errors::{check_recv_rc, request_error_from_re
 
 struct CaptureResult {
     detached: bool,
+    awaiting_publish: bool,
     wakers: [Option<Waker>; 2],
 }
 
@@ -96,11 +97,12 @@ impl CompletionEntry {
     }
 
     fn capture_outcome(&self, outcome: CompletionOutcome) -> CaptureResult {
-        let (waker, detached) = {
+        let captured = {
             let mut state = self.state.lock().expect("completion entry");
             if state.captured {
                 return CaptureResult {
                     detached: state.detached,
+                    awaiting_publish: false,
                     wakers: [None, None],
                 };
             }
@@ -116,6 +118,7 @@ impl CompletionEntry {
                 // until that expected token is retired.
                 return CaptureResult {
                     detached: false,
+                    awaiting_publish: false,
                     wakers: [None, None],
                 };
             }
@@ -123,13 +126,14 @@ impl CompletionEntry {
             if !state.detached {
                 state.outcome = Some(outcome);
             }
-            (Self::settle_if_joined(&mut state), state.detached)
+            CaptureResult {
+                detached: state.detached,
+                awaiting_publish: !state.published && !state.detached,
+                wakers: Self::settle_if_joined(&mut state),
+            }
         };
         self.changed.notify_all();
-        CaptureResult {
-            detached,
-            wakers: waker,
-        }
+        captured
     }
 
     fn settle_if_joined(state: &mut EntryState) -> [Option<Waker>; 2] {
@@ -269,16 +273,29 @@ impl CompletionEntry {
         }
     }
 
+    fn wait_send_join(&self) -> bool {
+        let mut state = self.state.lock().expect("completion entry");
+        // Consuming a settled WRITABLE clears captured, even when the next
+        // submit starts before this drain reacquires the entry lock.
+        while state.captured && !state.settled && !state.detached {
+            state = self.changed.wait(state).expect("completion entry");
+        }
+        state.detached
+    }
+
     /// Detaches only the Rust waiter. Core keeps a live token/request until its
-    /// completion or socket lifecycle cleanup. Returns true when the completion
-    /// was already captured and the registry entry can be removed now.
+    /// completion or socket lifecycle cleanup. Returns true when no published
+    /// completion is outstanding and the registry entry can be removed.
     pub(crate) fn detach(&self) -> bool {
         let mut state = self.state.lock().expect("completion entry");
         state.detached = true;
         state.outcome = None;
         state.writable_waker = None;
         state.request_waker = None;
-        state.captured || !state.published
+        let removable = state.captured || !state.published;
+        drop(state);
+        self.changed.notify_all();
+        removable
     }
 
     fn shutdown(&self) {
@@ -518,6 +535,12 @@ impl CompletionOwner {
     }
 
     fn capture_completion(&self, completion: &mut ffi::zlink_completion_t) -> [Option<Waker>; 2] {
+        #[cfg(test)]
+        BEFORE_COMPLETION_CAPTURE.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        });
         let context = completion.user_context as usize;
         let entry = self
             .state
@@ -530,14 +553,23 @@ impl CompletionOwner {
             let request_completion =
                 completion.kind == ffi::zlink_completion_kind_t::ZLINK_COMPLETION_REQUEST;
             let captured = entry.capture(completion);
-            if entry.kind == CompletionEntryKind::Request {
-                entry.wait_settled();
-            }
-            if request_completion || captured.detached {
+            let detached = match entry.kind {
+                CompletionEntryKind::Request => {
+                    entry.wait_settled();
+                    captured.detached
+                }
+                CompletionEntryKind::SendRetry if captured.awaiting_publish => {
+                    entry.wait_send_join()
+                }
+                CompletionEntryKind::SendRetry => captured.detached,
+            };
+            if request_completion || detached {
                 self.unregister(context as *mut c_void);
             }
             captured.wakers
         } else {
+            // SEND contexts are registered before Core sees them and never
+            // reused. An absent context has no submit left to join.
             unsafe { ffi::zlink_completion_close(completion) };
             [None, None]
         }
@@ -1058,4 +1090,93 @@ mod tests {
         assert!(state.settled);
         assert!(state.outcome.is_none());
     }
+
+    #[test]
+    fn detached_unregistered_send_does_not_hold_drain_gate() {
+        assert_rejected_send_completion_drains(false);
+    }
+
+    #[test]
+    fn detaching_send_releases_drain_already_joining_its_token() {
+        assert_rejected_send_completion_drains(true);
+    }
+
+    fn assert_rejected_send_completion_drains(capture_before_detach: bool) {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let owner = CompletionOwner::new(std::ptr::null_mut());
+        owner.acquire_public_with(1, || Ok(())).unwrap();
+        let context = owner.next_context() as usize;
+        let entry = owner.register_send(context as *mut c_void).unwrap();
+
+        // Model a live retry whose token publication fails after a poller removal.
+        owner.release_public(1);
+        let error = owner.publish_send_token(&entry, 41).unwrap_err();
+        assert_eq!(error.code(), SubmitResult::InvalidState);
+        if !capture_before_detach {
+            assert!(entry.detach());
+            owner.unregister(context as *mut c_void);
+        }
+        owner.acquire_public_with(1, || Ok(())).unwrap();
+
+        let (pulled_tx, pulled_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let drainer = {
+            let owner = Arc::clone(&owner);
+            thread::spawn(move || {
+                let _gate = owner.completion_gate.lock().unwrap();
+                let mut completion = ffi::zlink_completion_t::empty();
+                completion.user_context = context as *mut c_void;
+                completion.completion_id = 41;
+                completion.kind = ffi::zlink_completion_kind_t::ZLINK_COMPLETION_WRITABLE;
+                completion.send_result =
+                    ffi::zlink_send_complete_result_t::ZLINK_SEND_ADMITTED as i32;
+                pulled_tx.send(()).unwrap();
+                let wakers = owner.capture_completion(&mut completion);
+                assert!(wakers.iter().all(Option::is_none));
+                assert!(completion.user_context.is_null());
+                assert_eq!(completion.completion_id, 0);
+                drop(_gate);
+                done_tx.send(()).unwrap();
+            })
+        };
+
+        pulled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if capture_before_detach {
+            // A replacement poller captured the record before the rejection
+            // reached the entry. Detach must release that drain as well.
+            let (state, _) = entry
+                .changed
+                .wait_timeout_while(
+                    entry.state.lock().unwrap(),
+                    Duration::from_secs(5),
+                    |state| !state.captured,
+                )
+                .unwrap();
+            assert!(state.captured && !state.published);
+            drop(state);
+            assert!(entry.detach());
+        }
+        let progressed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        let gate_was_free = owner.completion_gate.try_lock().is_ok();
+        if !progressed {
+            // Release a blocked drain so a regression can fail the test cleanly.
+            entry.publish_writable(41);
+            owner.shutdown();
+        }
+        drainer.join().unwrap();
+        assert!(
+            progressed && gate_was_free,
+            "rejected SEND's WRITABLE did not release completion_gate"
+        );
+        assert!(owner.state.lock().unwrap().entries.is_empty());
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_COMPLETION_CAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
