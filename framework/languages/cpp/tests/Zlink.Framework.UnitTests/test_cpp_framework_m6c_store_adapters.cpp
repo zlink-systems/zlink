@@ -140,6 +140,55 @@ void test_public_authority_store_adapter (test_context_t &test)
                           committed, expected_source, target, 8, target_owner, "direct:0:1:3", 42),
                       "committed identity must reject another source, attempt or node generation");
 
+        const auto rejects_reference = [&] (std::string_view reference, const char *message) {
+            test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                            committed, expected_source, target, 9, target_owner, reference, 42),
+                          message);
+        };
+        rejects_reference ("direct:1:1:3",
+                           "committed restore must reject another relocation ID high half");
+        rejects_reference ("direct:0:2:3",
+                           "committed restore must reject another relocation ID low half");
+        rejects_reference ("0:1:3",
+                           "committed restore must reject a reference without direct: prefix");
+        rejects_reference ("direct:0:x:3",
+                           "committed restore must reject a nonnumeric reference field");
+        rejects_reference ("direct:0:1",
+                           "committed restore must reject a reference without an attempt field");
+
+        test.require (
+          !authority_relocation_payload_codec_t::matches_restore_identity (
+            committed, expected_source, target, 9, {"other-owner", 2}, "direct:0:1:3", 42),
+          "committed restore must reject another target owner ID");
+        test.require (
+          !authority_relocation_payload_codec_t::matches_restore_identity (
+            committed, expected_source, target, 9, {"target-owner", 3}, "direct:0:1:3", 42),
+          "committed restore must reject another target owner lease generation");
+
+        const auto rejects_target = [&] (auto field, auto value, const char *message) {
+            auto changed = committed;
+            changed.target.*field = value;
+            test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                            changed, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
+                          message);
+        };
+        rejects_target (&object_ref_t::kind, object_kind_t::user_spot,
+                        "committed restore must reject another target kind");
+        rejects_target (&object_ref_t::key, "other-room",
+                        "committed restore must reject another target key");
+        rejects_target (&object_ref_t::object_generation, 13,
+                        "committed restore must reject another target object generation");
+        rejects_target (&object_ref_t::mesh_name, "other-mesh",
+                        "committed restore must reject another target mesh");
+        rejects_target (&object_ref_t::node_id, "other-node",
+                        "committed restore must reject another target node");
+        rejects_target (
+          &object_ref_t::authority_owner_generation, expected_source.authority_owner_generation,
+          "committed restore must reject a target authority owner generation equal to source");
+        rejects_target (
+          &object_ref_t::authority_owner_generation, expected_source.authority_owner_generation - 1,
+          "committed restore must reject a target authority owner generation below source");
+
         authority_relocation_reference_t legacy;
         legacy.source = expected_source;
         legacy.target = target;
@@ -150,6 +199,17 @@ void test_public_authority_store_adapter (test_context_t &test)
         test.require (authority_relocation_payload_codec_t::matches_restore_identity (
                         legacy, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
                       "legacy ZLRA3 restore identity must remain readable");
+        auto other_source = expected_source;
+        other_source.authority_owner_generation = 2;
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, other_source, target, 9, target_owner, "direct:0:1:3", 42),
+                      "legacy restore must reject another source authority owner generation");
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, expected_source, target, 9, target_owner, "direct:0:2:3", 42),
+                      "legacy restore must reject another reference");
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, expected_source, target, 9, target_owner, "direct:0:1:3", 43),
+                      "legacy restore must reject another CRC32C");
     }
     {
         namespace runtime = zlink::framework::runtime;
@@ -242,6 +302,60 @@ void test_public_authority_store_adapter (test_context_t &test)
                           *published.current, source, target, 2, target_owner, "direct:1:2:5", 42),
                       "published committed aggregate must match restore identity with a distinct "
                       "sealed root digest");
+        using codec = authority_relocation_payload_codec_t;
+        const auto &committed = published.current.value ();
+        const auto equal_committed = committed;
+        test.require (codec::same_settlement_identity (committed, equal_committed),
+                      "settlement must match equal committed identities");
+        const auto rejects_change = [&] (const authority_relocation_reference_t &identity,
+                                         auto field, auto value, const char *message) {
+            auto changed = identity;
+            changed.*field = std::move (value);
+            test.require (!codec::same_settlement_identity (identity, changed), message);
+        };
+        rejects_change (committed, &authority_relocation_reference_t::committed_relocation_id,
+                        aggregate::wire_uuid (1, 3),
+                        "committed settlement must reject another relocation ID");
+        rejects_change (committed, &authority_relocation_reference_t::committed_target_attempt, 6,
+                        "committed settlement must reject another target attempt");
+        rejects_change (committed,
+                        &authority_relocation_reference_t::committed_target_node_generation, 3,
+                        "committed settlement must reject another target node generation");
+        rejects_change (committed, &authority_relocation_reference_t::target_owner,
+                        zlink::framework::location_owner_token_t{"other-owner", 2},
+                        "committed settlement must reject another target owner ID");
+        rejects_change (committed, &authority_relocation_reference_t::target_owner,
+                        zlink::framework::location_owner_token_t{"instance-target", 3},
+                        "committed settlement must reject another target owner lease generation");
+
+        auto changed_digest = committed;
+        auto changed_aggregate =
+          std::make_shared<zlink::framework::authority_aggregate_t> (*committed.ready->aggregate);
+        changed_aggregate->encoded["relocation"]["sourceInventorySha256"] = std::string (64, 'b');
+        changed_digest.ready->aggregate = std::move (changed_aggregate);
+        test.require (!codec::same_settlement_identity (committed, changed_digest),
+                      "committed settlement must reject another source inventory SHA-256");
+
+        authority_relocation_reference_t legacy;
+        legacy.source = source;
+        legacy.target = committed.target;
+        legacy.target_owner = committed.target_owner;
+        test.require (!codec::same_settlement_identity (committed, legacy),
+                      "settlement must reject committed identity followed by legacy identity");
+        test.require (!codec::same_settlement_identity (legacy, committed),
+                      "settlement must reject legacy identity followed by committed identity");
+        legacy.relocation_reference = "direct:1:2:5";
+        legacy.checksum_crc32c = 42;
+        legacy.inventory_digest = sealed_digest;
+        const auto equal_legacy = legacy;
+        test.require (codec::same_settlement_identity (legacy, equal_legacy),
+                      "settlement must match equal legacy identities");
+        rejects_change (legacy, &authority_relocation_reference_t::relocation_reference,
+                        "direct:1:3:5", "legacy settlement must reject another reference");
+        rejects_change (legacy, &authority_relocation_reference_t::checksum_crc32c, 43,
+                        "legacy settlement must reject another CRC32C");
+        rejects_change (legacy, &authority_relocation_reference_t::inventory_digest, target_digest,
+                        "legacy settlement must reject another inventory digest");
     }
     {
         namespace runtime = zlink::framework::runtime;
