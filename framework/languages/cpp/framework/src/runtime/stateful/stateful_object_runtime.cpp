@@ -1170,6 +1170,14 @@ stateful_object_runtime_t::place_application_on_lane (object_record_t &object,
             outcome.error = stateful_error_t::conflict;
             return outcome;
         }
+        if (attempt.ingress_phase != relocation_ingress_phase_t::holding
+            && record.application_record
+            && record.application_record->kind
+                 == protocol::frozen_record_kind_t::instance_spot_activation
+            && record.application_record->reply_route_id) {
+            outcome.error = stateful_error_t::unavailable;
+            return outcome;
+        }
         if (attempt.deliver)
             outcome.delivery = [forward = attempt.deliver, owner, record] {
                 forward (owner, record);
@@ -1195,8 +1203,21 @@ stateful_object_runtime_t::place_application_on_lane (object_record_t &object,
 
 stateful_object_runtime_t::object_record_t *
 stateful_object_runtime_t::find_application_owner_on_lane (
-  const object_ref_t &owner, const committed_target_ingress_t *committed, stateful_error_t &error)
+  const object_ref_t &owner,
+  const committed_target_ingress_t *committed,
+  const relocation_restore_identity_t *temporary,
+  stateful_error_t &error)
 {
+    if (temporary) {
+        const auto entry = _objects.find (key_for (owner));
+        if (entry != _objects.end ()
+            && (entry->second.restore_identity == *temporary
+                || (entry->second.state == object_state_t::ready
+                    && same_exact_ref (entry->second.reference, owner))))
+            return &entry->second;
+        error = stateful_error_t::generation_stale;
+        return nullptr;
+    }
     if (!committed)
         return find_record_locked (owner, error);
     // Fence publication can occur while the original waits for Store confirmation.
