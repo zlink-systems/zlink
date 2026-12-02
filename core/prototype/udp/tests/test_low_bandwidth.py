@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+import re
+import socket
+import subprocess
+import sys
+import time
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False, outage_ms=0):
+    port = free_port()
+    args = ["--bandwidth", str(bandwidth), "--count", "4", "--timeout", str(timeout)]
+    if unlimited:
+        args.append("--unlimited")
+    if outage_ms:
+        args.extend(("--outage-ms", str(outage_ms)))
+    server_proc = subprocess.Popen([server, str(port), *args], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+    client_proc = None
+    try:
+        time.sleep(0.05)
+        client_proc = subprocess.Popen([client, str(port), *args], stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True)
+        client_out, _ = client_proc.communicate(timeout=80)
+        if expect_success:
+            try:
+                server_out, _ = server_proc.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                server_proc.kill()
+                server_out, _ = server_proc.communicate()
+        else:
+            server_proc.kill()
+            server_out, _ = server_proc.communicate()
+        output = client_out + server_out
+        if expect_success:
+            if client_proc.returncode != 0 or server_proc.returncode != 0:
+                raise RuntimeError(f"bandwidth={bandwidth} failed client={client_proc.returncode} server={server_proc.returncode}\n{output}")
+            for peer_output in (client_out, server_out):
+                for required in ("reliable=4", "unreliable_last=1000", "max_frame=65536",
+                                 "unreliable_age_p99_ms=", "disconnect_reason=none",
+                                 f"simulator_loss=1% rtt=80ms bandwidth={bandwidth}"):
+                    if required not in peer_output:
+                        raise RuntimeError(f"bandwidth={bandwidth}: missing {required!r}\n{output}")
+            print(output, end="")
+            return output
+        if client_proc.returncode == 0:
+            raise RuntimeError(f"outage mutation unexpectedly passed\n{output}")
+        if "reason=6(connection timed out)" not in output:
+            raise RuntimeError(f"outage mutation failed for an unexpected reason\n{output}")
+        print(f"PASS outage mutation detected bandwidth={bandwidth} timeout={timeout}s outage_ms={outage_ms} client_exit={client_proc.returncode}\n{output}", end="")
+        return output
+    finally:
+        for proc in (client_proc, server_proc):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def legacy_mutation(server, client):
+    port = free_port()
+    args = [str(port), "--bandwidth", "256000", "--count", "4", "--timeout", "8", "--legacy-packets"]
+    server_proc = subprocess.Popen([server, *args], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+    client_proc = None
+    try:
+        time.sleep(0.05)
+        client_proc = subprocess.Popen([client, *args], stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True)
+        try:
+            output, _ = client_proc.communicate(timeout=18)
+            raise RuntimeError(f"legacy packet mutation unexpectedly completed\n{output}")
+        except subprocess.TimeoutExpired:
+            client_proc.kill()
+            output, _ = client_proc.communicate()
+        if "legacy progress reliable=0" not in output or "client verified reliable=4" in output:
+            raise RuntimeError(f"legacy packet mutation did not show the expected stall\n{output}")
+        print(f"PASS legacy packet mutation stalled for 18s\n{output}", end="")
+    finally:
+        for proc in (client_proc, server_proc):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def main():
+    server, client = sys.argv[1:3]
+    limited = scenario(server, client, 256_000, 8, True)
+    scenario(server, client, 1_000_000, 8, True)
+    unlimited = scenario(server, client, 256_000, 8, True, unlimited=True)
+    def completion(output):
+        match = re.search(r"client verified .*?reliable_completion_s=([0-9.]+)", output)
+        if not match:
+            raise RuntimeError(f"missing client completion time\n{output}")
+        return float(match.group(1))
+    if completion(unlimited) >= completion(limited):
+        raise RuntimeError("unlimited byte rate did not complete faster")
+    scenario(server, client, 256_000, 8, True, outage_ms=2000)
+    scenario(server, client, 256_000, 8, False, outage_ms=9000)
+    legacy_mutation(server, client)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        raise

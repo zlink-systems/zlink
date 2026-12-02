@@ -108,6 +108,11 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"
             "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross")
     set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300 ENVIRONMENT "ZLINK_UDP_AUTH_TRAFFIC=1")
+    add_test(NAME udp_low_bandwidth_liveness
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/cross/openssl/udp_yjmb_server"
+            "${CMAKE_CURRENT_BINARY_DIR}/cross/sodium/udp_yjmb_client")
+    set_tests_properties(udp_low_bandwidth_liveness PROPERTIES TIMEOUT 180 DEPENDS udp_crypto_cross_and_yojimbo_interop)
     add_test(NAME udp_auth_security
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth.py"
             "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>"

@@ -139,15 +139,16 @@ private:
                 if(!incoming_[i]) incoming_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
                 if(!outgoing_[i]) outgoing_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
                 for(int ch=0;ch<2;ch++) while(auto *base=server_.ReceiveMessage(i,ch)) {
-                    auto *message=static_cast<zlink_udp::PayloadMessage*>(base);
+                    if (!zlink_udp::IsPayloadMessage(base)) { server_.ReleaseMessage(i,base); continue; }
+                    auto [payload, payload_size] = zlink_udp::PayloadBytes(base);
                     if(ch==0) {
-                        zlink_udp::PayloadMessage *reply=nullptr;
-                        try { reply=static_cast<zlink_udp::PayloadMessage*>(server_.CreateMessage(i,zlink_udp::PayloadMessageType));
-                            if(reply){reply->bytes=message->bytes; if(server_.CanSendMessage(i,ch)) server_.SendMessage(i,ch,reply); else server_.ReleaseMessage(i,reply);}
+                        yojimbo::Message *reply=nullptr;
+                        try { reply=zlink_udp::CreatePayload(server_,i,ch,payload,payload_size);
+                            if(reply){if(server_.CanSendMessage(i,ch)) server_.SendMessage(i,ch,reply); else server_.ReleaseMessage(i,reply);}
                         } catch (...) { if(reply) server_.ReleaseMessage(i,reply); }
                     } else {
                         zlink_udp::UnreliableFrame frame;
-                        if(incoming_[i]->ReceiveUnreliable(message->bytes.data(),message->bytes.size(),0,frame)) {
+                        if(incoming_[i]->ReceiveUnreliable(payload,payload_size,0,frame)) {
                             if (frame.body.size() >= sizeof(uint64_t)) {
                                 uint64_t sent_us=0; std::memcpy(&sent_us,frame.body.data(),sizeof sent_us);
                                 if (sent_us > latest_state_sent_us_[i]) latest_state_sent_us_[i]=sent_us;
@@ -158,9 +159,9 @@ private:
                     server_.ReleaseMessage(i,base);
                 }
                 outgoing_[i]->SendPending([this,i](const std::vector<uint8_t> &wire){
-                    zlink_udp::PayloadMessage *reply=nullptr;
-                    try { reply=static_cast<zlink_udp::PayloadMessage*>(server_.CreateMessage(i,zlink_udp::PayloadMessageType));
-                        if(reply){reply->bytes=wire; if(server_.CanSendMessage(i,1)) server_.SendMessage(i,1,reply); else server_.ReleaseMessage(i,reply);}
+                    yojimbo::Message *reply=nullptr;
+                    try { reply=zlink_udp::CreatePayload(server_,i,1,wire.data(),wire.size());
+                        if(reply){if(server_.CanSendMessage(i,1)) server_.SendMessage(i,1,reply); else server_.ReleaseMessage(i,reply);}
                     } catch (...) { if(reply) server_.ReleaseMessage(i,reply); }
                 });
             }

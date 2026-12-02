@@ -26,10 +26,63 @@ struct PayloadMessage : yojimbo::Message {
     }
     YOJIMBO_VIRTUAL_SERIALIZE_FUNCTIONS()
 };
-enum { PayloadMessageType, PayloadMessageCount };
+struct PayloadBlockMessage : yojimbo::BlockMessage {};
+enum { PayloadMessageType, PayloadBlockMessageType, PayloadMessageCount };
 YOJIMBO_MESSAGE_FACTORY_START(PayloadFactory, PayloadMessageCount);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
+YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadBlockMessageType, PayloadBlockMessage);
 YOJIMBO_MESSAGE_FACTORY_FINISH();
+// Leave room for the message, connection and reliable headers in a 1200-byte packet.
+static constexpr size_t InlinePayloadBytes = 900;
+inline int PayloadType(int channel, size_t size) {
+    if (size > MaxPayloadBytes) return -1;
+    if (channel != 0 && size > InlinePayloadBytes) return -1;
+    return channel == 0 && size > InlinePayloadBytes ? PayloadBlockMessageType : PayloadMessageType;
+}
+inline bool IsPayloadMessage(const yojimbo::Message *message) {
+    return message && (message->GetType() == PayloadMessageType ||
+                       message->GetType() == PayloadBlockMessageType);
+}
+inline std::pair<const uint8_t *, size_t> PayloadBytes(const yojimbo::Message *message) {
+    if (message->GetType() == PayloadBlockMessageType) {
+        const auto *block = static_cast<const PayloadBlockMessage *>(message);
+        return {block->GetBlockData(), static_cast<size_t>(block->GetBlockSize())};
+    }
+    const auto &bytes = static_cast<const PayloadMessage *>(message)->bytes;
+    return {bytes.data(), bytes.size()};
+}
+inline yojimbo::Message *CreatePayload(yojimbo::Client &client, int channel, const uint8_t *data, size_t size) {
+    const int type = PayloadType(channel, size);
+    if (type < 0) return nullptr;
+    if (type == PayloadBlockMessageType) {
+        auto *message = client.CreateMessage(PayloadBlockMessageType);
+        if (!message) return nullptr;
+        auto *block = client.AllocateBlock(static_cast<int>(size));
+        if (!block) { client.ReleaseMessage(message); return nullptr; }
+        std::memcpy(block, data, size);
+        client.AttachBlockToMessage(message, block, static_cast<int>(size));
+        return message;
+    }
+    auto *message = static_cast<PayloadMessage *>(client.CreateMessage(PayloadMessageType));
+    if (message && size) message->bytes.assign(data, data + size);
+    return message;
+}
+inline yojimbo::Message *CreatePayload(yojimbo::Server &server, int client, int channel, const uint8_t *data, size_t size) {
+    const int type = PayloadType(channel, size);
+    if (type < 0) return nullptr;
+    if (type == PayloadBlockMessageType) {
+        auto *message = server.CreateMessage(client, PayloadBlockMessageType);
+        if (!message) return nullptr;
+        auto *block = server.AllocateBlock(client, static_cast<int>(size));
+        if (!block) { server.ReleaseMessage(client, message); return nullptr; }
+        std::memcpy(block, data, size);
+        server.AttachBlockToMessage(client, message, block, static_cast<int>(size));
+        return message;
+    }
+    auto *message = static_cast<PayloadMessage *>(server.CreateMessage(client, PayloadMessageType));
+    if (message && size) message->bytes.assign(data, data + size);
+    return message;
+}
 class Adapter : public yojimbo::Adapter {
 public:
     static constexpr size_t MaxQueuedPackets = 1024;
@@ -73,6 +126,10 @@ inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     c.serverPerClientMemory = 1024 * 1024;
     c.channel[0].type = yojimbo::CHANNEL_TYPE_RELIABLE_ORDERED;
     c.channel[1].type = yojimbo::CHANNEL_TYPE_UNRELIABLE_UNORDERED;
+    c.maxPacketSize = 1200;
+    c.maxPacketFragments = 2;
+    c.channel[0].maxBlockSize = MaxPayloadBytes;
+    c.channel[0].blockFragmentSize = 1024;
     c.networkSimulator = false; return c;
 }
 inline double Now() { using C=std::chrono::steady_clock; static auto start=C::now(); return 100.0+std::chrono::duration<double>(C::now()-start).count(); }
