@@ -53,7 +53,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private const nuint NativeMonitorPollerSlot = 3;
     private const int ReceivePollSourceCount = 2;
 
-    private static readonly TimeSpan RelocationAckRetryInterval = TimeSpan.FromMilliseconds(100);
 
     private readonly IContext _context;
     private readonly string _meshName;
@@ -2150,22 +2149,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 _stop?.Token ?? CancellationToken.None
             );
             deadline.CancelAfter(timeout > TimeSpan.Zero ? timeout : DefaultServiceRequestTimeout);
-            while (true)
-            {
-                await SendCanonicalRelocationRecordAsync(peer, encoded, deadline.Token)
-                    .ConfigureAwait(false);
-                var completed = await Task.WhenAny(
-                        pending.Completion.Task,
-                        Task.Delay(RelocationAckRetryInterval, deadline.Token)
-                    )
-                    .ConfigureAwait(false);
-                if (ReferenceEquals(completed, pending.Completion.Task))
-                {
-                    var response = await pending.Completion.Task.ConfigureAwait(false);
-                    _sessionRelocationSealReplyTerminals.TryAdd(key, pending);
-                    return response;
-                }
-            }
+            await SendCanonicalRelocationRecordAsync(peer, encoded, deadline.Token)
+                .ConfigureAwait(false);
+            var response = await pending.Completion.Task.WaitAsync(deadline.Token)
+                .ConfigureAwait(false);
+            _sessionRelocationSealReplyTerminals.TryAdd(key, pending);
+            return response;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

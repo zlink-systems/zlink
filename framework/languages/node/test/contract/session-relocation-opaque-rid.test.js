@@ -165,6 +165,8 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
     );
   const submit = (runtime, sourceNodeRid, bytes) => {
     controls.push(bytes[3]);
+    if (bytes[3] === wire.M6bServiceWireCommand.sessionRelocationSeal && hooks.dropSeal?.())
+      return SubmitResult.Ok;
     if (bytes[3] === wire.M6bServiceWireCommand.sessionRelocationSealed)
       responses.push(wire.decodeSessionRelocationSealed(bytes));
     const task = Promise.resolve(dispatch(runtime, sourceNodeRid, bytes));
@@ -175,7 +177,11 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
     });
     return SubmitResult.Ok;
   };
+  const registration = framework.createFrameworkRegistration();
+  if (hooks.sealTimeoutMs !== undefined)
+    registration.locations.options.sessionRelocationSealTimeoutMs = hooks.sealTimeoutMs;
   sourceRuntime = new ZLinkHostServiceRelocationRuntime({
+    registration,
     spotManager: () => undefined,
     meshNode: () => ({
       status: () => ({ routingId: ids.source, lifecycleGeneration: 2n }),
@@ -217,8 +223,12 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
         sent.push(request);
         return sourceRuntime.requestSessionRelocationSeal(mesh, target, request, signal);
       },
-      sendSessionRelocationRoute: async (_mesh, _target, route) => {
+      sendSessionRelocationRoute: async (mesh, target, route) => {
         sent.push(route);
+        if (hooks.useWireAbort && route.route.action === 'abort') {
+          await sourceRuntime.sendSessionRelocationRoute(mesh, target, route);
+          return;
+        }
         await dispatch(
           sessionRuntime,
           route.route.action === 'commit' ? ids.target : ids.source,
@@ -279,6 +289,7 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
         14n
       );
     },
+    drainControls: () => Promise.all(tasks),
     close: async () => {
       await sourceRuntime.dispose();
       await sessionRuntime.dispose();
@@ -518,8 +529,13 @@ const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
 
-for (const peerOrder of ['none', 'before failure', 'after failure']) {
-  test(`binding mismatch keeps the Spot dispatching and restores every prepared Session (${peerOrder})`, async () => {
+for (const peerOrder of ['none', 'before failure', 'after failure', 'lost command']) {
+  const lost = peerOrder === 'lost command';
+  test(lost
+    ? 'first command 42 is lost and the seal deadline releases the confirmed participant'
+    : `binding mismatch keeps the Spot dispatching and restores every prepared Session (${peerOrder})`, async () => {
+    const sealTimeoutMs = 600;
+    let deadlineStarted;
     const entered = barrier();
     const allowSeal = barrier();
     const dropped = barrier();
@@ -530,7 +546,17 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
       { source: 'source', owner: 'session-owner', session: 'closed-session', target: 'target' },
       false,
       {
+        ...(lost ? {
+          sealTimeoutMs,
+          dropSeal() {
+            if (deadlineStarted !== undefined) return false;
+            deadlineStarted = performance.now();
+            entered.release();
+            return true;
+          }
+        } : {}),
         beforeSeal: async () => {
+          if (lost) return;
           entered.release();
           await allowSeal.joined;
         },
@@ -545,6 +571,7 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
             false,
             {
               actorId: 'live-peer',
+              useWireAbort: lost,
               beforeSeal: () => allowPeer.joined
             }
           );
@@ -606,12 +633,18 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
       actorTransfer: {
         async prepareMaintenanceSession(actor) {
           if (actor === closed.actor) {
+            let sealed;
             try {
-              await closed.seal();
+              sealed = await closed.seal();
             } finally {
               closedTerminal.release();
             }
-            throw new Error('the mismatched Session seal unexpectedly succeeded');
+            if (!lost) throw new Error('the mismatched Session seal unexpectedly succeeded');
+            return {
+              async rollback() {
+                await closed.transfer.abortBoundSessionRouteSeal(closed.actor, closed.state, sealed);
+              }
+            };
           }
           peerSeal = await peer.seal();
           events.push('peer:prepared');
@@ -636,6 +669,7 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
       spotMembershipEpoch: 1n
     }));
     const failure = new Error('release the failed seal at its terminal boundary');
+    if (lost) allowPeer.release();
     const operation = runtime.relocateSpotAggregate(
       'mesh',
       activation,
@@ -656,27 +690,50 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
           throw error ?? new Error('capture ended before seal');
         })
       ]);
-      await closed.stream.close();
-      await closed.host.streamBindingRuntime.cleanup(closed.context);
-      await rebind(closed);
-      assert.equal(
-        (await closed.host.streamBindingRuntime.sessionRouteFence(closed.actor.context.actorId))
-          .bindingGeneration,
-        7n
-      );
-      if (peerOrder === 'before failure') {
-        allowPeer.release();
-        await peerPrepared.joined;
+      if (lost) {
+        // The request timer is unref'ed so it cannot keep the host alive.
+        const keepAlive = setTimeout(() => {}, 5000);
+        try {
+          const error = await outcome;
+          assert.equal(
+            closed.controls.filter((code) => code === wire.M6bServiceWireCommand.sessionRelocationSeal).length,
+            1
+          );
+          assert.equal(error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
+          assert.ok(performance.now() - deadlineStarted >= sealTimeoutMs - 10);
+          assert.equal(closed.responses.length, 0);
+          assert.deepEqual(events, ['peer:prepared', 'peer:rollback']);
+          assert.deepEqual(peer.controls, [
+            wire.M6bServiceWireCommand.sessionRelocationSeal,
+            wire.M6bServiceWireCommand.sessionRelocationSealed,
+            wire.M6bServiceWireCommand.sessionRelocationRoute
+          ]);
+        } finally {
+          clearTimeout(keepAlive);
+        }
+      } else {
+        await closed.stream.close();
+        await closed.host.streamBindingRuntime.cleanup(closed.context);
+        await rebind(closed);
+        assert.equal(
+          (await closed.host.streamBindingRuntime.sessionRouteFence(closed.actor.context.actorId))
+            .bindingGeneration,
+          7n
+        );
+        if (peerOrder === 'before failure') {
+          allowPeer.release();
+          await peerPrepared.joined;
+        }
+        allowSeal.release();
+        assert.ok((await dropped.joined) instanceof framework.ZLinkRemoteBoundSessionFenceError);
+        closed.abort.abort(failure);
+        await closedTerminal.joined;
+        if (peerOrder === 'after failure') {
+          allowPeer.release();
+          await peerPrepared.joined;
+        }
+        assert.equal(await outcome, failure);
       }
-      allowSeal.release();
-      assert.ok((await dropped.joined) instanceof framework.ZLinkRemoteBoundSessionFenceError);
-      closed.abort.abort(failure);
-      await closedTerminal.joined;
-      if (peerOrder === 'after failure') {
-        allowPeer.release();
-        await peerPrepared.joined;
-      }
-      assert.equal(await outcome, failure);
       // Relocation 04 §4.1: member Sessions are sealed before the Spot stops
       // dispatch, so a failed member seal leaves the Spot dispatching.
       assert.deepEqual(
@@ -686,6 +743,10 @@ for (const peerOrder of ['none', 'before failure', 'after failure']) {
       );
       assert.equal(events.includes('target:prepare'), false);
       if (peer) {
+        if (lost) {
+          // Wire dispatch is one-way. Drain the owner before inspecting its seal.
+          await peer.drainControls();
+        }
         assert.equal(
           events.filter((event) => event === 'peer:rollback').length,
           1,

@@ -44,7 +44,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool post_seal_lookup_failure,
                                                          bool missing_target_session_peer,
                                                          bool command44_order,
-                                                         bool binding_absent)
+                                                         bool binding_absent,
+                                                         bool lose_first_seal)
 {
     using namespace std::chrono_literals;
     namespace detail = zlink::framework::detail;
@@ -160,7 +161,7 @@ void test_application_relocation_remote_production_path (test_context_t &test,
             {"source-owner", 1, query.source_node_routing_id, query.source_node_generation}, 9};
       });
     std::atomic_int late_routes{0};
-    if (binding_absent)
+    if (binding_absent || lose_first_seal)
         session_owner.configure_late_session_route_update ([&] (const auto &) { ++late_routes; });
     source.configure_session_route_owner (
       [] { return std::optional<framework::location_owner_token_t>{{"source-owner", 1}}; });
@@ -180,7 +181,15 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     auto release = lifecycle_release.get_future ();
     std::promise<void> order_marker_received;
     auto marker_received = order_marker_received.get_future ();
-    session_owner.configure_session_route_owner ([&] {
+    std::atomic<unsigned> seal_submissions{0};
+    std::chrono::steady_clock::time_point seal_received;
+    std::chrono::steady_clock::time_point relocation_finished;
+    session_owner.configure_session_route_owner ([&] ()
+      -> std::optional<framework::location_owner_token_t> {
+        if (lose_first_seal && seal_submissions.fetch_add (1) == 0) {
+            seal_received = std::chrono::steady_clock::now ();
+            return std::nullopt;
+        }
         const auto inventory =
           target.native_node ().objects ().inventory_async ().result ().value ();
         const auto active =
@@ -418,6 +427,7 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                                                              operation_deadline);
         relocation_submitted.set_value (!relocation.await_ready ());
         result = await_task (std::move (relocation));
+        relocation_finished = std::chrono::steady_clock::now ();
         relocation_completed.store (true, std::memory_order_release);
         target_reconcile.complete (framework::result_t<void>::success ());
     });
@@ -596,6 +606,26 @@ void test_application_relocation_remote_production_path (test_context_t &test,
         }
     }
     const auto source_relocation_gate = source.native_node ().maintenance ()->gate_snapshot ();
+    if (lose_first_seal) {
+        stop_dispatch.store (true, std::memory_order_release);
+        source_dispatch.join ();
+        target_dispatch.join ();
+        session_owner_dispatch.join ();
+        test.require (seal_submissions == 1, "command 42 must be submitted once");
+        test.require (result.terminal != relocation_terminal_t::completed
+                        && relocation_finished - seal_received
+                             >= detail::default_session_relocation_seal_timeout - 200ms,
+                      "unanswered command 42 must fail at the seal wait deadline");
+        test.require (source_relocation_gate == relocation_gate_snapshot_t{}
+                        && source.native_node ().objects ().find (
+                             object_kind_t::actor, "production-remote-actor") == bound_source_object
+                        && late_routes.load () == 0,
+                      "the source must retain the Actor and the unconfirmed seal receives no 44");
+        source.stop ();
+        target.stop ();
+        session_owner.stop ();
+        return;
+    }
     const auto route_deadline = operation_deadline;
     while (!binding_absent && result.terminal == relocation_terminal_t::completed
            && std::chrono::steady_clock::now () < route_deadline) {
