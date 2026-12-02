@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testutil.PerCallAllocation;
@@ -39,7 +40,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
     private static final String FLAG = "ZLINK_DEBUG_FRAMEWORK_RELOCATION";
     private static final String MARKER = "[zlink.runtime.relocation] node_request_deadline";
     private static final String CALLBACK = "join callbackNanos";
-    private static final String POOL_ENTERED = "completion worker enteredNanos";
     private static final String POOL_RELEASED = "completion worker releasedNanos";
     private static final String MESH = "deadline-actors";
     private static final String TARGET = "deadline-target";
@@ -112,15 +112,14 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
         long terminal = timestamp(event, "terminalNanos");
         long dispatcher = timestamp(event, "dispatcherStartNanos");
         long callback = timestamp(output, CALLBACK);
-        var occupation =
-                new Occupation(timestamp(output, POOL_ENTERED), timestamp(output, POOL_RELEASED));
+        long poolReleased = timestamp(output, POOL_RELEASED);
         // Binding expiry can claim the same request without an owner deadline-index visit.
         if (!event.contains("scheduledDeadlineNanos: undefined")) {
             long scheduled = timestamp(event, "scheduledDeadlineNanos");
             long visit = timestamp(event, "ownerVisitNanos");
             assertTrue(scheduled <= visit && visit <= terminal, output);
         }
-        assertTrue(terminal <= dispatcher && occupation.end() <= dispatcher, output);
+        assertTrue(terminal <= dispatcher && poolReleased <= dispatcher, output);
         assertTrue(dispatcher <= callback, output);
     }
 
@@ -143,9 +142,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
                                 kind)
                         .redirectErrorStream(true)
                         .redirectOutput(output.toFile());
-        if (kind.equals("join")) {
-            process.command().add(1, "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1");
-        }
         process.environment().put(FLAG, flag);
         var child = process.start();
         try {
@@ -224,27 +220,28 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
     }
 
     private static void assertExpiredJoin(ZLinkServiceOperationRegistry registry) throws Exception {
-        var entered = new CompletableFuture<Long>();
-        var stopped = new CompletableFuture<Long>();
+        var pool = ZLinkServiceOperationRegistryTestAccess.completionPool();
+        int workers = pool.getParallelism();
+        var occupied = new CountDownLatch(workers);
+        var released = new CompletableFuture<Long>();
         var release = new CountDownLatch(1);
-        ForkJoinPool.commonPool()
-                .execute(
-                        () -> {
-                            entered.complete(System.nanoTime());
-                            try {
-                                release.await();
-                                stopped.complete(System.nanoTime());
-                            } catch (InterruptedException interrupted) {
-                                Thread.currentThread().interrupt();
-                                stopped.completeExceptionally(interrupted);
-                            }
-                        });
+        for (int worker = 0; worker < workers; worker++) {
+            pool.execute(
+                    () -> {
+                        occupied.countDown();
+                        try {
+                            release.await();
+                            released.complete(System.nanoTime());
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            released.completeExceptionally(interrupted);
+                        }
+                    });
+        }
 
-        long poolEntered;
         long terminalObserved;
         try {
-            poolEntered = entered.get();
-            System.out.println(POOL_ENTERED + ": " + poolEntered);
+            assertTrue(occupied.await(5, TimeUnit.SECONDS));
             while (registry.pendingCount() != 0) {
                 Thread.sleep(1);
             }
@@ -252,8 +249,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
         } finally {
             release.countDown();
         }
-        var occupation = new Occupation(poolEntered, stopped.get());
-        System.out.println(POOL_RELEASED + ": " + occupation.end());
+        System.out.println(POOL_RELEASED + ": " + released.get());
         // Hang guard only: no callback latency is specified.
         var callback = JOINS.poll(5, TimeUnit.SECONDS);
         System.out.println(CALLBACK + ": " + (callback == null ? "missing" : callback.arrival()));
@@ -265,8 +261,6 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
                 assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, callback.completion())
                         .kind());
     }
-
-    private record Occupation(long start, long end) {}
 
     private record JoinCallback(
             String actorId, ZLinkActorJoinCompletion completion, long arrival) {}
