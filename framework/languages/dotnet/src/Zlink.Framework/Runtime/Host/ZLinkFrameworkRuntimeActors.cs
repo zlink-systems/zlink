@@ -2260,9 +2260,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 ZLinkFrameworkErrorKind.InvalidOperation,
                                 $"Actor '{request.ActorId}' authority changed before target reservation."
                             );
+                        ZLinkMeshNodeDescriptor targetDescriptor;
                         try
                         {
-                            _ =
+                            targetDescriptor =
                                 (
                                     await authorityStore
                                         .ListAllMeshNodesAsync(
@@ -2291,33 +2292,42 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 innerException: error
                             );
                         }
-                        var canonicalTargetFenceValid =
-                            canonical is null
-                            || await HasExactCanonicalTargetSpotAuthorityAsync(
-                                    target.TargetRid,
-                                    canonical.Request,
-                                    authorityStore,
-                                    ct
-                                )
-                                .ConfigureAwait(false);
-                        var targetFenceValid =
-                            canonical is not null ? canonicalTargetFenceValid
-                            : target.EntrySpot is not null
+                        var targetFenceValid = canonical?.Request switch
+                        {
+                            // Entry Spot identity belongs to the node descriptor (§21.4).
+                            { Entry: true } wire => target.EntrySpot is not null
+                                && targetDescriptor.EntrySpotId == wire.TargetSpotId
+                                && targetDescriptor.Rid == wire.TargetNodeRid
+                                && targetDescriptor.LifecycleGeneration == wire.TargetNodeGeneration
+                                && targetDescriptor.LifecycleGeneration
+                                    == wire.TargetAuthorityOwnerGeneration
+                                && targetDescriptor.LeaseGeneration > 0
+                                && (ulong)targetDescriptor.LeaseGeneration
+                                    == wire.TargetOwnerLeaseGeneration,
+                            { } wire => target.UserSpot is not null
+                                && await HasExactCanonicalUserSpotAuthorityAsync(
+                                        target.TargetRid,
+                                        wire,
+                                        authorityStore,
+                                        ct
+                                    )
+                                    .ConfigureAwait(false),
+                            null => target.EntrySpot is not null
                                 ? request.TargetSpotAuthorityOwnerGeneration == targetNodeGeneration
-                            : await HasExactUserSpotAuthorityAsync(
-                                    target.TargetRid,
-                                    request.TargetSpotGeneration,
-                                    request.TargetSpotAuthorityOwnerGeneration,
-                                    authorityStore,
-                                    ct
-                                )
-                                .ConfigureAwait(false);
+                                : await HasExactUserSpotAuthorityAsync(
+                                        target.TargetRid,
+                                        request.TargetSpotGeneration,
+                                        request.TargetSpotAuthorityOwnerGeneration,
+                                        authorityStore,
+                                        ct
+                                    )
+                                    .ConfigureAwait(false),
+                        };
                         if (
                             request.ActorGeneration == 0
                             || request.ActorAuthorityOwnerGeneration == 0
                             || request.PredictedPayloadBytes <= 0
                             || request.TargetSpotGeneration != targetSpotGeneration
-                            || !canonicalTargetFenceValid
                             || !targetFenceValid
                             || targetNodeGeneration == 0
                         )
@@ -2683,7 +2693,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             && found.Snapshot.AuthorityOwnerGeneration == authorityOwnerGeneration;
     }
 
-    private static async ValueTask<bool> HasExactCanonicalTargetSpotAuthorityAsync(
+    private static async ValueTask<bool> HasExactCanonicalUserSpotAuthorityAsync(
         string spotId,
         ActorJoinRequest request,
         IZLinkLocationRepository authorityStore,
