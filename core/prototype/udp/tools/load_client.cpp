@@ -117,7 +117,10 @@ public:
             std::vector<uint8_t> body(std::max<size_t>(unreliable_size, 8));
             const auto sent = Micros(now); std::memcpy(body.data(), &sent, sizeof sent);
             if (sender_.QueueUnreliable(0, 0, 0, body.data(), body.size()))
-                sender_.SendPending([this](const std::vector<uint8_t> &wire) { SendMessageBytes(UnreliableChannel, wire); });
+                sender_.SendPending([this](const std::vector<uint8_t> &wire) {
+                    if (SendMessageBytes(UnreliableChannel, wire))
+                        last_state_submit_us_ = Micros(Clock::now());
+                });
             next_unreliable_ms_ = elapsed_ms + period;
         }
         if (workload && elapsed_ms >= next_reliable_ms_) {
@@ -176,6 +179,7 @@ private:
 public:
     uint64_t TakeRxPackets() { const auto n = rx_packets_; rx_packets_ = 0; return n; }
     uint64_t TakeTxPackets() { const auto n = tx_packets_; tx_packets_ = 0; return n; }
+    uint64_t LastStateSubmitUs() const { return last_state_submit_us_; }
     uint64_t AdapterDrops() const { return adapter_.DroppedPackets(); }
     uint64_t ReceiveErrors() const { return receive_errors_; }
 private:
@@ -189,6 +193,7 @@ private:
     Clock::time_point started_ = Clock::now(); uint64_t next_reliable_ms_ = 0, next_unreliable_ms_ = 0, rx_packets_ = 0, tx_packets_ = 0;
     bool start_attempted_ = false, was_connected_ = false, was_disconnected_ = false;
     uint64_t latest_state_us_ = 0, receive_errors_ = 0;
+    uint64_t last_state_submit_us_ = 0;
     Clock::time_point connect_started_ = Clock::now();
 };
 
@@ -204,14 +209,22 @@ int main(int argc, char **argv) {
     try { for (size_t i = 0; i < o.clients; ++i) clients.emplace_back(new LoadClient(io, servers[(o.client_id_base + i) % servers.size()], o.client_id_base + i, o)); }
     catch (const std::exception &e) { std::fprintf(stderr, "client creation failed after %zu: %s\n", clients.size(), e.what()); clients.clear(); ShutdownYojimbo(); return 3; }
     std::ofstream csv(o.csv); if (!csv) { std::fprintf(stderr, "cannot open csv %s\n", o.csv.c_str()); clients.clear(); ShutdownYojimbo(); return 4; }
-    csv << "elapsed_s,monotonic_s,clients,connected,connect_failures,disconnects,rx_packets,tx_packets,rx_messages,tx_messages,request_submit,request_tx,challenge_rx,response_submit,response_tx,connected_events,request_timeout,response_timeout,send_errors,receive_errors,adapter_drops,request_clients_sent,challenge_clients_received,challenge_clients_on_time,response_clients_sent\n";
+    std::ofstream loop_timing(o.csv + ".loop_timing.csv");
+    if (!loop_timing) { std::fprintf(stderr, "cannot open loop timing csv %s\n", (o.csv + ".loop_timing.csv").c_str()); clients.clear(); ShutdownYojimbo(); return 4; }
+    loop_timing << "iteration,scheduled_monotonic_us,actual_monotonic_us,loop_start_delay_us,state_submit_monotonic_us\n";
+    csv << "elapsed_s,monotonic_s,clients,connected,connect_failures,disconnects,rx_packets,tx_packets,rx_messages,tx_messages,request_submit,request_tx,challenge_rx,response_submit,response_tx,connected_events,request_timeout,response_timeout,send_errors,receive_errors,adapter_drops,request_clients_sent,challenge_clients_received,challenge_clients_on_time,response_clients_sent,loop_start_delay_us,state_submit_monotonic_us\n";
     std::ofstream raw_age;
     if (!o.age_raw_csv.empty()) { raw_age.open(o.age_raw_csv); if (!raw_age) { std::fprintf(stderr, "cannot open raw age csv %s\n", o.age_raw_csv.c_str()); clients.clear(); ShutdownYojimbo(); return 4; } raw_age << "elapsed_s,client_index,state_age_us\n"; }
     const auto origin = Clock::now(); for (size_t i = 0; i < clients.size(); ++i) clients[i]->MarkStart(origin);
     uint64_t rx_messages = 0, tx_messages = 0;
     auto last_sample = origin; auto next = origin; auto next_age_sample = origin; unsigned second = 0;
+    uint64_t max_loop_start_delay_us = 0, delayed_iterations = 0, last_state_submit_us = 0;
+    uint64_t iteration = 0;
     while (second < o.duration) {
         const auto now = Clock::now();
+        const auto loop_delay = now > next ? Micros(now) - Micros(next) : 0;
+        max_loop_start_delay_us = std::max(max_loop_start_delay_us, loop_delay);
+        if (loop_delay > 16700) ++delayed_iterations;
         const auto ramped = o.ramp_seconds ? std::min(o.clients, (o.clients * static_cast<size_t>(std::chrono::duration_cast<std::chrono::seconds>(now-origin).count()+1)) / o.ramp_seconds) : o.clients;
         io.restart(); io.poll();
         for (size_t i = 0; i < ramped; ++i) {
@@ -219,7 +232,10 @@ int main(int argc, char **argv) {
             const size_t bucket = i % 100;
             const unsigned workload = bucket < o.idle_percent ? 0 : (bucket < o.idle_percent + o.hz20_percent ? 1 : 2);
             clients[i]->SendLoad(workload, o.unreliable_bytes, o.reliable_bytes, o.reliable_ms, now);
+            last_state_submit_us = std::max(last_state_submit_us, clients[i]->LastStateSubmitUs());
         }
+        loop_timing << ++iteration << ',' << Micros(next) << ',' << Micros(now) << ',' << loop_delay << ','
+                    << last_state_submit_us << '\n';
         if ((o.simulator_rtt_ms || o.simulator_loss_percent) && now >= next_age_sample) {
             const auto age_time = Micros(now);
             for (size_t i = 0; i < ramped; ++i) {
@@ -234,12 +250,15 @@ int main(int argc, char **argv) {
             for (auto &c : clients) { rx += c->TakeRxPackets(); tx += c->TakeTxPackets(); connected += c->connected_now; failures += c->failures; disconnects += c->disconnects; rx_messages += c->rx_messages_; tx_messages += c->tx_messages_; c->rx_messages_ = c->tx_messages_ = 0; }
             uint64_t req_submit=0, req_tx=0, challenges=0, resp_submit=0, resp_tx=0, connected_events=0, req_timeout=0, resp_timeout=0, send_errors=0, receive_errors=0, adapter_drops=0, req_clients=0, challenge_clients=0, challenge_ontime=0, response_clients=0;
             for (auto &c : clients) { req_submit+=c->request_submit; req_tx+=c->request_tx; challenges+=c->challenge_rx; resp_submit+=c->response_submit; resp_tx+=c->response_tx; connected_events+=c->connected_events; send_errors+=c->send_errors; receive_errors+=c->ReceiveErrors(); adapter_drops+=c->AdapterDrops(); req_clients+=c->request_client_sent; challenge_clients+=c->challenge_client_received; challenge_ontime+=c->challenge_client_on_time; response_clients+=c->response_client_sent; if(c->failure_reason==yojimbo::YOJIMBO_CLIENT_DISCONNECT_REASON_CONNECTION_REQUEST_TIMED_OUT)++req_timeout; if(c->failure_reason==yojimbo::YOJIMBO_CLIENT_DISCONNECT_REASON_CONNECTION_RESPONSE_TIMED_OUT)++resp_timeout; }
-            csv << std::setprecision(12) << ++second << ',' << std::chrono::duration<double>(now.time_since_epoch()).count() << ',' << ramped << ',' << connected << ',' << failures << ',' << disconnects << ',' << rx << ',' << tx << ',' << rx_messages << ',' << tx_messages << ',' << req_submit << ',' << req_tx << ',' << challenges << ',' << resp_submit << ',' << resp_tx << ',' << connected_events << ',' << req_timeout << ',' << resp_timeout << ',' << send_errors << ',' << receive_errors << ',' << adapter_drops << ',' << req_clients << ',' << challenge_clients << ',' << challenge_ontime << ',' << response_clients << '\n';
+            csv << std::setprecision(12) << ++second << ',' << std::chrono::duration<double>(now.time_since_epoch()).count() << ',' << ramped << ',' << connected << ',' << failures << ',' << disconnects << ',' << rx << ',' << tx << ',' << rx_messages << ',' << tx_messages << ',' << req_submit << ',' << req_tx << ',' << challenges << ',' << resp_submit << ',' << resp_tx << ',' << connected_events << ',' << req_timeout << ',' << resp_timeout << ',' << send_errors << ',' << receive_errors << ',' << adapter_drops << ',' << req_clients << ',' << challenge_clients << ',' << challenge_ontime << ',' << response_clients << ',' << max_loop_start_delay_us << ',' << last_state_submit_us << '\n';
             csv.flush(); rx_messages = tx_messages = 0; last_sample = now;
+            max_loop_start_delay_us = 0;
         }
         next += std::chrono::microseconds(16667); std::this_thread::sleep_until(next);
     }
     std::map<int,uint64_t> failure_reasons;
+    std::fprintf(stderr, "LOOP_DELAY_OVER_16700_US iterations=%llu\n",
+        static_cast<unsigned long long>(delayed_iterations));
     for (auto &c : clients) { if (c->failure_reason) ++failure_reasons[c->failure_reason]; c->Disconnect(); }
     for (const auto &entry : failure_reasons) std::fprintf(stderr, "CONNECT_FAILURE reason=%s count=%llu\n",
         yojimbo::GetClientDisconnectReasonString(entry.first), static_cast<unsigned long long>(entry.second));
