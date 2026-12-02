@@ -335,18 +335,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                             admission.owned().actorId()),
                                                     fence,
                                                     target.applicationVersion(),
-                                                    snapshot ->
-                                                            authorities.encodeRelocationTarget(
-                                                                    admission.owned().stableType(),
-                                                                    admission.owned().actorId(),
-                                                                    targetSpotId,
-                                                                    targetSpotGeneration,
-                                                                    targetSpotKind,
-                                                                    target.ownerId(),
-                                                                    target.leaseGeneration(),
-                                                                    target.meshName(),
-                                                                    target.rid(),
-                                                                    target.lifecycleGeneration()),
+                                                    ZLinkAggregateRelocationCoordinator
+                                                            ::inventoryAuthorityPayload,
                                                     cancellation)
                                             .thenCompose(
                                                     ignored ->
