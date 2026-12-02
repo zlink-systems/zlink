@@ -34,6 +34,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutc
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -2900,7 +2901,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return state.context()
                                     .notifyBoundActorsDisconnected(
                                             accepted, PHYSICAL_DISCONNECT_TIMEOUT, forcedStop);
-                        })
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor())
                 .handle((ignored, error) -> (Void) null)
                 .thenCompose(
                         ignored ->

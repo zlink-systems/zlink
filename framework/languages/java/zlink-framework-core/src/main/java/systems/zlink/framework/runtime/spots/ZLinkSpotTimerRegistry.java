@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
@@ -147,7 +148,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                             if (added.previous() != null) added.previous().close();
                             added.timer().publishSchedule(added.schedule());
                             return added.timer();
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private AddedTimer addCore(
@@ -348,7 +350,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                         current.stream()
                                                 .map(ManagedTimer::getOrStartFinalizationAsync)
                                                 .map(CompletionStage::toCompletableFuture)
-                                                .toArray(CompletableFuture[]::new)));
+                                                .toArray(CompletableFuture[]::new)),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

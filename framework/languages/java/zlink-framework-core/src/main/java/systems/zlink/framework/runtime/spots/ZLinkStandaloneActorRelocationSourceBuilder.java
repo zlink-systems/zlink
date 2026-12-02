@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
@@ -1028,7 +1029,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         sealedResult ->
                                 sealedResult.sealed()
                                         ? Optional.of(new SealedSessionRoute(route, seal))
-                                        : Optional.empty())
+                                        : Optional.empty(),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
                 .exceptionallyCompose(
                         failure ->
                                 CompletableFuture.failedFuture(

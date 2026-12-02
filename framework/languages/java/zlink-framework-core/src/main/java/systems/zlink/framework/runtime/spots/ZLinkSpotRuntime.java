@@ -50,6 +50,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -1037,7 +1038,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         this.spotLifecycle =
                 new ZLinkSpotLifecycle(
                         nodesByName::get,
-                        this.handlerExecutor,
+                        infrastructureExecutor,
                         spotLocations,
                         initializedSpotTypes,
                         activationFactory,
@@ -1764,7 +1765,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
         }
         return CompletableFuture.runAsync(
-                () -> {}, CompletableFuture.delayedExecutor(10, TimeUnit.MILLISECONDS));
+                () -> {}, ZLinkExecutionSubmission.delayedExecutor(10, TimeUnit.MILLISECONDS));
     }
 
     private ZLinkObjectReservationRequest userSpotReservationRequest(
@@ -2759,7 +2760,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                             return CompletableFuture
                                                                                     .failedFuture(
                                                                                             failure);
-                                                                        })))
+                                                                        },
+                                                                        ZLinkExecutionSubmission
+                                                                                .infrastructureExecutor())))
                         .exceptionallyComposeAsync(
                                 failure -> {
                                     if (!isInstanceSpotAuthorityRefusal(failure))
@@ -2780,7 +2783,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             operation,
                                             replyDecoder,
                                             requestAdmission);
-                                });
+                                },
+                                ZLinkExecutionSubmission.infrastructureExecutor());
             }
         };
     }
@@ -3070,7 +3074,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         InstanceSpotReadDeadline(long deadlineMillis) {
             this.deadlineMillis = deadlineMillis;
             this.timer = new CompletableFuture<>();
-            timer.orTimeout(
+            ZLinkExecutionSubmission.orTimeout(
+                    timer,
                     Math.max(0, deadlineMillis - System.currentTimeMillis()),
                     TimeUnit.MILLISECONDS);
         }

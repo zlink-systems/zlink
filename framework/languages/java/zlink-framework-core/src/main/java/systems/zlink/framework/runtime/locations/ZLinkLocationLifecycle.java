@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDelete;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDeleted;
@@ -422,7 +423,8 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                                                             nodeRid,
                                                             nodeGeneration,
                                                             cancellation);
-                                                });
+                                                },
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             }
                             return CompletableFuture.failedFuture(
                                     new IllegalStateException(message));

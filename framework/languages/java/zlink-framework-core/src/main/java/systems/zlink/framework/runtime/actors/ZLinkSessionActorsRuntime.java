@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -395,7 +396,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         }
         long deadlineNanos = System.nanoTime() + timeout.toNanos();
         var deadline =
-                new CompletableFuture<Void>().orTimeout(timeout.toNanos(), TimeUnit.NANOSECONDS);
+                ZLinkExecutionSubmission.orTimeout(
+                        new CompletableFuture<Void>(), timeout.toNanos(), TimeUnit.NANOSECONDS);
         return CompletableFuture.anyOf(acceptedPackets.toCompletableFuture(), deadline, forcedStop)
                 .handle((ignored, failure) -> null)
                 .thenComposeAsync(
@@ -404,7 +406,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                         Duration.ofNanos(
                                                 Math.max(0, deadlineNanos - System.nanoTime())),
                                         deadline,
-                                        forcedStop))
+                                        forcedStop),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete((ignored, failure) -> deadline.complete(null));
     }
 
@@ -773,7 +776,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         installation.whenComplete(
                 (ignored, failure) -> {
                     // Complete off the lane so an inline dependent cannot re-enter it.
-                    tail.completeAsync(() -> null)
+                    tail.completeAsync(
+                                    () -> null, ZLinkExecutionSubmission.infrastructureExecutor())
                             .whenComplete(
                                     (completed, ignoredError) ->
                                             stateLane.runNowOrQueue(
@@ -1131,7 +1135,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             tail =
                     tail.handle((ignored, failure) -> null)
                             .thenComposeAsync(
-                                    ignored -> admitIngress(pending.actor(), pending.operation()))
+                                    ignored -> admitIngress(pending.actor(), pending.operation()),
+                                    ZLinkExecutionSubmission.infrastructureExecutor())
                             .whenComplete(
                                     (ignored, failure) -> {
                                         if (failure == null) {
@@ -1466,7 +1471,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         }
 
         private void completeSealed() {
-            completion.completeAsync(() -> sealed);
+            completion.completeAsync(
+                    () -> sealed, ZLinkExecutionSubmission.infrastructureExecutor());
         }
 
         private void armDeadline(Runnable expiration, Duration timeout) {
@@ -1639,7 +1645,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         // §8.1: the deadline ends when this exact command 44 wins the owner turn,
         // before native route preparation. A dequeued expiry observes the same armed state.
         seal.cancelDeadline();
-        CompletableFuture.runAsync(() -> startRoutePreparation(flight));
+        CompletableFuture.runAsync(
+                () -> startRoutePreparation(flight),
+                ZLinkExecutionSubmission.infrastructureExecutor());
         return flight.completion();
     }
 
@@ -1761,7 +1769,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             return;
         }
         resumeHeld(state.held());
-        flight.completion().completeAsync(() -> null);
+        flight.completion()
+                .completeAsync(() -> null, ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private record RouteCommitState(List<HeldIngress> held, Throwable failure) {}

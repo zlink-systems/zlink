@@ -38,6 +38,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -1511,7 +1512,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             return CompletableFuture.failedFuture(
                     new TimeoutException("Relocation preflight deadline exceeded"));
         }
-        return stage.toCompletableFuture().orTimeout(remaining, TimeUnit.MILLISECONDS);
+        return ZLinkExecutionSubmission.orTimeout(
+                stage.toCompletableFuture(), remaining, TimeUnit.MILLISECONDS);
     }
 
     private CompletionStage<Void> relocateWithTargetWait(
@@ -1624,7 +1626,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             && activeTermination.get() == null) {
                         return CompletableFuture.runAsync(
                                         () -> {},
-                                        CompletableFuture.delayedExecutor(
+                                        ZLinkExecutionSubmission.delayedExecutor(
                                                 RELOCATION_TARGET_WAIT_POLL_MILLIS,
                                                 TimeUnit.MILLISECONDS))
                                 .thenCompose(
@@ -2595,7 +2597,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 0L,
                                 Duration.between(Instant.now(), terminationDeadline.get())
                                         .toNanos());
-                CompletableFuture.delayedExecutor(remaining, TimeUnit.NANOSECONDS)
+                ZLinkExecutionSubmission.delayedExecutor(remaining, TimeUnit.NANOSECONDS)
                         .execute(() -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);

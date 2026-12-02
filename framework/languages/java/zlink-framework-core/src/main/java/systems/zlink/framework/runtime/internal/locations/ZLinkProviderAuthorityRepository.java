@@ -18,6 +18,7 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.locations.ZLinkSpotTypeCapacity;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -41,7 +42,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ForkJoinPool;
 
 /** Implements Framework-owned authority records over the opaque provider SPI. */
 final class ZLinkProviderAuthorityRepository {
@@ -193,7 +193,8 @@ final class ZLinkProviderAuthorityRepository {
                                         .thenComposeAsync(
                                                 ignored ->
                                                         readCapacityPage(
-                                                                prefix, null, new HashMap<>()));
+                                                                prefix, null, new HashMap<>()),
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             }
                             var page = ((ZLinkStoreScanPageResult) result).value();
                             page.items()
@@ -1256,7 +1257,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                                 : completed(
                                                                                         new ZLinkPlacementCapacityExhausted()));
                                             });
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Boolean> capacityAvailable(
@@ -1356,7 +1358,8 @@ final class ZLinkProviderAuthorityRepository {
                                                             : completed(
                                                                     result
                                                                             == StaleAuthorityReclaim
-                                                                                    .RECLAIMED));
+                                                                                    .RECLAIMED),
+                                            ZLinkExecutionSubmission.infrastructureExecutor());
                         });
     }
 
@@ -2084,7 +2087,9 @@ final class ZLinkProviderAuthorityRepository {
                                                                                                             terminal,
                                                                                                             cancellation)
                                                                                                     : completed(
-                                                                                                            false));
+                                                                                                            false),
+                                                                                    ZLinkExecutionSubmission
+                                                                                            .infrastructureExecutor());
                                                                 });
                                             });
                         });
@@ -2572,7 +2577,7 @@ final class ZLinkProviderAuthorityRepository {
                     } else if (terminal.isPresent()) {
                         completion.complete(terminal.orElseThrow());
                     } else {
-                        ForkJoinPool.commonPool()
+                        ZLinkExecutionSubmission.infrastructureExecutor()
                                 .execute(
                                         () ->
                                                 completeAggregateCommit(
@@ -3103,7 +3108,8 @@ final class ZLinkProviderAuthorityRepository {
                             return page.nextCursor() == null
                                     ? completed(items)
                                     : scanLegacyAggregates(page.nextCursor(), items, cancellation);
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private static PreparedAggregate decodeLegacyAggregate(byte[] bytes) {
@@ -3316,7 +3322,8 @@ final class ZLinkProviderAuthorityRepository {
                                         ? settleLegacyAggregate(
                                                 new ZLinkStoreScanItem(key, found.value()),
                                                 cancellation)
-                                        : completed(null));
+                                        : completed(null),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     CompletionStage<ZLinkAggregateAbortResult> abortAggregate(
@@ -4403,7 +4410,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                 : read(authorityKey, cancellation)
                                                                         .thenApply(
                                                                                 ZLinkAuthorityConflict
-                                                                                        ::new));
+                                                                                        ::new),
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             }
                             if (mutation instanceof ZLinkAuthorityDelete) {
                                 return completed(

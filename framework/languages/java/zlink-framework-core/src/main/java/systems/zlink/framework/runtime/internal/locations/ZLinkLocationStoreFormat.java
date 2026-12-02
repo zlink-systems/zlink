@@ -7,6 +7,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URLDecoder;
@@ -118,7 +119,9 @@ final class ZLinkLocationStoreFormat {
     }
 
     private CompletionStage<Void> nextPage(ZLinkStoreScanCursor cursor) {
-        return CompletableFuture.completedFuture(cursor).thenComposeAsync(this::movePage);
+        return CompletableFuture.completedFuture(cursor)
+                .thenComposeAsync(
+                        this::movePage, ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Void> move(ZLinkStoreKey oldKey) {
@@ -172,7 +175,8 @@ final class ZLinkLocationStoreFormat {
                             return page.nextCursor() == null
                                     ? CompletableFuture.completedFuture(rids)
                                     : scanDescriptors(mesh, page.nextCursor(), rids);
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Void> writeCapacity(
@@ -227,7 +231,9 @@ final class ZLinkLocationStoreFormat {
                                 return CompletableFuture.completedFuture(null);
                             if (!Arrays.equals(bytes, found.value().bytes()))
                                 return CompletableFuture.completedFuture(null)
-                                        .thenComposeAsync(ignored -> move(oldKey));
+                                        .thenComposeAsync(
+                                                ignored -> move(oldKey),
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             var destinations =
                                     counterKeys.stream()
                                             .map(key -> read(key).toCompletableFuture())
@@ -247,7 +253,8 @@ final class ZLinkLocationStoreFormat {
                                                                     "Existing Location Store counter for "
                                                                             + oldKey.value()));
                                                 return move(oldKey);
-                                            });
+                                            },
+                                            ZLinkExecutionSubmission.infrastructureExecutor());
                         });
     }
 

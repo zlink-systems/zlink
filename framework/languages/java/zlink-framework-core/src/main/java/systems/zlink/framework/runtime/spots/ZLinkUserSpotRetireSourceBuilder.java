@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
@@ -870,7 +871,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                     sealedResult.add(
                                                             new SealedSessionRoute(route, command));
                                                     observed.set(List.copyOf(sealedResult));
-                                                });
+                                                },
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             });
         }
         return chain.thenApply(ignored -> List.copyOf(sealedResult));
@@ -1431,7 +1433,10 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                             .thenCompose(
                                                     published -> {
                                                         claim.completion()
-                                                                .completeAsync(() -> published);
+                                                                .completeAsync(
+                                                                        () -> published,
+                                                                        ZLinkExecutionSubmission
+                                                                                .infrastructureExecutor());
                                                         return relayRetained(
                                                                 client, timeout, published);
                                                     });

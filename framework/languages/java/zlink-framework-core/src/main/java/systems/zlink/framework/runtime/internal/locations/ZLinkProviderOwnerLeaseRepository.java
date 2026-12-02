@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.locations;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 
 import java.time.Duration;
 import java.util.List;
@@ -238,9 +239,8 @@ final class ZLinkProviderOwnerLeaseRepository {
 
     private CompletionStage<ZLinkOwnerLeaseClaimResult> reconcileClaim(
             ZLinkStoreKey key, ZLinkLocationOwnerToken expected, Throwable originalFailure) {
-        return provider.read(key, active())
-                .toCompletableFuture()
-                .orTimeout(5, TimeUnit.SECONDS)
+        return ZLinkExecutionSubmission.orTimeout(
+                        provider.read(key, active()).toCompletableFuture(), 5, TimeUnit.SECONDS)
                 .handle(
                         (result, failure) -> {
                             if (failure == null && result instanceof ZLinkStoreReadFound found) {

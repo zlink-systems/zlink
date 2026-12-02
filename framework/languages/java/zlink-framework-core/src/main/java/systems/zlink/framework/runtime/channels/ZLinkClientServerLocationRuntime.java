@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonito
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
@@ -205,14 +206,18 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure == null) {
-                                stop.completion().completeAsync(() -> null);
+                                stop.completion()
+                                        .completeAsync(
+                                                () -> null,
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             } else {
                                 stop.completion()
                                         .completeAsync(
                                                 () -> {
                                                     throw new java.util.concurrent
                                                             .CompletionException(failure);
-                                                });
+                                                },
+                                                ZLinkExecutionSubmission.infrastructureExecutor());
                             }
                         });
         return stop.completion();
@@ -854,13 +859,14 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
             }
         }
         if (terminalFailure == null) {
-            settlement.completeAsync(() -> null);
+            settlement.completeAsync(() -> null, ZLinkExecutionSubmission.infrastructureExecutor());
         } else {
             Throwable failureToComplete = terminalFailure;
             settlement.completeAsync(
                     () -> {
                         throw new java.util.concurrent.CompletionException(failureToComplete);
-                    });
+                    },
+                    ZLinkExecutionSubmission.infrastructureExecutor());
         }
     }
 

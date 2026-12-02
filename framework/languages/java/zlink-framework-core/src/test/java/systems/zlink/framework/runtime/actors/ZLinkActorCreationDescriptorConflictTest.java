@@ -20,11 +20,13 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
+import systems.zlink.framework.testsupport.CommonPoolOccupation;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +34,41 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class ZLinkActorCreationDescriptorConflictTest {
     private static final AtomicInteger FACTORY_CALLS = new AtomicInteger();
     private static final AtomicInteger CALLBACK_CALLS = new AtomicInteger();
+
+    @Test
+    void creationConflictDelayCompletesWhileCommonPoolIsOccupied() throws Exception {
+        try (var ignored = new CommonPoolOccupation()) {
+            ZLinkActorCreationCoordinator.awaitConflict()
+                    .toCompletableFuture()
+                    .get(250, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    @Test
+    void creationConflictDelayCompletesWhileCommonPoolTimerIsOccupied() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var applicationDeadline = new CompletableFuture<Void>();
+        applicationDeadline.whenComplete(
+                (value, failure) -> {
+                    entered.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+        applicationDeadline.orTimeout(0, TimeUnit.NANOSECONDS);
+        try {
+            assertTrue(
+                    entered.await(5, TimeUnit.SECONDS), "Application timeout callback must enter");
+            ZLinkActorCreationCoordinator.awaitConflict()
+                    .toCompletableFuture()
+                    .get(250, TimeUnit.MILLISECONDS);
+        } finally {
+            release.countDown();
+        }
+    }
 
     @Test
     void sameLifecycleDescriptorRepublishRebuildsQualifiedConflictWithoutRepeatingFactory()
