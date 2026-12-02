@@ -2047,17 +2047,20 @@ final class ZLinkChannelRuntimeTest {
                             Optional.of(RoutingId.from("play-node")),
                             Optional.empty(),
                             Optional.of(7L),
-                            List.of(
-                                    Message.from("StateRequest".getBytes()),
-                                    Message.from("{\"op\":\"late\"}".getBytes()))));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-            while (!backend.router.inbound.isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-
+                            ZLinkChannelEnvelope.encode(
+                                    ZLinkChannelEnvelope.create(
+                                            ZLinkChannelEnvelope.KIND_REQUEST,
+                                            "play.route",
+                                            "StateRequest",
+                                            ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                            null,
+                                            Map.of(),
+                                            null),
+                                    Message.from("{\"op\":\"late\"}"))));
+            ZLinkChannelEnvelope.Header reply = backend.router.firstReply.get(1, TimeUnit.SECONDS);
             assertTrue(backend.router.inbound.isEmpty());
-            Thread.sleep(50);
             assertEquals(1, backend.router.replyCount);
+            assertTrue(reply.isError());
         }
     }
 
@@ -2953,6 +2956,8 @@ final class ZLinkChannelRuntimeTest {
                 new java.util.concurrent.ConcurrentLinkedQueue<>();
         long maxMessageSize;
         int peerWeight = 100;
+        final CompletableFuture<ZLinkChannelEnvelope.Header> firstReply =
+                new CompletableFuture<>();
         int replyCount;
         int requestAttempts;
         int requestFailuresRemaining;
@@ -3064,6 +3069,7 @@ final class ZLinkChannelRuntimeTest {
         @Override
         public void reply(RoutingId routingId, long requestSeq, List<Message> parts) {
             replyCount++;
+            firstReply.complete(ZLinkChannelEnvelope.tryDecodeHeader(parts, false));
         }
 
         @Override
