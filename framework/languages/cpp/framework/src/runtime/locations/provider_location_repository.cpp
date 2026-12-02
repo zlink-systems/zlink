@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/aggregate_commit_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -1634,7 +1635,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     std::string_view previous;
     for (const auto &participant : request.participants) {
         if (participant.key.value <= previous || participant.expected_store_version.empty ()
-            || participant.owner_transition != authority_generation_transition_t::new_owner
+            || (participant.owner_transition != authority_generation_transition_t::new_owner
+                && participant.owner_transition != authority_generation_transition_t::preserve)
             || !participant.membership_mutation.empty ()
             || participant.authority_payload.size () > location_store_limits::value_bytes)
             co_return aggregate_prepare_conflict_t{};
@@ -1687,6 +1689,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
         if (cancellation.stop_requested ())
             co_return co_await cancelled<aggregate_prepare_result_t> ();
         const auto &participant = request.participants[index];
+        const bool moves_owner =
+          participant.owner_transition == authority_generation_transition_t::new_owner;
         const auto authority_key = key_authority (participant.key.value);
         const auto marker = aggregate_inventory::entry (participant, index);
         bool marked = false;
@@ -1708,8 +1712,10 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
                   {version_condition (key, found->value.version),
                    version_condition (authority_key, row->value.version)},
                   {}};
-                const auto generation =
-                  co_await issue_generation (authority_key, generation_kind_t::owner, install);
+                auto generation = std::optional{snapshot.authority_owner_generation};
+                if (moves_owner)
+                    generation =
+                      co_await issue_generation (authority_key, generation_kind_t::owner, install);
                 if (!generation) {
                     (void) co_await abort_aggregate (fence, cancellation);
                     co_return authority_generation_exhausted_t{};
@@ -1741,11 +1747,13 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
                     continue;
                 }
             }
-            const auto &capacity = snapshot.allocation.capacity_bundle;
-            total.actor_slots += capacity.actor_slots;
-            total.spot_slots += capacity.spot_slots;
-            if (capacity.spot_type)
-                total.spot_type = capacity.spot_type;
+            if (moves_owner) {
+                const auto &capacity = snapshot.allocation.capacity_bundle;
+                total.actor_slots += capacity.actor_slots;
+                total.spot_slots += capacity.spot_slots;
+                if (capacity.spot_type)
+                    total.spot_type = capacity.spot_type;
+            }
             marked = true;
         }
         if (!marked) {
@@ -1850,6 +1858,9 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                 || !matches_aggregate_marker (snapshot.aggregate->encoded, fence,
                                               aggregate_inventory::entry (participant, index)))
                 co_return aggregate_commit_result_t::stale;
+            require_aggregate_commit_payload (participant, snapshot.allocation.object_kind, target);
+            if (participant.owner_transition != authority_generation_transition_t::new_owner)
+                continue;
             const auto &source_target = snapshot.allocation.target;
             const auto source = co_await read_target_descriptor_async (source_target, false, false);
             if (source) {

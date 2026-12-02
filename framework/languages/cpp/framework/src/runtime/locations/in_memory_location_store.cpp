@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/locations/in_memory_location_store.hpp"
 
+#include "runtime/locations/aggregate_commit_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -1076,11 +1077,15 @@ in_memory_location_repository_t::prepare_aggregate_core (aggregate_prepare_reque
               const auto authority = _authorities.find (participant.key.value);
               if (authority == _authorities.end ()
                   || authority->second.allocation.state != placement_allocation_state_t::active
-                  || participant.owner_transition != authority_generation_transition_t::new_owner
+                  || (participant.owner_transition != authority_generation_transition_t::new_owner
+                      && participant.owner_transition
+                           != authority_generation_transition_t::preserve)
                   || !capacity_bundle_present (_active_by_placement,
                                                authority->second.allocation.target,
                                                authority->second.allocation.capacity_bundle))
                   return completed (aggregate_prepare_result_t{aggregate_prepare_conflict_t{}});
+              if (participant.owner_transition != authority_generation_transition_t::new_owner)
+                  continue;
               inventory.actor_slots += authority->second.allocation.capacity_bundle.actor_slots;
               inventory.spot_slots += authority->second.allocation.capacity_bundle.spot_slots;
               if (authority->second.allocation.capacity_bundle.spot_type) {
@@ -1122,8 +1127,8 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                                    std::stop_token cancellation)
 {
     if (cancellation.stop_requested ())
-        return cancelled<aggregate_commit_result_t> ();
-    return _lane
+        co_return co_await cancelled<aggregate_commit_result_t> ();
+    co_return co_await _lane
       .run ([&] {
           const auto aggregate = _aggregates.find (aggregate_id_key (fence.aggregate_id));
           if (aggregate == _aggregates.end ()
@@ -1169,6 +1174,8 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                                authority->second.allocation.target,
                                                authority->second.allocation.capacity_bundle))
                   return completed (aggregate_commit_result_t::stale);
+              require_aggregate_commit_payload (participant,
+                                                authority->second.allocation.object_kind, target);
           }
           auto next_owner_generation = _authority_owner_generation;
           if (!issue_generations ({{&_authority_owner_generation, participant_count}}))

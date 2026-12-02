@@ -3125,6 +3125,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 60)
 
+  add_zlink_framework_test(test_cpp_framework_location_aggregate_preserved_owner
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_aggregate_preserved_owner.cpp
+    "framework-unit;framework-contract;framework-location" unit)
+  target_use_zlink_gtest_main(test_cpp_framework_location_aggregate_preserved_owner)
+
   add_executable(test_cpp_framework_location_aggregate_abort
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_aggregate_abort.cpp)
   target_compile_features(test_cpp_framework_location_aggregate_abort PRIVATE cxx_std_20)
