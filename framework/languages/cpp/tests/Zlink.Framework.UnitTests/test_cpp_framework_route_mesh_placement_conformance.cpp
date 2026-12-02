@@ -457,7 +457,20 @@ class reservation_response_gate_store_t final : public fw::location_store_t
                 wrote_authority = true;
             }
         }
+        const bool abort_delete =
+          std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+              const auto *deleted = std::get_if<fw::store_delete_t> (&mutation);
+              return deleted && deleted->key.value == tracked_authority_key;
+          });
+        const bool held_abort =
+          abort_delete && hold_next_abort.exchange (false, std::memory_order_acq_rel);
+        if (held_abort)
+            abort_entered.set_value ();
         auto result = co_await inner.write (std::move (request));
+        if (held_abort) {
+            co_await abort_release.task ();
+            abort_completed.set_value ();
+        }
         if (wrote_authority && std::holds_alternative<fw::store_write_applied_t> (result)
             && hold_next.exchange (false, std::memory_order_acq_rel)) {
             entered.set_value ();
@@ -468,12 +481,16 @@ class reservation_response_gate_store_t final : public fw::location_store_t
 
     fw::runtime::in_memory_location_store_t inner;
     std::atomic<bool> hold_next{false};
+    std::atomic<bool> hold_next_abort{false};
     const std::string tracked_authority_key =
       std::string ("authority") + '\0' + "actor" + '\0' + deadline_actor_id;
     std::atomic<int> authority_writes{0};
     std::atomic<int> authority_deletes{0};
     std::promise<void> entered;
     fw::task_completion_source_t<void> release;
+    std::promise<void> abort_entered;
+    fw::task_completion_source_t<void> abort_release;
+    std::promise<void> abort_completed;
 };
 
 bool wait_for_host_ready (host_t &host, std::chrono::milliseconds timeout)
@@ -1494,6 +1511,13 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
     std::optional<reservation_handoff_gate_t> handoff_gate;
     if (hold_handoff)
         handoff_gate.emplace ();
+    std::future<void> abort_started;
+    std::future<void> abort_finished;
+    if (hold_handoff) {
+        store->hold_next_abort = true;
+        abort_started = store->abort_entered.get_future ();
+        abort_finished = store->abort_completed.get_future ();
+    }
     auto entered = store->entered.get_future ();
     store->hold_next = true;
     const auto scheduled_before = fw::detail::deadline_scheduler_t::instance ().scheduled_count ();
@@ -1517,7 +1541,23 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
         std::this_thread::sleep_until (latest_deadline);
     }
     store->release.complete (fw::result_t<void>::success ());
+    std::thread delayed_abort_release;
+    if (hold_handoff) {
+        if (abort_started.wait_for (operation_timeout) != std::future_status::ready) {
+            std::cerr << "[6065] delayed abort was not submitted\n";
+            return false;
+        }
+        delayed_abort_release = std::thread ([store] {
+            std::this_thread::sleep_for (2s);
+            store->abort_release.complete (fw::result_t<void>::success ());
+        });
+    }
     const auto expired = pending.result_for (operation_timeout);
+    const auto returned_after = std::chrono::steady_clock::now () - submitted_at;
+    if (delayed_abort_release.joinable ())
+        delayed_abort_release.join ();
+    const bool abort_completed =
+      !hold_handoff || abort_finished.wait_for (operation_timeout) == std::future_status::ready;
     std::this_thread::sleep_for (500ms);
     const bool handoff_held = handoff_gate && handoff_gate->held_before_deadline ();
     const bool deadline_exceeded =
@@ -1527,14 +1567,16 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
     const auto aborts = store->authority_deletes.load ();
     std::cout << "[6065] " << (hold_handoff ? "remote handoff" : "late remote reservation")
               << ": reservation_held=" << reservation_held << " handoff_held=" << handoff_held
-              << " deadline_exceeded=" << deadline_exceeded
+              << " deadline_exceeded=" << deadline_exceeded << " returned_ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds> (returned_after).count ()
               << " target_requests=" << expired_requests << " aborts=" << aborts;
     if (expired && expired->error ())
         std::cout << " error=" << expired->error ()->what ();
     std::cout << '\n';
 
     if (!reservation_held || (hold_handoff && !handoff_held) || !deadline_exceeded
-        || expired_requests != 0 || aborts != 1)
+        || (hold_handoff && returned_after >= 500ms) || !abort_completed || expired_requests != 0
+        || aborts != 1)
         return false;
     const auto retry = actors.create (fw::actor_id_t (deadline_actor_id), "placement-actor")
                          .in_mesh (mesh_name)
