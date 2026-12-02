@@ -86,7 +86,7 @@ export function readLegacyJson(bytes: Uint8Array): Record<string, unknown> {
 export function decodeLegacyAggregate(key: ZLinkStoreKey, bytes: Uint8Array): LegacyAggregate {
   try {
     const tag = bytes.at(0);
-    if (tag !== undefined && tag <= 2) return decodeJavaAggregate(key, bytes);
+    if (tag !== undefined && tag <= 3) return decodeJavaAggregate(key, bytes);
     const record = readLegacyJson(bytes);
     const suffix = key.value.slice(AGGREGATE_PREFIX.length);
     if (record.header === undefined && record.state === undefined) {
