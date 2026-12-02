@@ -212,6 +212,9 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
           }
           catch (const framework_exception_t &failure) {
               const bool lifecycle = lifecycle_report
+                                     && event.action == dispatch_error_action_t::drop
+                                     && event.surface == dispatch_error_surface_t::spot_actor
+                                     && event.reason == dispatch_error_reason_t::handler_exception
                                      && failure.kind () == framework_error_kind_t::unavailable
                                      && std::string_view (failure.what ()) == lifecycle_error;
               const bool completion =
@@ -369,12 +372,25 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
       && errors->completion.load () == static_cast<int> (completion_failure)
       && errors->total.load ()
            == static_cast<int> (lifecycle_failure) + static_cast<int> (completion_failure);
+    const auto lifecycle_logs = std::ranges::count_if (source_logs, [&] (const auto &record) {
+        const auto has = [&] (std::string_view key, std::string_view value) {
+            return std::ranges::any_of (record.fields, [&] (const auto &field) {
+                return field.key == key && field.value == value;
+            });
+        };
+        return has (dispatch_event_field::event_id, "zlink.dispatch_error")
+               && has (dispatch_event_field::packet, "JoinSpot")
+               && has (dispatch_event_field::corr, transfer_id)
+               && has (dispatch_event_field::action, "drop")
+               && has (dispatch_event_field::error_message, lifecycle_error);
+    });
     const auto published = authority->read (target.kind, target.key);
     const bool target_preserved = published && published->target == target;
     const bool source_leave_observed =
       source_leave_failures.load () == 1 && source_leave_identity.load () && source_cause;
     const bool passed = progressed && committed.load () && completions.load () == 1
                         && completion_identity.load () && errors_preserved && target_preserved
+                        && lifecycle_logs == static_cast<int> (lifecycle_failure)
                         && source_leave_observed && dispatch_settled;
     if (!passed) {
         std::cerr << "materialized Join: callbacks=" << completions.load ()
@@ -998,9 +1014,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     }
     probe_timer.close ();
 
-    // A deadline that expires while on_actor_joined is queued removes that
-    // lifecycle submission. The failed transfer must not run the callback
-    // later when the predecessor releases the Spot queue.
+    // The Spot predecessor fences the Actor commit and its lifecycle callback.
+    // A deadline while that gate is held leaves no commit or callback to run.
     const auto lifecycle_actor =
       actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c4", 7);
     const std::string lifecycle_transfer_id = "transfer-c4";
@@ -1035,9 +1050,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
               }
               lifecycle_gate_changed.notify_all ();
           },
-          runtime::serial_work_options_t{
-            runtime::serial_work_lane_t::lifecycle,
-            runtime::serial_execution_queue_t::fixed_work_byte_cost})) {
+          runtime::serial_work_options_t{.lane = runtime::serial_work_lane_t::lifecycle,
+                                         .holds_application_while_waiting = true})) {
         return false;
     }
     // Releases the predecessor, waits for the finalize callback and drains before the locals
@@ -1104,13 +1118,11 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         return false;
     }
 
-    // If the deadline expires after on_actor_joined has started, the transfer
-    // keeps its terminal owner until that callback settles. The callback's
-    // terminal is converted into the admitted Join failure completion before
-    // the transfer enters reconciliation.
+    // An active OnJoined callback keeps the committed Join behind the
+    // completion barrier until the application resolves it.
     auto active_lifecycle = std::make_shared<task_completion_source_t<void>> ();
     std::atomic_bool active_lifecycle_entered{false};
-    std::atomic_int active_lifecycle_failure_calls{0};
+    std::atomic_int active_lifecycle_completion_calls{0};
     std::mutex active_lifecycle_mutex;
     std::condition_variable active_lifecycle_changed;
     std::optional<result_t<actor_join_reply_t>> active_lifecycle_result;
@@ -1127,15 +1139,15 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         target->serial_queue->drain ();
     });
     node->actor_factories.at ("player").on_join_completed =
-      [&active_lifecycle_failure_calls] (void *, actor_join_completion_outcome_t outcome,
-                                         std::uint64_t operation_high, std::uint64_t operation_low,
-                                         const actor_ref_t *, const std::optional<message_t> &,
-                                         framework_error_kind_t error_kind, bool) -> task_t<void> {
-        if (outcome != actor_join_completion_outcome_t::failed || operation_high != 59
-            || operation_low != 61 || error_kind != framework_error_kind_t::deadline_exceeded) {
+      [&active_lifecycle_completion_calls] (
+        void *, actor_join_completion_outcome_t outcome, std::uint64_t operation_high,
+        std::uint64_t operation_low, const actor_ref_t *, const std::optional<message_t> &,
+        framework_error_kind_t, bool) -> task_t<void> {
+        if (outcome != actor_join_completion_outcome_t::accepted || operation_high != 59
+            || operation_low != 61) {
             throw std::runtime_error ("active lifecycle deadline completion lost its OperationId");
         }
-        ++active_lifecycle_failure_calls;
+        ++active_lifecycle_completion_calls;
         co_return;
     };
     target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
@@ -1188,7 +1200,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             return false;
         }
     }
-    if (active_lifecycle_failure_calls.load (std::memory_order_acquire) != 0)
+    if (active_lifecycle_completion_calls.load (std::memory_order_acquire) != 0
+        || !node->actor_transfer_coordinator->blocks_dispatch (active_lifecycle_key))
         return false;
     active_lifecycle->complete (result_t<void>::success ());
     {
@@ -1199,21 +1212,19 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             return false;
         }
     }
-    if (*active_lifecycle_result
-        || active_lifecycle_result->error_kind () != framework_error_kind_t::deadline_exceeded
-        || active_lifecycle_failure_calls.load (std::memory_order_acquire) != 1
+    if (!*active_lifecycle_result
+        || active_lifecycle_completion_calls.load (std::memory_order_acquire) != 1
         || node->actor_transfer_coordinator->phase (active_lifecycle_key)
-             != std::make_optional (actor_move_phase_t::reconcile)
-        || owner.completed_remote_actor_commit (active_lifecycle_transfer_id,
-                                                active_lifecycle_actor, target->spot_id)) {
+        || !owner.completed_remote_actor_commit (active_lifecycle_transfer_id,
+                                                 active_lifecycle_actor, target->spot_id)) {
         return false;
     }
 
     // Host shutdown ends the registered source waiter once with ShuttingDown.
-    // Its original source remains pending until the application completes it.
+    // The application still owns the original source and the Actor retains Accepted.
     auto shutdown_lifecycle = std::make_shared<task_completion_source_t<void>> ();
     std::atomic_bool shutdown_lifecycle_entered{false};
-    std::atomic_int shutdown_lifecycle_failure_calls{0};
+    std::atomic_int shutdown_lifecycle_completion_calls{0};
     std::mutex shutdown_lifecycle_mutex;
     std::condition_variable shutdown_lifecycle_changed;
     std::optional<result_t<actor_join_reply_t>> shutdown_lifecycle_result;
@@ -1231,16 +1242,16 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         target->serial_queue->drain ();
     });
     node->actor_factories.at ("player").on_join_completed =
-      [&shutdown_lifecycle_failure_calls] (
+      [&shutdown_lifecycle_completion_calls] (
         void *, actor_join_completion_outcome_t outcome, std::uint64_t operation_high,
         std::uint64_t operation_low, const actor_ref_t *, const std::optional<message_t> &,
-        framework_error_kind_t error_kind, bool) -> task_t<void> {
-        if (outcome != actor_join_completion_outcome_t::failed || operation_high != 71
-            || operation_low != 73 || error_kind != framework_error_kind_t::shutting_down) {
+        framework_error_kind_t, bool) -> task_t<void> {
+        if (outcome != actor_join_completion_outcome_t::accepted || operation_high != 71
+            || operation_low != 73) {
             throw std::runtime_error (
-              "active lifecycle shutdown completion lost its terminal reason");
+              "committed Join shutdown completion lost Accepted or its OperationId");
         }
-        ++shutdown_lifecycle_failure_calls;
+        ++shutdown_lifecycle_completion_calls;
         co_return;
     };
     target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
@@ -1252,6 +1263,14 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       node_rid_t::from_string ("source-node"), "player", "actor-c4-shutdown", 7);
     const std::string shutdown_lifecycle_transfer_id = "transfer-c4-shutdown";
     const std::string shutdown_lifecycle_key = "player:actor-c4-shutdown";
+    auto shutdown_errors =
+      std::make_shared<test::telemetry_observations_t<message_dispatch_error_event_t>> ();
+    dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      node->dispatch, [shutdown_errors, shutdown_lifecycle_transfer_id] (const auto &event) {
+          if (event.packet_name == "JoinSpot"
+              && event.correlation_id == shutdown_lifecycle_transfer_id)
+              shutdown_errors->record (event);
+      });
     set_source_authority (shutdown_lifecycle_actor, 79);
     const auto shutdown_lifecycle_admitted =
       owner
@@ -1304,13 +1323,31 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         || shutdown_lifecycle_terminals.load () != 1) {
         return false;
     }
-    if (*shutdown_lifecycle_result
-        || shutdown_lifecycle_result->error_kind () != framework_error_kind_t::shutting_down
-        || shutdown_lifecycle_failure_calls.load (std::memory_order_acquire) != 1
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (1));
+    const auto shutdown_reports = shutdown_errors->snapshot ();
+    const auto shutdown_reported = std::ranges::count_if (shutdown_reports, [] (const auto &event) {
+        if (event.action != dispatch_error_action_t::drop || !event.exception)
+            return false;
+        try {
+            std::rethrow_exception (event.exception);
+        }
+        catch (const framework_exception_t &error) {
+            return error.kind () == framework_error_kind_t::shutting_down
+                   && std::string_view (error.what ())
+                        == "spot serial lifecycle task was cancelled during shutdown";
+        }
+    });
+    if (!*shutdown_lifecycle_result
+        || shutdown_lifecycle_result->value ().result_code != actor_join_reply_t::accepted
+        || shutdown_lifecycle_completion_calls.load (std::memory_order_acquire) != 1
+        || shutdown_reports.size () != 1 || shutdown_reported != 1
         || node->actor_transfer_coordinator->phase (shutdown_lifecycle_key)
-             != std::make_optional (actor_move_phase_t::reconcile)
-        || owner.completed_remote_actor_commit (shutdown_lifecycle_transfer_id,
-                                                shutdown_lifecycle_actor, target->spot_id)) {
+        || !owner.completed_remote_actor_commit (shutdown_lifecycle_transfer_id,
+                                                 shutdown_lifecycle_actor, target->spot_id)) {
+        std::cerr << "committed Join shutdown: accepted=" << bool (*shutdown_lifecycle_result)
+                  << " completion=" << shutdown_lifecycle_completion_calls.load ()
+                  << " reported=" << shutdown_reports.size ()
+                  << " cause preserved=" << shutdown_reported << '\n';
         return false;
     }
     target->serial_queue->drain ();
@@ -1319,33 +1356,82 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       runtime::serial_execution_queue_t::error_handler_t{},
       runtime::serial_lane_policy_t::spot_wide ());
 
-    // An admitted lifecycle failure still owns a Join completion terminal.
-    // The source OperationId must observe exactly one failed completion before
-    // the target transfer enters reconciliation.
+    // A lifecycle callback failure is reported after the target has committed.
+    // The source OperationId still observes exactly one Accepted completion.
     std::atomic_int failed_join_completion_calls{0};
+    std::atomic_bool failed_join_completion_identity{false};
+    std::atomic_bool failed_join_location_observed{false};
+    std::atomic_bool failed_join_registry_committed{false};
+    struct join_error_observation_t
+    {
+        std::atomic_int reports{0};
+        std::atomic_bool identity{false};
+    };
+    auto failed_join_error = std::make_shared<join_error_observation_t> ();
+    const std::string failed_transfer_id = "transfer-c5";
+    const std::string failed_key = "player:actor-c5";
+    const auto failed_target_actor =
+      actor_ref_access_t::make (target->node_rid, "player", "actor-c5", 7);
+    const auto is_failed_target_actor = [failed_target_actor] (const actor_ref_t &ref) {
+        return ref.actor_id () == failed_target_actor.actor_id ()
+               && ref.node_rid ().value () == failed_target_actor.node_rid ().value ()
+               && ref.object_generation () == failed_target_actor.object_generation ()
+               && actor_ref_access_t::actor_type (ref) == "player";
+    };
     node->actor_factories.at ("player").on_join_completed =
-      [&failed_join_completion_calls] (void *, actor_join_completion_outcome_t outcome,
-                                       std::uint64_t operation_high, std::uint64_t operation_low,
-                                       const actor_ref_t *, const std::optional<message_t> &,
-                                       framework_error_kind_t error_kind, bool) -> task_t<void> {
-        if (outcome != actor_join_completion_outcome_t::failed || operation_high != 43
-            || operation_low != 47 || error_kind != framework_error_kind_t::internal_failure) {
-            throw std::runtime_error (
-              "lifecycle failure completion did not preserve its OperationId");
-        }
+      [&failed_join_completion_calls, &failed_join_completion_identity, is_failed_target_actor] (
+        void *, actor_join_completion_outcome_t outcome, std::uint64_t operation_high,
+        std::uint64_t operation_low, const actor_ref_t *actor, const std::optional<message_t> &,
+        framework_error_kind_t, bool) -> task_t<void> {
         ++failed_join_completion_calls;
+        failed_join_completion_identity.store (outcome == actor_join_completion_outcome_t::accepted
+                                                 && operation_high == 43 && operation_low == 47
+                                                 && actor && is_failed_target_actor (*actor),
+                                               std::memory_order_release);
         co_return;
     };
     target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
-      [] (void *, void *) -> task_t<void> {
+      [node, authority, &failed_join_location_observed, &failed_join_registry_committed, failed_key,
+       failed_target_actor, target_spot_id = target->spot_id] (void *, void *) -> task_t<void> {
+        const auto location =
+          node->lane
+            .run ([&] {
+                const auto found = node->actor_spot_ids.find (failed_key);
+                return found != node->actor_spot_ids.end () && found->second == target_spot_id;
+            })
+            .get ();
+        const auto committed_authority =
+          authority->read (runtime::stateful::object_kind_t::actor, "actor-c5");
+        failed_join_location_observed.store (
+          location && committed_authority && committed_authority->target.key == "actor-c5"
+            && committed_authority->target.node_id == failed_target_actor.node_rid ().value ()
+            && failed_join_registry_committed.load (std::memory_order_acquire),
+          std::memory_order_release);
         throw framework_exception_t (framework_error_kind_t::internal_failure,
                                      "deterministic lifecycle failure");
         co_return;
     };
     const auto failed_actor =
       actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c5", 7);
-    const std::string failed_transfer_id = "transfer-c5";
-    const std::string failed_key = "player:actor-c5";
+    dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      node->dispatch,
+      [failed_join_error, failed_transfer_id] (const message_dispatch_error_event_t &event) {
+          if (event.packet_name != "JoinSpot" || event.correlation_id != failed_transfer_id)
+              return;
+          ++failed_join_error->reports;
+          if (event.action != dispatch_error_action_t::drop
+              || event.reason != dispatch_error_reason_t::handler_exception || !event.exception)
+              return;
+          try {
+              std::rethrow_exception (event.exception);
+          }
+          catch (const framework_exception_t &error) {
+              failed_join_error->identity.store (
+                error.kind () == framework_error_kind_t::internal_failure
+                  && std::string_view (error.what ()) == "deterministic lifecycle failure",
+                std::memory_order_release);
+          }
+      });
     set_source_authority (failed_actor, 53);
     const auto failed_admitted =
       owner
@@ -1359,6 +1445,25 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     if (!failed_admitted || !failed_admitted.value ().accepted || !failed_prepared) {
         return false;
     }
+    authority->on_publish = {};
+    const auto published =
+      owner
+        .commit_remote_actor_authority (
+          failed_transfer_id, failed_actor, target->spot_id, 1, 53, "source-mesh",
+          "actor-finalize-mesh", 1, location_owner_token_t{"target-owner", 23}, "actor-cutover-v1")
+        .result ();
+    if (!published || !published.value ())
+        return false;
+
+    const auto update_registry = node->update_actor_registry_ref;
+    node->update_actor_registry_ref = [update_registry, is_failed_target_actor,
+                                       &failed_join_registry_committed] (const actor_ref_t &ref) {
+        auto updated = update_registry ? update_registry (ref) : result_t<void>::success ();
+        if (updated && is_failed_target_actor (ref))
+            failed_join_registry_committed.store (true, std::memory_order_release);
+        return updated;
+    };
+    scope_exit_t restore_registry ([&] { node->update_actor_registry_ref = update_registry; });
     std::mutex failed_mutex;
     std::condition_variable failed_changed;
     std::optional<result_t<actor_join_reply_t>> failed_result;
@@ -1387,12 +1492,28 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             return false;
         }
     }
-    if (*failed_result || failed_result->error_kind () != framework_error_kind_t::internal_failure
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (1));
+    const auto committed_authority =
+      authority->read (runtime::stateful::object_kind_t::actor, "actor-c5");
+    if (!*failed_result || failed_result->value ().result_code != actor_join_reply_t::accepted
+        || !is_failed_target_actor (failed_result->value ().actor) || !committed_authority
+        || committed_authority->target.key != "actor-c5"
+        || committed_authority->target.node_id != target->node_rid.value ()
+        || committed_authority->target.authority_owner_generation != 54
         || failed_join_completion_calls.load (std::memory_order_acquire) != 1
+        || !failed_join_completion_identity.load (std::memory_order_acquire)
+        || !failed_join_location_observed.load (std::memory_order_acquire)
+        || failed_join_error->reports.load (std::memory_order_acquire) != 1
+        || !failed_join_error->identity.load (std::memory_order_acquire)
         || node->actor_transfer_coordinator->phase (failed_key)
-             != std::make_optional (actor_move_phase_t::reconcile)
-        || owner.completed_remote_actor_commit (failed_transfer_id, failed_actor,
-                                                target->spot_id)) {
+        || !owner.completed_remote_actor_commit (failed_transfer_id, failed_actor,
+                                                 target->spot_id)) {
+        std::cerr << "OnJoined exception: accepted=" << bool (*failed_result)
+                  << " completion=" << failed_join_completion_calls.load ()
+                  << " completion identity=" << failed_join_completion_identity.load ()
+                  << " location observed=" << failed_join_location_observed.load ()
+                  << " reported=" << failed_join_error->reports.load ()
+                  << " cause preserved=" << failed_join_error->identity.load () << '\n';
         return false;
     }
 

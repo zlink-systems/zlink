@@ -17,7 +17,9 @@ namespace
 {
 bool owns_target_slot (const auto &move, const std::string &transfer_id)
 {
-    return move.phase == actor_move_phase_t::target_committing && move.transfer_id == transfer_id;
+    return (move.phase == actor_move_phase_t::target_committing
+            || move.phase == actor_move_phase_t::target_committed)
+           && move.transfer_id == transfer_id;
 }
 
 bool matches_target (const pending_actor_admission_t &admission,
@@ -264,8 +266,7 @@ actor_transfer_coordinator_t::seal_failed_join_completion (std::string actor_key
             return {};
         }
         const auto admission = _admissions.find (handoff_id);
-        if (move.phase != actor_move_phase_t::target_committing || move.transfer_id != handoff_id
-            || admission == _admissions.end ()
+        if (!owns_target_slot (move, handoff_id) || admission == _admissions.end ()
             || admission->second.admission.actor_key != actor_key)
             return {};
         auto terminal_backlog = std::make_shared<std::vector<handoff_packet_t>> ();
@@ -1168,6 +1169,9 @@ bool actor_transfer_coordinator_t::try_add_admission_on_lane (
         return entry.second.admission.actor_key == admission.actor_key;
     });
     if (previous != _admissions.end ()) {
+        const auto moving = _moves.find (admission.actor_key);
+        if (moving != _moves.end () && moving->second.phase == actor_move_phase_t::target_committed)
+            return false;
         const auto previous_transfer = previous->first;
         auto discarded = fail_commit_on_lane (previous_transfer, false);
         if (displaced_transfer)
@@ -1289,7 +1293,9 @@ actor_transfer_coordinator_t::pending_commit (const std::string &transfer_id,
               return std::nullopt;
           }
           const auto moving = _moves.find (found->second.admission.actor_key);
-          if (moving == _moves.end () || !owns_target_slot (moving->second, transfer_id)
+          if (moving == _moves.end ()
+              || moving->second.phase != actor_move_phase_t::target_committing
+              || moving->second.transfer_id != transfer_id
               || !matches_target (found->second.admission, source_actor, target_spot_id)) {
               return std::nullopt;
           }
@@ -1329,6 +1335,28 @@ actor_transfer_coordinator_t::complete_commit_and_take_backlog (const std::strin
     if (!backlog)
         return std::nullopt;
     return std::move (*backlog);
+}
+
+bool actor_transfer_coordinator_t::mark_target_committed (const std::string &transfer_id,
+                                                          const actor_ref_t &source_actor,
+                                                          const spot_id_t &target_spot_id)
+{
+    return _lane
+      .run ([&, this] {
+          const auto admission = _admissions.find (transfer_id);
+          if (admission == _admissions.end ())
+              return false;
+          const auto moving = _moves.find (admission->second.admission.actor_key);
+          if (moving == _moves.end ()
+              || moving->second.phase != actor_move_phase_t::target_committing
+              || moving->second.transfer_id != transfer_id
+              || !matches_target (admission->second.admission, source_actor, target_spot_id)) {
+              return false;
+          }
+          moving->second.phase = actor_move_phase_t::target_committed;
+          return true;
+      })
+      .get ();
 }
 
 task_t<actor_transfer_coordinator_t::backlog_result_t>

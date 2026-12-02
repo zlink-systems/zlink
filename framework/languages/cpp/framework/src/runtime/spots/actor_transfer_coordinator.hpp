@@ -46,6 +46,7 @@ enum class actor_move_phase_t
     local_completion_failed,
     source_remote,
     target_committing,
+    target_committed, // Target authority is committed; Join completion still owns the barrier.
     reconcile,
     remote_join_completion_sealed // Commit has ended. The Actor route owns the seal's lifetime.
 };
@@ -422,6 +423,9 @@ class actor_transfer_coordinator_t
     complete_commit_and_take_backlog (const std::string &transfer_id,
                                       const actor_ref_t &source_actor,
                                       const spot_id_t &target_spot_id);
+    bool mark_target_committed (const std::string &transfer_id,
+                                const actor_ref_t &source_actor,
+                                const spot_id_t &target_spot_id);
     bool stage_session_relocation_route (const std::string &transfer_id,
                                          std::vector<std::uint8_t> route,
                                          std::string actor_type,

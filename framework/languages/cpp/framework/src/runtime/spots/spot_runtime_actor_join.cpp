@@ -54,7 +54,6 @@
 #include <cassert>
 #include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <exception>
 #include <future>
 #include <iostream>
@@ -85,7 +84,6 @@ class remote_actor_commit_turn_state_t
         queued,
         active,
         committing,
-        committed,
         terminal
     };
 
@@ -105,47 +103,57 @@ class remote_actor_commit_turn_state_t
         return true;
     }
 
-    bool try_begin_commit ()
+    bool try_begin_commit (std::chrono::steady_clock::time_point deadline)
     {
         std::lock_guard lock (_mutex);
         if (_phase == phase_t::terminal || _stop_requested)
             return false;
+        if (std::chrono::steady_clock::now () >= deadline) {
+            _cancel_kind = framework_error_kind_t::deadline_exceeded;
+            return false;
+        }
         _phase = phase_t::committing;
         return true;
     }
 
-    void mark_committed ()
+    void track_submission (const std::shared_ptr<runtime::serial_execution_queue_t> &queue,
+                           runtime::serial_submission_id_t id)
     {
-        std::lock_guard lock (_mutex);
-        if (_phase != phase_t::terminal)
-            _phase = phase_t::committed;
+        bool stopped;
+        {
+            std::lock_guard lock (_mutex);
+            _queue = queue;
+            _submission = id;
+            stopped = _stop_requested;
+        }
+        if (stopped)
+            (void) queue->cancel_submission (id);
     }
 
-    void select_cancel_error (framework_error_kind_t kind, std::string error)
+    void request_stop (framework_error_kind_t kind = framework_error_kind_t::shutting_down)
     {
-        std::lock_guard lock (_mutex);
-        _cancel_kind = kind;
-        _cancel_error = std::move (error);
-    }
-
-    void request_stop ()
-    {
-        bool notify = false;
         std::function<void (outcome_t)> terminal;
+        std::shared_ptr<runtime::serial_execution_queue_t> queue;
+        runtime::serial_submission_id_t submission = 0;
         outcome_t outcome;
         {
             std::lock_guard lock (_mutex);
+            if (_phase == phase_t::committing || _phase == phase_t::terminal || _stop_requested)
+                return;
             _stop_requested = true;
+            _cancel_kind = kind;
+            if (kind == framework_error_kind_t::deadline_exceeded) {
+                queue = _queue.lock ();
+                submission = _submission;
+            }
             if (_phase == phase_t::queued) {
                 _phase = phase_t::terminal;
-                _outcome = outcome_t{false, _cancel_kind, _cancel_error};
-                outcome = _outcome;
+                outcome = cancel_outcome_unlocked ();
                 terminal = std::move (_terminal);
-                notify = true;
             }
         }
-        if (notify)
-            _condition.notify_all ();
+        if (queue)
+            (void) queue->cancel_submission (submission);
         if (terminal)
             terminal (std::move (outcome));
     }
@@ -163,7 +171,6 @@ class remote_actor_commit_turn_state_t
             outcome = _outcome;
             terminal = std::move (_terminal);
         }
-        _condition.notify_all ();
         if (terminal)
             terminal (std::move (outcome));
     }
@@ -185,28 +192,10 @@ class remote_actor_commit_turn_state_t
             terminal (std::move (outcome));
     }
 
-    bool wait_until (std::chrono::steady_clock::time_point until)
-    {
-        std::unique_lock lock (_mutex);
-        return _condition.wait_until (lock, until, [&] { return _phase == phase_t::terminal; });
-    }
-
-    void wait ()
-    {
-        std::unique_lock lock (_mutex);
-        _condition.wait (lock, [&] { return _phase == phase_t::terminal; });
-    }
-
-    outcome_t result () const
-    {
-        std::lock_guard lock (_mutex);
-        return _outcome;
-    }
-
     outcome_t cancel_outcome () const
     {
         std::lock_guard lock (_mutex);
-        return outcome_t{false, _cancel_kind, _cancel_error};
+        return cancel_outcome_unlocked ();
     }
 
     bool terminal () const
@@ -216,12 +205,20 @@ class remote_actor_commit_turn_state_t
     }
 
   private:
+    outcome_t cancel_outcome_unlocked () const
+    {
+        return outcome_t{false, _cancel_kind,
+                         _cancel_kind == framework_error_kind_t::deadline_exceeded
+                           ? "remote Actor handoff replay exceeded the Join deadline"
+                           : "remote Actor handoff replay was cancelled"};
+    }
+
     mutable std::mutex _mutex;
-    std::condition_variable _condition;
     phase_t _phase = phase_t::queued;
     bool _stop_requested = false;
     framework_error_kind_t _cancel_kind = framework_error_kind_t::shutting_down;
-    std::string _cancel_error = "remote Actor handoff replay was cancelled";
+    std::weak_ptr<runtime::serial_execution_queue_t> _queue;
+    runtime::serial_submission_id_t _submission = 0;
     outcome_t _outcome;
     std::function<void (outcome_t)> _terminal;
 };
@@ -4561,41 +4558,11 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
     auto services_owner = services;
 
     auto commit_state = std::make_shared<remote_actor_commit_turn_state_t> ();
-    struct submission_state_t
-    {
-        enum class phase_t
-        {
-            lifecycle,
-            actor
-        };
-
-        std::mutex mutex;
-        std::weak_ptr<runtime::serial_execution_queue_t> queue;
-        std::optional<runtime::serial_submission_id_t> id;
-        bool cancellation_requested = false;
-        bool lifecycle_was_active = false;
-        bool lifecycle_started = false;
-        phase_t phase = phase_t::lifecycle;
-    };
     struct deadline_state_t
     {
         std::mutex mutex;
         std::shared_ptr<remote_actor_commit_deadline_t> timer;
     };
-    auto submission_state = std::make_shared<submission_state_t> ();
-    auto track_submission =
-      [submission_state] (const std::shared_ptr<runtime::serial_execution_queue_t> &queue,
-                          runtime::serial_submission_id_t id) {
-          bool cancel = false;
-          {
-              std::lock_guard lock (submission_state->mutex);
-              submission_state->queue = queue;
-              submission_state->id = id;
-              cancel = submission_state->cancellation_requested;
-          }
-          if (cancel)
-              (void) queue->cancel_submission (id);
-      };
     auto deadline_state = std::make_shared<deadline_state_t> ();
     auto deadline_executor = plan.deadline_executor;
     std::weak_ptr<spot_node_builder_state_t> terminal_node = _state;
@@ -4675,34 +4642,9 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
     if (deadline) {
         std::weak_ptr<remote_actor_commit_turn_state_t> weak_commit = commit_state;
         auto timer = remote_actor_commit_deadline_t::start (
-          *deadline, deadline_executor, _state->runtime_failures (),
-          [weak_commit, submission_state] {
-              auto commit = weak_commit.lock ();
-              if (!commit)
-                  return;
-              commit->select_cancel_error (
-                framework_error_kind_t::deadline_exceeded,
-                "remote Actor handoff replay exceeded the Join deadline");
-              std::shared_ptr<runtime::serial_execution_queue_t> queue;
-              std::optional<runtime::serial_submission_id_t> id;
-              submission_state_t::phase_t phase;
-              bool lifecycle_started = false;
-              {
-                  std::lock_guard lock (submission_state->mutex);
-                  submission_state->cancellation_requested = true;
-                  queue = submission_state->queue.lock ();
-                  id = submission_state->id;
-                  phase = submission_state->phase;
-                  lifecycle_started = submission_state->lifecycle_started;
-                  if (phase == submission_state_t::phase_t::lifecycle && (!queue || !id)) {
-                      submission_state->lifecycle_was_active = lifecycle_started;
-                  }
-              }
-              if (queue && id)
-                  (void) queue->cancel_submission (*id);
-              if (phase == submission_state_t::phase_t::lifecycle)
-                  return;
-              commit->request_stop ();
+          *deadline, deadline_executor, _state->runtime_failures (), [weak_commit] {
+              if (auto commit = weak_commit.lock ())
+                  commit->request_stop (framework_error_kind_t::deadline_exceeded);
           });
         bool terminal = false;
         {
@@ -4719,555 +4661,376 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
     const auto completion_operation_high = pending->completion_operation_id_high;
     const auto completion_operation_low = pending->completion_operation_id_low;
     const auto admission_reply = pending->admission_reply;
-    auto submit_actor_turn = [node_owner, actor_ref, committed, key, target_spot_id,
-                              target_state_owner, actor_instance_owner, executor,
-                              actor_queue_identity, services_owner = std::move (services_owner),
-                              transfer_id, deadline, completion_operation_high,
-                              completion_operation_low, admission_reply, commit_state,
-                              delivery_scope, submission_state,
-                              submit_source_leave = std::move (submit_source_leave),
-                              track_submission] (result_t<void> joined) mutable {
-        bool cancellation_requested = false;
-        bool lifecycle_was_active = false;
-        {
-            std::lock_guard lock (submission_state->mutex);
-            submission_state->queue.reset ();
-            submission_state->id.reset ();
-            cancellation_requested = submission_state->cancellation_requested;
-            lifecycle_was_active =
-              submission_state->lifecycle_was_active
-              || (cancellation_requested && submission_state->lifecycle_started);
-            submission_state->phase = submission_state_t::phase_t::actor;
-            if (lifecycle_was_active)
-                submission_state->cancellation_requested = false;
-        }
-        if (cancellation_requested && !lifecycle_was_active) {
-            commit_state->request_stop ();
-            return;
-        }
-        if (commit_state->terminal ())
-            return;
-        if (cancellation_requested && lifecycle_was_active) {
-            joined =
-              result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
-                                       "spot actor joined callback exceeded the Join deadline");
-        } else if (joined && deadline && std::chrono::steady_clock::now () >= *deadline) {
-            joined =
-              result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
-                                       "spot actor joined callback exceeded the Join deadline");
-        }
-        auto submitted = executor->execute_actor_cancellable (
-          key, "remote-actor-commit-replay",
-          [node_owner, actor_ref, committed, key, target_spot_id, target_state_owner,
-           actor_instance_owner, actor_queue_identity, executor,
-           services_owner = std::move (services_owner), joined = std::move (joined), transfer_id,
-           deadline, completion_operation_high, completion_operation_low, admission_reply,
-           commit_state, delivery_scope,
-           submit_source_leave = std::move (submit_source_leave)] (auto actor_complete) mutable {
-              auto settle_turn =
-                [commit_state, actor_complete] (
-                  remote_actor_commit_turn_state_t::outcome_t outcome) mutable noexcept {
+    auto submitted = executor->execute_actor_cancellable (
+      key, "remote-actor-commit-replay",
+      [node_owner, actor_ref, committed, key, target_spot_id, target_state_owner,
+       actor_instance_owner, actor_queue_identity, executor,
+       services_owner = std::move (services_owner), transfer_id, deadline,
+       completion_operation_high, completion_operation_low, admission_reply, commit_state,
+       delivery_scope, joined_callback = std::move (joined_callback),
+       submit_source_leave = std::move (submit_source_leave)] (auto actor_complete) mutable {
+          auto settle_turn =
+            [commit_state, actor_complete] (
+              remote_actor_commit_turn_state_t::outcome_t outcome) mutable noexcept {
+                try {
+                    actor_complete (
+                      [commit_state, outcome = std::move (outcome)] () mutable noexcept {
+                          try {
+                              commit_state->settle (std::move (outcome));
+                          }
+                          catch (...) {
+                          }
+                      });
+                }
+                catch (...) {
                     try {
-                        actor_complete (
-                          [commit_state, outcome = std::move (outcome)] () mutable noexcept {
-                              try {
-                                  commit_state->settle (std::move (outcome));
-                              }
-                              catch (...) {
-                              }
-                          });
+                        commit_state->settle (remote_actor_commit_turn_state_t::outcome_t{
+                          false, framework_error_kind_t::internal_failure,
+                          "remote Actor commit turn settlement failed"});
                     }
                     catch (...) {
-                        try {
-                            commit_state->settle (remote_actor_commit_turn_state_t::outcome_t{
-                              false, framework_error_kind_t::internal_failure,
-                              "remote Actor commit turn settlement failed"});
-                        }
-                        catch (...) {
-                        }
                     }
-                };
-              if (!commit_state->begin_active ()) {
-                  actor_complete ([] {});
-                  return;
-              }
+                }
+            };
+          if (!commit_state->begin_active ()) {
+              actor_complete ([] {});
+              return;
+          }
 
-              auto node = node_owner.lock ();
-              auto target_state = target_state_owner.lock ();
-              auto actor_instance = actor_instance_owner.lock ();
-              if (!node || !target_state || !actor_instance) {
-                  settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                    false, framework_error_kind_t::shutting_down,
-                    "remote Actor handoff owner was released before activation"});
-                  return;
-              }
-              auto replay_services = std::move (services_owner);
+          auto node = node_owner.lock ();
+          auto target_state = target_state_owner.lock ();
+          auto actor_instance = actor_instance_owner.lock ();
+          if (!node || !target_state || !actor_instance) {
+              settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                false, framework_error_kind_t::shutting_down,
+                "remote Actor handoff owner was released before activation"});
+              return;
+          }
+          auto replay_services = std::move (services_owner);
 
-              runtime::actor_execution_scope_t actor_scope (key, std::string (target_spot_id));
-              auto fail_precommit = [node, transfer_id, settle_turn] (framework_error_kind_t kind,
-                                                                      std::string error) mutable {
-                  fail_handoff_backlog (
-                    node, node->actor_transfer_coordinator->fail_commit (transfer_id, true));
-                  settle_turn (
-                    remote_actor_commit_turn_state_t::outcome_t{false, kind, std::move (error)});
+          runtime::actor_execution_scope_t actor_scope (key, std::string (target_spot_id));
+          auto fail_precommit = [node, transfer_id, settle_turn] (framework_error_kind_t kind,
+                                                                  std::string error) mutable {
+              fail_handoff_backlog (
+                node, node->actor_transfer_coordinator->fail_commit (transfer_id, true));
+              settle_turn (
+                remote_actor_commit_turn_state_t::outcome_t{false, kind, std::move (error)});
+          };
+          try {
+              const auto owns_actor_turn = [&] {
+                  const auto context =
+                    node->spot_contexts_by_id.find (std::string (target_spot_id));
+                  const auto actor = node->actor_instances.find (key);
+                  const auto generation = node->actor_generations.find (key);
+                  return context != node->spot_contexts_by_id.end ()
+                         && context->second._state == target_state && target_state->spot_instance
+                         && actor != node->actor_instances.end () && actor->second == actor_instance
+                         && generation != node->actor_generations.end ()
+                         && generation->second == committed.object_generation ()
+                         && executor->actor_queue_matches (key, actor_queue_identity);
               };
-              try {
-                  const auto exact_pending = node->actor_transfer_coordinator->pending_commit (
-                    transfer_id, actor_ref, target_spot_id);
-                  const auto owner_fence_changed =
-                    !exact_pending
-                    || !node->lane
-                          .run ([&] {
-                              const auto context =
-                                node->spot_contexts_by_id.find (std::string (target_spot_id));
-                              const auto actor = node->actor_instances.find (key);
-                              const auto generation = node->actor_generations.find (key);
-                              if (!exact_pending || context == node->spot_contexts_by_id.end ()
-                                  || context->second._state != target_state
-                                  || !target_state->spot_instance
-                                  || actor == node->actor_instances.end ()
-                                  || actor->second != actor_instance
-                                  || generation == node->actor_generations.end ()
-                                  || generation->second != committed.object_generation ()
-                                  || !executor->actor_queue_matches (key, actor_queue_identity)) {
-                                  return false;
-                              }
-                              return true;
-                          })
-                          .get ();
-                  if (owner_fence_changed) {
-                      fail_handoff_backlog (
-                        node, node->actor_transfer_coordinator->fail_commit (transfer_id, true));
-                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                        false, framework_error_kind_t::invalid_operation,
-                        "remote Actor handoff owner fence changed before activation"});
+              const auto [owned, update_actor_ref] =
+                node->lane
+                  .run (
+                    [&] { return std::pair{owns_actor_turn (), node->update_actor_registry_ref}; })
+                  .get ();
+              if (!owned
+                  || !node->actor_transfer_coordinator->pending_commit (transfer_id, actor_ref,
+                                                                        target_spot_id)) {
+                  fail_precommit (framework_error_kind_t::invalid_operation,
+                                  "remote Actor handoff owner fence changed before activation");
+                  return;
+              }
+              if (!commit_state->try_begin_commit (*deadline)) {
+                  const auto cancelled = commit_state->cancel_outcome ();
+                  fail_precommit (cancelled.error_kind, cancelled.error);
+                  return;
+              }
+              const auto location_updated =
+                update_actor_location_after_move (node, committed, *target_state, false);
+              if (!location_updated) {
+                  fail_precommit (location_updated.error_kind (),
+                                  location_updated.error () != nullptr
+                                    ? location_updated.error ()->what ()
+                                    : "actor committed location update failed");
+                  return;
+              }
+              if (update_actor_ref) {
+                  const auto updated = update_actor_ref (committed);
+                  if (!updated) {
+                      fail_precommit (updated.error_kind (), updated.error () != nullptr
+                                                               ? updated.error ()->what ()
+                                                               : "actor ref update failed");
                       return;
                   }
-                  // This transition decides the deadline race before any Join
-                  // completion or location publication. Once it succeeds, the
-                  // accepted transfer owns the Actor turn until every retained
-                  // packet settles; later cancellation cannot truncate replay.
-                  if (!commit_state->try_begin_commit ()) {
-                      const auto cancelled = commit_state->cancel_outcome ();
-                      fail_precommit (cancelled.error_kind, cancelled.error);
-                      return;
-                  }
-
-                  const bool target_joined = static_cast<bool> (joined);
-                  auto continue_after_joined = [node, actor_ref, committed, key, target_spot_id,
-                                                target_state, actor_instance, actor_queue_identity,
-                                                executor, services = std::move (replay_services),
-                                                transfer_id, deadline, completion_operation_high,
-                                                completion_operation_low, admission_reply,
-                                                commit_state, delivery_scope,
-                                                joined = std::move (joined),
-                                                settle_turn] () mutable noexcept {
-                      try {
-                          runtime::actor_execution_scope_t actor_scope (
-                            key, std::string (target_spot_id));
-                          std::optional<std::pair<framework_error_kind_t, std::string>>
-                            completion_failure;
-                          if (!joined) {
-                              completion_failure = std::make_pair (
-                                joined.error_kind (),
-                                joined.error () != nullptr
-                                  ? std::string (joined.error ()->what ())
-                                  : std::string ("spot actor joined callback failed"));
-                          }
-                          actor_join_completion_t completion =
-                            completion_failure
-                              ? actor_join_completion_t (actor_join_failed_t{
-                                  completion_operation_high, completion_operation_low,
-                                  completion_failure->first})
-                              : actor_join_completion_t (actor_join_accepted_t{
-                                  completion_operation_high, completion_operation_low, committed,
-                                  admission_reply});
-                          std::function<void (result_t<void>, std::function<void (result_t<void>)>)>
-                            settle_delivery;
-                          if (delivery_scope) {
-                              settle_delivery =
-                                [delivery_scope] (
-                                  result_t<void> result,
-                                  std::function<void (result_t<void>)> settled) mutable {
-                                    delivery_scope->settle (std::move (result),
-                                                            std::move (settled));
+              }
+              if (!node->lane.run (owns_actor_turn).get ()
+                  || !node->actor_transfer_coordinator->mark_target_committed (
+                    transfer_id, actor_ref, target_spot_id)) {
+                  fail_precommit (framework_error_kind_t::invalid_operation,
+                                  "remote Actor commit fence changed before lifecycle completion");
+                  return;
+              }
+              const auto accepted_turn = detail::capture_current_serial_turn ();
+              auto continue_after_joined = [node, actor_ref, committed, key, target_spot_id,
+                                            accepted_turn, executor,
+                                            services = std::move (replay_services), transfer_id,
+                                            completion_operation_high, completion_operation_low,
+                                            admission_reply, delivery_scope,
+                                            settle_turn] () mutable noexcept {
+                  try {
+                      // Join completion remains a continuation of the accepted Actor turn
+                      // after OnJoined returns through the Spot lifecycle gate.
+                      detail::serial_turn_scope_t turn_scope (accepted_turn);
+                      runtime::actor_execution_scope_t actor_scope (key,
+                                                                    std::string (target_spot_id));
+                      actor_join_completion_t completion (
+                        actor_join_accepted_t{completion_operation_high, completion_operation_low,
+                                              committed, admission_reply});
+                      std::function<void (result_t<void>, std::function<void (result_t<void>)>)>
+                        settle_delivery;
+                      if (delivery_scope) {
+                          settle_delivery =
+                            [delivery_scope] (
+                              result_t<void> result,
+                              std::function<void (result_t<void>)> settled) mutable {
+                                delivery_scope->settle (std::move (result), std::move (settled));
+                            };
+                      }
+                      spot_node_runtime_t (node).deliver_actor_join_completion_async (
+                        committed, std::move (completion), target_spot_id,
+                        [node, actor_ref, committed, key, target_spot_id, executor,
+                         services = std::move (services), transfer_id,
+                         settle_turn] (result_t<void> delivered) mutable noexcept {
+                            try {
+                                runtime::actor_execution_scope_t actor_scope (
+                                  key, std::string (target_spot_id));
+                                const auto confirm_execution_ready = [&] {
+                                    if (node->location_lifecycle) {
+                                        const auto actors = executor->actor_executor_snapshot ();
+                                        if (actors) {
+                                            const auto actor = actors->find (key);
+                                            if (actor != actors->end ())
+                                                actor->second->queue ()->confirm_execution_ready (
+                                                  node->location_lifecycle->execution_runtime ()
+                                                    .execution_clock () ());
+                                        }
+                                    }
                                 };
-                          }
-                          spot_node_runtime_t (node).deliver_actor_join_completion_async (
-                            committed, std::move (completion), target_spot_id,
-                            [node, actor_ref, committed, key, target_spot_id, target_state,
-                             actor_instance, actor_queue_identity, executor,
-                             services = std::move (services), transfer_id, completion_failure,
-                             commit_state,
-                             settle_turn] (result_t<void> delivered) mutable noexcept {
+                                if (!delivered) {
+                                    // Like fail_commit below: coordinator lane work never waits on
+                                    // this lane, so the synchronous result cannot deadlock.
+                                    auto sealed = node->actor_transfer_coordinator
+                                                    ->seal_failed_join_completion (key, transfer_id)
+                                                    .result ()
+                                                    .value ();
+                                    if (sealed) {
+                                        fail_handoff_backlog (node, std::move (*sealed),
+                                                              &committed);
+                                        confirm_execution_ready ();
+                                        report_spot_dispatch_error (
+                                          node, dispatch_error_surface_t::actor_relocation,
+                                          dispatch_message_kind_t::control,
+                                          dispatch_error_reason_t::handler_exception,
+                                          dispatch_error_action_t::drop, "OnJoinCompleted", {}, {},
+                                          std::string (committed.actor_id ().value ()),
+                                          delivered.exception (), {});
+                                        settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                          .success = true});
+                                        return;
+                                    }
+                                    fail_handoff_backlog (
+                                      node, node->actor_transfer_coordinator->fail_commit (
+                                              transfer_id, true));
+                                    settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                      false, delivered.error_kind (),
+                                      delivered.error () != nullptr
+                                        ? delivered.error ()->what ()
+                                        : "remote Actor Join completion callback failed"});
+                                    return;
+                                }
+                                auto replay = node->actor_transfer_coordinator
+                                                ->complete_commit_and_take_backlog (
+                                                  transfer_id, actor_ref, target_spot_id);
+                                if (!replay) {
+                                    fail_handoff_backlog (
+                                      node, node->actor_transfer_coordinator->fail_commit (
+                                              transfer_id, true));
+                                    settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                      false, framework_error_kind_t::invalid_operation,
+                                      "remote Actor commit fence changed before replay "
+                                      "publication"});
+                                    return;
+                                }
+                                confirm_execution_ready ();
+                                auto replay_owner = std::make_shared<spot_node_runtime_t> (node);
+                                auto replay_task = replay_owner->replay_actor_handoff_batch (
+                                  committed, std::move (*replay), services, transfer_id, true, {});
+                                detail::observe_task_completion (
+                                  replay_task, [settle_turn, replay_owner] (
+                                                 const result_t<void> &result) mutable {
+                                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                        static_cast<bool> (result),
+                                        result ? framework_error_kind_t::internal_failure
+                                               : result.error_kind (),
+                                        result.error () ? result.error ()->what ()
+                                                        : std::string{}});
+                                  });
+                            }
+                            catch (const framework_exception_t &error) {
                                 try {
-                                    runtime::actor_execution_scope_t actor_scope (
-                                      key, std::string (target_spot_id));
-                                    const auto confirm_execution_ready = [&] {
-                                        if (node->location_lifecycle) {
-                                            const auto actors =
-                                              executor->actor_executor_snapshot ();
-                                            if (actors) {
-                                                const auto actor = actors->find (key);
-                                                if (actor != actors->end ())
-                                                    actor->second->queue ()
-                                                      ->confirm_execution_ready (
-                                                        node->location_lifecycle
-                                                          ->execution_runtime ()
-                                                          .execution_clock () ());
-                                            }
-                                        }
-                                    };
-                                    if (!delivered && !completion_failure) {
-                                        // Like fail_commit below: coordinator lane work never waits on
-                                        // this lane, so the synchronous result cannot deadlock.
-                                        auto sealed =
-                                          node->actor_transfer_coordinator
-                                            ->seal_failed_join_completion (key, transfer_id)
-                                            .result ()
-                                            .value ();
-                                        if (sealed) {
-                                            fail_handoff_backlog (node, std::move (*sealed),
-                                                                  &committed);
-                                            confirm_execution_ready ();
-                                            report_spot_dispatch_error (
-                                              node, dispatch_error_surface_t::actor_relocation,
-                                              dispatch_message_kind_t::control,
-                                              dispatch_error_reason_t::handler_exception,
-                                              dispatch_error_action_t::drop, "OnJoinCompleted", {},
-                                              {}, std::string (committed.actor_id ().value ()),
-                                              delivered.exception (), {});
-                                            commit_state->mark_committed ();
-                                            settle_turn (
-                                              remote_actor_commit_turn_state_t::outcome_t{.success =
-                                                                                            true});
-                                            return;
-                                        }
-                                    }
-                                    if (!delivered) {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                        settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                          false, delivered.error_kind (),
-                                          delivered.error () != nullptr
-                                            ? delivered.error ()->what ()
-                                            : "remote Actor Join completion callback failed"});
-                                        return;
-                                    }
-                                    if (completion_failure) {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                        settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                          false, completion_failure->first,
-                                          completion_failure->second});
-                                        return;
-                                    }
-
-                                    std::optional<std::vector<handoff_packet_t>> replay;
-                                    std::optional<remote_actor_commit_turn_state_t::outcome_t>
-                                      commit_failure;
-                                    const auto exact_pending =
-                                      node->actor_transfer_coordinator->pending_commit (
-                                        transfer_id, actor_ref, target_spot_id);
-                                    struct completion_plan_t
-                                    {
-                                        bool valid = false;
-                                        std::function<result_t<void> (const actor_ref_t &)>
-                                          update_actor_ref;
-                                    };
-                                    const auto plan =
-                                      node->lane
-                                        .run ([&] {
-                                            completion_plan_t result;
-                                            const auto context = node->spot_contexts_by_id.find (
-                                              std::string (target_spot_id));
-                                            const auto actor = node->actor_instances.find (key);
-                                            const auto generation =
-                                              node->actor_generations.find (key);
-                                            if (!exact_pending
-                                                || context == node->spot_contexts_by_id.end ()
-                                                || context->second._state != target_state
-                                                || !target_state->spot_instance
-                                                || actor == node->actor_instances.end ()
-                                                || actor->second != actor_instance
-                                                || generation == node->actor_generations.end ()
-                                                || generation->second
-                                                     != committed.object_generation ()
-                                                || !executor->actor_queue_matches (
-                                                  key, actor_queue_identity)) {
-                                                return result;
-                                            }
-                                            result.valid = true;
-                                            result.update_actor_ref =
-                                              node->update_actor_registry_ref;
-                                            return result;
-                                        })
-                                        .get ();
-                                    if (!exact_pending || !plan.valid) {
-                                        commit_failure.emplace (
-                                          false, framework_error_kind_t::invalid_operation,
-                                          "remote Actor handoff owner fence changed during "
-                                          "completion");
-                                    } else {
-                                        const auto location_updated =
-                                          update_actor_location_after_move (node, committed,
-                                                                            *target_state, false);
-                                        if (!location_updated) {
-                                            commit_failure.emplace (
-                                              false, location_updated.error_kind (),
-                                              location_updated.error () != nullptr
-                                                ? location_updated.error ()->what ()
-                                                : "actor committed location update failed");
-                                        } else if (plan.update_actor_ref) {
-                                            const auto updated = plan.update_actor_ref (committed);
-                                            if (!updated) {
-                                                commit_failure.emplace (
-                                                  false, updated.error_kind (),
-                                                  updated.error () != nullptr
-                                                    ? updated.error ()->what ()
-                                                    : "actor ref update failed");
-                                            }
-                                        }
-                                    }
-                                    if (!commit_failure) {
-                                        const auto still_pending =
-                                          node->actor_transfer_coordinator->pending_commit (
-                                            transfer_id, actor_ref, target_spot_id);
-                                        const auto still_owned =
-                                          still_pending
-                                          && node->lane
-                                               .run ([&] {
-                                                   const auto context =
-                                                     node->spot_contexts_by_id.find (
-                                                       std::string (target_spot_id));
-                                                   const auto actor =
-                                                     node->actor_instances.find (key);
-                                                   const auto generation =
-                                                     node->actor_generations.find (key);
-                                                   return context
-                                                            != node->spot_contexts_by_id.end ()
-                                                          && context->second._state == target_state
-                                                          && target_state->spot_instance
-                                                          && actor != node->actor_instances.end ()
-                                                          && actor->second == actor_instance
-                                                          && generation
-                                                               != node->actor_generations.end ()
-                                                          && generation->second
-                                                               == committed.object_generation ()
-                                                          && executor->actor_queue_matches (
-                                                            key, actor_queue_identity);
-                                               })
-                                               .get ();
-                                        if (still_owned) {
-                                            replay = node->actor_transfer_coordinator
-                                                       ->complete_commit_and_take_backlog (
-                                                         transfer_id, actor_ref, target_spot_id);
-                                        } else {
-                                            commit_failure.emplace (
-                                              false, framework_error_kind_t::invalid_operation,
-                                              "remote Actor handoff owner fence changed during "
-                                              "completion");
-                                        }
-                                    }
-                                    if (commit_failure) {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                    }
-                                    if (commit_failure) {
-                                        settle_turn (std::move (*commit_failure));
-                                        return;
-                                    }
-                                    if (!replay) {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                        settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                          false, framework_error_kind_t::invalid_operation,
-                                          "remote Actor commit fence changed before replay "
-                                          "publication"});
-                                        return;
-                                    }
-                                    confirm_execution_ready ();
-                                    commit_state->mark_committed ();
-                                    auto replay_owner =
-                                      std::make_shared<spot_node_runtime_t> (node);
-                                    auto replay_task = replay_owner->replay_actor_handoff_batch (
-                                      committed, std::move (*replay), services, transfer_id, true,
-                                      {});
-                                    detail::observe_task_completion (
-                                      replay_task, [settle_turn, replay_owner] (
-                                                     const result_t<void> &result) mutable {
-                                          settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                            static_cast<bool> (result),
-                                            result ? framework_error_kind_t::internal_failure
-                                                   : result.error_kind (),
-                                            result.error () ? result.error ()->what ()
-                                                            : std::string{}});
-                                      });
-                                }
-                                catch (const framework_exception_t &error) {
-                                    try {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                    }
-                                    catch (...) {
-                                    }
-                                    settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                      false, error.kind (), error.what ()});
-                                }
-                                catch (const std::exception &error) {
-                                    try {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                    }
-                                    catch (...) {
-                                    }
-                                    settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                      false, framework_error_kind_t::internal_failure,
-                                      error.what ()});
+                                    fail_handoff_backlog (
+                                      node, node->actor_transfer_coordinator->fail_commit (
+                                              transfer_id, true));
                                 }
                                 catch (...) {
-                                    try {
-                                        fail_handoff_backlog (
-                                          node, node->actor_transfer_coordinator->fail_commit (
-                                                  transfer_id, true));
-                                    }
-                                    catch (...) {
-                                    }
-                                    settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                      false, framework_error_kind_t::internal_failure,
-                                      "remote Actor Join completion settlement failed"});
                                 }
-                            },
-                            std::move (settle_delivery));
-                      }
-                      catch (const framework_exception_t &error) {
-                          try {
-                              fail_handoff_backlog (
-                                node,
-                                node->actor_transfer_coordinator->fail_commit (transfer_id, true));
-                          }
-                          catch (...) {
-                          }
-                          settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                            false, error.kind (), error.what ()});
-                      }
-                      catch (const std::exception &error) {
-                          try {
-                              fail_handoff_backlog (
-                                node,
-                                node->actor_transfer_coordinator->fail_commit (transfer_id, true));
-                          }
-                          catch (...) {
-                          }
-                          settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                            false, framework_error_kind_t::internal_failure, error.what ()});
-                      }
-                      catch (...) {
-                          try {
-                              fail_handoff_backlog (
-                                node,
-                                node->actor_transfer_coordinator->fail_commit (transfer_id, true));
-                          }
-                          catch (...) {
-                          }
-                          settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                            false, framework_error_kind_t::internal_failure,
-                            "remote Actor Join completion delivery failed"});
-                      }
-                  };
-
-                  if (!target_joined || !submit_source_leave) {
-                      continue_after_joined ();
-                      return;
-                  }
-                  auto report_source_leave_failure =
-                    [node, actor_ref, transfer_id] (const result_t<void> &submitted) {
-                        if (submitted)
-                            return;
-                        report_spot_dispatch_trace (
-                          node, message_flow_outcome_t::completed,
-                          dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::control,
-                          "spot_actor_leave_submit", {}, {}, actor_ref.actor_id ().value (),
-                          transfer_id, message_flow_result_t::failed, std::nullopt,
-                          "leave_submit_failed",
-                          submitted.error () ? std::make_exception_ptr (*submitted.error ())
-                                             : nullptr);
-                    };
-                  try {
-                      auto submitted_leave =
-                        std::make_shared<task_t<void>> (submit_source_leave ());
-                      detail::observe_task_terminal (
-                        *submitted_leave, [submitted_leave, report_source_leave_failure] (
-                                            const result_t<void> &submitted) {
-                            report_source_leave_failure (submitted);
-                        });
+                                settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                  false, error.kind (), error.what ()});
+                            }
+                            catch (const std::exception &error) {
+                                try {
+                                    fail_handoff_backlog (
+                                      node, node->actor_transfer_coordinator->fail_commit (
+                                              transfer_id, true));
+                                }
+                                catch (...) {
+                                }
+                                settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                  false, framework_error_kind_t::internal_failure, error.what ()});
+                            }
+                            catch (...) {
+                                try {
+                                    fail_handoff_backlog (
+                                      node, node->actor_transfer_coordinator->fail_commit (
+                                              transfer_id, true));
+                                }
+                                catch (...) {
+                                }
+                                settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                                  false, framework_error_kind_t::internal_failure,
+                                  "remote Actor Join completion settlement failed"});
+                            }
+                        },
+                        std::move (settle_delivery));
                   }
                   catch (const framework_exception_t &error) {
-                      report_source_leave_failure (detail::result_access_t::failure<void> (error));
+                      try {
+                          fail_handoff_backlog (
+                            node,
+                            node->actor_transfer_coordinator->fail_commit (transfer_id, true));
+                      }
+                      catch (...) {
+                      }
+                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{false, error.kind (),
+                                                                               error.what ()});
                   }
                   catch (const std::exception &error) {
-                      report_source_leave_failure (result_t<void>::failure (
-                        framework_error_kind_t::internal_failure, error.what ()));
+                      try {
+                          fail_handoff_backlog (
+                            node,
+                            node->actor_transfer_coordinator->fail_commit (transfer_id, true));
+                      }
+                      catch (...) {
+                      }
+                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                        false, framework_error_kind_t::internal_failure, error.what ()});
                   }
                   catch (...) {
-                      report_source_leave_failure (
-                        result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 "source Actor leave submission failed"));
+                      try {
+                          fail_handoff_backlog (
+                            node,
+                            node->actor_transfer_coordinator->fail_commit (transfer_id, true));
+                      }
+                      catch (...) {
+                      }
+                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                        false, framework_error_kind_t::internal_failure,
+                        "remote Actor Join completion delivery failed"});
                   }
-                  continue_after_joined ();
-              }
-              catch (const framework_exception_t &error) {
-                  fail_precommit (error.kind (), error.what ());
-              }
-              catch (const std::exception &error) {
-                  fail_precommit (framework_error_kind_t::internal_failure, error.what ());
-              }
-              catch (...) {
-                  fail_precommit (framework_error_kind_t::internal_failure,
-                                  "remote Actor handoff owner failed during activation");
-              }
-          },
-          [commit_state] { commit_state->request_stop (); },
-          runtime::serial_work_options_t{runtime::serial_work_lane_t::application});
-        if (!submitted) {
-            commit_state->settle (remote_actor_commit_turn_state_t::outcome_t{
-              false, submitted.error_kind (),
-              submitted.error () != nullptr
-                ? submitted.error ()->what ()
-                : "remote Actor handoff replay owner could not be reserved"});
-            return;
-        }
-        track_submission (submitted.value ().queue, submitted.value ().id);
-    };
+              };
 
-    if (joined_callback) {
-        target_state->run_serial_task_async (
-          "spot-actor-transfer-joined",
-          [target_state, actor_instance, joined_callback = std::move (joined_callback)] () mutable {
-              return joined_callback (target_state->spot_instance.get (), actor_instance.get ());
-          },
-          std::move (submit_actor_turn), track_submission,
-          [submission_state] {
-              std::lock_guard lock (submission_state->mutex);
-              submission_state->lifecycle_started = true;
-              if (submission_state->cancellation_requested)
-                  submission_state->lifecycle_was_active = true;
-          },
-          [submission_state] (bool started) {
-              std::lock_guard lock (submission_state->mutex);
-              if (submission_state->phase == submission_state_t::phase_t::lifecycle) {
-                  submission_state->lifecycle_was_active = started;
+              auto report_source_leave_failure = [node, actor_ref,
+                                                  transfer_id] (const result_t<void> &submitted) {
+                  if (submitted)
+                      return;
+                  report_spot_dispatch_trace (
+                    node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
+                    dispatch_message_kind_t::control, "spot_actor_leave_submit", {}, {},
+                    actor_ref.actor_id ().value (), transfer_id, message_flow_result_t::failed,
+                    std::nullopt, "leave_submit_failed",
+                    submitted.error () ? std::make_exception_ptr (*submitted.error ()) : nullptr);
+              };
+              auto finish_join_callback =
+                [node, committed, target_spot_id, transfer_id,
+                 submit_source_leave = std::move (submit_source_leave), report_source_leave_failure,
+                 continue_after_joined =
+                   std::move (continue_after_joined)] (result_t<void> result) mutable {
+                    // Target placement is committed. Callback failure is reported
+                    // before source leave and Accepted completion continue.
+                    if (!result)
+                        report_actor_join_failure (node, committed, target_spot_id, transfer_id,
+                                                   result);
+                    if (submit_source_leave) {
+                        try {
+                            auto submitted_leave =
+                              std::make_shared<task_t<void>> (submit_source_leave ());
+                            detail::observe_task_terminal (
+                              *submitted_leave, [submitted_leave, report_source_leave_failure] (
+                                                  const result_t<void> &submitted) {
+                                  report_source_leave_failure (submitted);
+                              });
+                        }
+                        catch (const framework_exception_t &error) {
+                            report_source_leave_failure (
+                              detail::result_access_t::failure<void> (error));
+                        }
+                        catch (const std::exception &error) {
+                            report_source_leave_failure (result_t<void>::failure (
+                              framework_error_kind_t::internal_failure, error.what ()));
+                        }
+                        catch (...) {
+                            report_source_leave_failure (
+                              result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                       "source Actor leave submission failed"));
+                        }
+                    }
+                    continue_after_joined ();
+                };
+              if (joined_callback) {
+                  target_state->run_serial_task_async (
+                    "spot-actor-transfer-joined",
+                    [target_state, actor_instance, joined_callback = std::move (joined_callback)] {
+                        return joined_callback (target_state->spot_instance.get (),
+                                                actor_instance.get ());
+                    },
+                    std::move (finish_join_callback));
+              } else {
+                  finish_join_callback (result_t<void>::success ());
               }
-          });
-    } else {
-        submit_actor_turn (result_t<void>::success ());
+          }
+          catch (const framework_exception_t &error) {
+              fail_precommit (error.kind (), error.what ());
+          }
+          catch (const std::exception &error) {
+              fail_precommit (framework_error_kind_t::internal_failure, error.what ());
+          }
+          catch (...) {
+              fail_precommit (framework_error_kind_t::internal_failure,
+                              "remote Actor handoff owner failed during activation");
+          }
+      },
+      [commit_state] { commit_state->request_stop (); },
+      runtime::serial_work_options_t{runtime::serial_work_lane_t::application});
+    if (!submitted) {
+        commit_state->settle (remote_actor_commit_turn_state_t::outcome_t{
+          false, submitted.error_kind (),
+          submitted.error () != nullptr
+            ? submitted.error ()->what ()
+            : "remote Actor handoff replay owner could not be reserved"});
+        return;
     }
+    commit_state->track_submission (submitted.value ().queue, submitted.value ().id);
 }
 
 task_t<actor_join_reply_t> spot_node_runtime_t::finalize_remote_actor_to_spot (

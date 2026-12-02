@@ -454,6 +454,26 @@ void release_actor_location (const std::shared_ptr<detail::spot_node_builder_sta
     release_actor_location_async (state, actor).result ().value ();
 }
 
+void report_actor_join_failure (const std::shared_ptr<spot_node_builder_state_t> &node,
+                                const actor_ref_t &actor,
+                                const spot_id_t &target_spot_id,
+                                const std::string &transfer_id,
+                                const result_t<void> &failure) noexcept
+{
+    detail::dispatch_error_reporter_t (node->dispatch).report_lazy ([&] {
+        return message_dispatch_error_event_t{.surface = dispatch_error_surface_t::spot_actor,
+                                              .message_kind =
+                                                dispatch_message_kind_t::actor_request,
+                                              .reason = dispatch_error_reason_t::handler_exception,
+                                              .action = dispatch_error_action_t::drop,
+                                              .packet_name = "JoinSpot",
+                                              .spot_id = std::string (target_spot_id),
+                                              .actor_id = std::string (actor.actor_id ().value ()),
+                                              .correlation_id = transfer_id,
+                                              .exception = failure.exception ()};
+    });
+}
+
 result_t<void>
 update_actor_location_after_move (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
                                   const actor_ref_t &actor,
@@ -1689,19 +1709,10 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         auto completion_record =
           std::make_shared<actor_join_completion_record_t> (std::move (completion));
         auto report_join_failure = [node = _state,
-                                    completion_record] (result_t<void> failed) noexcept {
-            detail::dispatch_error_reporter_t (node->dispatch).report_lazy ([&] {
-                return message_dispatch_error_event_t{
-                  .surface = dispatch_error_surface_t::spot_actor,
-                  .message_kind = dispatch_message_kind_t::actor_request,
-                  .reason = dispatch_error_reason_t::handler_exception,
-                  .action = dispatch_error_action_t::fail_caller,
-                  .packet_name = "JoinSpot",
-                  .spot_id = std::string (completion_record->target_spot_id),
-                  .actor_id = std::string (completion_record->actor.actor_id ().value ()),
-                  .correlation_id = completion_record->handoff_id,
-                  .exception = failed.exception ()};
-            });
+                                    completion_record] (const result_t<void> &failed) {
+            report_actor_join_failure (node, completion_record->actor,
+                                       completion_record->target_spot_id,
+                                       completion_record->handoff_id, failed);
         };
         auto fail_commit = [node = _state, completion_record, actor_join_dispatch_open,
                             report_join_failure] (result_t<void> failed) noexcept {
@@ -1714,7 +1725,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             }
             if (actor_join_dispatch_open)
                 actor_join_dispatch_open ();
-            report_join_failure (std::move (failed));
+            report_join_failure (failed);
         };
         auto complete_join = [node = _state, completion_record, fail_commit, report_join_failure,
                               actor_join_dispatch_open] () mutable {
@@ -1743,7 +1754,6 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 delivery_scope->settle (std::move (failed), fail_commit);
             };
             auto finish_join = [node, completion_record, delivery_scope, fail_join, fail_commit,
-                                report_join_failure,
                                 actor_join_dispatch_open] (result_t<void> joined) mutable {
                 auto &completion = *completion_record;
                 auto runtime = spot_node_runtime_t (node);
@@ -1964,7 +1974,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             auto finish_join_callback = [finish_join, fail_join, report_join_failure] (
                                           result_t<void> callback_result) mutable {
                 if (!callback_result)
-                    report_join_failure (std::move (callback_result));
+                    report_join_failure (callback_result);
                 try {
                     finish_join (result_t<void>::success ());
                 }
