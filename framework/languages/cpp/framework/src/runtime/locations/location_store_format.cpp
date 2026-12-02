@@ -928,15 +928,15 @@ class provider_location_repository_t::store_format_t
             }
         } else if (const auto relocation = authority.at ("aggregate").find ("relocation");
                    relocation != authority.at ("aggregate").end ()) {
-            auto saved = *relocation;
             if (cpp_inline && aggregate.state == legacy_state_t::committed) {
-                const auto aggregate = authority_aggregate_codec::without_capture (
-                  authority_aggregate_codec::read ({{"relocation", saved}}));
-                if (aggregate)
-                    authority["aggregate"] = aggregate->encoded;
+                const auto committed = authority_aggregate_codec::commit_aggregate_authority (
+                  authority_aggregate_codec::read ({{"relocation", *relocation}}));
+                if (committed)
+                    authority["aggregate"] = committed->encoded;
                 else
                     authority.erase ("aggregate");
             } else {
+                auto saved = *relocation;
                 if (aggregate.writer == legacy_writer_t::java
                     && aggregate.state == legacy_state_t::committed)
                     saved["phase"] = "committed";

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include <runtime/locations/location_repository.hpp>
@@ -907,7 +908,7 @@ TEST (ZLinkFrameworkInMemoryLocationStore, AggregateRequiresExactCapacityBundle)
                  store.commit ({request.key, fence, {marker}}).result ().value ())
           .ready;
     };
-    const auto first =
+    const auto spot =
       create (placement_object_kind_t::user_spot, "room", "aggregate-room", std::byte{0x11});
     const auto second =
       create (placement_object_kind_t::actor, "player", "aggregate-actor", std::byte{0x12});
@@ -915,7 +916,37 @@ TEST (ZLinkFrameworkInMemoryLocationStore, AggregateRequiresExactCapacityBundle)
     aggregate_prepare_request_t request;
     request.aggregate_id.value[15] = std::byte{0x21};
     request.aggregate_generation = 1;
-    request.participants = {{spot_authority_key ("aggregate-room"),
+    const auto spot_key = spot_authority_key ("aggregate-room");
+    namespace aggregate_codec = zlink::framework::runtime::authority_aggregate_codec;
+    const aggregate_codec::json_t source{
+      {"nodeRid", zlink::routing_id_t::from ("node-a").to_hex ()},
+      {"nodeGeneration", "1"},
+      {"ownerId", owner_a.owner_id},
+      {"ownerLeaseGeneration", std::to_string (owner_a.lease_generation)}};
+    auto coordinator = source;
+    coordinator["expectedStoreVersion"] = spot.store_version;
+    aggregate_codec::json_t relocation{
+      {"relocationId", zlink::framework::runtime::aggregate_inventory::uuid (request.aggregate_id)},
+      {"phase", "prepared"},
+      {"source", source},
+      {"target",
+       {{"nodeRid", zlink::routing_id_t::from ("node-b").to_hex ()},
+        {"nodeGeneration", "1"},
+        {"ownerId", owner_b.owner_id},
+        {"ownerLeaseGeneration", std::to_string (owner_b.lease_generation)},
+        {"attemptGeneration", "2"}}},
+      {"coordinator", std::move (coordinator)},
+      {"sourceInventorySha256", std::string (64, 'a')},
+      {"applicationVersion", "42"}};
+    authority_put_t put{spot.payload};
+    put.replace_aggregate = aggregate_codec::read ({{"relocation", relocation}});
+    const auto stored =
+      store.compare_exchange_authority (spot_key, spot.store_version, std::move (put))
+        .result ()
+        .value ();
+    ASSERT_TRUE (std::holds_alternative<authority_stored_t> (stored));
+    const auto &first = std::get<authority_stored_t> (stored).snapshot;
+    request.participants = {{spot_key,
                              first.store_version,
                              authority_generation_transition_t::new_owner,
                              {std::byte{0x31}},
@@ -946,8 +977,7 @@ TEST (ZLinkFrameworkInMemoryLocationStore, AggregateRequiresExactCapacityBundle)
     EXPECT_NE (nullptr, std::get_if<aggregate_prepare_conflict_t> (
                           &store.prepare_aggregate (unsupported_membership).result ().value ()));
     EXPECT_EQ (first.store_version,
-               std::get<authority_snapshot_t> (
-                 store.read_authority (spot_authority_key ("aggregate-room")).result ().value ())
+               std::get<authority_snapshot_t> (store.read_authority (spot_key).result ().value ())
                  .store_version);
     EXPECT_EQ (second.store_version,
                std::get<authority_snapshot_t> (
@@ -960,10 +990,14 @@ TEST (ZLinkFrameworkInMemoryLocationStore, AggregateRequiresExactCapacityBundle)
     ASSERT_NE (nullptr, prepared_value);
     EXPECT_EQ (aggregate_commit_result_t::committed,
                store.commit_aggregate (prepared_value->fence).result ().value ());
-    EXPECT_EQ (owner_b.lease_generation,
-               std::get<authority_snapshot_t> (
-                 store.read_authority (spot_authority_key ("aggregate-room")).result ().value ())
-                 .owner.lease_generation);
+    const auto after = store.read_authority (spot_key).result ().value ();
+    const auto *snapshot = std::get_if<authority_snapshot_t> (&after);
+    ASSERT_NE (snapshot, nullptr);
+    EXPECT_EQ (owner_b.lease_generation, snapshot->owner.lease_generation);
+    ASSERT_TRUE (snapshot->aggregate && snapshot->aggregate->relocation);
+    EXPECT_EQ (snapshot->aggregate->relocation->phase, "committed");
+    relocation["phase"] = "committed";
+    EXPECT_EQ (snapshot->aggregate->encoded.at ("relocation"), relocation);
     EXPECT_EQ (owner_b.lease_generation,
                std::get<authority_snapshot_t> (
                  store.read_authority (actor_authority_key ("aggregate-actor")).result ().value ())
