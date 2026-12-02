@@ -1799,6 +1799,8 @@ from the source. The current Spot is the User Spot the target approved for a Cro
 target node's Entry Spot for an Entry Spot Actor host relocation
 ([Relocation flow §8](04-relocation-flow.en.md#8-differences-by-actor-and-spot-kind)).
 
+**A participant whose `ownerTransition` is `preserve` does not change its owner position values.** This aggregate does not change that participant's owner, so commit compares the owner position values of the new authority payload record bytes (owner ID, owner lease generation, mesh name, node RID, node generation) with the target values of the aggregate record (`targetOwner`, `targetDescriptor`, `targetDescriptorLifecycleGeneration`). If they are all equal, commit writes those bytes unchanged as the payload. If any differs, it does not commit the aggregate and treats it as `DataLost`. A `newOwner` participant replaces its owner position values with the target values as above. All four languages make the same comparison.
+
 **Membership change bytes are opaque; other runtimes don't interpret the content and compare only the
 SHA-256.** A participant with no membership change has the UTF-8 body `[]` (2 bytes). An empty body is
 never written. In a `SpotWide` host move that keeps the logical Spot ID and generation, the membership of an
