@@ -92,23 +92,15 @@ send_submission_t submit_send_awaitable (
         });
         entry = std::shared_ptr<detail::completion_entry_t> (
           bundle, &bundle->entry);
-    }
-    catch (...) {
-        // The wait token is live but no entry will ever claim it. Release a
-        // drain already parked on this context before handing ownership back.
-        runtime->completion->unregister_entry (submit_context);
-        if (state_) {
-            detail::restore_async_send_sources (*state_);
-            detail::release_state (std::move (state_));
-        }
-        throw;
-    }
-
-    try {
         runtime->completion->register_send_entry (entry);
     }
     catch (...) {
-        runtime->completion->unregister_entry (submit_context);
+        if (state_)
+            detail::restore_async_send_sources (*state_);
+        // Core can deliver this token even though no entry was published.
+        // Reject it before the operation context can be reused.
+        runtime->completion->reject_wait_token (submit_context, wait_token);
+        detail::release_state (std::move (state_));
         throw;
     }
     detail::async_result_state_t<void> *const result = &bundle->result;
