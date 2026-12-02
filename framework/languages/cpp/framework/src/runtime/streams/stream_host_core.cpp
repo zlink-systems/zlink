@@ -452,6 +452,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
     auto stream = _runtime.open_session (_stream.name);
+    _runtime.mark_connection_open (stream);
     _runtime.set_session_identity (stream, rid);
     detail::session_actor_manager_access_t::attach (actors, stream);
     _runtime.attach_transport_writer (stream, [this, rid] (const stream_header_t &header,
@@ -600,6 +601,7 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             current->replacement->deactivate ();
         }
     }
+    _runtime.mark_connection_closed (current->stream);
     current->liveness_timer.reset ();
     track_retiring_session (retirement_id, current, current->stream);
     unregister_active_stream (current->stream);

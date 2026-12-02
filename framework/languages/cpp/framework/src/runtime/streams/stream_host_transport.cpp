@@ -1141,6 +1141,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
     }
     auto &session = *created;
     auto stream_instance = _runtime.open_session (_stream.name, _shutdown_cancellation);
+    _runtime.mark_connection_open (stream_instance);
     const auto session_rid = zlink::routing_id_t::from (stream_instance.session_id ());
     _runtime.set_session_identity (stream_instance, session_rid,
                                    local_endpoint_text (tcp_socket (*connection)),
@@ -1489,6 +1490,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
                                   : forced                  ? liveness_close_label (*forced)
                                   : session_transport_error ? "transport_error"
                                                             : "client_close");
+        _runtime.mark_connection_closed (connection_state->stream);
         retire_connection (connection_state, std::move (dispatch_disconnect));
         _runtime.drain_async_dispatch (stream);
         // Connected/packet/disconnected callbacks have settled, and the
@@ -1496,6 +1498,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         owner->io.restart ();
         owner->io.run ();
     } else {
+        _runtime.mark_connection_closed (connection_state->stream);
         retire_connection (connection_state);
     }
 }

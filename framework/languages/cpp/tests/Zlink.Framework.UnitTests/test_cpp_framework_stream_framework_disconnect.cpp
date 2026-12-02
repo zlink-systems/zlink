@@ -158,6 +158,57 @@ class disconnect_reason_session_t final : public zlink::framework::packet_stream
     bool _error_completed = false;
     static inline std::mutex _errors_mutex;
 };
+
+class close_completion_session_t final : public zlink::framework::packet_stream_session_t
+{
+  public:
+    explicit close_completion_session_t (
+      std::shared_ptr<std::promise<zlink::framework::stream_t *>> connected,
+      bool close_on_connect,
+      bool hold_connected,
+      std::shared_ptr<std::promise<void>> packet_closed,
+      std::shared_future<void> release_connected) :
+        _connected (std::move (connected)),
+        _close_on_connect (close_on_connect),
+        _hold_connected (hold_connected),
+        _packet_closed (std::move (packet_closed)),
+        _release_connected (std::move (release_connected))
+    {
+    }
+    zlink::framework::task_t<void> on_connected (zlink::framework::stream_t &stream) override
+    {
+        if (_close_on_connect)
+            co_await stream.close ();
+        _connected->set_value (&stream);
+        if (_hold_connected)
+            _release_connected.wait ();
+        co_return;
+    }
+    zlink::framework::task_t<void> on_disconnected (zlink::framework::stream_t &) override
+    {
+        co_return;
+    }
+    zlink::framework::task_t<void> on_error (zlink::framework::stream_t &,
+                                             const zlink::framework::stream_error_t &) override
+    {
+        co_return;
+    }
+    zlink::framework::task_t<void> on_packet (zlink::framework::stream_t &stream,
+                                              const zlink::framework::session_message_context_t &,
+                                              const zlink::framework::message_t &) override
+    {
+        co_await stream.close ();
+        _packet_closed->set_value ();
+        co_return;
+    }
+
+  private:
+    std::shared_ptr<std::promise<zlink::framework::stream_t *>> _connected;
+    bool _close_on_connect;
+    bool _hold_connected;
+    std::shared_ptr<std::promise<void>> _packet_closed;
+    std::shared_future<void> _release_connected;
+};
 } // namespace
 
 int core_disconnect_reason_contract (metric_test::provider_t &metrics)
@@ -571,6 +622,121 @@ int core_connected_rejection_cleanup (metric_test::provider_t &metrics,
     }
     std::cout << "PASS connection metrics case=" << static_cast<int> (close_case)
               << " opened=closed=1 active=0 close_reason=" << reason << '\n';
+    return 0;
+}
+int stream_close_completion (metric_test::provider_t &metrics,
+                             bool close_on_connect,
+                             bool close_on_packet)
+{
+    using namespace zlink::framework;
+    using namespace std::chrono_literals;
+    detail::configure_stream_dispatch_executor ();
+    struct dispatch_executor_guard_t
+    {
+        ~dispatch_executor_guard_t () { detail::shutdown_stream_dispatch_executor (); }
+    } dispatch_executor_guard;
+    auto connected = std::make_shared<std::promise<stream_t *>> ();
+    auto connected_future = connected->get_future ();
+    auto release_connected = std::make_shared<std::promise<void>> ();
+    auto release_future = release_connected->get_future ().share ();
+    auto packet_closed = std::make_shared<std::promise<void>> ();
+    auto packet_closed_future = packet_closed->get_future ();
+    service_collection_t services;
+    handler_registry_t handlers;
+    serializer_registry_t serializers;
+    auto builder = test::runtime_failure_builder ();
+    services.add_singleton<detail::actor_gateway_runtime_t> ();
+    services.add_factory<session_actor_manager_t> (
+      [] (service_provider_t &provider) {
+          return std::make_unique<session_actor_manager_t> (
+            provider.get_required<detail::actor_gateway_runtime_t> ().manager ());
+      },
+      service_lifetime_t::scoped);
+    services.add_factory<close_completion_session_t> (
+      [connected, close_on_connect, close_on_packet, packet_closed,
+       release_future] (service_provider_t &) {
+          return std::make_unique<close_completion_session_t> (
+            connected, close_on_connect, !close_on_connect && !close_on_packet, packet_closed,
+            release_future);
+      },
+      service_lifetime_t::scoped);
+    zlink_framework_options_t options (services, handlers, serializers, builder);
+    options.add_stream_node ("close-completion-stream")
+      .bind (loopback_tcp_any_port)
+      .register_session ("close-completion-session");
+    options.apply ();
+    auto provider = services.build_provider ();
+    auto stream_runtime = detail::stream_runtime_t::from (builder);
+    auto listeners = std::make_shared<runtime::listener_status_registry_t> ();
+    runtime::stream_host_service_t host (
+      std::make_shared<runtime::runtime_failure_collector_t> (), stream_runtime,
+      stream_runtime.snapshots (),
+      {{"close-completion-session",
+        [] (service_provider_t &scope) -> packet_stream_session_t & {
+            return scope.get_required<close_completion_session_t> ();
+        }}},
+      30s, {}, {}, listeners);
+    struct cleanup_t
+    {
+        runtime::stream_host_service_t &host;
+        service_provider_t &provider;
+        ~cleanup_t ()
+        {
+            host.stop ();
+            provider.close ();
+        }
+    } cleanup{host, provider};
+    host.bind_monitoring (test::runtime_failure_monitoring ());
+    host.start (provider);
+    auto client = connect_loopback (endpoint_port (
+      listener_endpoint (*listeners, listener_kind_t::stream, "close-completion-stream")));
+    if (!client || connected_future.wait_for (2s) != std::future_status::ready)
+        return 362;
+    auto *stream = connected_future.get ();
+    if (!close_on_connect && !close_on_packet) {
+        const auto before = stream_metric_sum (metrics, "zlink.stream.connections.closed");
+        auto close = stream->close ();
+        bool released = false;
+        if (close.await_ready ()) {
+            const auto at_completion =
+              stream_metric_sum (metrics, "zlink.stream.connections.closed");
+            release_connected->set_value ();
+            released = true;
+            if (at_completion != before + 1) {
+                std::cerr << "FAIL close completed before closed metric: before=" << before
+                          << " at_completion=" << at_completion << '\n';
+                return 363;
+            }
+        }
+        if (!released)
+            release_connected->set_value ();
+        close.result ().value ();
+        const auto after = stream_metric_sum (metrics, "zlink.stream.connections.closed");
+        if (after != before + 1) {
+            std::cerr << "FAIL close completed before closed metric: before=" << before
+                      << " after=" << after << '\n';
+            return 363;
+        }
+    } else {
+        if (close_on_packet) {
+            const detail::stream_header_t header (
+              detail::stream_message_kind_t::send, stream_codec_t::raw,
+              detail::stream_header_flags_t::none, std::nullopt, "close-packet", {});
+            send_native_bytes (client, make_native_stream_frame (stream_runtime, header,
+                                                                 zlink::message_t::from ("close")));
+            if (packet_closed_future.wait_for (2s) != std::future_status::ready)
+                return 364;
+        }
+        close_native_client (client);
+        host.stop ();
+        if (stream_metric_sum (metrics, "zlink.stream.connections.closed") != 1) {
+            std::cerr << "FAIL callback close did not record closed metric\n";
+            return 365;
+        }
+    }
+    close_native_client (client);
+    std::cout << "PASS stream close completion metric ordering callback=" << close_on_connect
+              << '\n';
     return 0;
 }
 } // namespace zlink::framework::test::stream_framework
