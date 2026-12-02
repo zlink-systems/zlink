@@ -59,6 +59,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowResu
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkTraceEventId;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
@@ -121,7 +122,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -198,7 +198,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final ZLinkServiceM6AWireCodec wire = new ZLinkServiceM6AWireCodec();
     private final ZLinkServiceM6BWireCodec statefulWire = new ZLinkServiceM6BWireCodec();
     final ZLinkServiceLivenessRegistry liveness;
-    private final ScheduledExecutorService deadlines = ZLinkProcessExecutionLanes.deadlines();
     private final Executor applicationDispatch;
     private final ZLinkServiceOperationRegistry operations;
     private final BiFunction<
@@ -1841,8 +1840,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         // Enter after the publishing turn. Callbacks may enter another owner
         // and must never occupy the shared deadline executor.
         return CompletableFuture.completedStage(null)
-                .thenComposeAsync(unused -> descriptorStateLane.runAsync(() -> null))
-                .thenRunAsync(signal)
+                .thenComposeAsync(
+                        unused -> descriptorStateLane.runAsync(() -> null),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
+                .thenRunAsync(signal, ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete(
                         (unused, failure) -> {
                             if (failure != null)
@@ -1936,7 +1937,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         });
         AutoCloseable registration = onStateChanged(inspect);
         var result =
-                admitted.orTimeout(
+                ZLinkExecutionSubmission.orTimeout(
+                                admitted,
                                 Math.max(0, timeout.toNanos() - (System.nanoTime() - started)),
                                 TimeUnit.NANOSECONDS)
                         .exceptionally(
@@ -4542,8 +4544,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 if (failure == null) requestTerminal.complete(null);
                                 else requestTerminal.completeExceptionally(failure);
                             });
-            return requestTerminal
-                    .orTimeout(timeout.toNanos(), TimeUnit.NANOSECONDS)
+            return ZLinkExecutionSubmission.orTimeout(
+                            requestTerminal, timeout.toNanos(), TimeUnit.NANOSECONDS)
                     .handle(
                             (ignored, failure) -> {
                                 if (failure != null) {
@@ -4732,7 +4734,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
         try {
             pending.armTimeout(
-                    deadlines.schedule(
+                    ZLinkExecutionSubmission.scheduleAfter(
                             () -> {
                                 if (pendingReplyRelays.remove(key, pending)) {
                                     pending.completion.completeExceptionally(

@@ -48,6 +48,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -919,7 +920,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         ? getOrCreateActorOperation(
                                                 actorId, actorType, createRequest, deadline)
                                         : createActorOperation(actorId, actorType, createRequest));
-        return operation.toCompletableFuture().orTimeout(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        return ZLinkExecutionSubmission.orTimeout(
+                operation.toCompletableFuture(), timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     private CompletionStage<ZLinkActorCreateResult> createActorOperation(
@@ -2687,7 +2689,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 (ignored, error) -> {
                     // CompletableFuture's inline dependents must not inherit a state
                     // lane turn through this creation-tail completion.
-                    reservation.completeAsync(() -> null);
+                    reservation.completeAsync(
+                            () -> null, ZLinkExecutionSubmission.infrastructureExecutor());
                     inStateLane(
                             () -> {
                                 if (actorCreationTails.get(actorId) == reservation) {
@@ -3190,8 +3193,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         var outcome = new CompletableFuture<Throwable>();
         ZLinkActorCallbackCancellation cancellation =
                 () -> outcome.isCompletedExceptionally() || draining || !context.state.active();
-        // Reuse the JDK completion deadline; callback continuations retain the Actor turn.
-        outcome.orTimeout(timeout.toNanos(), TimeUnit.NANOSECONDS)
+        // Callback continuations retain the Actor turn while the infrastructure owns the deadline.
+        ZLinkExecutionSubmission.orTimeout(outcome, timeout.toNanos(), TimeUnit.NANOSECONDS)
                 .whenComplete(
                         (callbackFailure, deadlineFailure) -> {
                             Throwable failure =

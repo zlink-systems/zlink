@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -304,7 +305,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             return previous;
                         });
         if (published == forward) {
-            CompletableFuture.delayedExecutor(retentionNanos, TimeUnit.NANOSECONDS)
+            ZLinkExecutionSubmission.delayedExecutor(retentionNanos, TimeUnit.NANOSECONDS)
                     .execute(() -> forwards.remove(source, forward));
         }
     }
@@ -3039,7 +3040,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     incomingIdentity,
                                     command.sessionRid(),
                                     () ->
-                                            CompletableFuture.delayedExecutor(
+                                            ZLinkExecutionSubmission.delayedExecutor(
                                                             duplicateBindCallbackTimeout.toNanos(),
                                                             TimeUnit.NANOSECONDS)
                                                     .execute(

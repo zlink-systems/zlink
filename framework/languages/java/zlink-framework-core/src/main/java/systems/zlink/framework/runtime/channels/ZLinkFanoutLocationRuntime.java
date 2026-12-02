@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapt
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptor;
@@ -396,9 +397,10 @@ final class ZLinkFanoutLocationRuntime implements AutoCloseable {
             settlement.completeAsync(
                     () -> {
                         throw new java.util.concurrent.CompletionException(failure);
-                    });
+                    },
+                    ZLinkExecutionSubmission.infrastructureExecutor());
         } else {
-            settlement.completeAsync(() -> null);
+            settlement.completeAsync(() -> null, ZLinkExecutionSubmission.infrastructureExecutor());
         }
     }
 

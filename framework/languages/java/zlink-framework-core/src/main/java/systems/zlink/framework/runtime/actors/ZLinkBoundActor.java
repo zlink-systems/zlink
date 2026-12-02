@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSu
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -612,7 +613,8 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         var notificationTerminal = notification.toCompletableFuture();
         var boundedTerminal =
                 deadline == null
-                        ? notificationTerminal.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
+                        ? ZLinkExecutionSubmission.orTimeout(
+                                notificationTerminal, timeout.toMillis(), TimeUnit.MILLISECONDS)
                         : CompletableFuture.anyOf(notificationTerminal, deadline);
         (forcedStop == null
                         ? boundedTerminal
@@ -642,7 +644,8 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                                 }
                                                 return null;
                                             });
-                        })
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete(
                         (ignored, error) -> {
                             ZLinkHandlerStages.fromStageSupplier(unbindListener)

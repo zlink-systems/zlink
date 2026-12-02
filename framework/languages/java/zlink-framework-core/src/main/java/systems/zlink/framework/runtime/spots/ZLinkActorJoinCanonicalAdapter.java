@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -160,8 +161,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     private static CompletableFuture<Void> waitForPublication(
             CompletableFuture<Void> signal, long deadlineNanos) {
-        return signal.copy()
-                .orTimeout(
+        return ZLinkExecutionSubmission.orTimeout(
+                        signal.copy(),
                         Math.max(0L, deadlineNanos - System.nanoTime()),
                         java.util.concurrent.TimeUnit.NANOSECONDS)
                 .exceptionallyCompose(

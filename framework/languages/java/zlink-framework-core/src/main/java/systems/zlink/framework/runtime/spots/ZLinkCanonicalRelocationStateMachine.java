@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
@@ -1397,11 +1398,12 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private static void scheduleAt(Instant deadline, Runnable cleanup) {
         long delay = Math.max(1L, Duration.between(Instant.now(), deadline).toMillis());
-        CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(cleanup);
+        ZLinkExecutionSubmission.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(cleanup);
     }
 
     private static void scheduleAfter(Duration delay, Runnable work) {
-        CompletableFuture.delayedExecutor(delay.toNanos(), TimeUnit.NANOSECONDS).execute(work);
+        ZLinkExecutionSubmission.delayedExecutor(delay.toNanos(), TimeUnit.NANOSECONDS)
+                .execute(work);
     }
 
     private CompletionStage<Void> sendReady(

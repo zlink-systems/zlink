@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Handler;
@@ -65,7 +67,6 @@ final class ZLinkProcessExecutionLanesTest {
 
     @Test
     void topologiesShareInfrastructureWithoutBlockingEachOthersApplicationLane() throws Exception {
-        assertSame(ZLinkProcessExecutionLanes.deadlines(), ZLinkProcessExecutionLanes.deadlines());
         var blockedTopology = ZLinkProcessExecutionLanes.applicationLane();
         var progressingTopology = ZLinkProcessExecutionLanes.applicationLane();
         assertNotSame(blockedTopology, progressingTopology);
@@ -81,7 +82,12 @@ final class ZLinkProcessExecutionLanesTest {
         blockedStarted.get(3, TimeUnit.SECONDS);
         progressingTopology.execute(() -> progressed.complete(null));
 
+        var deadlineRan = new CompletableFuture<Void>();
+        ZLinkExecutionSubmission.scheduleAfter(
+                () -> deadlineRan.complete(null), 0, TimeUnit.NANOSECONDS);
+
         progressed.get(3, TimeUnit.SECONDS);
+        deadlineRan.get(3, TimeUnit.SECONDS);
         release.complete(null);
     }
 }

@@ -36,6 +36,7 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.locations.ZLinkSpotTypeCapacity;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -547,9 +548,10 @@ public final class ZLinkProviderDescriptorRepository {
 
     private CompletionStage<ZLinkLocationWriteResult> reconcile(
             ZLinkStoreKey rowKey, byte[] expected, long generation, Throwable originalFailure) {
-        return provider.read(rowKey, active())
-                .toCompletableFuture()
-                .orTimeout(STORE_QUERY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        return ZLinkExecutionSubmission.orTimeout(
+                        provider.read(rowKey, active()).toCompletableFuture(),
+                        STORE_QUERY_TIMEOUT_SECONDS,
+                        TimeUnit.SECONDS)
                 .handle(
                         (result, failure) -> {
                             if (failure == null

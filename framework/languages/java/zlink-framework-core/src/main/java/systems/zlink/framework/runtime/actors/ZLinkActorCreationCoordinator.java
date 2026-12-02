@@ -15,6 +15,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
@@ -1113,7 +1114,7 @@ public final class ZLinkActorCreationCoordinator
     static CompletionStage<Void> awaitConflict() {
         return CompletableFuture.supplyAsync(
                 () -> null,
-                CompletableFuture.delayedExecutor(
+                ZLinkExecutionSubmission.delayedExecutor(
                         CONFLICT_RETRY_DELAY_MILLIS, TimeUnit.MILLISECONDS));
     }
 

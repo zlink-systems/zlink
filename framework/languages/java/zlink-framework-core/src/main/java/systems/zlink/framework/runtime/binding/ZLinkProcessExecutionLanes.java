@@ -8,27 +8,19 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-/** Process-wide infrastructure and application lanes shared by all topologies. */
+/** Process-wide application lanes shared by all topologies. */
 final class ZLinkProcessExecutionLanes {
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkProcessExecutionLanes.class.getName());
-    private static final ScheduledExecutorService DEADLINES =
-            Executors.newSingleThreadScheduledExecutor(
-                    Thread.ofVirtual().name("zlink-jvm-service-deadline").factory());
     private static final ExecutorService APPLICATION =
             Executors.newThreadPerTaskExecutor(
                     Thread.ofVirtual().name("zlink-jvm-application-dispatch-", 0).factory());
 
     private ZLinkProcessExecutionLanes() {}
-
-    static ScheduledExecutorService deadlines() {
-        return DEADLINES;
-    }
 
     static Executor applicationLane() {
         return applicationLane(null);

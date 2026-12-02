@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobReceiveFlowController;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
@@ -493,7 +494,8 @@ final class ZLinkChannelSocketRegistry {
                 });
         if (requestTimeout != null) {
             long remaining = requestTimeout.toNanos() - (requestNanoTime.getAsLong() - started);
-            admission.orTimeout(Math.max(0, remaining), TimeUnit.NANOSECONDS);
+            ZLinkExecutionSubmission.orTimeout(
+                    admission, Math.max(0, remaining), TimeUnit.NANOSECONDS);
         }
         ZLinkCompletionBridge.forwardCancellation(result, admission);
         return result;

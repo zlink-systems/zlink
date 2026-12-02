@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkMeshNodeMonitoringProjection;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyRuntimeProjection;
@@ -283,10 +284,12 @@ final class ZLinkRouteMeshRuntimeView
 
     private boolean locationStoreHealthy() {
         try {
-            return runtime.monitoringLocationRuntimeQuery()
-                    .getStatus()
-                    .toCompletableFuture()
-                    .orTimeout(LOCATION_HEALTH_QUERY_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+            return ZLinkExecutionSubmission.orTimeout(
+                            runtime.monitoringLocationRuntimeQuery()
+                                    .getStatus()
+                                    .toCompletableFuture(),
+                            LOCATION_HEALTH_QUERY_TIMEOUT_MILLIS,
+                            TimeUnit.MILLISECONDS)
                     .join()
                     .storeHealthy();
         } catch (ZLinkConfigurationException notConfigured) {
