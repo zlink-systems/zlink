@@ -226,7 +226,7 @@ final class ZLinkLocationStoreFormatStartupTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 1, 2})
+    @ValueSource(ints = {0, 1, 2, 3})
     void settlesV11AggregateBeforeConvertingCapacity(int state) throws Exception {
         boolean prepared = state == 1;
         var clock = new StoreClock();
@@ -518,7 +518,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         return legacyAggregateRecord(aggregate, prepared ? 1 : 0);
     }
 
-    /** State 0 staging, 1 prepared, 2 committed (v11 aggregate record layout). */
+    /** State 0 staging, 1 prepared, 2 committed, 3 aborted (v11 aggregate record layout). */
     private static byte[] legacyAggregateRecord(UUID aggregate, int state) throws Exception {
         return legacyAggregateRecord(aggregate, state, "v11-owner");
     }
