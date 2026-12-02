@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/instance_spot_activation_messages.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -46,6 +48,13 @@ class counted_location_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
+        if (pause_target_commit && std::ranges::any_of (request.mutations, [] (const auto &entry) {
+                const auto *put = std::get_if<fw::store_put_t> (&entry);
+                return put
+                       && put->key.value.starts_with (
+                         fw::runtime::relocation_completion::key_prefix);
+            }))
+            return write_after_preserve (std::move (request));
         if (remove_after_prepared && !prepared_authority_removed.load ()
             && std::ranges::any_of (request.mutations, [this] (const auto &mutation) {
                    const auto *put = std::get_if<fw::store_put_t> (&mutation);
@@ -77,10 +86,24 @@ class counted_location_store_t final : public fw::location_store_t
     }
 
     std::atomic<unsigned> authority_reads{0};
+    bool pause_target_commit = false;
+    fw::task_completion_source_t<void> target_commit_waiting;
+    fw::task_completion_source_t<void> release_target_commit;
+    fw::task_completion_source_t<bool> target_commit_applied;
     bool remove_after_prepared = false;
     std::atomic<bool> prepared_authority_removed{false};
 
   private:
+    fw::task_t<fw::store_write_result_t> write_after_preserve (fw::store_write_request_t request)
+    {
+        target_commit_waiting.complete (fw::result_t<void>::success ());
+        co_await release_target_commit.task ();
+        auto result = co_await inner.write (std::move (request));
+        target_commit_applied.complete (
+          fw::result_t<bool>::success (std::holds_alternative<fw::store_write_applied_t> (result)));
+        co_return std::move (result);
+    }
+
     fw::task_t<fw::store_write_result_t>
     write_prepared_then_remove (fw::store_write_request_t request)
     {
@@ -136,8 +159,19 @@ class instance_t final : public fw::instance_spot_t
     std::function<fw::task_t<void> ()> closing;
     std::function<fw::task_t<void> ()> restoring;
 
-    void add (const event_t &event) { value = value * 10 + event.value; }
-    reply_t read (const request_t &) { return {value}; }
+    void add (const event_t &event)
+    {
+        value = value * 10 + event.value;
+        ++sends;
+    }
+    reply_t read (const request_t &)
+    {
+        ++requests;
+        return {value};
+    }
+
+    std::atomic<unsigned> sends = 0;
+    std::atomic<unsigned> requests = 0;
 
     int value = 0;
     std::atomic<unsigned> &restores;
@@ -252,6 +286,8 @@ class InstanceSpotHostRelocation : public ::testing::Test
           .value ();
     }
 
+    void check_ready_command_during_restore (bool commit);
+
     void relocate ()
     {
         const auto moved = source.app
@@ -275,6 +311,108 @@ class InstanceSpotHostRelocation : public ::testing::Test
     host_t source;
     host_t target;
 };
+
+void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit)
+{
+    auto restore_started = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto restore_result = std::make_shared<fw::task_completion_source_t<void>> ();
+    restoring = [restore_started, restore_result] () -> fw::task_t<void> {
+        restore_started->complete (fw::result_t<void>::success ());
+        co_await restore_result->task ();
+    };
+    locations->pause_target_commit = !commit;
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    fw::test::scope_exit_t release ([&] {
+        restore_result->complete (fw::result_t<void>::success ());
+        locations->release_target_commit.complete (fw::result_t<void>::success ());
+    });
+
+    auto services = target.app.advanced ().services ().build_provider ();
+    auto client = target.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    const auto send = [&] (int value) {
+        return client.send_to_spot (spot_id, event_t{value})
+          .instance_spot (stable_type)
+          .async ()
+          .result ();
+    };
+    const auto read = [&] {
+        return client.request_to_spot (spot_id, request_t{})
+          .instance_spot (stable_type)
+          .timeout (wait_budget)
+          .async<reply_t> ();
+    };
+    ASSERT_TRUE (send (1));
+    const auto seed = read ().result ();
+    ASSERT_TRUE (seed) << (seed.error () ? seed.error ()->what () : "");
+    ASSERT_EQ (seed.value ().value, 1);
+    const auto source_sends = source_spot->sends.load ();
+    const auto source_requests = source_spot->requests.load ();
+
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    auto native = runtime->native_node ();
+    const auto owner = native->objects ().find (stateful::object_kind_t::instance_spot, spot_id);
+    ASSERT_TRUE (owner);
+    auto relocation = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = commit ? wait_budget : 2s});
+    ASSERT_TRUE (observe ([&] { return restore_started->task ().await_ready (); }));
+    const auto sealed = std::get<fw::authority_snapshot_t> (read_authority ());
+    ASSERT_TRUE (send (2));
+    ASSERT_TRUE (observe ([&] {
+        return native->objects ().pending (*owner, stateful::turn_domain_t::application) == 1;
+    }))
+      << "Ready send did not enter the source ingress hold";
+    auto reply = read ();
+    ASSERT_TRUE (observe ([&] {
+        return native->objects ().pending (*owner, stateful::turn_domain_t::application) == 2;
+    }))
+      << "Ready request did not enter the source ingress hold";
+    EXPECT_FALSE (reply.await_ready ());
+
+    restore_result->complete (fw::result_t<void>::success ());
+    if (!commit) {
+        // A relocation reply row is submitted in the target's authority CAS.
+        // Hold that write while allowing the source's Preserve CAS to proceed.
+        ASSERT_TRUE (
+          observe ([&] { return locations->target_commit_waiting.task ().await_ready (); }));
+        EXPECT_FALSE (reply.await_ready ());
+    }
+    const auto moved = relocation.result_for (wait_budget);
+    ASSERT_TRUE (moved && *moved);
+    ASSERT_EQ (moved->value ().outcome,
+               commit ? fw::relocation_outcome_t::relocated : fw::relocation_outcome_t::blocked);
+    if (!commit)
+        locations->release_target_commit.complete (fw::result_t<void>::success ());
+    const auto received = reply.result ();
+    ASSERT_TRUE (received) << (received.error () ? received.error ()->what () : "");
+    EXPECT_EQ (received.value ().value, 12);
+    EXPECT_EQ (source_spot->sends.load (), source_sends + (commit ? 0u : 1u));
+    EXPECT_EQ (source_spot->requests.load (), source_requests + (commit ? 0u : 1u));
+    const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
+    EXPECT_EQ (current.allocation.target.node_rid.value (), commit ? target_rid : source_rid);
+    if (!commit) {
+        EXPECT_TRUE (current.same_incarnation (sealed));
+        EXPECT_NE (current.store_version, sealed.store_version);
+        const auto applied = locations->target_commit_applied.task ().result_for (wait_budget);
+        ASSERT_TRUE (applied && *applied);
+        EXPECT_FALSE (applied->value ());
+        const auto after = read ().result ();
+        ASSERT_TRUE (after);
+        EXPECT_EQ (after.value ().value, 12);
+    }
+}
+
+TEST_F (InstanceSpotHostRelocation, RelaysReadyCommandsAfterSourceSeal)
+{
+    check_ready_command_during_restore (true);
+}
+
+TEST_F (InstanceSpotHostRelocation, ResumesReadyCommandsAfterSourcePreserve)
+{
+    check_ready_command_during_restore (false);
+}
 
 TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
 {
