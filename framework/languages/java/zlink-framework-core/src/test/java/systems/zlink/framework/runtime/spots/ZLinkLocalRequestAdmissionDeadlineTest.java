@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -36,8 +37,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -430,7 +429,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 var queue = options.registration().applicationJobQueue();
                 var ownerThread = new CompletableFuture<Thread>();
                 var continuationThread = new CompletableFuture<Thread>();
-                var continuationPool = new AtomicReference<ForkJoinPool>();
+                var dispatcherTurn = new AtomicReference<Boolean>();
                 ZLinkRequestStage<String> result;
                 CompletionStage<?> continuation;
                 try (var held =
@@ -451,7 +450,9 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                     continuation =
                             combined.whenComplete(
                                     (ignored, failure) -> {
-                                        continuationPool.set(ForkJoinTask.getPool());
+                                        dispatcherTurn.set(
+                                                ZLinkServiceCompletionDispatcher
+                                                        .isCurrentCompletion());
                                         continuationThread.complete(Thread.currentThread());
                                     });
                 }
@@ -459,7 +460,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 // combinator's completion. The held permit fixes registration before admission.
                 assertNotSame(ownerThread.join(), continuationThread.join());
                 continuation.toCompletableFuture().join();
-                assertSame(ForkJoinPool.commonPool(), continuationPool.get());
+                assertTrue(dispatcherTurn.get());
                 assertFalse(result.toCompletableFuture().isDone());
                 heldReply.complete("reply");
                 assertEquals("reply", result.toCompletableFuture().join());
