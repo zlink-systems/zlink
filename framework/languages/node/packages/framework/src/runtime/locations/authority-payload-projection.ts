@@ -11,6 +11,8 @@ import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
+import { decodeAuthorityPayloadV1DurableFormat } from '../protocol/service_wire_codec.generated';
+import { encodeRoutingIdStorageHex } from '../routing-id';
 
 export function projectRelocationAuthorityPayload(
   payload: Uint8Array,
@@ -26,8 +28,34 @@ export function projectRelocationAuthorityPayload(
   }
 ): Uint8Array {
   const application = serviceRelocationAuthorityApplicationPayload(payload);
-  if (target.ownerTransition === 'preserve') return application;
   const actorPayload = relocatingActorAuthorityApplicationPayload(application);
+  if (target.ownerTransition === 'preserve') {
+    let authority;
+    try {
+      authority = decodeAuthorityPayloadV1DurableFormat(actorPayload, {});
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RelocationDataLost,
+        'Relocation authority payload is invalid.',
+        error
+      );
+    }
+    if (
+      authority.ownerId !== target.owner.ownerId ||
+      authority.ownerLeaseGeneration !== target.owner.leaseGeneration ||
+      authority.ownerMeshName !== target.descriptor.meshName ||
+      Buffer.from(authority.ownerNodeRid).toString('hex') !==
+        encodeRoutingIdStorageHex(target.descriptor.rid) ||
+      authority.ownerNodeGeneration !== target.nodeGeneration
+    ) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RelocationDataLost,
+        'Preserved authority owner location differs from the aggregate target.'
+      );
+    }
+    return application;
+  }
   const actor = decodeActorAuthorityPayload(actorPayload);
   if (actor !== undefined) {
     if (target.objectGeneration <= 0n) {

@@ -43,7 +43,7 @@ test('relocation authority projection preserves source Spot fields and replaces 
   });
 });
 
-test('relocation authority projection preserves application bytes without checking target owner', () => {
+test('relocation authority projection preserves application bytes for a matching target owner', () => {
   const source = encodeServiceUserSpotAuthorityPayload({
     state: 'ready',
     stableType: 'lobby',
@@ -56,9 +56,9 @@ test('relocation authority projection preserves application bytes without checki
   });
   assert.deepEqual(
     projectRelocationAuthorityPayload(source, {
-      owner: { ownerId: 'target-owner', leaseGeneration: 8n },
-      descriptor: { meshName: 'mesh', rid: 'target-node' },
-      nodeGeneration: 13n,
+      owner: { ownerId: 'source-owner', leaseGeneration: 3n },
+      descriptor: { meshName: 'mesh', rid: 'source-node' },
+      nodeGeneration: 5n,
       objectGeneration: 1n,
       ownerTransition: 'preserve'
     }),

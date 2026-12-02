@@ -2078,7 +2078,7 @@ for (const transition of ['preserve', 'newOwner']) {
       const repository = testLocationRepository(provider);
       const sourceOwner = await repository.claimOwnerLease('shared-source', 60_000);
       const targetOwner = await repository.claimOwnerLease('shared-target', 60_000);
-      const source = {
+      const sourceDescriptor = {
         meshName: 'shared',
         nodeRid: 'source',
         nodeLifecycleGeneration: 1n,
@@ -2090,12 +2090,13 @@ for (const transition of ['preserve', 'newOwner']) {
         nodeLifecycleGeneration: 1n,
         owner: targetOwner.token
       };
-      for (const descriptor of [source, target]) {
+      for (const descriptor of [sourceDescriptor, target]) {
         await repository.updateMeshNode(
           aggregateDescriptor(descriptor, 4),
           frameworkInternal.ZLinkLocationWriteIntent.NewClaim
         );
       }
+      const source = transition === 'preserve' ? target : sourceDescriptor;
       const ready = await createReadyUserSpot(repository, 'shared-room', source);
       const authorityKey = encodeAuthorityKey('user_spot', 'shared-room');
       const rowKey = { value: authorityPreimage(authorityKey) };
