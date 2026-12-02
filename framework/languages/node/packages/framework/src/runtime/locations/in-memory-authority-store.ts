@@ -1149,20 +1149,24 @@ export class ZLinkInMemoryAuthorityStore {
     ) {
       return { kind: 'generationExhausted' };
     }
-    for (const { participant, row, changesOwner, relocation } of rows) {
+    const projectedRows = rows.map(({ participant, ...entry }) => ({
+      ...entry,
+      payload: Buffer.from(
+        projectRelocationAuthorityPayload(participant.authorityPayload, {
+          owner: aggregate.request.targetOwner,
+          descriptor: aggregate.request.targetDescriptor,
+          nodeGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
+          objectGeneration: entry.row.snapshot.objectGeneration,
+          ownerTransition: participant.ownerTransition
+        })
+      )
+    }));
+    for (const { row, changesOwner, relocation, payload } of projectedRows) {
       const snapshot = {
         ...row.snapshot,
         storeVersion: version(++this.storeVersion),
         relocation,
-        payload: Buffer.from(
-          projectRelocationAuthorityPayload(participant.authorityPayload, {
-            owner: aggregate.request.targetOwner,
-            descriptor: aggregate.request.targetDescriptor,
-            nodeGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
-            objectGeneration: row.snapshot.objectGeneration,
-            ownerTransition: participant.ownerTransition
-          })
-        )
+        payload
       };
       if (!changesOwner) {
         row.snapshot = snapshot;

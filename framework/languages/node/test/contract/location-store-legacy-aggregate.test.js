@@ -124,23 +124,11 @@ test('startup leaves the entire Store unchanged when any v11 aggregate target le
   assert.equal(rows[root('live')], undefined);
 });
 
-test('startup releases Java and C++ prepared capacity and removes .NET terminal children', async (t) => {
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
-  const uuid = '01020304-0506-0708-090a-0b0c0d0e0f10';
-  const compactId = uuid.replaceAll('-', '');
-  const cppId = '0123456789abcdef0123456789abcdef';
-  const javaRoot = root(uuid);
-  const cppRoot = 'zlink:v11:aggregate:' + cppId;
-  const dotnetRoot = root(compactId);
-  const javaChild = 'zlink:v11:aggregate-inventory:' + uuid + ':1:participant:0:payload';
-  const cppChild = 'zlink:v11:aggregate-inventory:' + cppId + ':0';
-  const cppLock = 'zlink:v11:aggregate-lock:' + 'a'.repeat(64);
-  const dotnetParticipant = dotnetRoot + ':participant:0:meta';
-  const dotnetInventory = dotnetRoot + ':inventory:0:0';
-  const java = Buffer.from(
+function javaAggregate(uuid, state) {
+  return Buffer.from(
     [
-      '01',
-      compactId,
+      Buffer.from([state]).toString('hex'),
+      uuid.replaceAll('-', ''),
       '0000000000000001',
       '00046d657368',
       '000c373436313732363736353734',
@@ -158,9 +146,51 @@ test('startup releases Java and C++ prepared capacity and removes .NET terminal 
     ].join(''),
     'hex'
   );
+}
+
+for (const [state, phase] of ['staging', 'prepared', 'committed', 'aborted'].entries()) {
+  test(`startup settles a v11 Java binary aggregate in ${phase} (state ${state})`, async (t) => {
+    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const uuid = '01020304-0506-0708-090a-0b0c0d0e0f10';
+    const javaRoot = root(uuid);
+    const javaChild = 'zlink:v11:aggregate-inventory:' + uuid + ':1:participant:0:payload';
+    await seed(store, [
+      [javaRoot, javaAggregate(uuid, state)],
+      [javaChild, {}],
+      [
+        capacity,
+        {
+          active: { actors: 0, spots: 0, spotTypes: {} },
+          pending: { actors: 2, spots: 0, spotTypes: {} }
+        }
+      ]
+    ]);
+    await startup(t, store);
+    const rows = await snapshot(store);
+    assert.equal(rows[marker]?.toString(), 'converted');
+    assert.equal(rows[javaRoot], undefined);
+    assert.equal(rows[javaChild], undefined);
+    assert.equal(rows[capacity], undefined);
+    assert.equal(rows[pending]?.toString(), phase === 'prepared' ? '1' : '2');
+  });
+}
+
+test('startup releases Java and C++ prepared capacity and removes .NET terminal children', async (t) => {
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const uuid = '01020304-0506-0708-090a-0b0c0d0e0f10';
+  const compactId = uuid.replaceAll('-', '');
+  const cppId = '0123456789abcdef0123456789abcdef';
+  const javaRoot = root(uuid);
+  const cppRoot = 'zlink:v11:aggregate:' + cppId;
+  const dotnetRoot = root(compactId);
+  const javaChild = 'zlink:v11:aggregate-inventory:' + uuid + ':1:participant:0:payload';
+  const cppChild = 'zlink:v11:aggregate-inventory:' + cppId + ':0';
+  const cppLock = 'zlink:v11:aggregate-lock:' + 'a'.repeat(64);
+  const dotnetParticipant = dotnetRoot + ':participant:0:meta';
+  const dotnetInventory = dotnetRoot + ':inventory:0:0';
   const targetOwner = { ownerId: 'o', leaseGeneration: '1' };
   await seed(store, [
-    [javaRoot, java],
+    [javaRoot, javaAggregate(uuid, 1)],
     [javaChild, {}],
     [
       cppRoot,

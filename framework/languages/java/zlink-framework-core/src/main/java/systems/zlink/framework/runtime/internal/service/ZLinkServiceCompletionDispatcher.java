@@ -5,6 +5,7 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -15,6 +16,14 @@ public final class ZLinkServiceCompletionDispatcher {
             Logger.getLogger(ZLinkServiceCompletionDispatcher.class.getName());
     static final ZLinkServiceCompletionDispatcher INSTANCE = new ZLinkServiceCompletionDispatcher();
     private static final ThreadLocal<Boolean> CURRENT_COMPLETION = new ThreadLocal<>();
+
+    // Keep completion turns off the common pool and clear worker thread locals between tasks.
+    private final ForkJoinPool pool =
+            new ForkJoinPool(
+                    Math.max(2, Runtime.getRuntime().availableProcessors()),
+                    owner -> new ForkJoinWorkerThread(null, owner, false) {},
+                    null,
+                    false);
 
     private ZLinkServiceCompletionDispatcher() {}
 
@@ -62,7 +71,7 @@ public final class ZLinkServiceCompletionDispatcher {
 
     void post(WorkItem item) {
         requireRegistered(item);
-        ForkJoinPool.commonPool().execute(item);
+        pool.execute(item);
     }
 
     void postChain(WorkItem first, WorkItem last) {
