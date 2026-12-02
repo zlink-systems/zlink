@@ -10,7 +10,7 @@ title: "12. 운영 — 런타임 메트릭 · graceful drain · readiness · Jav
 # 12. 운영 — 런타임 메트릭 · graceful drain · readiness
 
 <!-- framework-adapter-nav:start -->
-[가이드 홈](README.ko.md) | [이전: Session 묶음의 동작 원리](39-session-binding.ko.md) | [다음: 옵션과 기본값](16-options.ko.md)
+[가이드 홈](README.ko.md) | [이전: Session 묶음의 동작 원리](39-session-binding.ko.md) | [다음: 로그인 버스트에서 인증 입장 제한 값 정하기](40-login-admission.ko.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->
