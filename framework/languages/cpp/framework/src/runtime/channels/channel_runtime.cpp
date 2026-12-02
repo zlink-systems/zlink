@@ -37,9 +37,6 @@
 namespace zlink::framework::detail
 {
 
-namespace
-{
-
 task_t<std::optional<runtime::spot_address_t>>
 resolve_request_spot_address (const std::shared_ptr<channel_runtime_state_t> &state,
                               const std::shared_ptr<runtime::spot_address_resolver_t> &resolver,
@@ -92,6 +89,9 @@ resolve_request_spot_address (const std::shared_ptr<channel_runtime_state_t> &st
         return pending;
     });
 }
+
+namespace
+{
 
 bool is_internal_spot_route_packet (std::string_view packet_name)
 {
@@ -2437,49 +2437,10 @@ task_t<void> route_client_t::submit_spot_id_request_reply_message_erased (
                 throw framework_exception_t (framework_error_kind_t::not_configured,
                                              "Instance Spot activation runtime is not configured");
             }
-            const auto admission = receiver.admitted->task ();
-            const auto remaining_timeout = [&deadline] {
-                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-                  deadline - std::chrono::steady_clock::now ());
-                if (remaining <= std::chrono::milliseconds::zero ())
-                    throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                                 "Instance Spot request deadline elapsed");
-                return remaining;
-            };
-            for (;;) {
-                const auto remaining = remaining_timeout ();
-                try {
-                    auto pending = activate (target, intent, address, packet_name, request_type,
-                                             encode_payload, remaining, metadata);
-                    auto accepted = pending.admitted ();
-                    detail::observe_task_terminal (
-                      accepted, [source = receiver.admitted] (const auto &terminal) {
-                          source->complete (terminal);
-                      });
-                    receiver.complete (
-                      result_t<encoded_payload_t>::success (detail::encoded_payload_from_raw (
-                        co_await detail::request_task_access_t::physical_reply (pending))));
-                    co_return;
-                }
-                catch (const framework_exception_t &error) {
-                    // §9 follows authority only for a refusal before target admission.
-                    if (!admission.await_ready () || !detail::task_result_access_t::read (admission)
-                        || (detail::failure_code (error)
-                              != static_cast<std::uint32_t> (
-                                runtime::protocol::framework_error_code::spotMoving)
-                            && detail::failure_code (error)
-                                 != static_cast<std::uint32_t> (
-                                   runtime::protocol::framework_error_code::actorLocationStale)
-                            && detail::failure_code (error)
-                                 != static_cast<std::uint32_t> (
-                                   runtime::protocol::framework_error_code::spotGenerationStale)))
-                        throw;
-                }
-                resolver->invalidate_spot_address (target);
-                (void) remaining_timeout ();
-                address = co_await detail::resolve_request_spot_address (state->runtime, resolver,
-                                                                         target, true, deadline);
-            }
+            co_await detail::request_instance_activation_t::run (
+              state->runtime, resolver, std::move (activate), target, intent, std::move (address),
+              packet_name, encode_payload, deadline, metadata, receiver);
+            co_return;
         }
         if (!address) {
             throw framework_exception_t (framework_error_kind_t::not_found,

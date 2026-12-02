@@ -209,7 +209,7 @@ int verify_spot_routing (zlink::framework::service_provider_t &provider,
           activation_resolver.set ("cart-17", address);
           co_return zlink::framework::result_t<void>::success ();
       },
-      [&] (const auto &, const auto &, const auto &cached_route, auto, auto, auto, auto, auto) {
+      [&] (const auto &, const auto &, const auto &cached_route, auto, auto, const auto &, auto) {
           if (!cached_route || cached_route->mesh_name != "commerce"
               || cached_route->node_rid.to_string () != "cart-node"
               || cached_route->spot_id != "cart-17") {

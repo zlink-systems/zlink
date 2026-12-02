@@ -168,7 +168,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
             zlink::framework::framework_error_kind_t::internal_failure,
             "simulated cold activation rejection");
       },
-      [] (const auto &, const auto &, const auto &, auto, auto, auto, auto, auto) {
+      [] (const auto &, const auto &, const auto &, auto, auto, const auto &, auto) {
           return zlink::framework::request_task_t<zlink::message_t> (
             zlink::framework::result_t<zlink::message_t>::failure (
               zlink::framework::framework_error_kind_t::internal_failure, "unused"));
@@ -216,8 +216,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ClosingOwnerTerminalKeepsRouteUntilI
         const zlink::framework::spot_id_t &spot_id,
         const zlink::framework::detail::spot_activation_intent_t &intent,
         const std::optional<zlink::framework::runtime::spot_address_t> &cached_route, std::string,
-        std::type_index, auto, std::chrono::milliseconds,
-        auto) -> zlink::framework::request_task_t<zlink::message_t> {
+        auto, const auto &, auto) -> zlink::framework::request_task_t<zlink::message_t> {
           EXPECT_EQ ("player-alice", std::string (spot_id));
           EXPECT_EQ (std::optional<std::string> ("gamequest"), intent.mesh_name);
           EXPECT_EQ (std::optional<std::string> ("player-quest"), intent.stable_type);

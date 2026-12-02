@@ -64,8 +64,9 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestUsesDefaultTimeoutForC
             zlink::framework::framework_error_kind_t::internal_failure,
             "unused one-way activation");
       },
-      [&observed_timeout] (const auto &, const auto &, const auto &, auto, auto, auto,
-                           std::chrono::milliseconds timeout, auto) {
+      [&observed_timeout] (const auto &, const auto &, const auto &, auto, auto,
+                           const auto &request, auto) {
+          const auto timeout = request.remaining ();
           observed_timeout = timeout;
           return zlink::framework::request_task_t<zlink::message_t> (
             zlink::framework::result_t<zlink::message_t>::failure (
