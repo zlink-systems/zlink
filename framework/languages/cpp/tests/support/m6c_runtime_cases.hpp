@@ -33,6 +33,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
   test_context_t &test,
   const std::shared_ptr<zlink::framework::runtime::stateful::authority_relocation_port_t>
     &authority);
+void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context_t &test);
 void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool resolver_failure = false,
                                                          bool post_seal_lookup_failure = false,

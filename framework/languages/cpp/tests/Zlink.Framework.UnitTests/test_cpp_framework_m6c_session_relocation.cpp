@@ -39,6 +39,173 @@ namespace m6c_test
 
 using namespace zlink::framework::runtime::stateful;
 
+void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context_t &test)
+{
+    using namespace std::chrono_literals;
+    namespace detail = zlink::framework::detail;
+    namespace framework = zlink::framework;
+
+    const auto core_context = std::make_shared<zlink::context_t> ();
+    const auto make_state = [core_context] (const char *rid) {
+        auto state = framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+          "aggregate-seal-mesh");
+        state->core_context = core_context;
+        state->listen_endpoint = "tcp://127.0.0.1:0";
+        state->routing_id = zlink::routing_id_t::from (rid);
+        state->spot_state->snapshot.actor_types.push_back ("production.actor");
+        return state;
+    };
+    auto roots = std::make_shared<memory_relocation_repository_t> ();
+    auto authority = std::make_shared<memory_authority_store_t> ();
+    auto aggregates = std::make_shared<memory_aggregate_authority_t> (authority);
+    std::mutex delay_mutex;
+    detail::delay_owner_t delays (delay_mutex);
+    std::vector<object_ref_t> participants;
+    std::vector<framework::authority_snapshot_t> authorities;
+    std::vector<stream_binding_t> bindings;
+    std::vector<detail::bound_session_relocation_route_t> routes;
+    detail::mesh_node_runtime_t source (make_state ("aggregate-seal-source"));
+    detail::mesh_node_runtime_t session_owner (make_state ("aggregate-seal-owner"));
+    source.bind_delay_owner (delays);
+    session_owner.bind_delay_owner (delays);
+    source.configure_relocation_runtime (authority, roots, aggregates);
+    // Keep the confirmed seal alive past the coordinator's wait for the second reply.
+    const auto seal_wait = 1s;
+    source.configure_spot_route_fence_resolver (
+      {}, detail::default_owner_lease_fencing_margin, seal_wait);
+    std::atomic<unsigned> session_controls{0};
+    session_owner.configure_session_route_owner ([&] {
+        ++session_controls;
+        return std::optional<framework::location_owner_token_t>{{"session-owner", 17}};
+    });
+    std::atomic<bool> confirmed_seal_observed{false};
+    std::atomic<std::chrono::steady_clock::time_point> second_seal_started{};
+    source.configure_bound_session_relocation_resolver (
+      [&] (const object_ref_t &actor)
+        -> framework::task_t<std::optional<detail::bound_session_relocation_route_t>> {
+          if (actor == participants.front ())
+              co_return routes.front ();
+          confirmed_seal_observed = session_owner.native_node ().sessions ().remote_route_sealed (
+            participants.front ().key);
+          second_seal_started = std::chrono::steady_clock::now ();
+          co_return routes.back ();
+      });
+
+    source.start ().result ().value ();
+    session_owner.start ().result ().value ();
+    source.connect_peer (session_owner.status ().routing_id (),
+                         session_owner.status ().local_endpoint ());
+
+    const auto pump = [&] {
+        for (auto *node : {&source, &session_owner})
+            (void) await_task (
+              node->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}));
+    };
+    const auto admitted = wait_until_bounded (
+      [&] {
+          pump ();
+          return source.has_admitted_peer (session_owner.status ().routing_id (),
+                                           session_owner.status ().lifecycle_generation ())
+                 && session_owner.has_admitted_peer (source.status ().routing_id (),
+                                                     source.status ().lifecycle_generation ());
+      },
+      5s);
+    test.require (admitted, "aggregate seal source and Session owner must admit each other");
+    if (!admitted)
+        return;
+
+    auto &sessions = session_owner.native_node ().sessions ();
+    for (const auto *actor_id : {"actor-1-confirmed", "actor-2-unanswered"}) {
+        const auto created =
+          source.create_application_actor ("production.actor", actor_id, std::nullopt, 1s);
+        test.require (static_cast<bool> (created), "aggregate seal Actor must be created");
+        if (!created)
+            return;
+        const auto object =
+          source.native_node ().resolve_actor_async (created.value ()).result ().value ();
+        test.require (object.has_value (), "aggregate seal Actor must resolve");
+        if (!object)
+            return;
+        const auto rid = zlink::routing_id_t::from (std::string (actor_id) + "-session");
+        const auto [error, binding] = sessions.bind_remote (
+          sessions.open (rid.to_hex ()), *object, source.status ().lifecycle_generation (), 1);
+        test.require (error == stateful_error_t::none, "aggregate seal Session must bind");
+        if (error != stateful_error_t::none)
+            return;
+        participants.push_back (*object);
+        bindings.push_back (binding);
+        authorities.push_back (
+          {.store_version = actor_id,
+           .object_generation = object->object_generation,
+           .authority_owner_generation = object->authority_owner_generation,
+           .owner = {"source-owner", 1},
+           .allocation = {framework::placement_allocation_state_t::active,
+                          framework::placement_object_kind_t::actor,
+                          "production.actor",
+                          {"aggregate-seal-mesh",
+                           framework::node_rid_t::from_string (object->node_id),
+                           source.status ().lifecycle_generation (),
+                           {"source-owner", 1}},
+                          {1, 0, std::nullopt}}});
+        routes.push_back ({session_owner.status ().routing_id (),
+                           session_owner.status ().lifecycle_generation (),
+                           {"session-owner", 17},
+                           rid,
+                           binding.binding_generation});
+    }
+    // A mismatched owner identity rejects command 42 without sending command 43.
+    routes.back ().session_owner.owner_id = "stale-session-owner";
+    framework::mesh_node_descriptor_t target;
+    target.mesh_name = "aggregate-seal-mesh";
+    target.rid = zlink::routing_id_t::from ("aggregate-seal-target");
+    target.lifecycle_generation = 1;
+    target.application_version = 1;
+    target.owner_id = "target-owner";
+    target.lease_generation = 9;
+    const auto started = std::chrono::steady_clock::now ();
+    auto relocation = source.relocate_application_unit (
+      participants, {"production.actor", "production.actor"}, target, authorities, started + 5s);
+    const auto completed = wait_until_bounded (
+      [&] {
+          pump ();
+          return relocation.await_ready ();
+      },
+      5s);
+    test.require (completed, "aggregate must finish after the seal wait deadline");
+    if (!completed) {
+        source.stop ();
+        session_owner.stop ();
+        return;
+    }
+    const auto result = relocation.result ().value ();
+    test.require (confirmed_seal_observed && session_controls >= 2
+                    && std::chrono::steady_clock::now () - second_seal_started.load () >= seal_wait,
+                  "first Session must seal and the second command 42 must wait for its deadline");
+    test.require (result.terminal == relocation_terminal_t::blocked
+                    && result.reason == relocation_reason_t::bound_session_fence_incomplete,
+                  "missing command 43 must block the aggregate relocation");
+
+    const auto unsealed = wait_until_bounded (
+      [&] {
+          pump ();
+          return !sessions.remote_route_sealed (participants.front ().key);
+      },
+      500ms);
+    test.require (unsealed && session_controls == 3,
+                  "command 44 must release the confirmed Session seal");
+    for (const auto &binding : bindings) {
+        const auto [error, work] = sessions.admit_inbound (binding);
+        test.require (error == stateful_error_t::none && work
+                        && sessions.complete_inbound (*work) == stateful_error_t::none,
+                      "both Sessions must admit inbound work after the abort");
+    }
+    test.require (source.native_node ().maintenance ()->gate_snapshot ()
+                    == relocation_gate_snapshot_t{},
+                  "the source must release the aggregate relocation permit");
+    source.stop ();
+    session_owner.stop ();
+}
+
 void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool resolver_failure,
                                                          bool post_seal_lookup_failure,

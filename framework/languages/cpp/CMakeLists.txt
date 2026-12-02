@@ -1757,6 +1757,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;maintenance;relocation;recovery;resource"
     TIMEOUT 30)
 
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_session_relocation_lost_seal
+    COMMAND test_cpp_framework_m6c_runtime --aggregate-lost-session-seal
+    LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
+    TIMEOUT 15)
+
   add_executable(test_cpp_framework_instance_spot_relocation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp)
   target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
