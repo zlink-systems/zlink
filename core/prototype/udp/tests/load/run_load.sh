@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# To distinguish client send gaps from server delay, compare loop_start_delay_us and state_submit_monotonic_us in the client CSV.
+# A large loop_start_delay_us or a stale state_submit_monotonic_us identifies a gap in client state submissions.
+# If submissions stay regular while server state_age_us rises, investigate server processing or packet delivery.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

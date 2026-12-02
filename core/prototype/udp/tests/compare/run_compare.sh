@@ -11,8 +11,26 @@ if [[ ${ZLINK_COMPARE_IN_DOCKER:-0} != 1 ]]; then
     WT=$(cd "$(dirname "$0")/../../../../.." && pwd)
     JOB=$1
     mkdir -p "$JOB"
+    printf 'run,timestamp_utc,monotonic_s,phase,load1,load5,load15,cc1plus_count,ctest_count\n' > "$JOB/host_metrics.csv"
+    host_metrics() {
+        while :; do
+            read -r load1 load5 load15 _ < /proc/loadavg
+            mono=$(cut -d' ' -f1 /proc/uptime)
+            cc1plus=$(ps -eo comm= | awk '$1 == "cc1plus" { n++ } END { print n+0 }')
+            ctest=$(ps -eo comm= | awk '$1 == "ctest" { n++ } END { print n+0 }')
+            printf '1,%s,%s,running,%s,%s,%s,%s,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%S%:z)" \
+                "$mono" "$load1" "$load5" "$load15" "$cc1plus" "$ctest" >> "$JOB/host_metrics.csv"
+            sleep 1
+        done
+    }
+    host_metrics &
+    metrics_pid=$!
+    finish_metrics() { kill "$metrics_pid" 2>/dev/null || true; wait "$metrics_pid" 2>/dev/null || true; }
+    trap finish_metrics EXIT
     docker run --rm --cap-add NET_ADMIN -e ZLINK_COMPARE_IN_DOCKER=1 \
         -e ZLINK_COMPARE_UDP_ONLY="${ZLINK_COMPARE_UDP_ONLY:-0}" \
+        -e ZLINK_COMPARE_RTT_MS="${ZLINK_COMPARE_RTT_MS:-}" \
+        -e ZLINK_COMPARE_LOSS_PERCENT="${ZLINK_COMPARE_LOSS_PERCENT:-}" \
         -v "$WT:/src" -v "$JOB:/out" ubuntu:24.04 bash /src/core/prototype/udp/tests/compare/run_compare.sh
     exit $?
 fi
@@ -30,8 +48,10 @@ fi
 printf 'rtt_ms,loss_percent,ping_samples,ping_avg_ms,ping_min_ms,ping_max_ms\n' > /out/ping.csv
 printf 'rtt_ms,loss_percent,transport,p50_us,p95_us,p99_us,samples\n' > /out/measurements.csv
 : > /out/scenarios.log
-for rtt in 30 80 150; do
-  for loss in 1 5; do
+read -r -a rtts <<< "${ZLINK_COMPARE_RTT_MS:-30 80 150}"
+read -r -a losses <<< "${ZLINK_COMPARE_LOSS_PERCENT:-1 5}"
+for rtt in "${rtts[@]}"; do
+  for loss in "${losses[@]}"; do
     tc qdisc del dev lo root 2>/dev/null || true
     tc qdisc add dev lo root netem delay "$((rtt / 2))ms" loss "${loss}%"
     ping -n -c 5 -i 0.2 127.0.0.1 >"/out/ping_rtt${rtt}_loss${loss}.txt"
