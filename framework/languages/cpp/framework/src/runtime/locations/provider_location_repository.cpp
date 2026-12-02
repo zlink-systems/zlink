@@ -1652,6 +1652,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     preparing[location_record_fields::state] = aggregate_status::preparing;
     auto current = co_await _store.read (key);
     if (std::holds_alternative<store_missing_t> (current)) {
+        if (!co_await write_inventory (fence, request.participants, inventory))
+            co_return aggregate_prepare_conflict_t{};
         store_write_request_t claim{{missing_condition (key)},
                                     {store_put_t{key, to_bytes (preparing.dump ()), std::nullopt}}};
         (void) co_await write_async (std::move (claim));
@@ -1755,11 +1757,6 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
         (void) co_await abort_aggregate (fence, cancellation);
         co_return aggregate_prepare_conflict_t{};
     }
-    if (!co_await write_inventory (fence, request.participants, inventory)) {
-        (void) co_await abort_aggregate (fence, cancellation);
-        co_return aggregate_prepare_conflict_t{};
-    }
-
     auto qualified = descriptor;
     while (qualified) {
         if (cancellation.stop_requested ())
