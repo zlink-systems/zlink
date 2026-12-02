@@ -4784,9 +4784,9 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                       detail::serial_turn_scope_t turn_scope (accepted_turn);
                       runtime::actor_execution_scope_t actor_scope (key,
                                                                     std::string (target_spot_id));
-                      actor_join_accepted_t completion{completion_operation_high,
-                                                       completion_operation_low, committed,
-                                                       admission_reply};
+                      actor_join_completion_t completion (
+                        actor_join_accepted_t{completion_operation_high, completion_operation_low,
+                                              committed, admission_reply});
                       std::function<void (result_t<void>, std::function<void (result_t<void>)>)>
                         settle_delivery;
                       if (delivery_scope) {
