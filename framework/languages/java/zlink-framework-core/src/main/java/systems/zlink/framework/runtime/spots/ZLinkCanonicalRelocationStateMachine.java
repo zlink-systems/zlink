@@ -2378,7 +2378,10 @@ final class ZLinkCanonicalRelocationStateMachine
                                                     request.targetNodeGeneration());
                             var inventory =
                                     ZLinkAggregateRelocationCoordinator.reconstructActorInventory(
-                                            primary, authorityPayload);
+                                            primary,
+                                            ZLinkAggregateRelocationCoordinator
+                                                    .inventoryAuthorityPayload(primary.snapshot()),
+                                            authorityPayload);
                             return new TargetRestore(
                                     request,
                                     authorityRequest(prepare, payload, inventory, profile),

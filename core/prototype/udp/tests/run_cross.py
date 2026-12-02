@@ -50,9 +50,12 @@ def yojimbo_interop(server, client):
             server_proc.kill()
         client_out = client_proc.communicate(timeout=1)[0]
         server_out = server_proc.communicate(timeout=1)[0]
-        if client_proc.returncode != 0 or "client verified reliable=10000 unreliable_last=10000" not in client_out:
+        if (client_proc.returncode != 0 or "client verified reliable=10000 unreliable_last=10000" not in client_out
+                or "simulator_loss=5% rtt=80ms bandwidth=0" not in client_out):
             raise RuntimeError(f"yojimbo client failed ({client_proc.returncode}):\n{client_out}\n{server_out}")
-        if server_proc.returncode != 0 or "server verified reliable=10000 unreliable=10000" not in server_out:
+        if (server_proc.returncode != 0 or "server verified reliable=10000" not in server_out
+                or "unreliable_last=10000" not in server_out
+                or "simulator_loss=5% rtt=80ms bandwidth=0" not in server_out):
             raise RuntimeError(f"yojimbo server failed ({server_proc.returncode}):\n{server_out}\n{client_out}")
         print("PASS yojimbo OpenSSL server <-> sodium client; reliable=10000 ordered (max frame=65536B), unreliable monotonic/final, simulator loss=5% RTT=80ms")
     finally:

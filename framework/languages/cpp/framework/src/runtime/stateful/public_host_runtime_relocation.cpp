@@ -16,6 +16,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include <algorithm>
@@ -2674,15 +2675,23 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
           data.relocation, data.target_attempt_generation, relay_peer, participant_id, data.record);
         auto identity = completion_identity (target, data.record.source, relay, writer);
         row = relocation_completion::accepted (identity);
-        complete = [this, source = data.record.source, identity = std::move (identity),
-                    relay] (const std::optional<protocol::application_payload_t> &reply) {
+        complete = [this, source = data.record.source, identity = std::move (identity), relay,
+                    kind = data.record.kind] (
+                     const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
-            if (!reply) {
-                terminal.terminal_result =
-                  static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
-                terminal.failure_code = protocol::framework_error_code::requestFailed;
+            const auto failure = !reply
+                                   ? messaging::request_failure_mapper_t{}.target_failure_reply (
+                                       framework_error_kind_t::internal_failure)
+                                 : kind == protocol::frozen_record_kind_t::instance_spot_activation
+                                   ? messaging::instance_spot_reply_failure (*reply)
+                                   : std::nullopt;
+            if (failure) {
+                terminal.terminal_result = failure->terminal_result;
+                terminal.failure_code =
+                  static_cast<protocol::framework_error_code> (failure->failure_code);
             }
-            return register_relocation_completion (identity, source, std::move (terminal), reply);
+            return register_relocation_completion (identity, source, std::move (terminal),
+                                                   failure ? std::nullopt : reply);
         };
     } else
         complete = [] (const auto &) { return true; };

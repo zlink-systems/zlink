@@ -56,7 +56,8 @@ static void verify_same_target_activation_order (
   bool close_during_terminal = false,
   bool read_after_delete = false,
   retransmission_input_t mismatch_input = retransmission_input_t::unchanged,
-  bool reject_intervening_send = false)
+  bool reject_intervening_send = false,
+  bool verify_ready_preparation = false)
 {
     using namespace std::chrono_literals;
     namespace fw = zlink::framework;
@@ -192,17 +193,23 @@ static void verify_same_target_activation_order (
     }
     auto target = std::make_shared<host::public_host_runtime_t> (std::move (options));
     std::vector<std::uint64_t> queued;
+    fw::task_completion_source_t<void> next_ready_preparation;
     fw::task_completion_source_t<host::instance_spot_activation_result_t> first_handler;
     target->configure_instance_spot_operations (
       store, relocations, [owner] { return owner; },
       host::instance_spot_activation_materializer_t{
-        [] (const auto &, const auto &, auto &) -> zlink::framework::task_t<bool> {
+        [&] (const auto &request, const auto &, auto &) -> fw::task_t<bool> {
+            if (request.operation.low == 3)
+                co_await next_ready_preparation.task ();
+            if (request.operation.low == 4)
+                next_ready_preparation.complete (fw::result_t<void>::success ());
             co_return true;
         },
         [&] (auto command, auto,
              auto accept_activation) -> fw::task_t<host::instance_spot_activation_result_t> {
             const auto operation = command->activation.operation.low;
-            queued.push_back (operation);
+            if (operation <= 2)
+                queued.push_back (operation);
             if (reject_intervening_send && operation == 0) {
                 const auto failure =
                   rt::messaging::request_failure_mapper_t{}.target_failure_reply (
@@ -394,6 +401,46 @@ static void verify_same_target_activation_order (
         EXPECT_EQ (fw::framework_error_kind_t::not_found, error->kind ());
         testing::Test::RecordProperty ("send_flow_error", send_flow + " " + error->what ());
     }
+    if (verify_ready_preparation) {
+        // Both local requests are in the infrastructure mailbox before the pump starts.
+        // The first preparation can return only after the next request enters preparation.
+        auto make_ready_request = [&] (std::uint64_t operation) {
+            auto ready = request;
+            ready.operation.low = operation;
+            return ready;
+        };
+        using reply_promise_t = std::promise<rt::protocol::reply_header_t>;
+        auto submit = [&] (std::uint64_t operation, std::shared_ptr<reply_promise_t> reply) {
+            return target
+              ->activate_instance_spot_remote (
+                target->status ().routing_id (), make_ready_request (operation), request_metadata,
+                request_payload, 3s,
+                [reply = std::move (reply)] (auto, auto header, auto) {
+                    reply->set_value (header);
+                })
+              .result ();
+        };
+        const auto first_reply = std::make_shared<reply_promise_t> ();
+        const auto next_reply = std::make_shared<reply_promise_t> ();
+        auto first_result = first_reply->get_future ();
+        auto next_result = next_reply->get_future ();
+        ASSERT_TRUE (submit (3, first_reply));
+        ASSERT_TRUE (submit (4, next_reply));
+        auto batch = std::async (std::launch::async, [&] {
+            return target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}, false)
+              .result ()
+              .value ();
+        });
+        const auto batch_status = batch.wait_for (1s);
+        EXPECT_EQ (std::future_status::ready, batch_status);
+        EXPECT_TRUE (next_ready_preparation.task ().await_ready ());
+        next_ready_preparation.complete (fw::result_t<void>::success ());
+        EXPECT_EQ (2u, batch.get ());
+        ASSERT_EQ (std::future_status::ready, first_result.wait_for (2s));
+        ASSERT_EQ (std::future_status::ready, next_result.wait_for (2s));
+        EXPECT_EQ (0u, first_result.get ().terminal_result);
+        EXPECT_EQ (0u, next_result.get ().terminal_result);
+    }
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation, RawMeshOwnerRequiresRuntimeFailureCollector)
@@ -451,5 +498,10 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ReadyWaiterKeepsCreationOutcomeAfter
 {
     verify_same_target_activation_order (true, false, false, false,
                                          retransmission_input_t::unchanged, true);
+}
+TEST (ZLinkFrameworkInstanceSpotActivation, ReadyPreparationCanWaitForNextClaimedInput)
+{
+    verify_same_target_activation_order (true, false, false, false,
+                                         retransmission_input_t::unchanged, false, true);
 }
 } // namespace

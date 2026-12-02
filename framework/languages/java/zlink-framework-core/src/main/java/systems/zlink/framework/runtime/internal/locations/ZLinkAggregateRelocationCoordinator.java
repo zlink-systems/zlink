@@ -459,6 +459,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                 fence,
                 applicationVersion,
                 snapshots -> {
+                    boolean markerlessActor =
+                            isMarkerlessActor(snapshots.getFirst().snapshot(), snapshots.size());
                     var inventory =
                             snapshots.stream()
                                     .sorted(
@@ -470,10 +472,12 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     sourceParticipant(
                                                             entry,
                                                             entry.snapshot().storeVersion(),
-                                                            authorityPayload.apply(
-                                                                    entry.snapshot())))
+                                                            inventoryAuthorityPayload(
+                                                                    entry.snapshot(),
+                                                                    authorityPayload,
+                                                                    markerlessActor)))
                                     .toList();
-                    if (isMarkerlessActor(snapshots.getFirst().snapshot(), snapshots.size())) {
+                    if (markerlessActor) {
                         return CompletableFuture.completedFuture(
                                 HexFormat.of()
                                         .formatHex(ZLinkAggregateInventoryStore.digest(inventory)));
@@ -682,11 +686,15 @@ public final class ZLinkAggregateRelocationCoordinator {
     }
 
     public static List<SealedParticipant> reconstructActorInventory(
-            ZLinkAuthorityEntry primary, byte[] authorityPayload) {
+            ZLinkAuthorityEntry primary,
+            byte[] inventoryAuthorityPayload,
+            byte[] targetAuthorityPayload) {
         var relocation = primary.snapshot().relocation();
         var participant =
                 sourceParticipant(
-                        primary, relocation.coordinatorExpectedStoreVersion(), authorityPayload);
+                        primary,
+                        relocation.coordinatorExpectedStoreVersion(),
+                        inventoryAuthorityPayload);
         byte[] digest = ZLinkAggregateInventoryStore.digest(List.of(participant));
         if (!relocation.sourceInventorySha256().equals(HexFormat.of().formatHex(digest))) {
             throw new RelocationDataLostException("Actor authority differs from sealed inventory");
@@ -696,8 +704,22 @@ public final class ZLinkAggregateRelocationCoordinator {
                         primary,
                         participant.expectedStoreVersion(),
                         participant.ownerTransition(),
-                        participant.authorityPayload(),
+                        targetAuthorityPayload,
                         participant.membershipMutation()));
+    }
+
+    /** Selects the payload that is hashed for an inventory participant. */
+    public static byte[] inventoryAuthorityPayload(ZLinkAuthoritySnapshot snapshot) {
+        return snapshot.payload();
+    }
+
+    private static byte[] inventoryAuthorityPayload(
+            ZLinkAuthoritySnapshot snapshot,
+            Function<ZLinkAuthoritySnapshot, byte[]> aggregatePayload,
+            boolean markerlessActor) {
+        return markerlessActor
+                ? inventoryAuthorityPayload(snapshot)
+                : aggregatePayload.apply(snapshot);
     }
 
     private static ZLinkAggregateParticipant sourceParticipant(

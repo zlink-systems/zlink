@@ -2212,6 +2212,27 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                                         : "Spot request envelope body is invalid"));
                     return true;
                 }
+                spot_inbound_message_t inbound{.content_type = header.content_type,
+                                               .values = header.metadata.values (),
+                                               .received_at = record.received_at};
+                const auto *identity =
+                  record.application_record ? record.application_record->identity () : nullptr;
+                using frozen_kind_t = runtime::protocol::frozen_record_kind_t;
+                const bool instance_activation =
+                  identity
+                  && ((identity->application_record
+                       && identity->application_record->kind
+                            == frozen_kind_t::instance_spot_activation)
+                      || (identity->frozen_record
+                          && identity->frozen_record->kind
+                               == frozen_kind_t::instance_spot_activation));
+                if (instance_activation) {
+                    inbound.mesh_name = context_state->mesh_name;
+                    inbound.source = record.source_node_rid.to_string ();
+                    if (record.operation_id.high != 0 || record.operation_id.low != 0)
+                        inbound.correlation_id = std::to_string (record.operation_id.high) + ":"
+                                                 + std::to_string (record.operation_id.low);
+                }
                 const bool request = record.kind == service::record_kind_t::spot_request;
                 const auto message_kind =
                   request ? dispatch_message_kind_t::request : dispatch_message_kind_t::send;
@@ -2289,10 +2310,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                       std::move (before_application_handler), spot_handler_kind_t::packet,
                       header.message_name, {}, std::type_index (typeid (void)),
                       target->instance.get (), nullptr, services, serializers, body.value (),
-                      spot_inbound_message_t{.content_type = header.content_type,
-                                             .values = header.metadata.values (),
-                                             .received_at = record.received_at},
-                      true, {}, {}, {}, spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+                      std::move (inbound), true, {}, {}, {},
+                      spot_handler_registry_t::actor_queue_dispatch_t::acquire,
                       [target] { target->release (); }, record.release_mailbox_reservation,
                       record.transferred_owner_byte_cost, {}, {}, {}, record.application_record,
                       std::move (on_export));
