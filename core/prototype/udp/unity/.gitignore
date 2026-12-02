@@ -1,0 +1,13 @@
+# Unity-generated and build output (rebuild with native/ scripts and the editor)
+UdpDeviceTest/Library/
+UdpDeviceTest/Temp/
+UdpDeviceTest/Logs/
+UdpDeviceTest/UserSettings/
+UdpDeviceTest/Build/
+UdpDeviceTest/.utmp/
+UdpDeviceTest/obj/
+UdpDeviceTest/*.csproj
+UdpDeviceTest/*.sln
+# Native plugins are built by native/build_android.sh and native/build_windows.bat
+UdpDeviceTest/Assets/Plugins/Android/libs/
+UdpDeviceTest/Assets/Plugins/x86_64/

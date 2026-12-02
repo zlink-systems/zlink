@@ -1,0 +1,11 @@
+/Library/
+/Temp/
+/Logs/
+/obj/
+/Build/
+/UserSettings/
+*.csproj
+*.sln
+# prebuilt natives are produced by ../native (build_android.sh / build_windows.bat)
+/Assets/Plugins/Android/libs/
+/Assets/Plugins/x86_64/*.dll
