@@ -23,6 +23,11 @@ class observed_inventory_store_t final : public location_store_t
   public:
     task_t<store_read_result_t> read (store_key_t key) override
     {
+        if (interrupted_read && key.value == *interrupted_read) {
+            interrupted_read.reset ();
+            co_return result_t<store_read_result_t>::failure (
+              framework_error_kind_t::internal_failure, "interrupted write reconciliation");
+        }
         auto row = co_await inner.read (key);
         if (pause_after_read && key.value == pause_after_read->value) {
             pause_after_read.reset ();
@@ -39,18 +44,32 @@ class observed_inventory_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        bool interrupt = false;
         for (const auto &mutation : request.mutations) {
+            if (const auto *put = std::get_if<store_put_t> (&mutation);
+                put && interrupt_after_put && put->key.value == *interrupt_after_put)
+                interrupt = true;
             if (const auto *removed = std::get_if<store_delete_t> (&mutation);
                 removed
                 && (removed->key.value.starts_with ("zlink:v11:aggregate-inventory:")
                     || removed->key.value.starts_with ("zlink:v11:aggregate:")))
                 deletion_order.push_back (removed->key.value);
         }
-        return inner.write (std::move (request));
+        auto written = co_await inner.write (std::move (request));
+        if (interrupt && std::holds_alternative<store_write_applied_t> (written)) {
+            // Simulate interruption after the Store applied the write and before
+            // the repository could reconcile the missing response.
+            interrupted_read = std::exchange (interrupt_after_put, std::nullopt);
+            co_return result_t<store_write_result_t>::failure (
+              framework_error_kind_t::internal_failure, "interrupted after aggregate write");
+        }
+        co_return written;
     }
 
     in_memory_location_store_t inner;
     std::vector<std::string> deletion_order;
+    std::optional<std::string> interrupt_after_put;
+    std::optional<std::string> interrupted_read;
     std::optional<store_key_t> pause_after_read;
     task_completion_source_t<void> read_paused;
     task_completion_source_t<void> resume_read;
@@ -271,5 +290,72 @@ TEST_F (LocationAggregateInventory, RetainsTerminalInventoryUntilEveryParticipan
             verify_terminal_cleanup (commit, provider);
         }
     }
+}
+
+TEST_F (LocationAggregateInventory, SealsInventoryBeforePreparingClaim)
+{
+    for (const auto boundary : {"page", "root", "claim"}) {
+        SCOPED_TRACE (boundary);
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto request = make_request (repository);
+        const aggregate_fence_t fence{request.aggregate_id, request.aggregate_generation};
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        const store_key_t aggregate_key{"zlink:v11:aggregate:" + suffix};
+        const auto inventory_prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
+        const store_key_t root_key{inventory_prefix + "root"};
+        const std::string_view point (boundary);
+        provider.interrupt_after_put = point == "page"   ? inventory_prefix + "page:0:0"
+                                       : point == "root" ? root_key.value
+                                                         : aggregate_key.value;
+
+        const auto interrupted = repository.prepare_aggregate (request).result ();
+        ASSERT_FALSE (interrupted);
+        const auto aggregate = provider.read (aggregate_key).result ().value ();
+        const auto root = provider.read (root_key).result ().value ();
+        EXPECT_EQ (std::holds_alternative<store_found_t> (aggregate), point == "claim");
+        EXPECT_EQ (std::holds_alternative<store_found_t> (root), point != "page");
+        if (point == "claim") {
+            const auto *found = std::get_if<store_found_t> (&aggregate);
+            ASSERT_NE (found, nullptr);
+            EXPECT_EQ (nlohmann::json::parse (found->value.bytes).at ("state"), "preparing");
+        }
+        for (const auto &participant : request.participants)
+            EXPECT_EQ (current (repository, participant.key).store_version,
+                       participant.expected_store_version);
+
+        provider_location_repository_t restarted (provider);
+        const auto prepared = restarted.prepare_aggregate (request).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto repeated = restarted.prepare_aggregate (request).result ().value ();
+        EXPECT_TRUE (std::holds_alternative<aggregate_already_prepared_t> (repeated));
+    }
+}
+
+TEST_F (LocationAggregateInventory, DifferentInventoryConflictsBeforeClaim)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    const auto first = make_request (repository);
+    auto second = first;
+    second.participants.front ().authority_payload = bytes ("different");
+    const aggregate_fence_t fence{first.aggregate_id, first.aggregate_generation};
+    const auto suffix = aggregate_inventory::key_suffix (fence);
+    provider.pause_after_read = store_key_t{"zlink:v11:aggregate:" + suffix};
+
+    provider_location_repository_t challenger (provider);
+    auto pending = challenger.prepare_aggregate (second);
+    zlink::framework::test::scope_exit_t release_claim ([&] {
+        provider.resume_read.complete (result_t<void>::success ());
+        (void) pending.result ();
+    });
+    provider.read_paused.task ().result ().value ();
+    const auto winner = repository.prepare_aggregate (first).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (winner));
+    release_claim.run ();
+    const auto loser = pending.result ().value ();
+    EXPECT_TRUE (std::holds_alternative<aggregate_prepare_conflict_t> (loser));
+    const auto repeated = repository.prepare_aggregate (first).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<aggregate_already_prepared_t> (repeated));
 }
 } // namespace
