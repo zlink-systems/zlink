@@ -104,6 +104,15 @@ add_test(NAME udp_channel_semantics COMMAND udp_channel_tests)
 add_test(NAME udp_adapter_receive_drain COMMAND udp_adapter_tests)
 if(NOT ZLINK_UDP_CROSS_CHILD)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(udp_client_timeout_probe tests/client_timeout.cpp)
+    target_link_libraries(udp_client_timeout_probe PRIVATE zlink_udp_client)
+    foreach(scenario timeout public_address)
+        add_test(NAME udp_client_${scenario}
+            COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_client_connection.py"
+                ${scenario} "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>"
+                "$<TARGET_FILE:udp_client_timeout_probe>" "$<TARGET_FILE:udp_auth_probe>")
+        set_tests_properties(udp_client_${scenario} PROPERTIES TIMEOUT 20)
+    endforeach()
     add_test(NAME udp_crypto_cross_and_yojimbo_interop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"
             "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross")
@@ -135,4 +144,6 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
         add_test(NAME udp_fallback_${scenario} COMMAND udp_fallback_tests ${scenario})
         set_tests_properties(udp_fallback_${scenario} PROPERTIES TIMEOUT 10 LABELS udp_fallback)
     endforeach()
+    set_tests_properties(udp_fallback_blocked udp_fallback_stalled udp_fallback_expired
+        udp_fallback_race udp_fallback_timeout PROPERTIES RUN_SERIAL TRUE)
 endif()

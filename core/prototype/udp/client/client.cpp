@@ -110,6 +110,7 @@ int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t l
     try {
         std::vector<uint8_t> copy(token, token + len);
         if (!c->client->Connect(c->client_id, copy.data())) return -1;
+        c->channels.ClearPending();
         c->was_connected = false; c->was_disconnected = false;
         return 0;
     }
@@ -132,11 +133,19 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
     try {
         c->io.restart(); c->io.poll(); c->client->ReceivePackets(); c->client->AdvanceTime(time);
         bool send_failed = false;
-        c->channels.SendPending([&](const std::vector<uint8_t> &wire) {
-            auto *message = zlink_udp::CreatePayload(*c->client, 1, wire.data(), wire.size());
-            if (!message) { send_failed = true; return; }
-            c->client->SendMessage(1, message);
-        });
+        // A timeout in AdvanceTime calls Client::Disconnect (yojimbo_client.cpp:220), which runs
+        // DestroyInternal (yojimbo_client.cpp:169) and deletes the message factory
+        // (yojimbo_base_client.cpp:278, :286). CreatePayload is only valid while connected.
+        // Queued unreliable frames of a lost connection are dropped, not sent.
+        if (c->client->IsConnected()) {
+            c->channels.SendPending([&](const std::vector<uint8_t> &wire) {
+                auto *message = zlink_udp::CreatePayload(*c->client, 1, wire.data(), wire.size());
+                if (!message) { send_failed = true; return; }
+                c->client->SendMessage(1, message);
+            });
+        } else {
+            c->channels.ClearPending();
+        }
         if (send_failed) return -1;
         c->send_failed = false;
         c->client->SendPackets();

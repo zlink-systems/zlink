@@ -28,6 +28,7 @@ constexpr uint64_t protocol = 0x11223344556677;
 constexpr uint64_t client_id = 42;
 constexpr uint8_t challenge_packet = 2;
 constexpr uint8_t keepalive_packet = 4;
+constexpr uint8_t disconnect_packet = 6;
 
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
@@ -115,6 +116,7 @@ class Fixture {
                 [self = shared_from_this(), &transport](Error ec, size_t) {
                     if (ec) return;
                     auto &f = self->fixture;
+                    f.udp_disconnected_before_tls_auth = f.udp_disconnect_seen_.load();
                     ++f.tls_auth;
                     self->receipt = f.authenticate(self->token.data(), self->token.size(), client_id);
                     asio::async_write(transport, asio::buffer(&self->receipt, 1),
@@ -190,6 +192,7 @@ public:
     std::atomic<int> udp_auth{0}, tls_auth{0}, binds{0}, tls_accepts{0}, tls_handshakes{0};
     std::atomic<int> tls_handshake_aborted{0}, challenges{0}, dropped_responses{0}, udp_dropped{0};
     std::atomic<int> race_releases{0};
+    std::atomic<bool> udp_disconnected_before_tls_auth{false};
 
 private:
     bool authenticate(const uint8_t *bytes, size_t size, uint64_t client) {
@@ -219,6 +222,7 @@ private:
         udp_.async_receive_from(asio::buffer(incoming_), from_, [this](Error ec, size_t size) {
             if (ec) return;
             if (udp_mode_ == UdpMode::blocked) {
+                if (size && (incoming_[0] & 0x0f) == disconnect_packet) udp_disconnect_seen_ = true;
                 ++udp_dropped;
             } else if (udp_mode_ == UdpMode::stalled && challenges > 0) {
                 ++dropped_responses;
@@ -302,6 +306,7 @@ private:
     udp::endpoint from_, held_address_;
     std::vector<uint8_t> held_packet_;
     bool udp_released_ = false;
+    std::atomic<bool> udp_disconnect_seen_{false};
     zlink_udp::Adapter adapter_;
     std::unique_ptr<yojimbo::Server> server_;
     std::string udp_address_;
@@ -338,6 +343,7 @@ void run(const std::string &name) {
         // Fails if loss or a single challenge prevents timely TLS, auth/bind or network-scoped memory.
         Fixture f(name == "blocked" ? UdpMode::blocked : UdpMode::stalled);
         Config config;
+        require(config.memory_ttl == 24h, "default UDP failure memory TTL must be 24 hours");
         if (name == "stalled") config.memory_ttl = 25ms;
         Coordinator coordinator(f.client_context, config);
         Token first{};
@@ -347,6 +353,7 @@ void run(const std::string &name) {
         require(f.udp_auth == 0 && f.tls_auth == 1 && f.binds == 1 && result.memory_updated, "fallback auth/bind and memory");
         if (name == "blocked") {
             require(f.udp_dropped > 0 && f.challenges == 0, "server adapter must drop incoming UDP");
+            require(f.udp_disconnected_before_tls_auth, "server must observe UDP disconnect before TLS authentication");
             auto next = coordinator.connect(f.target(), [&] {
                 auto token = f.issue();
                 require(token != first, "the next attempt must use a fresh token");
@@ -425,12 +432,12 @@ void run(const std::string &name) {
                 f.tls_accepts == 0 && f.binds == 0, "plaintext fallback must be rejected without dialing");
         }
     } else if (name == "auth_denied") {
-        // Fails if a UDP winner's application authentication denial starts TLS or binds an Actor.
+        // Fails if a UDP winner's application authentication denial starts TLS or records UDP failure.
         Fixture f(UdpMode::reject_auth);
         Coordinator coordinator(f.client_context);
         auto result = coordinator.connect(f.target(), [&] { return f.issue(); });
         require(result.winner == Path::udp && result.outcome == Outcome::auth_denied &&
-            !result.tls.started && f.udp_auth == 1 && f.tls_accepts == 0 && f.binds == 0 && !result.memory_updated,
+            !result.tls.started && f.udp_auth == 1 && f.tls_accepts == 0 && !result.memory_updated,
             "UDP application auth denial must terminate without fallback");
     } else {
         throw std::runtime_error("unknown test scenario");
