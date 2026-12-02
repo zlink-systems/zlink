@@ -3110,9 +3110,7 @@ final class ZLinkProviderAuthorityRepository {
         try {
             var in = new DataInputStream(new ByteArrayInputStream(bytes));
             byte state = in.readByte();
-            if (state != AGGREGATE_STAGING
-                    && state != AGGREGATE_PREPARED
-                    && state != AGGREGATE_COMMITTED) {
+            if (state < AGGREGATE_STAGING || state > AGGREGATE_ABORTED) {
                 throw new IOException("aggregate marker state is invalid");
             }
             var id = new UUID(in.readLong(), in.readLong());
