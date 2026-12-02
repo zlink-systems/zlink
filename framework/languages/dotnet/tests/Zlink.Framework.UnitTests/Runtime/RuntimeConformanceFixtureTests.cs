@@ -685,6 +685,22 @@ public sealed class RuntimeConformanceFixtureTests
     }
 
     [Fact]
+    public async Task Route_mesh_placement_waits_for_Serving_after_a_timed_out_first_lease_claim()
+    {
+        using var document = Load("route-mesh-placement-v1.json");
+        var fixture = document.RootElement;
+        var scenario = fixture
+            .GetProperty("scenarios")
+            .EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == "user-spot-on-first-mesh-node");
+        await RunPlacementScenarioAsync(
+            fixture.GetProperty("ownerLease"),
+            scenario,
+            new DelayedOwnerClaimStore()
+        );
+    }
+
+    [Fact]
     public async Task Route_mesh_placement_observes_shared_discovery_transitions()
     {
         using var document = Load("route-mesh-placement-v1.json");
@@ -851,6 +867,49 @@ public sealed class RuntimeConformanceFixtureTests
         }
     }
 
+    private sealed class DelayedOwnerClaimStore : IZLinkLocationStore
+    {
+        private readonly ZLinkInMemoryProviderLocationStore _store = new();
+        private readonly ConcurrentDictionary<string, int> _ownerClaimWrites = new();
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => _store.ReadAsync(key, cancellationToken);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var ownerKey = request
+                .Mutations.OfType<ZLinkStoreMutation.Put>()
+                .Select(static put => put.Key.Value)
+                .FirstOrDefault(static key =>
+                    !key.EndsWith("owner-counter", StringComparison.Ordinal)
+                );
+            if (ownerKey is not null)
+            {
+                var attempt = _ownerClaimWrites.AddOrUpdate(
+                    ownerKey,
+                    1,
+                    static (_, count) => count + 1
+                );
+                if (attempt == 1)
+                    await Task.Delay(TimeSpan.FromMilliseconds(150), cancellationToken);
+                else if (attempt == 2)
+                    await Task.Delay(TimeSpan.FromMilliseconds(820));
+            }
+
+            return await _store.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => _store.ScanAsync(request, cancellationToken);
+    }
+
     [Fact]
     public async Task Route_mesh_placement_uses_create_deadline_and_preserves_ready_objects()
     {
@@ -937,7 +996,24 @@ public sealed class RuntimeConformanceFixtureTests
         }
     }
 
-    private static async Task RunPlacementScenarioAsync(JsonElement lease, JsonElement scenario)
+    private static async Task WaitUntilServingAsync(IServiceProvider provider)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await foreach (
+            var observed in provider
+                .GetRequiredService<IZLinkFrameworkRuntime>()
+                .ObserveAsync(timeout.Token)
+        )
+            if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
+                return;
+        throw new InvalidOperationException("Route mesh placement host stopped before Serving.");
+    }
+
+    private static async Task RunPlacementScenarioAsync(
+        JsonElement lease,
+        JsonElement scenario,
+        IZLinkLocationStore? providerStore = null
+    )
     {
         var name = scenario.GetProperty("name").GetString()!;
         var suffix = Guid.NewGuid().ToString("N");
@@ -950,7 +1026,10 @@ public sealed class RuntimeConformanceFixtureTests
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
-            options.UseTestLocationStore();
+            if (providerStore is null)
+                options.UseTestLocationStore();
+            else
+                options.AddLocationStore(providerStore);
             if (nodes.Any(static node => node.GetProperty("instanceSpotFactory").GetBoolean()))
                 options.AddRelocationStore(new InMemoryRelocationStore());
             var locations = options.ConfigureLocations();
@@ -999,6 +1078,7 @@ public sealed class RuntimeConformanceFixtureTests
         var held = new List<(PlacementHold Hold, Task Operation)>();
         try
         {
+            await WaitUntilServingAsync(provider);
             var spots = provider.GetRequiredService<IZLinkSpotManager>();
             var actors = provider.GetRequiredService<IZLinkActorManager>();
             var spotClient = provider.GetRequiredService<IZLinkSpotClient>();

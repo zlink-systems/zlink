@@ -19,6 +19,14 @@ namespace zlink::framework::detail
 {
 using mesh_node_runtime_internal::send_relocation_data_task;
 
+framework_error_kind_t classify_remote_actor_join_target_failure (
+  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept
+{
+    return failure_code ? runtime::host::classify_relocation_failure_code (
+                            static_cast<std::uint32_t> (*failure_code))
+                        : framework_error_kind_t::internal_failure;
+}
+
 namespace
 {
 
@@ -205,8 +213,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join rejected completion callback failed");
     }
-    s->completion_root_reference = reply.value ().completion_root_reference;
-    s->completion_root_checksum = reply.value ().completion_root_checksum;
     s->admission_payload = reply.value ().payload;
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }
@@ -217,7 +223,8 @@ mesh_node_runtime_t::abort_remote_actor_join_seal (std::shared_ptr<remote_actor_
     if (s->session_seal.checkpoints.empty ())
         co_return true;
     try {
-        co_return co_await abort_bound_sessions (s->session_seal.checkpoints);
+        co_await abort_relocation_session_routes (s->session_seal);
+        co_return !s->session_seal.recovery_required;
     }
     catch (...) {
         co_return false;
@@ -774,11 +781,16 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       recovery.actor_generation, recovery.actor_authority_owner_generation};
     runtime::stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = s->relocation,
-      .target_attempt_generation = s->target.node_generation,
+      .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
       .coordinator = s->relocation_coordinator,
       .target_node_routing_id = s->target.node_rid.to_bytes (),
       .target_node_generation = s->target.node_generation,
       .application_version = s->target_application_version,
+      .actor_target_spot =
+        runtime::stateful::actor_relocation_spot_t{s->target.spot_id, s->target.object_generation,
+                                                   s->target_entry
+                                                     ? runtime::actor_authority_spot_kind_t::entry
+                                                     : runtime::actor_authority_spot_kind_t::user},
       .session_bindings = std::move (session_bindings),
       .augment_frozen =
         [recovery,
@@ -803,15 +815,18 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                std::nullopt, std::nullopt, recovery_frozen});
             return true;
         },
+      .abort_session_routes = [this, s] () -> task_t<void> {
+          (void) co_await abort_remote_actor_join_seal (s);
+      },
       .prepare_target = [this, s,
                          object] (const std::vector<runtime::stateful::frozen_object_state_t> &,
                                   const runtime::stateful::relocation_payload_manifest_t &manifest)
-        -> task_t<runtime::stateful::relocation_reason_t> {
+        -> task_t<runtime::stateful::relocation_prepare_result_t> {
           co_return co_await _node->prepare_relocation_remote (
             s->target.node_rid,
             runtime::protocol::relocation_prepare_t{
               s->relocation,
-              s->target.node_generation,
+              runtime::stateful::first_target_attempt_generation,
               s->relocation_coordinator,
               {s->target.node_rid.to_bytes (), s->target.node_generation, s->target.owner.owner_id,
                static_cast<std::uint64_t> (s->target.owner.lease_generation)},
@@ -920,17 +935,17 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                               result ? result.value ().exception () : result.exception ())
                             failures->report (std::move (failure));
                     });
-                  // Keep the gateway's source reference when settlement ends without a commit.
-                  throw framework_exception_t (
-                    unsettled_error, "Actor Join authority unsettled at stop deadline for "
-                                       + actor_submit_target (source->actor));
               }
               catch (...) {
                   failures->report (std::current_exception ());
                   throw;
               }
               // Keep the gateway's source reference when settlement ends without a commit.
-              throw framework_exception_t (unsettled_error, unsettled_message);
+              const auto failure = std::make_exception_ptr (framework_exception_t (
+                unsettled_error, "Actor Join authority unsettled at stop deadline for "
+                                   + actor_submit_target (source->actor)));
+              failures->report_diagnostic (failure);
+              std::rethrow_exception (failure);
           }(this, s, cleanup, target_actor);
       }};
 }
@@ -967,9 +982,10 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
         }
         (void) co_await abort_remote_actor_join_seal (s);
         throw framework_exception_t (
-          data_lost        ? framework_error_kind_t::data_lost
-          : authority_lost ? framework_error_kind_t::unavailable
-                           : framework_error_kind_t::internal_failure,
+          data_lost ? framework_error_kind_t::data_lost
+          : authority_lost
+            ? framework_error_kind_t::unavailable
+            : classify_remote_actor_join_target_failure (relocated.target_failure_code),
           "canonical Actor Join relocation did not complete (terminal="
             + std::to_string (static_cast<int> (relocated.terminal))
             + ", reason=" + std::to_string (static_cast<int> (relocated.reason)) + ")"

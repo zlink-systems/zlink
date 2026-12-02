@@ -96,13 +96,20 @@ async function frameworkPair(messageFlow) {
     })(Host);
     return NestFactory.createApplicationContext(Host, { logger: false, abortOnError: false });
   }
-  const server = await host(true);
-  address = server
-    .get(nest.ZLINK_FRAMEWORK_RUNTIME, { strict: false })
-    .getListenerStatus('routeMesh', 'bp').endpoint;
-  const client = await host(false);
-  const topology = client.get(nest.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
-  await until(() => topology.snapshot('bp').readyPeerCount === 1);
+  let server;
+  let client;
+  try {
+    server = await host(true);
+    address = server
+      .get(nest.ZLINK_FRAMEWORK_RUNTIME, { strict: false })
+      .getListenerStatus('routeMesh', 'bp').endpoint;
+    client = await host(false);
+    const topology = client.get(nest.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
+    await until(() => topology.snapshot('bp').readyPeerCount === 1);
+  } catch (error) {
+    await Promise.allSettled([client?.close(), server?.close()].filter(Boolean));
+    throw error;
+  }
   const route = client.get(nest.ZLINK_ROUTE_CLIENT, { strict: false });
   const status = () => ({
     capacity: [client, server].map(

@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -25,6 +26,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32C;
 
@@ -57,7 +60,7 @@ public final class ZLinkAggregateRelocationCoordinator {
     public CompletionStage<Prepared> prepare(Request request, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(cancellation, "cancellation");
-        return prepareAuthority(request, cancellation);
+        return prepareAuthority(request, null, cancellation);
     }
 
     private static boolean isMarkerlessActor(ZLinkAuthoritySnapshot primary, int participants) {
@@ -68,7 +71,7 @@ public final class ZLinkAggregateRelocationCoordinator {
             Request request, ZLinkAuthoritySnapshot captured, ZLinkStoreCancellation cancellation) {
         return isMarkerlessActor(captured, request.participants().size())
                 ? prepareStandaloneActor(request, captured, cancellation)
-                : prepare(request, cancellation);
+                : prepareAuthority(request, captured, cancellation);
     }
 
     private CompletionStage<Prepared> prepareStandaloneActor(
@@ -379,11 +382,17 @@ public final class ZLinkAggregateRelocationCoordinator {
 
     /** Returns a confirmed publication, or null when the target can discard its stage. */
     public CompletionStage<Published> abort(Prepared prepared) {
+        return abort(prepared, NEVER_CANCELLED);
+    }
+
+    public CompletionStage<Published> abort(
+            Prepared prepared, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(prepared, "prepared");
+        Objects.requireNonNull(cancellation, "cancellation");
         if (!prepared.markerless()) {
             return CompletableFuture.completedFuture(null);
         }
-        var source = prepared.standaloneAuthority();
+        var source = prepared.representativeAuthority();
         var participant = prepared.request().participants().getFirst();
         return authorityStore
                 .compareExchange(
@@ -391,7 +400,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                         new ZLinkAuthorityExpectFound(source.storeVersion()),
                         ZLinkAuthorityPut.relocation(
                                 source.payload(), source.relocation().phase("aborted")),
-                        NEVER_CANCELLED)
+                        cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkAuthorityStored) {
@@ -624,17 +633,36 @@ public final class ZLinkAggregateRelocationCoordinator {
             byte[] membershipMutation) {}
 
     public CompletionStage<ZLinkAuthorityEntry> readCapturedAuthority(
-            UUID relocationId, String primaryKey, ZLinkStoreCancellation cancellation) {
+            UUID relocationId,
+            String primaryKey,
+            ZLinkLocationOwnerToken targetOwner,
+            RoutingId targetNode,
+            long targetNodeGeneration,
+            ZLinkStoreCancellation cancellation) {
+        Objects.requireNonNull(targetOwner, "targetOwner");
+        Objects.requireNonNull(targetNode, "targetNode");
         return authorityStore
                 .read(primaryKey, cancellation)
                 .thenApply(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot primary)
                                     || primary.relocation() == null
-                                    || !primary.relocation().relocationId().equals(relocationId)
-                                    || (!primary.relocation().captured()
-                                            && (!primary.isMarkerlessActor()
-                                                    || !primary.relocation().prepared()))) {
+                                    || !primary.relocation().relocationId().equals(relocationId)) {
+                                throw new RelocationDataLostException(
+                                        "source inventory is not captured");
+                            }
+                            var relocation = primary.relocation();
+                            if (relocation.prepared()
+                                    && (primary.isMarkerlessActor()
+                                            || primary.aggregateGeneration() != 0)) {
+                                if (!relocation.matchesTarget(
+                                        targetOwner, targetNode, targetNodeGeneration)) {
+                                    throw new AuthorityConflictException(
+                                            new ZLinkAuthorityConflict(primary));
+                                }
+                                return new ZLinkAuthorityEntry(primaryKey, primary);
+                            }
+                            if (!relocation.captured()) {
                                 throw new RelocationDataLostException(
                                         "source inventory is not captured");
                             }
@@ -703,6 +731,18 @@ public final class ZLinkAggregateRelocationCoordinator {
             String primaryKey,
             ZLinkAuthoritySnapshot primary,
             ZLinkStoreCancellation cancellation) {
+        if (entries.isEmpty()
+                || !entries.get(
+                                ZLinkAggregatePrepareRequest.representativeIndex(
+                                        entries,
+                                        ZLinkAggregateInventoryStore.StoredParticipant
+                                                ::authorityKey))
+                        .authorityKey()
+                        .equals(primaryKey)) {
+            return failed(
+                    new RelocationDataLostException(
+                            "sealed inventory representative differs from the relocation object"));
+        }
         List<SealedParticipant> result = new ArrayList<>(entries.size());
         CompletionStage<Void> reads = CompletableFuture.completedFuture(null);
         for (var entry : entries) {
@@ -741,15 +781,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                         });
                             });
         }
-        return reads.thenApply(
-                ignored -> {
-                    if (result.stream()
-                            .noneMatch(entry -> entry.authority().key().equals(primaryKey))) {
-                        throw new RelocationDataLostException(
-                                "sealed inventory omits the primary authority");
-                    }
-                    return List.copyOf(result);
-                });
+        return reads.thenApply(ignored -> List.copyOf(result));
     }
 
     public CompletionStage<Void> abortSource(
@@ -855,8 +887,26 @@ public final class ZLinkAggregateRelocationCoordinator {
                         ownerLeaseGeneration,
                         null,
                         cancellation)
+                .thenCompose(ignored -> deleteSourceInventory(fence, cancellation));
+    }
+
+    private CompletionStage<Void> deleteSourceInventory(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(fence)
                 .thenCompose(
-                        ignored -> authorityStore.deleteAggregateInventory(fence, cancellation));
+                        inventory ->
+                                authorityStore.deleteAggregateInventory(inventory, cancellation))
+                .exceptionally(
+                        failure -> {
+                            ZLinkTelemetryOwner.log(
+                                    null,
+                                    Logger.getLogger(
+                                            ZLinkAggregateRelocationCoordinator.class.getName()),
+                                    Level.WARNING,
+                                    () -> "Source relocation inventory cleanup failed for " + fence,
+                                    unwrap(failure));
+                            return null;
+                        });
     }
 
     public CompletionStage<Void> clearStandaloneSourceProgress(
@@ -1013,14 +1063,31 @@ public final class ZLinkAggregateRelocationCoordinator {
         return writes;
     }
 
-    public static byte[] projectAuthorityPayload(
-            byte[] payload,
+    /** Returns the authority payload bytes that an aggregate commit publishes. */
+    public static List<byte[]> committedAuthorityPayloads(ZLinkAggregatePrepareRequest request) {
+        return request.participants().stream()
+                .map(
+                        participant ->
+                                committedAuthorityPayload(
+                                        participant.authorityPayload(),
+                                        request.targetDescriptor(),
+                                        request.targetDescriptorLifecycleGeneration(),
+                                        request.targetOwner(),
+                                        participant.ownerTransition()))
+                .toList();
+    }
+
+    public static byte[] committedAuthorityPayload(
+            byte[] sealedPayload,
             ZLinkMeshNodeDescriptorKey targetDescriptor,
             long targetGeneration,
             ZLinkLocationOwnerToken targetOwner,
             ZLinkAuthorityGenerationTransition transition) {
+        Objects.requireNonNull(sealedPayload, "sealedPayload");
+        Objects.requireNonNull(transition, "transition");
         byte[] application =
-                ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(payload);
+                ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(
+                        sealedPayload);
         var actorCodec =
                 new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec();
         var actor = actorCodec.decode(application);
@@ -1028,7 +1095,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                 new systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec();
         var spot = spotCodec.decode(application);
         if (actor.isEmpty() && spot.isEmpty())
-            throw new IllegalArgumentException("Relocation authority payload is invalid");
+            throw new RelocationDataLostException("Relocation authority payload is invalid");
         if (transition == ZLinkAuthorityGenerationTransition.PRESERVE) {
             String ownerId =
                     actor.isPresent() ? actor.get().ownerId() : spot.orElseThrow().ownerId();
@@ -1091,11 +1158,14 @@ public final class ZLinkAggregateRelocationCoordinator {
     }
 
     private CompletionStage<Prepared> prepareAuthority(
-            Request request, ZLinkStoreCancellation cancellation) {
+            Request request, ZLinkAuthoritySnapshot observed, ZLinkStoreCancellation cancellation) {
         List<ZLinkAggregateParticipant> mutations = new ArrayList<>();
         List<ZLinkAuthoritySnapshot> snapshots = new ArrayList<>();
+        var participants = canonical(request.participants());
+        var representative = request.representative();
+        int primaryIndex = participants.indexOf(representative);
         CompletionStage<Void> reads = CompletableFuture.completedFuture(null);
-        for (Participant participant : canonical(request.participants())) {
+        for (Participant participant : participants) {
             reads =
                     reads.thenCompose(
                             ignored ->
@@ -1131,61 +1201,29 @@ public final class ZLinkAggregateRelocationCoordinator {
         }
         return reads.thenCompose(
                 ignored -> {
-                    var captured =
-                            snapshots.stream()
-                                    .map(ZLinkAuthoritySnapshot::relocation)
-                                    .filter(Objects::nonNull)
-                                    .filter(
-                                            relocation ->
-                                                    relocation
-                                                            .relocationId()
-                                                            .equals(request.aggregateId()))
-                                    .findFirst();
-                    if (captured.isEmpty()) {
-                        mutations.replaceAll(
-                                participant ->
-                                        new ZLinkAggregateParticipant(
-                                                participant.authorityKey(),
-                                                participant.objectGeneration(),
-                                                participant.sourceAuthorityOwnerGeneration(),
-                                                participant.expectedStoreVersion(),
-                                                participant.ownerTransition(),
-                                                projectAuthorityPayload(
-                                                        participant.authorityPayload(),
-                                                        request.targetDescriptor(),
-                                                        request
-                                                                .targetDescriptorLifecycleGeneration(),
-                                                        request.targetOwner(),
-                                                        participant.ownerTransition()),
-                                                participant.membershipMutation(),
-                                                null,
-                                                participant.casStoreVersion()));
-                    }
+                    var primary = observed == null ? snapshots.get(primaryIndex) : observed;
+                    var previous = primary.relocation();
                     byte[] digest = ZLinkAggregateInventoryStore.digest(mutations);
-                    if (captured.isPresent()
-                            && !captured.get()
-                                    .sourceInventorySha256()
+                    if (previous != null
+                            && previous.relocationId().equals(request.aggregateId())
+                            && !previous.sourceInventorySha256()
                                     .equals(HexFormat.of().formatHex(digest))) {
                         return failed(
                                 new RelocationDataLostException(
                                         "aggregate prepare differs from sealed inventory"));
                     }
-                    for (int index = 0; index < mutations.size(); index++) {
-                        var participant = mutations.get(index);
-                        var snapshot = snapshots.get(index);
-                        mutations.set(
-                                index,
-                                new ZLinkAggregateParticipant(
-                                        participant.authorityKey(),
-                                        participant.objectGeneration(),
-                                        participant.sourceAuthorityOwnerGeneration(),
-                                        participant.expectedStoreVersion(),
-                                        participant.ownerTransition(),
-                                        participant.authorityPayload(),
-                                        participant.membershipMutation(),
-                                        ZLinkAuthorityRelocation.prepared(
-                                                snapshot, request, digest),
-                                        participant.casStoreVersion()));
+                    var preparedPrimary =
+                            ZLinkAuthorityRelocation.prepared(primary, request, digest);
+                    boolean alreadyPrepared = previous != null && previous.prepared();
+                    if (!alreadyPrepared) {
+                        for (int index = 0; index < mutations.size(); index++) {
+                            var relocation =
+                                    index == primaryIndex
+                                            ? preparedPrimary
+                                            : ZLinkAuthorityRelocation.prepared(
+                                                    snapshots.get(index), request, digest);
+                            mutations.set(index, mutations.get(index).withRelocation(relocation));
+                        }
                     }
                     ZLinkAggregatePrepareRequest storeRequest =
                             new ZLinkAggregatePrepareRequest(
@@ -1224,10 +1262,40 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                         new AuthorityConflictException(
                                                                 attempt.result()));
                                             }
-                                            return CompletableFuture.completedFuture(
-                                                    new Prepared(fence, request, digest));
+                                            if (!alreadyPrepared) {
+                                                return CompletableFuture.completedFuture(
+                                                        new Prepared(fence, request, digest));
+                                            }
+                                            if (!(attempt.result()
+                                                            instanceof
+                                                            ZLinkAggregateAlreadyPrepared)
+                                                    || !primary.storeVersion()
+                                                            .equals(
+                                                                    representative
+                                                                            .casStoreVersion())) {
+                                                return failed(
+                                                        new AuthorityConflictException(
+                                                                new ZLinkAuthorityConflict(
+                                                                        primary)));
+                                            }
+                                            if (preparedPrimary.equals(previous)) {
+                                                return CompletableFuture.completedFuture(
+                                                        new Prepared(
+                                                                fence, request, digest, primary));
+                                            }
+                                            return writePhase(
+                                                            representative.authorityKey(),
+                                                            primary,
+                                                            preparedPrimary,
+                                                            cancellation)
+                                                    .thenApply(
+                                                            snapshot ->
+                                                                    new Prepared(
+                                                                            fence, request, digest,
+                                                                            snapshot));
                                         }
                                         Throwable original = unwrap(attempt.failure());
+                                        if (alreadyPrepared) return failed(original);
                                         return abortAfterAmbiguousPrepare(expectedFence)
                                                 .thenCompose(
                                                         safeToResume ->
@@ -1258,7 +1326,7 @@ public final class ZLinkAggregateRelocationCoordinator {
             ZLinkStoreCancellation cancellation) {
         var request = prepared.request();
         var participant = request.participants().getFirst();
-        var source = prepared.standaloneAuthority();
+        var source = prepared.representativeAuthority();
         var move =
                 new ZLinkAuthorityNewOwner(
                         source.relocation(),
@@ -1290,7 +1358,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                     attempt.result() instanceof ZLinkAuthorityConflict conflict
                                             ? CompletableFuture.completedFuture(conflict.current())
                                             : authorityStore.read(
-                                                    participant.authorityKey(), NEVER_CANCELLED);
+                                                    participant.authorityKey(), cancellation);
                             return observation.thenCompose(
                                     read -> {
                                         if (read instanceof ZLinkAuthoritySnapshot snapshot
@@ -1318,7 +1386,7 @@ public final class ZLinkAggregateRelocationCoordinator {
             Prepared prepared, ZLinkAuthoritySnapshot snapshot) {
         var request = prepared.request();
         var relocation = snapshot.relocation();
-        var expected = prepared.standaloneAuthority().relocation();
+        var expected = prepared.representativeAuthority().relocation();
         return relocation != null
                 && relocation.hasReached("committed")
                 && relocation.matchesPrepared(expected)
@@ -1349,10 +1417,17 @@ public final class ZLinkAggregateRelocationCoordinator {
             Prepared prepared,
             List<ZLinkRelocationReplyRow> acceptedReplies,
             ZLinkStoreCancellation cancellation) {
+        String representativeKey = prepared.request().representative().authorityKey();
         CompletionStage<ZLinkAggregateCommitResult> operation;
         try {
             operation =
-                    authorityStore.commitAggregate(prepared.fence(), acceptedReplies, cancellation);
+                    authorityStore.commitAggregate(
+                            prepared.fence(),
+                            acceptedReplies,
+                            cancellation,
+                            representativeKey,
+                            prepared.request().targetAttemptGeneration(),
+                            prepared.expectedStoreVersion(representativeKey));
         } catch (RuntimeException failure) {
             operation = failed(failure);
         }
@@ -1367,11 +1442,11 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                             .ALREADY_COMMITTED)) {
                                 return publishedFromAggregateMarker(prepared, cancellation);
                             }
-                            Throwable original =
-                                    attempt.failure() == null
-                                            ? new AuthorityConflictException(attempt.result())
-                                            : unwrap(attempt.failure());
-                            return isPublished(prepared)
+                            if (attempt.failure() == null) {
+                                return failed(new AuthorityConflictException(attempt.result()));
+                            }
+                            Throwable original = unwrap(attempt.failure());
+                            return isPublished(prepared, cancellation)
                                     .thenCompose(
                                             published ->
                                                     published
@@ -1400,22 +1475,32 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                 generations)));
     }
 
-    private CompletionStage<Boolean> isPublished(Prepared prepared) {
+    private CompletionStage<Boolean> isPublished(
+            Prepared prepared, ZLinkStoreCancellation cancellation) {
         return authorityStore
-                .readAggregateProgress(prepared.fence(), NEVER_CANCELLED)
-                .handle(
-                        (read, failure) ->
-                                failure == null
-                                        && read.isPresent()
-                                        && read.get()
-                                                .request()
-                                                .aggregateId()
-                                                .equals(prepared.fence().aggregateId())
-                                        && read.get().request().aggregateGeneration()
-                                                == prepared.fence().aggregateGeneration()
-                                        && Arrays.equals(
-                                                read.get().request().inventoryDigest(),
-                                                prepared.inventoryDigest()));
+                .read(prepared.request().representative().authorityKey(), cancellation)
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
+                                    || !ZLinkAuthorityRelocation.matchCommitAttempt(
+                                                    snapshot.relocation(),
+                                                    prepared.fence().aggregateId(),
+                                                    prepared.request().targetAttemptGeneration())
+                                            .accepts(true)) {
+                                return CompletableFuture.completedFuture(false);
+                            }
+                            return authorityStore
+                                    .readAggregateProgress(prepared.fence(), cancellation)
+                                    .thenApply(
+                                            progress ->
+                                                    progress.isPresent()
+                                                            && Arrays.equals(
+                                                                    progress.get()
+                                                                            .request()
+                                                                            .inventoryDigest(),
+                                                                    prepared.inventoryDigest()));
+                        })
+                .exceptionally(failure -> false);
     }
 
     private CompletionStage<Boolean> abortAfterAmbiguousPrepare(ZLinkAggregateFence fence) {
@@ -1560,6 +1645,12 @@ public final class ZLinkAggregateRelocationCoordinator {
             }
         }
 
+        Participant representative() {
+            return participants.get(
+                    ZLinkAggregatePrepareRequest.representativeIndex(
+                            participants, Participant::authorityKey));
+        }
+
         @Override
         public byte[] root() {
             return root.clone();
@@ -1581,14 +1672,15 @@ public final class ZLinkAggregateRelocationCoordinator {
             ZLinkAggregateFence fence,
             Request request,
             byte[] inventoryDigest,
-            ZLinkAuthoritySnapshot standaloneAuthority) {
+            ZLinkAuthoritySnapshot representativeAuthority) {
         public Prepared(ZLinkAggregateFence fence, Request request, byte[] inventoryDigest) {
             this(fence, request, inventoryDigest, null);
         }
 
         public String expectedStoreVersion(String authorityKey) {
-            if (markerless()) {
-                return standaloneAuthority.storeVersion();
+            if (representativeAuthority != null
+                    && request.representative().authorityKey().equals(authorityKey)) {
+                return representativeAuthority.storeVersion();
             }
             return request.participants().stream()
                     .filter(participant -> participant.authorityKey().equals(authorityKey))
@@ -1598,7 +1690,7 @@ public final class ZLinkAggregateRelocationCoordinator {
         }
 
         private boolean markerless() {
-            return standaloneAuthority != null;
+            return representativeAuthority != null && representativeAuthority.isMarkerlessActor();
         }
 
         public Prepared {
@@ -1847,6 +1939,8 @@ public final class ZLinkAggregateRelocationCoordinator {
     private CompletionStage<Map<String, Long>> readPublishedOwnerGenerations(
             Prepared prepared, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(cancellation, "cancellation");
+        var fence = prepared.fence();
+        var targetOwner = prepared.request().targetOwner();
         Map<String, Long> generations = new LinkedHashMap<>();
         CompletionStage<Void> reads = CompletableFuture.completedFuture(null);
         for (Participant participant : prepared.request().participants()) {
@@ -1870,12 +1964,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                                 .authorityOwnerGeneration())
                                                                 || !snapshot.ownerId()
                                                                         .equals(
-                                                                                prepared.request()
-                                                                                        .targetOwner()
+                                                                                targetOwner
                                                                                         .ownerId())
                                                                 || snapshot.ownerLeaseGeneration()
-                                                                        != prepared.request()
-                                                                                .targetOwner()
+                                                                        != targetOwner
                                                                                 .leaseGeneration()) {
                                                             return failed(
                                                                     new RelocationDataLostException(
@@ -1890,26 +1982,25 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                 ZLinkAuthorityRelocation
                                                                         .publication(
                                                                                 snapshot,
-                                                                                prepared.fence()
+                                                                                fence
                                                                                         .aggregateGeneration());
-                                                        if (payload == null
-                                                                || !payload.aggregateId()
-                                                                        .equals(
-                                                                                prepared.fence()
-                                                                                        .aggregateId())
-                                                                || payload.aggregateGeneration()
-                                                                        != prepared.fence()
-                                                                                .aggregateGeneration()
-                                                                || !payload.targetOwnerId()
-                                                                        .equals(
-                                                                                prepared.request()
-                                                                                        .targetOwner()
-                                                                                        .ownerId())
-                                                                || payload
-                                                                                .targetOwnerLeaseGeneration()
-                                                                        != prepared.request()
-                                                                                .targetOwner()
-                                                                                .leaseGeneration()) {
+                                                        // The committed aggregate remains the
+                                                        // proof after its relocation slot is
+                                                        // cleared.
+                                                        if (payload != null
+                                                                && payload.aggregateId()
+                                                                        .equals(fence.aggregateId())
+                                                                && (payload.aggregateGeneration()
+                                                                                != fence
+                                                                                        .aggregateGeneration()
+                                                                        || !payload.targetOwnerId()
+                                                                                .equals(
+                                                                                        targetOwner
+                                                                                                .ownerId())
+                                                                        || payload
+                                                                                        .targetOwnerLeaseGeneration()
+                                                                                != targetOwner
+                                                                                        .leaseGeneration())) {
                                                             return failed(
                                                                     new RelocationDataLostException(
                                                                             "committed relocation"

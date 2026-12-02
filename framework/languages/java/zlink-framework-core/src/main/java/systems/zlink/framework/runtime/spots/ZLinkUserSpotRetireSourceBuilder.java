@@ -17,7 +17,6 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactory
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityGenerationTransition;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -483,15 +482,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                         sourceInventory.spot().key(),
                         fence,
                         target.applicationVersion(),
-                        snapshot ->
-                                ZLinkAggregateRelocationCoordinator.projectAuthorityPayload(
-                                        snapshot.payload(),
-                                        new ZLinkMeshNodeDescriptorKey(
-                                                target.meshName(), target.rid()),
-                                        target.lifecycleGeneration(),
-                                        new ZLinkLocationOwnerToken(
-                                                target.ownerId(), target.leaseGeneration()),
-                                        ZLinkAuthorityGenerationTransition.NEW_OWNER),
+                        ZLinkAuthoritySnapshot::payload,
                         cancellation)
                 .thenCompose(
                         ignored ->
@@ -552,6 +543,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                                 .spot()
                                                                                 .snapshot()
                                                                                 .authorityOwnerGeneration(),
+                                                                        target.applicationVersion(),
                                                                         inventory,
                                                                         bindings);
                                                 //  The aggregate payload lives only in source
@@ -596,83 +588,74 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 false));
                                 return failed(cause);
                             }
-                            //  §8.1: restore the source before command 44 abort.
-                            CompletionStage<Void> release =
-                                    coordinator
-                                            .abortSourceProgress(
-                                                    phaseParticipants.getFirst(),
-                                                    aggregateId,
-                                                    admission
-                                                            .inventory()
-                                                            .spot()
-                                                            .snapshot()
-                                                            .ownerId(),
-                                                    admission
-                                                            .inventory()
-                                                            .spot()
-                                                            .snapshot()
-                                                            .ownerLeaseGeneration(),
-                                                    () -> false)
-                                            .thenCompose(ignored -> barrier.abortAsync(seal))
-                                            .thenAccept(
-                                                    aborted -> {
-                                                        if (!aborted) {
-                                                            throw new IllegalStateException(
-                                                                    "source relocation barrier was"
-                                                                            + " lost during abort");
-                                                        }
-                                                    })
-                                            .thenCompose(
-                                                    ignored ->
-                                                            coordinator.clearSourceProgress(
-                                                                    phaseParticipants.getFirst(),
-                                                                    fence,
-                                                                    admission
-                                                                            .inventory()
-                                                                            .spot()
-                                                                            .snapshot()
-                                                                            .ownerId(),
-                                                                    admission
-                                                                            .inventory()
-                                                                            .spot()
-                                                                            .snapshot()
-                                                                            .ownerLeaseGeneration(),
-                                                                    () -> false))
-                                            .thenCompose(
-                                                    ignored ->
-                                                            abortSessionRoutes(
-                                                                    barrier.telemetryHost(),
-                                                                    sessionSealer,
-                                                                    sealedSessions.get()));
-                            return release.handle((ignored, releaseFailure) -> releaseFailure)
-                                    .thenCompose(
-                                            releaseFailure -> {
-                                                if (releaseFailure != null) {
-                                                    cause.addSuppressed(
-                                                            unwrapCompletion(releaseFailure));
-                                                    rememberUnresolved(
-                                                            unresolved,
-                                                            new UnresolvedPreparation(
-                                                                    admission
-                                                                            .inventory()
-                                                                            .spot()
-                                                                            .id(),
-                                                                    barrier,
-                                                                    seal,
-                                                                    sealedSessions.get(),
-                                                                    true));
-                                                    return failed(new SourceReleaseFailure(cause));
+                            var primary = phaseParticipants.getFirst();
+                            var source = sourceInventory.spot().snapshot();
+                            return coordinator
+                                    .abortSourceProgress(
+                                            primary,
+                                            aggregateId,
+                                            source.ownerId(),
+                                            source.ownerLeaseGeneration(),
+                                            () -> false)
+                                    .thenCompose(ignored -> barrier.abortAsync(seal))
+                                    .thenAccept(
+                                            aborted -> {
+                                                if (!aborted) {
+                                                    throw new IllegalStateException(
+                                                            "source relocation barrier was lost"
+                                                                    + " during abort");
                                                 }
+                                            })
+                                    .exceptionallyCompose(
+                                            releaseFailure -> {
+                                                cause.addSuppressed(
+                                                        unwrapCompletion(releaseFailure));
+                                                rememberUnresolved(
+                                                        unresolved,
+                                                        new UnresolvedPreparation(
+                                                                sourceInventory.spot().id(),
+                                                                barrier,
+                                                                seal,
+                                                                sealedSessions.get(),
+                                                                true));
+                                                return failed(new SourceReleaseFailure(cause));
+                                            })
+                                    .thenCompose(
+                                            ignored -> {
                                                 if (relocationReplies != null) {
-                                                    admission
-                                                            .inventory()
+                                                    sourceInventory
                                                             .actorIds()
                                                             .forEach(
                                                                     relocationReplies
                                                                             ::resumeActorTimersAfterRelocationAbort);
                                                 }
-                                                return failed(cause);
-                                            });
+                                                return abortSessionRoutes(
+                                                                barrier.telemetryHost(),
+                                                                sessionSealer,
+                                                                sealedSessions.get())
+                                                        .thenCompose(
+                                                                sent ->
+                                                                        coordinator
+                                                                                .clearSourceProgress(
+                                                                                        primary,
+                                                                                        fence,
+                                                                                        source
+                                                                                                .ownerId(),
+                                                                                        source
+                                                                                                .ownerLeaseGeneration(),
+                                                                                        () ->
+                                                                                                false))
+                                                        .exceptionallyCompose(
+                                                                cleanupFailure -> {
+                                                                    cause.addSuppressed(
+                                                                            unwrapCompletion(
+                                                                                    cleanupFailure));
+                                                                    return failed(
+                                                                            new SourceReleaseFailure(
+                                                                                    cause));
+                                                                });
+                                            })
+                                    .thenCompose(ignored -> failed(cause));
                         });
     }
 
@@ -1680,10 +1663,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
             } catch (RuntimeException failure) {
                 return failed(failure);
             }
-            //  Contract order: Aborted record, staged payload discard, queue
-            //  restore, then terminal progress removal while the lanes are
-            //  still paused. Lane resume is the last observable step. Command 44
-            //  abort follows the source restore (Session-Actor binding §8.1).
+            // The Aborted fence precedes source restoration. Command 44 and
+            // timer resume precede progress removal (Location Runtime §9.4).
             var spot = captured.inventory().spot();
             var source = spot.snapshot();
             var primary =
@@ -1777,19 +1758,19 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             })
                     .thenCompose(
                             ignored ->
+                                    abortSessionRoutes(
+                                            metrics.telemetryHost(),
+                                            sessionSealer,
+                                            sealedSessionRoutes))
+                    .thenCompose(
+                            ignored ->
                                     coordinator.clearSourceProgress(
                                             primary,
                                             ZLinkAggregateFence.markerlessRelocation(
                                                     stageRequest.fence().aggregateId()),
                                             source.ownerId(),
                                             source.ownerLeaseGeneration(),
-                                            () -> false))
-                    .thenCompose(
-                            ignored ->
-                                    abortSessionRoutes(
-                                            metrics.telemetryHost(),
-                                            sessionSealer,
-                                            sealedSessionRoutes));
+                                            () -> false));
         }
 
         CompletionStage<Void> discardInitialAfterCommit() {

@@ -259,7 +259,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         targetAttemptGeneration,
                         storeParticipants,
                         ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, participants),
+                                finalEnvelope, aggregateId, 5, 1, participants),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(

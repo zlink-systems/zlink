@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -11,6 +12,8 @@ internal static class ZLinkAggregateInventory
     private const int MaxTreeLevels = 32;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    internal static readonly ReadOnlyMemory<byte> NoMembershipMutation = "[]"u8.ToArray();
+
     // Record properties are declared in RFC 8785 order. All numeric fields are Int32.
     internal sealed record Entry(
         string AuthorityKey,
@@ -19,7 +22,14 @@ internal static class ZLinkAggregateInventory
         int Index,
         string MembershipMutationSha256,
         string OwnerTransition
-    );
+    )
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal ZLinkAuthorityGenerationTransition Transition =>
+            OwnerTransition == "newOwner"
+                ? ZLinkAuthorityGenerationTransition.NewOwner
+                : ZLinkAuthorityGenerationTransition.Preserve;
+    }
 
     private sealed record Reference(
         int EntryCount,
@@ -65,6 +75,123 @@ internal static class ZLinkAggregateInventory
         AggregateOwner TargetOwner
     );
 
+    internal static Aggregate Describe(ZLinkAggregatePrepareRequest request, string digest) =>
+        Describe(
+            new(request.AggregateId, request.AggregateGeneration),
+            "preparing",
+            request.Participants.Count,
+            digest,
+            request.TargetDescriptor,
+            request.TargetDescriptorLifecycleGeneration,
+            request.Capacity,
+            request.TargetOwner
+        );
+
+    internal static Aggregate DecodeAggregate(
+        string prefix,
+        ZLinkStoreKey key,
+        ReadOnlyMemory<byte> bytes
+    )
+    {
+        try
+        {
+            var aggregate = Decode<Aggregate>(bytes);
+            if (
+                aggregate.AggregateId is null
+                || aggregate.AggregateGeneration is null
+                || aggregate.State is not ("preparing" or "prepared" or "committed" or "aborted")
+                || aggregate.ParticipantCount < 0
+                || !IsHash(aggregate.InventoryDigestSha256)
+                || aggregate.TargetOwner is null
+                || string.IsNullOrEmpty(aggregate.TargetOwner.OwnerId)
+                || aggregate.TargetOwner.OwnerLeaseGeneration is null
+                || aggregate.TargetDescriptor is null
+                || string.IsNullOrEmpty(aggregate.TargetDescriptor.MeshName)
+                || aggregate.TargetDescriptor.RoutingIdHex is null
+                || aggregate.TargetDescriptorLifecycleGeneration is null
+                || aggregate.Capacity is null
+                || aggregate.Capacity.Actors < 0
+                || aggregate.Capacity.Spots < 0
+                || aggregate.Capacity.SpotType
+                    is { Count: <= 0 }
+                        or { ObjectKind: null }
+                        or { StableType: null or "" }
+            )
+                throw DataLost(key);
+            var fence = Fence(aggregate);
+            var request = ToRequest(aggregate, []);
+            if (
+                fence.AggregateId == Guid.Empty
+                || AggregateKey(prefix, fence) != key
+                || aggregate.TargetDescriptor.RoutingIdHex != request.TargetDescriptor.Rid.ToHex()
+            )
+                throw DataLost(key);
+            return aggregate;
+        }
+        catch (Exception error)
+            when (error
+                    is JsonException
+                        or FormatException
+                        or ArgumentException
+                        or InvalidOperationException
+                        or InvalidDataException
+                        or OverflowException
+            )
+        {
+            throw DataLost(key);
+        }
+    }
+
+    internal static bool SameAggregateRequest(Aggregate actual, Aggregate expected) =>
+        actual with { State = expected.State } == expected;
+
+    internal static ZLinkAggregateFence Fence(Aggregate aggregate) =>
+        new(Guid.ParseExact(aggregate.AggregateId, "D"), Generation(aggregate.AggregateGeneration));
+
+    private static ulong Generation(string text)
+    {
+        var value = ulong.Parse(text, NumberStyles.None, CultureInfo.InvariantCulture);
+        return value != 0 && value.ToString(CultureInfo.InvariantCulture) == text
+            ? value
+            : throw new FormatException("Invalid aggregate generation.");
+    }
+
+    internal static ZLinkAggregatePrepareRequest ToRequest(
+        Aggregate aggregate,
+        IReadOnlyList<ZLinkAggregateParticipant> participants
+    ) =>
+        new(
+            Fence(aggregate).AggregateId,
+            Generation(aggregate.AggregateGeneration),
+            participants,
+            Convert.FromHexString(aggregate.InventoryDigestSha256),
+            new(
+                aggregate.TargetDescriptor.MeshName,
+                RoutingId.FromHex(aggregate.TargetDescriptor.RoutingIdHex)
+            ),
+            Generation(aggregate.TargetDescriptorLifecycleGeneration),
+            new(
+                aggregate.Capacity.Actors,
+                aggregate.Capacity.Spots,
+                aggregate.Capacity.SpotType is { } spot
+                    ? new(
+                        spot.ObjectKind switch
+                        {
+                            "userSpot" => ZLinkPlacementObjectKind.UserSpot,
+                            "instanceSpot" => ZLinkPlacementObjectKind.InstanceSpot,
+                            _ => throw new FormatException("Invalid aggregate spot type."),
+                        },
+                        spot.StableType,
+                        spot.Count
+                    )
+                    : null
+            ),
+            new(
+                aggregate.TargetOwner.OwnerId,
+                checked((long)Generation(aggregate.TargetOwner.OwnerLeaseGeneration))
+            )
+        );
+
     internal sealed record AggregateCapacity(int Actors, AggregateSpotType? SpotType, int Spots);
 
     internal sealed record AggregateSpotType(int Count, string ObjectKind, string StableType);
@@ -75,10 +202,12 @@ internal static class ZLinkAggregateInventory
 
     internal static ZLinkAggregateFence RelocationFence(Guid relocationId) => new(relocationId, 1);
 
+    internal static string AggregatePrefix(string prefix) => prefix + "aggregate:";
+
     internal static ZLinkStoreKey AggregateKey(string prefix, ZLinkAggregateFence fence) =>
         new(
             FormattableString.Invariant(
-                $"{prefix}aggregate:{fence.AggregateId:D}:{fence.AggregateGeneration}"
+                $"{AggregatePrefix(prefix)}{fence.AggregateId:D}:{fence.AggregateGeneration}"
             )
         );
 
@@ -127,7 +256,7 @@ internal static class ZLinkAggregateInventory
     internal static ZLinkStoreKey RootKey(string prefix, ZLinkAggregateFence fence) =>
         new(KeyPrefix(prefix, fence) + "root");
 
-    private static string KeyPrefix(string prefix, ZLinkAggregateFence fence) =>
+    internal static string KeyPrefix(string prefix, ZLinkAggregateFence fence) =>
         FormattableString.Invariant(
             $"{prefix}aggregate-inventory:{fence.AggregateId:D}:{fence.AggregateGeneration}:"
         );
@@ -149,6 +278,22 @@ internal static class ZLinkAggregateInventory
             KeyPrefix(prefix, fence)
                 + FormattableString.Invariant($"participant:{index}:")
                 + (membership ? "membershipMutation" : "authorityPayload")
+        );
+
+    internal static Participant[] PreparePublication(
+        IReadOnlyList<ZLinkAggregateParticipant> participants
+    ) =>
+        Prepare(
+            participants
+                .Select(static participant =>
+                    participant.MembershipMutation.IsEmpty
+                        ? participant with
+                        {
+                            MembershipMutation = NoMembershipMutation,
+                        }
+                        : participant
+                )
+                .ToArray()
         );
 
     private static Participant[] Prepare(IReadOnlyList<ZLinkAggregateParticipant> participants) =>
@@ -188,6 +333,33 @@ internal static class ZLinkAggregateInventory
                 }
             )
             .ToArray();
+
+    internal static string Plan(IReadOnlyList<ZLinkAggregateParticipant> participants) =>
+        PlanPrepared(Prepare(participants)).Digest;
+
+    internal sealed class PlanData
+    {
+        private readonly Tree _tree;
+        private readonly IReadOnlyList<Participant> _participants;
+
+        internal PlanData(IReadOnlyList<Participant> participants)
+        {
+            _participants = participants;
+            _tree = Build(participants.Select(static participant => participant.Entry).ToArray());
+        }
+
+        internal string Digest => _tree.Root.DigestSha256;
+
+        internal ValueTask SealAsync(
+            IZLinkLocationStore store,
+            string prefix,
+            ZLinkAggregateFence fence,
+            CancellationToken cancellationToken
+        ) => WriteAsync(store, prefix, fence, _tree, _participants, cancellationToken);
+    }
+
+    internal static PlanData PlanPrepared(IReadOnlyList<Participant> participants) =>
+        new(participants);
 
     private static Tree Build(IReadOnlyList<Entry> entries)
     {
@@ -299,15 +471,12 @@ internal static class ZLinkAggregateInventory
             )
         );
 
-    private static IEnumerable<(ZLinkStoreKey Key, ReadOnlyMemory<byte> Bytes)> ChildRecords(
+    private static IEnumerable<(ZLinkStoreKey Key, ReadOnlyMemory<byte> Bytes)> ParticipantRecords(
         string prefix,
         ZLinkAggregateFence fence,
-        Tree tree,
         IReadOnlyList<Participant> participants
     )
     {
-        foreach (var (page, bytes) in tree.Pages)
-            yield return (PageKey(prefix, fence, page.Level, page.Index), bytes);
         foreach (var participant in participants)
         {
             yield return (
@@ -329,11 +498,21 @@ internal static class ZLinkAggregateInventory
         CancellationToken cancellationToken
     )
     {
-        var prepared = Prepare(participants);
-        var tree = Build(prepared.Select(static participant => participant.Entry).ToArray());
-        await WriteAsync(store, prefix, fence, tree, prepared, cancellationToken)
-            .ConfigureAwait(false);
-        return tree.Root.DigestSha256;
+        var plan = PlanPrepared(Prepare(participants));
+        try
+        {
+            await plan.SealAsync(store, prefix, fence, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SealConflictException error)
+        {
+            throw DataLost(error.Key);
+        }
+        return plan.Digest;
+    }
+
+    internal sealed class SealConflictException(ZLinkStoreKey key) : Exception
+    {
+        internal ZLinkStoreKey Key { get; } = key;
     }
 
     private static async ValueTask WriteAsync(
@@ -353,11 +532,17 @@ internal static class ZLinkAggregateInventory
             existingRoot is ZLinkStoreReadResult.Found foundRoot
             && !foundRoot.Value.Bytes.Span.SequenceEqual(rootBytes)
         )
-            throw DataLost(rootKey);
+            throw new SealConflictException(rootKey);
+
+        // Check pages in index order so competing plans cannot interleave writes past
+        // the first page that differs. The page entries fix both participant byte records.
+        foreach (var (page, bytes) in tree.Pages)
+            await PutAsync(PageKey(prefix, fence, page.Level, page.Index), bytes, cancellationToken)
+                .ConfigureAwait(false);
 
         await Parallel
             .ForEachAsync(
-                ChildRecords(prefix, fence, tree, participants),
+                ParticipantRecords(prefix, fence, participants),
                 new ParallelOptions
                 {
                     CancellationToken = cancellationToken,
@@ -378,14 +563,12 @@ internal static class ZLinkAggregateInventory
         {
             if (!alreadySealed)
             {
-                IReadOnlyList<ZLinkStoreCondition> conditions =
-                    key == rootKey
-                        ? [new ZLinkStoreCondition.Missing(rootKey)]
-                        :
-                        [
-                            new ZLinkStoreCondition.Missing(rootKey),
-                            new ZLinkStoreCondition.Missing(key),
-                        ];
+                var conditions = new List<ZLinkStoreCondition>
+                {
+                    new ZLinkStoreCondition.Missing(rootKey),
+                };
+                if (key != rootKey)
+                    conditions.Add(new ZLinkStoreCondition.Missing(key));
                 var write = await store
                     .WriteAsync(
                         new ZLinkStoreWriteRequest(
@@ -399,9 +582,12 @@ internal static class ZLinkAggregateInventory
                     return;
             }
 
-            var existing = await ReadBytesAsync(store, key, token).ConfigureAwait(false);
-            if (!existing.Span.SequenceEqual(bytes.Span))
-                throw DataLost(key);
+            var existing = await store.ReadAsync(key, token).ConfigureAwait(false);
+            if (
+                existing is not ZLinkStoreReadResult.Found found
+                || !found.Value.Bytes.Span.SequenceEqual(bytes.Span)
+            )
+                throw new SealConflictException(key);
         }
     }
 
@@ -479,7 +665,7 @@ internal static class ZLinkAggregateInventory
         return participants;
     }
 
-    private static async ValueTask<IReadOnlyList<Entry>> ReadEntriesAsync(
+    internal static async ValueTask<IReadOnlyList<Entry>> ReadEntriesAsync(
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
@@ -580,7 +766,7 @@ internal static class ZLinkAggregateInventory
         return page;
     }
 
-    private static async ValueTask<Participant> ReadParticipantAsync(
+    internal static async ValueTask<Participant> ReadParticipantAsync(
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
@@ -588,23 +774,43 @@ internal static class ZLinkAggregateInventory
         CancellationToken cancellationToken
     )
     {
-        var payloadKey = ParticipantKey(prefix, fence, entry.Index, false);
-        var mutationKey = ParticipantKey(prefix, fence, entry.Index, true);
-        var payload = await ReadBytesAsync(store, payloadKey, cancellationToken)
+        var payload = await ReadPayloadAsync(
+                store,
+                prefix,
+                fence,
+                entry.Index,
+                entry.AuthorityPayloadSha256,
+                cancellationToken
+            )
             .ConfigureAwait(false);
+        var mutationKey = ParticipantKey(prefix, fence, entry.Index, true);
         var mutation = await ReadBytesAsync(store, mutationKey, cancellationToken)
             .ConfigureAwait(false);
-        if (
-            payload.Length > MaxPageBytes
-            || ZLinkRelocationInventoryHash.Compute(payload.Span) != entry.AuthorityPayloadSha256
-        )
-            throw DataLost(payloadKey);
         if (
             !ValidMembershipMutationLength(mutation.Length)
             || ZLinkRelocationInventoryHash.Compute(mutation.Span) != entry.MembershipMutationSha256
         )
             throw DataLost(mutationKey);
         return new Participant(entry, payload, mutation);
+    }
+
+    internal static async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(
+        IZLinkLocationStore store,
+        string prefix,
+        ZLinkAggregateFence fence,
+        int index,
+        string hash,
+        CancellationToken cancellationToken
+    )
+    {
+        var key = ParticipantKey(prefix, fence, index, false);
+        var payload = await ReadBytesAsync(store, key, cancellationToken).ConfigureAwait(false);
+        if (
+            payload.Length > MaxPageBytes
+            || ZLinkRelocationInventoryHash.Compute(payload.Span) != hash
+        )
+            throw DataLost(key);
+        return payload;
     }
 
     private static bool ValidMembershipMutationLength(int length) =>

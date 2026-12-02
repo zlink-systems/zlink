@@ -73,6 +73,49 @@ binding ratio (%) = binding throughput / C throughput * 100
 
 ### 2.1 Throughput 목표
 
+#### 새 크기 처리량 목표 (2026-12-01 확정)
+
+대표님 2026-11-30·2026-12-01 결정으로 새 크기(§3)의 판정은 이 표를 쓴다. 아래 "최소 기준 / 평균 목표" 표와
+그 예외 설명은 옛 크기 기준 기록으로 남기고 새 크기 판정에는 쓰지 않는다.
+
+- 모든 언어의 비교 기준은 C다. 목표는 C 대비 처리량 비율이다
+- 목표 숫자의 출처: C++, Java, Node, .NET은 각 언어가 같은 호스트·같은 방법으로 실제로 낸 C 대비 비율의 **분류별 평균**을 자기 목표로 쓴다(임의 숫자를 두지 않는다). 2026-11-30에 정한 최소값 방식은 칸 하나의 흔들림이 목표를 정해 2026-12-01 대표님 결정으로 평균으로 바꿨다
+- 같은 목표 숫자를 쓰는 언어: Rust = C++와 같은 목표(GC 없는 네이티브), Go = Java와 같은 목표(GC 있는 관리 런타임), Python = Node와 같은 목표(동적 인터프리터). 비교 기준은 이 경우에도 C다. .NET은 자기 평균을 쓴다
+- 두 구간: **1KiB 이하** = 64·256·1024 칸, **1KiB 초과** = 4096·16384·65536 칸(Multi `STREAM`은 65536만). 분류(단순 one-way·routed one-way·socket request/reply)마다 그 구간에 드는 모든 transport·pattern·크기 칸 비율의 산술평균이다
+- 목표는 평균의 소수점 아래를 버린 정수이고 100%를 넘지 않는다(100% 초과는 100%). 큰 크기에서 C가 그 언어보다 느린 칸이 섞여 평균이 100%를 넘는 경우가 있어서다
+- 판정: 언어의 같은 분류·구간 평균이 목표 이상이면 통과. 줄(transport·pattern) 단위 판정은 하지 않는다
+- `inproc`은 기록하되 평균과 판정에서 뺀다. 처리량이 없는 칸(실패·timeout)은 평균에서 빼고 기록지에 적는다
+- Single 기준값: ulalax-ws1, main `65a82da233`, Core 1.26.0, 칸마다 C 1회 → 언어 1회, 5초, `bindings/tools/baseline_campaign.py`로 측정([측정치·비율](https://zlink-docs.zlink.systems/perf/bindings/2026-11-30-ws1-binding-perf/), #5748)
+- Multi 기준값: 같은 호스트·같은 방법, 2026-12-01, `baseline_campaign.py --suite multi`. 측정 드라이버는 #6333 head `64eb505cfd`(worktree patch)다. 분류는 단순 = `DEALER_DEALER`·`PUBSUB`·`STREAM`, routed = `DEALER_ROUTER_SENDSEND`·`ROUTER_ROUTER_SENDSEND`, request/reply = `DEALER_ROUTER_REQREP`·`ROUTER_ROUTER_REQREP`
+
+Single suite:
+
+| 언어 | 목표 숫자 출처 | 단순 one-way 1KiB 이하 / 1KiB 초과 | routed one-way 1KiB 이하 / 1KiB 초과 | socket request/reply 1KiB 이하 / 1KiB 초과 |
+|------|------|------|------|------|
+| C++ | 자기 평균 | 91% / 99% | 88% / 100% | 90% / 100% |
+| Rust | C++와 같은 목표 | 91% / 99% | 88% / 100% | 90% / 100% |
+| Java | 자기 평균 | 81% / 98% | 81% / 96% | 73% / 99% |
+| Go | Java와 같은 목표 | 81% / 98% | 81% / 96% | 73% / 99% |
+| .NET | 자기 평균 | 74% / 87% | 73% / 98% | 67% / 98% |
+| Node | 자기 평균 | 46% / 100% | 29% / 100% | 30% / 100% |
+| Python | Node와 같은 목표 | 46% / 100% | 29% / 100% | 30% / 100% |
+
+Multi suite:
+
+| 언어 | 목표 숫자 출처 | 단순 one-way 1KiB 이하 / 1KiB 초과 | routed one-way 1KiB 이하 / 1KiB 초과 | socket request/reply 1KiB 이하 / 1KiB 초과 |
+|------|------|------|------|------|
+| C++ | 자기 평균 | 86% / 100% | 79% / 89% | 83% / 92% |
+| Rust | C++와 같은 목표 | 86% / 100% | 79% / 89% | 83% / 92% |
+| Java | 자기 평균 | 66% / 84% | 38% / 100% | 86% / 100% |
+| Go | Java와 같은 목표 | 66% / 84% | 38% / 100% | 86% / 100% |
+| .NET | 자기 평균 | 62% / 82% | 49% / 94% | 62% / 100% |
+| Node | 자기 평균 | 38% / 55% | 16% / 85% | 41% / 81% |
+| Python | Node와 같은 목표 | 38% / 55% | 16% / 85% | 41% / 81% |
+
+.NET Single `PUBSUB`는 b80에서 큰 크기가 낮았다(`ipc` 64KiB 23.7%). 원인은 runner 측정 방식이었고 #6360으로 고쳤다. 2026-12-01 ws1 재측정(main `f23e469621`, PUBSUB 36칸)은 1KiB 이하 75.6%, 1KiB 초과 94.7%로 .NET 단순 one-way 목표(74% / 87%)를 넘는다. C++·Java·Node·.NET을 다시 재면 이 표도 같은 방법으로 다시 계산한다.
+
+#### 옛 크기 목표 (기록)
+
 > **주의 — 2026-08-23/24 realignment 이전 historical thresholds**
 >
 > 이 절의 표와 예외 설명에 인용한 historical numbers(과거 p10·하위 25% 경계값·중앙값·
@@ -222,6 +265,10 @@ block copy 후보도 최종 5회에서 악화돼 제거했으므로 `ROUTER_ROUT
 후보로 기록한다.
 
 ### 2.2 Latency 목표
+
+**새 크기 (2026-11-30 확정):** 평균 latency는 목표에서 뺀다. 같은 칸의 기준값(§2.1 새 크기 기준값
+측정) 대비 2배를 넘으면 회귀로 보고한다. 한 칸 값이 크게 흔들리는 transport·pattern은 그 줄 6칸의
+중앙값으로 본다. 아래 상한과 예외 표는 옛 크기 기준 기록이다.
 
 크기별 목표 비율 숫자는 유지한다. Single 크기 변경으로 기존 131072B 전용 예외 셀은 새 크기 기준 재설정 대기이며, 새 크기의 C 기준값 측정 뒤 재설정한다.
 

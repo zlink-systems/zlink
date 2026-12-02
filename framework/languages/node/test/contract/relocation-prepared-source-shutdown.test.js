@@ -153,12 +153,18 @@ test(
     ]);
     const record = async (rowKey) =>
       JSON.parse(Buffer.from((await provider.read(rowKey)).value.bytes).toString());
-    const capacityKey = { value: `zlink:v11:capacity:${mesh}:${targetRid}` };
+    const capacity = async (state) => {
+      const ridHex = Buffer.from(targetRid).toString('hex');
+      const row = await provider.read({
+        value: `zlink:v12:capacity\0${mesh}\0${ridHex}\0spots\0${state}`
+      });
+      return row.kind === 'missing' ? '0' : Buffer.from(row.value.bytes).toString();
+    };
     const before = await reader.readAuthority(key);
     assert.equal(before.kind, 'snapshot');
     assert.equal(before.relocation.phase, 'prepared');
     assert.equal((await record(markerKey)).state, 'prepared');
-    assert.equal((await record(capacityKey)).pending.spots, 1);
+    assert.equal(await capacity('pending'), '1');
 
     const shutdown = await source.host.shutdown({ deadlineMs: 1500 });
     assert.equal(
@@ -166,9 +172,15 @@ test(
       framework.ZLinkFrameworkTerminationOutcome.Stopped,
       require('node:util').inspect(shutdown)
     );
-    assert.equal((await record(markerKey)).state, 'aborted');
-    assert.equal((await record(capacityKey)).pending.spots, 0);
-    assert.equal((await record(capacityKey)).active.spots, 0);
+    assert.equal((await provider.read(markerKey)).kind, 'missing');
+    const inventory = await provider.scan({
+      prefix: `zlink:v11:aggregate-inventory:${markerKey.value.slice('zlink:v11:aggregate:'.length)}:`,
+      limit: 100
+    });
+    assert.equal(inventory.kind, 'page');
+    assert.deepEqual(inventory.value.items, []);
+    assert.equal(await capacity('pending'), '0');
+    assert.equal(await capacity('active'), '0');
     assert.equal(preserved.kind, 'snapshot');
     assert.equal(preserved.relocation.phase, 'aborted');
     assert.notDeepEqual(preserved.storeVersion, before.storeVersion);

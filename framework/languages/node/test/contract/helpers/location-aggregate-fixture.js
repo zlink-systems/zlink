@@ -3,6 +3,12 @@ const framework = require('../../../packages/framework/dist');
 const {
   encodeAuthorityKey
 } = require('../../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  SHA256_DIGEST_BYTES
+} = require('../../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 function aggregateDescriptor(target, limit) {
   return {
@@ -47,20 +53,13 @@ function aggregateDescriptor(target, limit) {
   };
 }
 
-async function createReadyUserSpot(repository, spotId, target) {
-  const capacity = userSpotCapacity(1);
-  const reserved = await repository.reserve({
-    key: { kind: 'user_spot', globalId: spotId },
-    intent: {
-      stableType: 'lobby',
-      requestContentReference: `request:${spotId}`,
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
-    },
-    target,
-    creatingPayload: Buffer.from(`creating-${spotId}`),
-    capacity
-  });
+async function createReadyUserSpot(
+  repository,
+  spotId,
+  target,
+  readyPayload = Buffer.from(`ready-${spotId}`)
+) {
+  const reserved = await repository.reserve(userSpotReserveRequest(spotId, target));
   assert.equal(reserved.kind, 'reserved');
   if (reserved.kind !== 'reserved') throw new Error('reservation failed');
   const committed = await repository.commit({
@@ -68,11 +67,26 @@ async function createReadyUserSpot(repository, spotId, target) {
     reservationId: reserved.reservationId,
     expectedStoreVersion: reserved.creating.storeVersion.value,
     target,
-    readyPayload: Buffer.from(`ready-${spotId}`)
+    readyPayload
   });
   assert.equal(committed.kind, 'committed');
   if (committed.kind !== 'committed') throw new Error('commit failed');
   return committed.ready;
+}
+
+function userSpotReserveRequest(spotId, target) {
+  return {
+    key: { kind: 'user_spot', globalId: spotId },
+    intent: {
+      stableType: 'lobby',
+      requestContentReference: `request:${spotId}`,
+      requestSha256: Buffer.alloc(SHA256_DIGEST_BYTES, 1),
+      requestEncodedSize: 16n
+    },
+    target,
+    creatingPayload: Buffer.from(`creating-${spotId}`),
+    capacity: userSpotCapacity(1)
+  };
 }
 
 function aggregateRequest(
@@ -91,7 +105,16 @@ function aggregateRequest(
         authorityKey: encodeAuthorityKey('user_spot', spotId),
         expectedStoreVersion: snapshot.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from(`relocated-${spotId}`),
+        authorityPayload: encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: snapshot.allocation.stableType,
+          spotId,
+          ownerId: snapshot.ownerId,
+          ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+          ownerMeshName: snapshot.allocation.descriptor.meshName,
+          ownerNodeRid: snapshot.allocation.descriptor.rid,
+          ownerNodeGeneration: snapshot.allocation.descriptorLifecycleGeneration
+        }),
         membershipMutation: Buffer.from(`membership-${spotId}`)
       };
     })
@@ -124,6 +147,7 @@ function userSpotCapacity(count) {
 
 module.exports = {
   aggregateDescriptor,
+  userSpotReserveRequest,
   aggregateRequest,
   createReadyUserSpot,
   userSpotCapacity

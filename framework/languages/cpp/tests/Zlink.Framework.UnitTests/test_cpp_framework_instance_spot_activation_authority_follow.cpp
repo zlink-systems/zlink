@@ -45,6 +45,134 @@ using namespace framework_instance_spot_activation_fixture;
 
 namespace
 {
+struct creation_gate_t
+{
+    void enter ()
+    {
+        std::unique_lock lock (mutex);
+        entered = true;
+        changed.notify_all ();
+        changed.wait (lock, [&] { return released; });
+    }
+
+    bool wait_until_entered (std::chrono::steady_clock::time_point deadline)
+    {
+        std::unique_lock lock (mutex);
+        return changed.wait_until (lock, deadline, [&] { return entered; });
+    }
+
+    void release ()
+    {
+        {
+            std::lock_guard lock (mutex);
+            released = true;
+        }
+        changed.notify_all ();
+    }
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered = false;
+    bool released = false;
+};
+
+class gated_instance_spot_t final : public zlink::framework::instance_spot_t
+{
+  public:
+    gated_instance_spot_t (zlink::framework::instance_spot_context_t context,
+                           std::shared_ptr<creation_gate_t> gate,
+                           std::atomic_int &initializations,
+                           std::atomic_int &received_events) :
+        _context (std::move (context)), _received_events (received_events)
+    {
+        ++initializations;
+        gate->enter ();
+    }
+
+    zlink::framework::instance_spot_context_t &context () noexcept override { return _context; }
+    const zlink::framework::instance_spot_context_t &context () const noexcept override
+    {
+        return _context;
+    }
+    void configure () override
+    {
+        _context.handlers ().add_handler<&gated_instance_spot_t::on_event> ();
+        _context.handlers ().add_handler<&gated_instance_spot_t::on_request> ();
+    }
+    void on_event (const traced_event_t &event) { _received_events.fetch_add (event.value); }
+
+    framework_instance_spot_activation_fixture::traced_reply_t
+    on_request (const framework_instance_spot_activation_fixture::traced_request_t &request)
+    {
+        return {request.value + 1};
+    }
+
+  private:
+    zlink::framework::instance_spot_context_t _context;
+    std::atomic_int &_received_events;
+};
+
+class creating_repository_t final
+    : public zlink::framework::runtime::in_memory_location_repository_t
+{
+  public:
+    creating_repository_t (std::string version,
+                           std::uint64_t generation,
+                           std::string rid,
+                           std::uint64_t lifecycle)
+    {
+        using namespace std::chrono_literals;
+        namespace fw = zlink::framework;
+        const auto owner = std::get<fw::owner_lease_claimed_t> (
+                             claim_owner_lease ("creation-owner", 30s).result ().value ())
+                             .token;
+        const fw::mesh_node_descriptor_t target{.mesh_name = "gamequest",
+                                                .rid = zlink::routing_id_t::from (rid),
+                                                .lifecycle_generation = lifecycle,
+                                                .descriptor_revision = 1,
+                                                .endpoint = "tcp://127.0.0.1:7101",
+                                                .application_version = 1,
+                                                .object_role = fw::object_role_t::server,
+                                                .state = fw::framework_runtime_state_t::serving,
+                                                .security_identity = rid,
+                                                .owner_id = owner.owner_id,
+                                                .lease_generation = owner.lease_generation};
+        EXPECT_EQ (fw::location_write_status_t::stored,
+                   update_mesh_node (target, fw::location_write_intent_t::new_claim)
+                     .result ()
+                     .value ()
+                     .status);
+        _snapshot.store_version = std::move (version);
+        _snapshot.object_generation = generation;
+        _snapshot.authority_owner_generation = 4;
+        _snapshot.owner = owner;
+        _snapshot.allocation.state = fw::placement_allocation_state_t::reserved;
+        _snapshot.allocation.object_kind = fw::placement_object_kind_t::instance_spot;
+        _snapshot.allocation.stable_type = "player-quest";
+        _snapshot.allocation.target = {target.mesh_name, fw::node_rid_t::from_string (rid),
+                                       lifecycle, owner};
+        _snapshot.payload = fw::runtime::encode_instance_spot_authority_payload (
+          {.state = fw::runtime::instance_spot_authority_state_t::cold_activating,
+           .stable_type = _snapshot.allocation.stable_type,
+           .spot_id = "player-alice",
+           .owner_id = owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+           .mesh_name = target.mesh_name,
+           .node_rid = _snapshot.allocation.target.node_rid,
+           .node_generation = lifecycle});
+        _snapshot.pending_creation.emplace ().reservation_id = "creation-attempt";
+    }
+
+    zlink::framework::task_t<zlink::framework::authority_read_result_t>
+    read_authority_core (zlink::framework::authority_key_t, std::stop_token = {}) override
+    {
+        co_return _snapshot;
+    }
+
+  private:
+    zlink::framework::authority_snapshot_t _snapshot;
+};
+
 // Spot address messaging §9: authority following stays within one logical request.
 TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
 {
@@ -54,35 +182,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
     const auto root = zlink::framework::test::repository_root ();
     std::ifstream input (root / "framework/runtime/conformance/spot-close-v1.json");
     const auto fixture = nlohmann::json::parse (input);
-    class creating_repository_t final : public fw::runtime::in_memory_location_repository_t
-    {
-      public:
-        fw::task_t<fw::authority_read_result_t> read_authority_core (fw::authority_key_t,
-                                                                     std::stop_token = {}) override
-        {
-            fw::authority_snapshot_t snapshot;
-            snapshot.store_version = "same-attempt";
-            snapshot.object_generation = 3;
-            snapshot.authority_owner_generation = 4;
-            snapshot.owner = {"owner", 1};
-            snapshot.payload = fw::runtime::encode_instance_spot_authority_payload (
-              {.state = fw::runtime::instance_spot_authority_state_t::cold_activating,
-               .stable_type = "player-quest",
-               .spot_id = "player-alice",
-               .owner_id = "owner",
-               .owner_lease_generation = 1,
-               .mesh_name = "gamequest",
-               .node_rid = fw::node_rid_t::from_string ("new-owner"),
-               .node_generation = 3});
-            snapshot.allocation.state = fw::placement_allocation_state_t::reserved;
-            snapshot.allocation.object_kind = fw::placement_object_kind_t::instance_spot;
-            snapshot.allocation.stable_type = "player-quest";
-            snapshot.allocation.target = {"gamequest", fw::node_rid_t::from_string ("new-owner"), 3,
-                                          snapshot.owner};
-            snapshot.pending_creation.emplace ().reservation_id = "same-attempt";
-            co_return snapshot;
-        }
-    };
     class authority_resolver_t final : public fw::runtime::spot_address_resolver_t
     {
       public:
@@ -91,7 +190,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
         {
             ++reads;
             if (reads > 1 && creating) {
-                creating_repository_t repository;
+                creating_repository_t repository ("same-attempt", 3, "new-owner", 3);
                 fw::runtime::store_location_resolvers_t resolver (repository);
                 co_return co_await resolver.resolve_spot_address ({}, "player-alice", true);
             }
@@ -191,6 +290,241 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
                 EXPECT_EQ (1, attempts);
         }
     }
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, ResolverPreservesPendingCreationAuthority)
+{
+    namespace fw = zlink::framework;
+    creating_repository_t repository ("creating-version", 17, "creation-owner", 29);
+
+    fw::runtime::store_location_resolvers_t resolver (repository);
+    const auto address = resolver.resolve_spot_address ({}, "player-alice", true).result ();
+    ASSERT_TRUE (address);
+    ASSERT_TRUE (address.value ());
+    EXPECT_EQ ("creating-version", address.value ()->store_version);
+    EXPECT_EQ ("player-quest", address.value ()->stable_type);
+    EXPECT_EQ (fw::runtime::user_spot_authority_state_t::creating,
+               address.value ()->authority_state);
+    EXPECT_EQ (zlink::routing_id_t::from ("creation-owner"), address.value ()->node_rid);
+    EXPECT_EQ (29u, address.value ()->node_generation);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcrossObjectServers)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto gate_a = std::make_shared<creation_gate_t> ();
+    auto gate_b = std::make_shared<creation_gate_t> ();
+    std::atomic_int initializations_a{0};
+    std::atomic_int initializations_b{0};
+    std::atomic_int received_events{0};
+    const auto make_app = [&] (std::string routing_id, const auto &gate, auto &initializations) {
+        auto app = fw::app_t::create ();
+        app.logging ().use_file (routing_id + ".flow").set_min_level (fw::log_level_t::debug);
+        auto &options = app.add_zlink_framework ();
+        options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().polling_interval = 5ms;
+        options.add_location_store (store);
+        options.add_relocation_store (
+          std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        auto mesh = options.add_route_mesh ("creating-follow");
+        mesh.set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (routing_id))
+          .listen ("tcp://127.0.0.1:0")
+          .set_default_request_timeout (500ms)
+          .add_instance_spot_factory<gated_instance_spot_t> (
+            "gated-player",
+            [gate, &initializations, &received_events] (fw::instance_spot_context_t context) {
+                return std::make_shared<gated_instance_spot_t> (std::move (context), gate,
+                                                                initializations, received_events);
+            },
+            [] (auto &factory) { factory.disable_relocation (); });
+        return app;
+    };
+    auto app_a = make_app ("creating-follow-a", gate_a, initializations_a);
+    auto app_b = make_app ("creating-follow-b", gate_b, initializations_b);
+    char command[] = "creating-follow";
+    char *argv[] = {command};
+    int exit_a = -1;
+    int exit_b = -1;
+    std::thread host_a ([&] { exit_a = app_a.run (1, argv); });
+    std::thread host_b ([&] { exit_b = app_b.run (1, argv); });
+    auto cleanup = std::unique_ptr<void, std::function<void (void *)>> (
+      reinterpret_cast<void *> (1), [&] (void *) {
+          gate_a->release ();
+          gate_b->release ();
+          app_a.stop ();
+          app_b.stop ();
+          host_a.join ();
+          host_b.join ();
+      });
+    const auto ready_deadline = std::chrono::steady_clock::now () + 5s;
+    while ((!app_a.is_ready () || !app_b.is_ready ())
+           && std::chrono::steady_clock::now () < ready_deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (app_a.is_ready ());
+    ASSERT_TRUE (app_b.is_ready ());
+    auto provider_a = app_a.advanced ().services ().build_provider ();
+    auto provider_b = app_b.advanced ().services ().build_provider ();
+    auto &client_a = provider_a.get_required<fw::route_client_t> ();
+    auto &client_b = provider_b.get_required<fw::route_client_t> ();
+    auto first = std::async (std::launch::async, [&] {
+        return client_a.request_to_spot ("same-attempt", traced_request_t{8})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .timeout (5s)
+          .async<traced_reply_t> ()
+          .result_for (6s);
+    });
+    const auto gate_deadline = std::chrono::steady_clock::now () + 5s;
+    bool entered_a = false;
+    bool entered_b = false;
+    while (std::chrono::steady_clock::now () < gate_deadline) {
+        entered_a = gate_a->wait_until_entered (std::chrono::steady_clock::now ());
+        entered_b = gate_b->wait_until_entered (std::chrono::steady_clock::now ());
+        if (entered_a || entered_b)
+            break;
+        std::this_thread::yield ();
+    }
+    ASSERT_NE (entered_a, entered_b);
+    auto second = std::async (std::launch::async, [&] {
+        auto &client = entered_a ? client_b : client_a;
+        return client.request_to_spot ("same-attempt", traced_request_t{8})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .timeout (5s)
+          .async<traced_reply_t> ()
+          .result_for (6s);
+    });
+    const auto second_read_deadline = std::chrono::steady_clock::now () + 1s;
+    while (second.wait_for (0ms) == std::future_status::timeout
+           && std::chrono::steady_clock::now () < second_read_deadline)
+        std::this_thread::yield ();
+    auto request_deadline = std::async (std::launch::async, [&] {
+        auto &client = entered_a ? client_b : client_a;
+        return client.request_to_spot ("same-attempt", traced_request_t{8})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .timeout (150ms)
+          .async<traced_reply_t> ()
+          .result_for (2s);
+    });
+    const auto request_result = request_deadline.get ();
+    ASSERT_TRUE (request_result.has_value ());
+    ASSERT_FALSE (*request_result);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, request_result->error_kind ());
+    auto send_deadline = std::async (std::launch::async, [&] {
+        auto &client = entered_a ? client_b : client_a;
+        return client.send_to_spot ("same-attempt", traced_event_t{1})
+          .instance_spot ("gated-player")
+          .in_mesh ("creating-follow")
+          .async ()
+          .result_for (2s);
+    });
+    EXPECT_EQ (std::future_status::timeout, send_deadline.wait_for (650ms));
+    gate_a->release ();
+    gate_b->release ();
+    const auto send_result = send_deadline.get ();
+    ASSERT_TRUE (send_result.has_value ());
+    ASSERT_TRUE (*send_result) << (send_result->error () ? send_result->error ()->what () : "");
+    const auto first_result = first.get ();
+    const auto second_result = second.get ();
+    ASSERT_TRUE (first_result.has_value ());
+    ASSERT_TRUE (*first_result) << (first_result->error () ? first_result->error ()->what () : "");
+    ASSERT_TRUE (second_result.has_value ());
+    ASSERT_TRUE (*second_result) << (second_result->error () ? second_result->error ()->what ()
+                                                             : "");
+    EXPECT_EQ (9, first_result->value ().value);
+    EXPECT_EQ (9, second_result->value ().value);
+    EXPECT_EQ (1, initializations_a + initializations_b);
+
+    // Publish the old reservations after startup so the source sees them before
+    // a startup scan can reclaim them.
+    fw::runtime::provider_location_repository_t repository (*store);
+    const auto owner =
+      std::get<fw::owner_lease_claimed_t> (
+        repository.claim_owner_lease ("ended-creation-owner", 60s).result ().value ())
+        .token;
+    fw::mesh_node_descriptor_t old;
+    old.mesh_name = "creating-follow";
+    old.rid = zlink::routing_id_t::from ("ended-creation-target");
+    old.lifecycle_generation = 1;
+    old.descriptor_revision = 1;
+    old.endpoint = "tcp://127.0.0.1:7101";
+    old.security_identity = "ended-creation-target";
+    old.owner_id = owner.owner_id;
+    old.lease_generation = owner.lease_generation;
+    old.object_role = fw::object_role_t::server;
+    old.state = fw::framework_runtime_state_t::serving;
+    old.object_capabilities.push_back ({fw::placement_object_kind_t::instance_spot, "gated-player",
+                                        fw::maintenance_policy_kind_t::disabled, false, 2});
+    old.capacity.spot_types.push_back (
+      {fw::placement_object_kind_t::instance_spot, "gated-player", {0, 0, 2}});
+    ASSERT_EQ (fw::location_write_status_t::stored,
+               repository.update_mesh_node (old, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    for (const auto *id : {"ended-request", "ended-send"}) {
+        fw::object_reserve_request_t reserve;
+        reserve.key = {fw::placement_object_kind_t::instance_spot, id};
+        reserve.intent.stable_type = "gated-player";
+        reserve.target = {old.mesh_name, fw::node_rid_t::from_string (old.rid.to_string ()),
+                          old.lifecycle_generation, owner};
+        reserve.capacity_bundle = {
+          0, 1,
+          fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "gated-player",
+                                         1}};
+        ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (
+          repository.reserve (reserve).result ().value ()));
+    }
+    ASSERT_TRUE (std::holds_alternative<fw::owner_lease_released_t> (
+      repository.release_owner_lease (owner).result ().value ()));
+
+    auto ended_request = client_a.request_to_spot ("ended-request", traced_request_t{10})
+                           .instance_spot ("gated-player")
+                           .in_mesh ("creating-follow")
+                           .timeout (5s)
+                           .async<traced_reply_t> ();
+    auto ended_send = client_a.send_to_spot ("ended-send", traced_event_t{2})
+                        .instance_spot ("gated-player")
+                        .in_mesh ("creating-follow")
+                        .async ();
+    const auto ended_reply = ended_request.result_for (6s);
+    const auto ended_submission = ended_send.result_for (1s);
+    EXPECT_TRUE (ended_reply && *ended_reply)
+      << (ended_reply && ended_reply->error () ? ended_reply->error ()->what () : "");
+    if (ended_reply && *ended_reply)
+        EXPECT_EQ (11, ended_reply->value ().value);
+    EXPECT_TRUE (ended_submission && *ended_submission)
+      << (ended_submission && ended_submission->error () ? ended_submission->error ()->what ()
+                                                         : "send did not complete");
+
+    for (const auto *id : {"ended-request", "ended-send"}) {
+        SCOPED_TRACE (id);
+        const auto deadline = std::chrono::steady_clock::now () + 2s;
+        const auto key = fw::runtime::spot_authority_key (id);
+        for (;;) {
+            const auto read = repository.read_authority (key).result ().value ();
+            const auto *snapshot = std::get_if<fw::authority_snapshot_t> (&read);
+            if (snapshot && snapshot->allocation.state == fw::placement_allocation_state_t::active
+                && (std::string_view (id) != "ended-send" || received_events >= 3)) {
+                EXPECT_NE (owner.owner_id, snapshot->owner.owner_id);
+                EXPECT_GT (snapshot->object_generation, 1u);
+                break;
+            }
+            if (std::chrono::steady_clock::now () >= deadline) {
+                ADD_FAILURE () << "target activation did not finish";
+                break;
+            }
+            std::this_thread::sleep_for (5ms);
+        }
+    }
+    EXPECT_EQ (3, initializations_a + initializations_b);
+    EXPECT_EQ (3, received_events.load ());
 }
 
 // Spot address messaging §5: a request completes terminal-once. A fence refusal

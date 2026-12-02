@@ -262,7 +262,8 @@ serializes the relay, it inserts a one-way cutover control as `[send]` after eve
 message accepted so far. Cutover tells the target that **all pre-boundary relay has been
 sent, so it may proceed with the Location Store owner CAS, queue merge, and application
 dispatch opening**. The cutover control carries the `RelocationId`, the count of relay
-records sent before the boundary, and the CRC-32C checksum of that whole relay. The
+records sent before the boundary, and the CRC-32C checksum of that whole relay (the checksum input is defined by the
+[wire protocol CRC-32C convention](../02-channel-transport/06-wire-protocol.en.md#crc-32c-convention-and-capability)). The
 target sends no cutover reply. New messages keep arriving while this control is being
 sent, but they enter the post-boundary span, so cutover doesn't wait for mailbox drain.
 
@@ -298,11 +299,14 @@ match, the target proceeds with CAS and queue opening.
 The end of the cutover wait never permits CAS or application dispatch without verified cutover. The target records a `cutover_timeout` Warning. A late or duplicate cutover does not change the authority approved by the Store.
 
 **Target staging before a verified cutover ends with whichever is settled first: a confirmed source `Preserve`, expiry of the target lease, the target host's shutdown [admission seal](../00-foundation/02-glossary.en.md#admission-seal), or the [Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage) discard record of the target User Spot; the staging is then discarded.** The order of the shutdown seal or discard record and cutover verification is settled once, at the execution boundary that owns that target attempt. If the seal or discard record is settled first, the same attempt does not start a Restore, cutover acceptance, or CAS afterwards. The [Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage) latch delivers the discard record to the attempts that Spot accepted. If the discard record is settled before the relay-ready reply reaches the accepted state, the target sends an explicit failure reply (`Unavailable`) as in §4.3, and the source follows the explicit-failure restore path of §4.3 and §9. If cutover verification is settled first, neither shutdown nor discard discards that attempt, and the CAS result follows [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received). After the relay-ready reply reaches the accepted state, or on a path whose result is unknown, the source does not resume before `Preserve` succeeds in either case.
+For an Actor Join, the result kind of a Restore that arrives after this discard follows [Spot and Actor model §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node).
 
 The source can still receive a message that arrives late at the old address after this
 boundary. Before owner change it relays it to the temporary queue; after owner change it
 delivers it through the path by which the previous owner forwards it to the new owner on
 its behalf, [Message Follow](../00-foundation/02-glossary.en.md#message-follow) (§10).
+
+A Ready Instance Spot `send` or `request` (command 39) takes the same path. When the source relays it before owner change, it leaves the operation ID, reply route, metadata and deadline unchanged and sends command 39 as received to the target attempt over the same TCP connection as the boundary and cutover. Only the destination node RID and node generation change, and no new command or field is added. The target applies the temporary queue check of [Spot model §3.1](../03-spot-actor/01-spot-model.en.md#31-during-relocation-the-temporary-queue-is-checked-first) to this message too and puts it in the queue before the owner lookup. A message of this kind that arrives after the boundary is not counted in the record count or checksum of the pre-boundary relay.
 
 When the source lease expires, the source stops dispatch for that unit and discards retained work. Each
 pending request without an observed terminal receives `Unavailable` once on its original reply route,

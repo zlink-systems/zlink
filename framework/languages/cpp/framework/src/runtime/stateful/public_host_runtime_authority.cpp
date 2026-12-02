@@ -1832,16 +1832,18 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                                              "Instance Spot activation target stopped");
             const auto found = _instance_spot_activation_admissions.find (spot_id);
             const auto pending = found != _instance_spot_activation_admissions.end ()
-                                 && !found->second->admission.task ().await_ready ();
+                                 && !found->second->creation_outcome ().task ().await_ready ();
             if (owned_command->activation.target.authority_owner_generation != 0 && !pending)
                 return std::shared_ptr<instance_activation_operation_t>{};
             operation = std::make_shared<instance_activation_operation_t> ();
+            if (pending)
+                operation->joined_creation.emplace ();
             auto previous =
               std::exchange (_instance_spot_activation_admissions[spot_id], operation);
             if (pending)
                 previous_admission =
                   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> (
-                    previous, &previous->admission);
+                    previous, &previous->creation_outcome ());
             return previous;
         });
     }
@@ -1881,11 +1883,24 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
       operation, &operation->admission);
     auto deadline = std::make_shared<detail::deadline_state_t> ();
     auto observed = [] (task_t<instance_activation_admission_t> admitted,
-                        std::shared_ptr<detail::deadline_state_t> deadline, auto record_activation,
-                        auto deliver_terminal) -> task_t<void> {
+                        std::shared_ptr<detail::deadline_state_t> deadline,
+                        std::shared_ptr<instance_activation_operation_t> operation,
+                        std::shared_ptr<task_completion_source_t<instance_activation_admission_t>>
+                          previous_admission,
+                        auto record_activation, auto deliver_terminal) -> task_t<void> {
         const auto result = co_await runtime::await_result (std::move (admitted));
         deadline->cancelled.store (true, std::memory_order_release);
         detail::deadline_scheduler_t::instance ().wake ();
+        if (previous_admission) {
+            // The next waiter enters after this operation's admission settles. It
+            // inherits the creator's result and command. A participant's refusal
+            // or deadline belongs to that participant's reply.
+            auto previous = previous_admission->task ();
+            detail::observe_task_terminal (
+              previous, [operation] (const result_t<instance_activation_admission_t> &creation) {
+                  operation->creation_outcome ().complete (creation);
+              });
+        }
         if (result && std::holds_alternative<instance_activation_ready_t> (result.value ())) {
             record_activation ({});
             co_return;
@@ -1904,7 +1919,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         }
         record_activation (terminal);
         deliver_terminal (std::move (terminal));
-    }(admission->task (), deadline, record_activation, deliver_terminal);
+    }(admission->task (), deadline, operation, previous_admission, record_activation,
+                                                                       deliver_terminal);
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
         auto completed = admission->task ();
@@ -1955,13 +1971,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
   std::shared_ptr<protocol::instance_activation_recovery_t> owned_command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
-  std::function<void (instance_spot_activation_result_t)> done,
+  std::function<void (instance_spot_activation_result_t)> reply_terminal,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission)
 {
     auto lifetime = shared_from_this ();
-    std::shared_ptr<const protocol::instance_activation_recovery_t> admission_command =
-      owned_command;
     auto &request = owned_command->activation;
     std::shared_ptr<location_repository_t> store;
     std::shared_ptr<stateful::relocation_store_port_t> instance_relocations;
@@ -1976,11 +1990,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     const auto registered_metric = _instance_admission_metrics.find (request.target.stable_type);
     const auto instance_metric =
       registered_metric == _instance_admission_metrics.end () ? nullptr : registered_metric->second;
-    const auto finish_admission = [admission] (instance_activation_admission_t result) {
-        if (admission)
-            admission->complete (
-              result_t<instance_activation_admission_t>::success (std::move (result)));
-    };
     const auto accepted_activation = [admission] {
         if (!admission)
             return true;
@@ -1990,12 +1999,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                  detail::task_result_access_t::read (completed).value ());
     };
     const auto accept_activation =
-      [admission, admission_command] (const authority_snapshot_t &ready) -> std::function<void ()> {
+      [admission, owned_command] (const authority_snapshot_t &ready) -> std::function<void ()> {
         if (!admission)
             return [] {};
-        return [admission, admission_command, ready] {
+        return [admission, owned_command, ready] {
             if (admission->complete (result_t<instance_activation_admission_t>::success (
-                  instance_activation_ready_t{ready, admission_command})))
+                  instance_activation_ready_t{ready, owned_command})))
                 return;
             const auto terminal = detail::task_result_access_t::read (admission->task ());
             terminal.value ();
@@ -2007,12 +2016,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                   failure->terminal_result, failure->failure_code, "Instance Spot activation");
             }
         };
-    };
-    const auto reply_terminal = [done,
-                                 finish_admission] (instance_spot_activation_result_t result) {
-        if (result.terminal_result != 0)
-            finish_admission (result);
-        done (std::move (result));
     };
     const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
     if (!store || !instance_relocations || !instance_materializer || !instance_owner) {
@@ -2302,10 +2305,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                   });
                 co_return true;
             }
-            // Local Creating work is joined through its target admission owner.
-            // An authority without that owner cannot authorize a second local Reserve.
-            reject_activation ();
-            co_return true;
+            // Local Creating work joins through the admission owner. Reserve
+            // decides whether a stored reservation from another attempt can be released.
+            co_return false;
         }
     };
     const auto join_existing =
@@ -2325,7 +2327,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         }
         const auto &ready = std::get<instance_activation_ready_t> (admitted);
         validate_retransmission (*ready.command);
-        admission_command = ready.command;
         current = ready.snapshot;
         if (!(co_await join_existing (current, decode_current_authority (current))))
             reject_activation ();
@@ -3069,6 +3070,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const relocation_attempt_key_t key{cutover->relocation.high,
                                                    cutover->relocation.low,
                                                    cutover->target_attempt_generation};
+                std::shared_ptr<std::vector<store_put_t>> replies;
+                location_owner_token_t writer;
                 std::optional<std::vector<
                   std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>>
                   verified;
@@ -3099,16 +3102,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto count = cutover->boundary_record_count;
                     bool matches = count <= batch.size ();
                     if (matches) {
-                        stateful::relocation_crc32c_accumulator_t accumulator;
+                        stateful::relocation_boundary_checksum_t accumulator;
                         for (auto record = batch.end () - static_cast<std::ptrdiff_t> (count);
                              record != batch.end (); ++record)
-                            accumulator.update (
-                              protocol::encode_relocation_control (std::get<1> (*record)));
+                            accumulator.add (std::get<1> (*record));
                         matches = accumulator.value () == cutover->boundary_checksum_crc32c;
                     }
                     if (matches) {
                         found->second.phase = relocation_target_phase_t::cutover_received;
-                        lower_relocation_next_due_on_lane (relocation_due_now);
+                        set_relocation_finalize_at_on_lane (
+                          found->second, std::chrono::steady_clock::time_point::max ());
+                        replies = found->second.replies;
+                        const auto &target = found->second.prepare.target;
+                        writer = {target.target_owner_id,
+                                  static_cast<std::int64_t> (target.target_owner_lease_generation)};
                         verified.emplace (std::make_move_iterator (
                                             batch.end () - static_cast<std::ptrdiff_t> (count)),
                                           std::make_move_iterator (batch.end ()));
@@ -3124,10 +3131,19 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 });
                 if (verified) {
                     bool staged = true;
-                    for (const auto &[target, data, participant_id] : *verified)
-                        if (staged)
-                            staged =
-                              co_await stage_relocation_record (target, data, participant_id);
+                    try {
+                        for (const auto &[target, data, participant_id] : *verified) {
+                            if (!co_await stage_relocation_record (target, data, participant_id,
+                                                                   writer, *replies)) {
+                                staged = false;
+                                break;
+                            }
+                        }
+                    }
+                    catch (...) {
+                        _options.mesh.runtime_failures->report (std::current_exception ());
+                        staged = false;
+                    }
                     co_await _relocation_session_terminal_lane.run_task ([&] {
                         const auto found = _relocation_target_attempts.find (key);
                         if (found == _relocation_target_attempts.end ())

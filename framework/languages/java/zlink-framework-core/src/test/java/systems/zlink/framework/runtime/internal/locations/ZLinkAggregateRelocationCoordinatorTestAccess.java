@@ -122,6 +122,12 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         handler(coordinator).standaloneCommit = Objects.requireNonNull(interceptor, "interceptor");
     }
 
+    public static void interceptPrepare(
+            ZLinkAggregateRelocationCoordinator coordinator,
+            java.util.function.Supplier<CompletionStage<ZLinkAggregatePrepareResult>> prepare) {
+        handler(coordinator).prepare = Objects.requireNonNull(prepare, "prepare");
+    }
+
     public static void interceptCommit(
             ZLinkAggregateRelocationCoordinator coordinator,
             AggregateCommitInterceptor interceptor) {
@@ -150,10 +156,7 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
     @FunctionalInterface
     public interface AggregateCommitInterceptor {
         CompletionStage<ZLinkAggregateCommitResult> commit(
-                ZLinkLocationRepository repository,
-                ZLinkAggregateFence fence,
-                List<ZLinkRelocationReplyRow> acceptedReplies,
-                ZLinkStoreCancellation cancellation);
+                java.util.function.Supplier<CompletionStage<ZLinkAggregateCommitResult>> submit);
     }
 
     @FunctionalInterface
@@ -168,6 +171,8 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
         private final ZLinkLocationRepository delegate;
         private volatile CommitInterceptor standaloneCommit;
         private volatile AggregateCommitInterceptor commit;
+        private volatile java.util.function.Supplier<CompletionStage<ZLinkAggregatePrepareResult>>
+                prepare;
 
         private volatile ReadInterceptor read;
 
@@ -187,13 +192,21 @@ public final class ZLinkAggregateRelocationCoordinatorTestAccess {
                         (ZLinkAuthorityNewOwner) arguments[2],
                         (ZLinkStoreCancellation) arguments[3]);
             }
+            var prepareInterceptor = prepare;
+            if (prepareInterceptor != null && method.getName().equals("prepareAggregate")) {
+                return prepareInterceptor.get();
+            }
             var current = commit;
             if (current != null && method.getName().equals("commitAggregate")) {
                 return current.commit(
-                        delegate,
-                        (ZLinkAggregateFence) arguments[0],
-                        (List<ZLinkRelocationReplyRow>) arguments[1],
-                        (ZLinkStoreCancellation) arguments[2]);
+                        () ->
+                                delegate.commitAggregate(
+                                        (ZLinkAggregateFence) arguments[0],
+                                        (List<ZLinkRelocationReplyRow>) arguments[1],
+                                        (ZLinkStoreCancellation) arguments[2],
+                                        (String) arguments[3],
+                                        (long) arguments[4],
+                                        (String) arguments[5]));
             }
             var readInterceptor = read;
             if (readInterceptor != null && method.getName().equals("read")) {

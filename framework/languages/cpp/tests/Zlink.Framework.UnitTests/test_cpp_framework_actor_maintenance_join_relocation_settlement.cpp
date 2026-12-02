@@ -35,6 +35,15 @@ namespace zlink::framework::test::actor_maintenance_join
 {
 using zlink::framework::test::begin_reserved_object;
 
+TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
+{
+    const auto explicit_not_found = fw::detail::classify_remote_actor_join_target_failure (
+      fw::runtime::protocol::framework_error_code::spotRouteNotFound);
+    EXPECT_EQ (explicit_not_found, fw::framework_error_kind_t::not_found);
+    EXPECT_EQ (fw::detail::classify_remote_actor_join_target_failure (std::nullopt),
+               fw::framework_error_kind_t::internal_failure);
+}
+
 TEST (ActorMaintenanceJoin, ActiveInventoryExcludesCreatingRecoveringAndFinalizedSource)
 {
     namespace stateful = fw::runtime::stateful;
@@ -234,6 +243,7 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     using published = fw::runtime::stateful::authority_publish_result_t;
     using reference = fw::runtime::stateful::authority_relocation_reference_t;
     using digest = fw::runtime::stateful::inventory_digest_t;
+    using actor_spot = fw::runtime::stateful::actor_relocation_spot_t;
 
   public:
     join_settlement_authority_t (fw::location_repository_t &repository,
@@ -246,10 +256,16 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
                           const fence &value,
                           const std::string &target_node_id,
                           std::uint64_t target_node_generation,
-                          std::uint64_t application_version) override
+                          std::uint64_t application_version,
+                          const std::optional<actor_spot> &spot) override
     {
         return _inner.begin_source_capture (participants, value, target_node_id,
-                                            target_node_generation, application_version);
+                                            target_node_generation, application_version, spot);
+    }
+    fw::task_t<void> verify_actor_target_inventory (
+      const object &source, const fw::runtime::protocol::relocation_prepare_t &prepare) override
+    {
+        return _inner.verify_actor_target_inventory (source, prepare);
     }
     fw::task_t<bool> capture_source (const object &primary,
                                      const std::string &preparing_version) override
@@ -287,16 +303,18 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
                        std::string relocation_reference,
                        std::uint32_t checksum,
                        digest inventory,
-                       std::vector<std::byte> payload,
                        std::string version,
                        fw::runtime::protocol::relocation_id_t relocation,
                        fw::location_owner_token_t source_owner,
-                       const fw::runtime::protocol::relocation_prepare_t *prepare) override
+                       const fw::runtime::protocol::relocation_prepare_t *prepare,
+                       const std::optional<actor_spot> &spot,
+                       std::vector<std::byte> payload,
+                       std::span<const zlink::framework::store_put_t> replies) override
     {
         return _inner.publish (source, target, std::move (owner), std::move (placement),
                                std::move (relocation_reference), checksum, inventory,
-                               std::move (payload), std::move (version), relocation,
-                               std::move (source_owner), prepare);
+                               std::move (version), relocation, std::move (source_owner), prepare,
+                               spot, std::move (payload), replies);
     }
     bool finish_relocation (const object &target,
                             const fw::runtime::protocol::relocation_prepare_t &prepare) override
@@ -307,35 +325,11 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     {
         return _inner.read (type, key);
     }
-    published publish_completion (kind type,
-                                  const std::string &key,
-                                  const std::string &version,
-                                  std::uint64_t generation,
-                                  std::string relocation_reference,
-                                  std::uint32_t checksum) override
+    fw::runtime::relocation_completion::repository_t *relocation_replies () noexcept override
     {
-        return _inner.publish_completion (type, key, version, generation,
-                                          std::move (relocation_reference), checksum);
+        return _inner.relocation_replies ();
     }
-    published replace_completion (kind type,
-                                  const std::string &key,
-                                  std::uint64_t generation,
-                                  const std::string &previous,
-                                  std::uint32_t previous_checksum,
-                                  std::string relocation_reference,
-                                  std::uint32_t checksum) override
-    {
-        return _inner.replace_completion (type, key, generation, previous, previous_checksum,
-                                          std::move (relocation_reference), checksum);
-    }
-    bool release_completion (kind type,
-                             const std::string &key,
-                             std::uint64_t generation,
-                             const std::string &relocation_reference,
-                             std::uint32_t checksum) override
-    {
-        return _inner.release_completion (type, key, generation, relocation_reference, checksum);
-    }
+
 
   private:
     fw::runtime::stateful::public_authority_store_adapter_t _inner;

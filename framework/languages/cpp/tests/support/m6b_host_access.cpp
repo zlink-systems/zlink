@@ -64,7 +64,8 @@ bool public_host_runtime_test_access_t::restore_saved (
   const protocol::relocation_prepare_t &prepare,
   std::vector<stateful::frozen_object_state_t> frozen,
   std::vector<stateful::object_ref_t> targets,
-  const stateful::relocation_restore_identity_t &identity)
+  const stateful::relocation_restore_identity_t &identity,
+  location_store_t &store)
 {
     auto pending = std::make_shared<public_host_runtime_t::pending_relocation_assembly_t> (
       public_host_runtime_t::pending_relocation_assembly_t{
@@ -88,7 +89,15 @@ bool public_host_runtime_test_access_t::restore_saved (
                                           saved.owner.object_generation,
                                           saved.owner.authority_owner_generation});
     }
-    return host.restore_relocation_assembly (pending, staging).result ().value ();
+    const auto spot = staging->targets.empty ()
+                        ? std::nullopt
+                        : host.actor_relocation_target_spot (staging->targets.front (), prepare);
+    if (!host.restore_relocation_assembly (pending, staging, spot).result ().value ())
+        return false;
+    store_write_request_t batch;
+    relocation_completion::append_accepted (batch, *staging->replies);
+    return std::holds_alternative<store_write_applied_t> (
+      store.write (std::move (batch)).result ().value ());
 }
 
 bool public_host_runtime_test_access_t::complete_saved (
@@ -100,6 +109,17 @@ bool public_host_runtime_test_access_t::complete_saved (
     return claim.first == stateful::stateful_error_t::none && claim.second
            && host._stateful_dispatch->complete (*claim.second, reply)
                 == stateful::stateful_error_t::none;
+}
+
+bool public_host_runtime_test_access_t::register_relocation_completion (
+  public_host_runtime_t &host,
+  relocation_completion::row_t identity,
+  const protocol::request_source_fence_t &source,
+  protocol::reply_relay_t relay,
+  const std::optional<protocol::application_payload_t> &reply)
+{
+    return host.register_relocation_completion (std::move (identity), source, std::move (relay),
+                                                reply);
 }
 
 bool public_host_runtime_test_access_t::dispatch_saved (

@@ -18,6 +18,7 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
+#include "runtime/mesh/receive_management_test_probe.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -252,6 +253,10 @@ next_receive_activity_async (std::shared_ptr<detail::mesh_node_runtime_t> node,
                              std::shared_ptr<detail::spot_node_builder_state_t> spot_state,
                              bool include_next_activity)
 {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    if (mesh::receive_management_test_probe)
+        mesh::receive_management_test_probe->started ();
+#endif
     detail::spot_node_runtime_t maintenance (std::move (spot_state));
     const auto management_next =
       co_await maintenance.advance_management_async (include_next_activity);
@@ -260,6 +265,10 @@ next_receive_activity_async (std::shared_ptr<detail::mesh_node_runtime_t> node,
     auto [local_pending, next] = co_await node->native_node ().next_dispatch_activity_async ();
     if (management_next && (!next || *management_next < *next))
         next = management_next;
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    if (mesh::receive_management_test_probe)
+        co_await mesh::receive_management_test_probe->calculated (next);
+#endif
     co_return receive_activity_t{local_pending, next};
 }
 
@@ -292,7 +301,10 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         node (std::move (node)),
         registration (std::move (registration)),
         receive_permit (std::move (receive_permit)),
-        supply (host._application_jobs, [node = this->node] { node->signal_dispatch_activity (); })
+        supply (host._application_jobs, [weak = this->node->native_node ().weak_from_this ()] {
+            if (const auto native = weak.lock ())
+                native->transport ().wake_activity_waiter ();
+        })
     {
     }
 
@@ -318,18 +330,23 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
     void rotate ()
     {
         auto &application_permit = *receive_permit;
-        auto &mailbox = node->native_node ().transport ().mailbox ();
+        auto &native_node = node->native_node ();
+        auto &transport = native_node.transport ();
+        auto &mailbox = transport.mailbox ();
         const auto observe_management = [&] {
             pending_management->armed = std::make_shared<std::atomic_bool> (false);
             detail::observe_task_completion (
-              pending_management->activity,
-              [node = node, armed = pending_management->armed] (const auto &) {
-                  if (armed->exchange (false, std::memory_order_acq_rel))
-                      node->signal_dispatch_activity ();
+              pending_management->activity, [weak = native_node.weak_from_this (),
+                                             armed = pending_management->armed] (const auto &) {
+                  if (!armed->exchange (false, std::memory_order_acq_rel))
+                      return;
+                  if (const auto native = weak.lock ())
+                      native->transport ().wake_activity_waiter ();
               });
         };
         const auto start_management = [&] (bool include_next_activity) {
             pending_management.emplace (pending_management_t{
+              transport.activity_sequence (),
               next_receive_activity_async (node, registration->spot_state, include_next_activity),
               {},
               !include_next_activity});
@@ -505,6 +522,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         receive_turn.dismiss ();
         application_permit.reset ();
         application_permit_budget.release_without_handler ();
+        readiness.reset ();
         if (count != 0 && pending_management) {
             if (pending_management->armed)
                 pending_management->armed->store (false, std::memory_order_release);
@@ -519,11 +537,6 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         bool local_pending = count != 0;
         std::optional<std::chrono::steady_clock::time_point> next_activity;
         if (count == 0) {
-            if (pending_management->stale && pending_management->activity.await_ready ()) {
-                (void) detail::task_result_access_t::read (pending_management->activity).value ();
-                pending_management.reset ();
-                start_management (true);
-            }
             if (!pending_management->armed)
                 observe_management ();
             if (!pending_management->activity.await_ready ()) {
@@ -533,23 +546,33 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                 pending_management->armed->store (false, std::memory_order_release);
                 const auto activity =
                   detail::task_result_access_t::read (pending_management->activity).value ();
+                const bool stale =
+                  pending_management->stale
+                  || pending_management->activity_sequence != transport.activity_sequence ();
                 pending_management.reset ();
+                // A wake may already have been consumed while management was in flight.
+                if (stale)
+                    return;
                 local_pending = activity.first && accept_application_receive;
                 next_activity = activity.second;
             }
         }
-        readiness.reset ();
         // A pump may consume the wake for supply delivered after this turn's
         // take. Recheck its owner state before waiting for the next rotation.
         if (!local_pending && !ready_batch && !host._stop.load (std::memory_order_acquire)
             && !supply.has_supply ()) {
-            readiness = node->native_node ().wait_for_hosted_dispatch_activity (
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+            if (mesh::receive_management_test_probe)
+                mesh::receive_management_test_probe->waiting (next_activity);
+#endif
+            readiness = native_node.wait_for_hosted_dispatch_activity (
               std::chrono::milliseconds (-1), accept_application_receive, next_activity);
         }
     }
 
     struct pending_management_t
     {
+        std::uint64_t activity_sequence;
         task_t<receive_activity_t> activity;
         std::shared_ptr<std::atomic_bool> armed;
         bool stale = false;
@@ -1117,10 +1140,12 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::vector<stateful::object_ref_t> &targets,
-                const std::function<void ()> &before_actor_join_completion) {
+                const std::function<void ()> &before_actor_join_completion,
+                const std::function<void ()> &actor_join_dispatch_open) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   return detail::spot_node_runtime_t (registration->spot_state)
-                    .commit_relocation_materialization (targets, before_actor_join_completion);
+                    .commit_relocation_materialization (targets, before_actor_join_completion,
+                                                        actor_join_dispatch_open);
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::vector<stateful::object_ref_t> &targets) {

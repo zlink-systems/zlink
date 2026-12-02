@@ -742,6 +742,10 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   the retained store paths below) uses the same CRC-32C (Castagnoli) convention:
   polynomial `0x1EDC6F41`, initial value `0xFFFFFFFF`, reflected input and output, XOR
   output `0xFFFFFFFF`, and `check("123456789") == 0xE3069283`.
+- The input of `boundaryChecksumCrc32c` is the frozen record bytes carried by the command 31
+  `relocationData` messages of the relay batch that the boundary closes, concatenated in the
+  order they were sent. It includes no command header, other field, or wire framing.
+  `boundaryRecordCount` is the number of those records.
 - The wire major is `1` and the required capability is `framework-service-v14` — bumped
   from v13 when the channel envelope header moved from JSON to the protobuf `ChannelHeader`
   (v13 was bumped from v12 for commands 52/53 and the Prepare/Cutover manifest fields). All

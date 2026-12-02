@@ -8,7 +8,21 @@
 
 ## 1. 목표 (template §2)
 
-비율은 같은 Core 1.26.0 runtime의 `bindings/c/perf` 결과 대비 처리량이다(template §2). 값은 `셀 최소 / transport 크기 평균 목표`다.
+**새 크기 목표 (2026-12-01 확정, template §2.1 새 크기 처리량 목표):** Python는 Node와 같은 목표를 쓴다. 목표는 Node가 낸 C 대비 비율의 분류별 평균(소수점 아래 버림, 100% 상한)이다. 비교 기준은 C다. 1KiB 이하 = 64·256·1024 칸, 1KiB 초과 = 4096·16384·65536 칸의 평균이고, 판정은 이 언어의 같은 분류·구간 평균으로 한다. `inproc` 판정 제외. latency는 목표가 아니고 기준값 대비 2배 초과를 회귀로 보고한다(template §2.2).
+
+Single suite:
+
+| 언어 | 목표 숫자 출처 | 단순 one-way 1KiB 이하 / 1KiB 초과 | routed one-way 1KiB 이하 / 1KiB 초과 | socket request/reply 1KiB 이하 / 1KiB 초과 |
+|------|------|------|------|------|
+| Python | Node와 같은 목표 | 46% / 100% | 29% / 100% | 30% / 100% |
+
+Multi suite:
+
+| 언어 | 목표 숫자 출처 | 단순 one-way 1KiB 이하 / 1KiB 초과 | routed one-way 1KiB 이하 / 1KiB 초과 | socket request/reply 1KiB 이하 / 1KiB 초과 |
+|------|------|------|------|------|
+| Python | Node와 같은 목표 | 38% / 55% | 16% / 85% | 41% / 81% |
+
+**옛 크기 목표 (기록):** 비율은 같은 Core 1.26.0 runtime의 `bindings/c/perf` 결과 대비 처리량이다(template §2). 값은 `셀 최소 / transport 크기 평균 목표`다.
 
 | 언어 | 단순 one-way | routed one-way | socket request/reply | multi routed echo |
 | ------ | --------------- | ---------------- | ---------------------- | ------------------- |
@@ -107,56 +121,64 @@ Core 1.26.0에서 병합한 Python 성능 PR(러너 포함):
 상태 값과 기록 방법은 template §8을 따른다. 셀 값은 C 대비 처리량 비율이고, 메모는 `상태 크기평균/latency 크기평균 · 측정 기록`이다.
 
 - perf 경로: `bindings/python/perf`
-- Single 상태: `새 크기(64·256·1024·4096·16384·65536) 미측정. 옛 크기 기록: 7 pattern × 6 transport 측정(p62bpy, main d65ec9d529, C·Python 번갈아 1회). PAIR·PUBSUB 보류(개선 2회 뒤), 나머지 5 pattern 미달(개선 진행 중)`
-- Multi 상태: `미측정`
-- 다음 작업: 미달 셀은 모두 64B~1KiB(셀 최소 35% 미달)와 inproc(크기 평균 14~27%)이다. 언어별 병렬 개선(template §7.4 3)으로 Single 메시지당 고정 비용과 Multi를 진행한다.
+- Single 상태: `새 크기 기준값 측정 끝(b80, ws1 2026-11-30). 판정은 §5.1 분류별 평균표. 미달: 단순 one-way 1KiB 이하·단순 one-way 1KiB 초과·routed one-way 1KiB 이하·routed one-way 1KiB 초과·socket request/reply 1KiB 이하·socket request/reply 1KiB 초과`
+- Multi 상태: `새 크기 기준값 측정 끝(b85, ws1 2026-12-01). 판정은 §5.2 분류별 평균표. 미달: 단순 one-way 1KiB 이하·routed one-way 1KiB 이하·socket request/reply 1KiB 이하·socket request/reply 1KiB 초과`
+- 다음 작업: Single 6개 전부 미달, Multi 미달 4개(§5.2). Multi `PUBSUB` 64B 4칸은 receive drain timeout으로 처리량이 없어 원인을 본다. 소형 메시지 호출 비용 개선(C send builder 빠른 길, 브랜치 perf/python-small-callcost)을 ws1 tcp A/B로 판정한다.
 
 ### 5.1 Single suite
 
+판정(§1 목표, 분류별 평균):
+
+| 분류 | 1KiB 이하 평균 | 1KiB 초과 평균 |
+|------|------|------|
+| 단순 one-way | 17.4% (목표 46%) 미달 | 93.9% (목표 100%) 미달 |
+| routed one-way | 14.5% (목표 29%) 미달 | 89.8% (목표 100%) 미달 |
+| socket request/reply | 6.3% (목표 30%) 미달 | 67.3% (목표 100%) 미달 |
+
 | Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|------|-------|-------|------------------|
-| `tcp` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `inproc` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `PAIR` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `DEALER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `ROUTER_ROUTER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ipc` | `ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
+| `tcp` | `PAIR` | 7.3% | 14.7% | 34.1% | 87.8% | 100.5% | 128.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tcp` | `PUBSUB` | 9.6% | 15.6% | 32.3% | 84.7% | 100.6% | 101.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tcp` | `DEALER_DEALER` | 7.5% | 14.1% | 32.3% | 81.6% | 100.3% | 101.5% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tcp` | `DEALER_ROUTER` | 7.4% | 12.8% | 30.6% | 82.6% | 100.5% | 94.9% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tcp` | `DEALER_ROUTER_REQREP` | 2.0% | 2.9% | 6.8% | 24.6% | 71.2% | 71.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tcp` | `ROUTER_ROUTER` | 6.4% | 12.4% | 18.0% | 44.0% | 106.9% | 102.9% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tcp` | `ROUTER_ROUTER_REQREP` | 2.0% | 2.7% | 6.4% | 28.2% | 75.5% | 72.9% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `PAIR` | 7.9% | 15.2% | 21.5% | 53.8% | 108.1% | 99.3% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `PUBSUB` | 10.2% | 12.9% | 20.7% | 42.4% | 158.5% | 99.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `DEALER_DEALER` | 8.6% | 14.6% | 21.1% | 52.3% | 104.4% | 100.6% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `DEALER_ROUTER` | 7.9% | 13.2% | 20.1% | 51.3% | 107.8% | 100.2% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `DEALER_ROUTER_REQREP` | 9.9% | 16.1% | 4.8% | 52.1% | 86.4% | 79.3% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `ROUTER_ROUTER` | 7.5% | 12.2% | 19.4% | 49.0% | 110.6% | 102.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ws` | `ROUTER_ROUTER_REQREP` | 9.5% | 16.8% | 7.3% | 51.3% | 91.3% | 79.9% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `PAIR` | 8.6% | 15.2% | 27.9% | 75.8% | 100.8% | 100.0% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `PUBSUB` | 9.9% | 14.5% | 25.5% | 70.7% | 99.5% | 98.3% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `DEALER_DEALER` | 7.8% | 14.2% | 26.0% | 77.9% | 100.3% | 99.1% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `DEALER_ROUTER` | 7.3% | 13.5% | 24.8% | 77.5% | 100.7% | 102.2% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `DEALER_ROUTER_REQREP` | 6.0% | 14.5% | 7.3% | 66.3% | 101.2% | 82.5% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `ROUTER_ROUTER` | 7.1% | 12.2% | 24.7% | 73.3% | 102.8% | 99.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `wss` | `ROUTER_ROUTER_REQREP` | 5.7% | 14.0% | 9.3% | 67.5% | 99.1% | 85.2% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `PAIR` | 7.8% | 17.2% | 44.8% | 101.1% | 100.3% | 99.1% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `PUBSUB` | 10.5% | 18.2% | 44.9% | 97.7% | 100.1% | 96.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `DEALER_DEALER` | 8.2% | 16.6% | 42.0% | 99.5% | 100.3% | 101.5% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `DEALER_ROUTER` | 8.0% | 15.0% | 40.4% | 100.5% | 99.9% | 99.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `DEALER_ROUTER_REQREP` | 2.3% | 4.2% | 8.8% | 52.8% | 114.2% | 83.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `ROUTER_ROUTER` | 6.8% | 12.7% | 24.0% | 62.1% | 100.4% | 100.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `tls` | `ROUTER_ROUTER_REQREP` | 2.5% | 4.4% | 6.8% | 52.8% | 95.6% | 84.1% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `PAIR` | 7.2% | 10.7% | 11.3% | 11.4% | 13.2% | 121.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `PUBSUB` | 7.8% | 9.2% | 9.5% | 10.8% | 13.9% | 67.1% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `DEALER_DEALER` | 7.7% | 9.8% | 9.0% | 9.0% | 12.8% | 60.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `DEALER_ROUTER` | 7.4% | 10.0% | 9.7% | 8.4% | 12.7% | 71.5% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `DEALER_ROUTER_REQREP` | 2.5% | 2.5% | 2.5% | 2.7% | 6.2% | 17.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `ROUTER_ROUTER` | 5.9% | 7.3% | 7.3% | 7.5% | 13.3% | 31.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `inproc` | `ROUTER_ROUTER_REQREP` | 2.5% | 2.5% | 2.6% | 2.7% | 5.1% | 17.7% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `PAIR` | 6.5% | 11.4% | 22.4% | 62.9% | 104.1% | 99.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `PUBSUB` | 8.4% | 12.7% | 21.1% | 55.1% | 104.6% | 104.8% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `DEALER_DEALER` | 6.8% | 11.4% | 22.2% | 61.4% | 102.7% | 104.0% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `DEALER_ROUTER` | 6.5% | 10.5% | 20.9% | 58.2% | 101.0% | 104.3% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `DEALER_ROUTER_REQREP` | 1.9% | 2.3% | 4.9% | 16.3% | 48.0% | 61.3% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `ROUTER_ROUTER` | 5.7% | 9.9% | 15.8% | 43.8% | 107.4% | 105.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
+| `ipc` | `ROUTER_ROUTER_REQREP` | 2.0% | 2.4% | 4.1% | 14.6% | 46.9% | 62.4% | b80(ws1 65a82da233, C·언어 번갈아 1회) |
 
 #### 옛 크기(64, 256, 1024, 65536, 131072, 262144) 기록
 
@@ -209,36 +231,44 @@ Core 1.26.0에서 병합한 Python 성능 PR(러너 포함):
 
 ### 5.2 Multi suite
 
+판정(§1 목표, 분류별 평균):
+
+| 분류 | 1KiB 이하 평균 | 1KiB 초과 평균 |
+|------|------|------|
+| 단순 one-way | 13.7% (목표 38%) 미달 | 58.8% (목표 55%) 통과 |
+| routed one-way | 8.8% (목표 16%) 미달 | 90.7% (목표 85%) 통과 |
+| socket request/reply | 14.0% (목표 41%) 미달 | 55.3% (목표 81%) 미달 |
+
 | Transport | Pattern | 64 | 256 | 1024 | 4096 | 16384 | 65536 | 결과 파일 / 메모 |
 |-----------|---------|----|-----|------|------|-------|--------|------------------|
-| `tcp` | `MULTI_DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `MULTI_DEALER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `MULTI_DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `MULTI_ROUTER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `MULTI_ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `MULTI_PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tcp` | `MULTI_STREAM` | 미측정 | 미측정 | 미측정 | 해당 없음 | 해당 없음 | 미측정 |  |
-| `ws` | `MULTI_DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `MULTI_DEALER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `MULTI_DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `MULTI_ROUTER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `MULTI_ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `MULTI_PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `ws` | `MULTI_STREAM` | 미측정 | 미측정 | 미측정 | 해당 없음 | 해당 없음 | 미측정 |  |
-| `wss` | `MULTI_DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `MULTI_DEALER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `MULTI_DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `MULTI_ROUTER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `MULTI_ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `MULTI_PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `wss` | `MULTI_STREAM` | 미측정 | 미측정 | 미측정 | 해당 없음 | 해당 없음 | 미측정 |  |
-| `tls` | `MULTI_DEALER_DEALER` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `MULTI_DEALER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `MULTI_DEALER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `MULTI_ROUTER_ROUTER_SENDSEND` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `MULTI_ROUTER_ROUTER_REQREP` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `MULTI_PUBSUB` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |  |
-| `tls` | `MULTI_STREAM` | 미측정 | 미측정 | 미측정 | 해당 없음 | 해당 없음 | 미측정 |  |
+| `tcp` | `MULTI_DEALER_DEALER` | 3.6% | 5.6% | 6.3% | 14.3% | 45.5% | 47.9% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tcp` | `MULTI_DEALER_ROUTER_SENDSEND` | 6.9% | 6.9% | 7.7% | 15.7% | 51.8% | 138.8% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tcp` | `MULTI_DEALER_ROUTER_REQREP` | 11.9% | 12.4% | 13.7% | 12.1% | 18.1% | 35.4% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tcp` | `MULTI_ROUTER_ROUTER_SENDSEND` | 5.6% | 8.5% | 9.8% | 18.6% | 72.7% | 138.9% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tcp` | `MULTI_ROUTER_ROUTER_REQREP` | 11.9% | 13.1% | 15.0% | 12.5% | 19.8% | 39.5% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tcp` | `MULTI_PUBSUB` | 처리량 없음 | 15.2% | 19.8% | 27.2% | 50.1% | 67.9% | receive drain timeout으로 처리량 없음(평균에서 뺌) · b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tcp` | `MULTI_STREAM` | 12.4% | 11.8% | 11.8% | 해당 없음 | 해당 없음 | 23.8% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_DEALER_DEALER` | 4.5% | 7.9% | 7.3% | 12.3% | 41.2% | 71.9% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_DEALER_ROUTER_SENDSEND` | 6.2% | 6.6% | 7.8% | 20.9% | 63.0% | 199.7% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_DEALER_ROUTER_REQREP` | 12.1% | 12.1% | 16.4% | 38.7% | 92.6% | 149.3% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_ROUTER_ROUTER_SENDSEND` | 6.2% | 9.4% | 10.6% | 28.4% | 66.2% | 165.1% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_ROUTER_ROUTER_REQREP` | 11.6% | 14.0% | 18.4% | 32.8% | 84.4% | 143.9% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_PUBSUB` | 처리량 없음 | 24.0% | 21.2% | 32.0% | 71.0% | 57.8% | receive drain timeout으로 처리량 없음(평균에서 뺌) · b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `ws` | `MULTI_STREAM` | 15.2% | 14.4% | 17.5% | 해당 없음 | 해당 없음 | 103.0% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_DEALER_DEALER` | 4.3% | 6.2% | 7.4% | 21.9% | 82.4% | 129.5% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_DEALER_ROUTER_SENDSEND` | 8.8% | 8.6% | 10.6% | 40.7% | 170.9% | 163.1% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_DEALER_ROUTER_REQREP` | 13.0% | 13.9% | 16.8% | 36.8% | 96.4% | 88.6% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_ROUTER_ROUTER_SENDSEND` | 7.7% | 9.4% | 12.3% | 39.6% | 141.6% | 114.2% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_ROUTER_ROUTER_REQREP` | 12.8% | 14.2% | 18.8% | 34.6% | 88.7% | 97.0% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_PUBSUB` | 처리량 없음 | 21.4% | 23.1% | 28.8% | 59.0% | 92.4% | receive drain timeout으로 처리량 없음(평균에서 뺌) · b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `wss` | `MULTI_STREAM` | 19.2% | 20.4% | 18.5% | 해당 없음 | 해당 없음 | 96.9% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_DEALER_DEALER` | 4.3% | 5.8% | 8.4% | 18.0% | 58.8% | 141.8% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_DEALER_ROUTER_SENDSEND` | 9.2% | 9.4% | 13.0% | 29.8% | 91.0% | 142.6% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_DEALER_ROUTER_REQREP` | 13.9% | 13.8% | 12.9% | 15.1% | 34.0% | 48.1% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_ROUTER_ROUTER_SENDSEND` | 8.5% | 9.9% | 11.3% | 28.7% | 98.6% | 137.5% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_ROUTER_ROUTER_REQREP` | 14.5% | 13.4% | 14.7% | 15.7% | 36.8% | 56.8% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_PUBSUB` | 처리량 없음 | 21.9% | 23.0% | 28.2% | 62.3% | 85.9% | receive drain timeout으로 처리량 없음(평균에서 뺌) · b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
+| `tls` | `MULTI_STREAM` | 18.8% | 18.5% | 19.0% | 해당 없음 | 해당 없음 | 75.6% | b85(ws1 main 5368b8db9d + #6333 head 64eb505cfd worktree patch, C·언어 번갈아 1회) |
 
 #### 옛 Multi 크기(64, 256, 1024, 4096, 65536, 131072) 기록
 

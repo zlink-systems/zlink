@@ -77,8 +77,18 @@ public sealed partial class RelocationRuntimeTests
         StagedAuthorityPublication publication
     )
     {
+        using var stopAfterConfirmation = new CancellationTokenSource();
         var authorityReads = new ConcurrentQueue<ZLinkAuthorityKey>();
-        var authority = new RecordingAuthorityStore { AuthorityReads = authorityReads };
+        var authority = new RecordingAuthorityStore
+        {
+            AuthorityReads = authorityReads,
+            BeforeRead = _ =>
+            {
+                if (publication == StagedAuthorityPublication.Complete && authorityReads.Count == 2)
+                    stopAfterConfirmation.Cancel();
+                return Task.CompletedTask;
+            },
+        };
         var provider = new ZLinkInMemoryProviderLocationStore();
         var leaseStore = new ZLinkProviderLocationRepository(provider);
         var registration = new ZLinkFrameworkRegistration();
@@ -150,7 +160,18 @@ public sealed partial class RelocationRuntimeTests
                     ),
                 },
             };
-            authority.Seed(spot.AuthorityKey, committed);
+            authority.Seed(
+                spot.AuthorityKey,
+                publication == StagedAuthorityPublication.WrongAttempt
+                    ? committed with
+                    {
+                        Relocation = committed.Relocation! with
+                        {
+                            Target = committed.Relocation.Target! with { AttemptGeneration = 1 },
+                        },
+                    }
+                    : committed
+            );
             authority.Seed(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey("outside-stage"),
                 committed
@@ -161,14 +182,6 @@ public sealed partial class RelocationRuntimeTests
                 {
                     Allocation = committed.Allocation with { ObjectKind = actor.ObjectKind },
                 };
-                if (publication == StagedAuthorityPublication.WrongAttempt)
-                    member = member with
-                    {
-                        Relocation = member.Relocation! with
-                        {
-                            Target = member.Relocation.Target! with { AttemptGeneration = 1 },
-                        },
-                    };
                 if (publication == StagedAuthorityPublication.UnchangedOwnerGeneration)
                     member = member with
                     {
@@ -184,7 +197,7 @@ public sealed partial class RelocationRuntimeTests
             );
             var fence = new ZLinkAggregateFence(
                 stage.Envelope.AggregateId,
-                stage.TargetAttemptGeneration
+                stage.Envelope.AggregateGeneration
             );
             Assert.True(target.TryTrackStage(fence, stage));
 
@@ -193,7 +206,7 @@ public sealed partial class RelocationRuntimeTests
             );
             Assert.Same(
                 stage.Terminal.Task,
-                target.FindTargetTerminal(previous.State, actor.AuthorityKey, out _)
+                target.FindTargetTerminal(previous.State, actor.AuthorityKey)
             );
             Assert.Null(
                 target.FindTargetTerminal(
@@ -201,20 +214,21 @@ public sealed partial class RelocationRuntimeTests
                     {
                         TargetAttemptGeneration = stage.TargetAttemptGeneration + 1,
                     },
-                    actor.AuthorityKey,
-                    out _
+                    actor.AuthorityKey
                 )
             );
 
-            // Stop after authority confirmation and before authority normalization.
-            stage.AdmissionDrainTask = Task.FromCanceled(new CancellationToken(canceled: true));
             if (publication == StagedAuthorityPublication.Complete)
             {
                 // The live cutover owns its verified root while source completion is absent.
                 stage.RememberFinalRoot("published-root", 37);
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     target
-                        .PublishInboundAsync(fence, stage.SourceNodeRid, CancellationToken.None)
+                        .PublishInboundAsync(
+                            fence,
+                            stage.SourceNodeRid,
+                            stopAfterConfirmation.Token
+                        )
                         .AsTask()
                 );
                 Assert.Equal(1, Volatile.Read(ref stage.AuthorityPublished));
@@ -240,7 +254,12 @@ public sealed partial class RelocationRuntimeTests
                 Assert.False(stage.HasAuthorityPublication);
                 Assert.Equal(0, Volatile.Read(ref stage.AuthorityPublished));
             }
-            Assert.Equal(new[] { spot.AuthorityKey, actor.AuthorityKey }, authorityReads.ToArray());
+            Assert.Equal(
+                publication == StagedAuthorityPublication.WrongAttempt
+                    ? new[] { spot.AuthorityKey }
+                    : new[] { spot.AuthorityKey, actor.AuthorityKey },
+                authorityReads.ToArray()
+            );
         }
         finally
         {

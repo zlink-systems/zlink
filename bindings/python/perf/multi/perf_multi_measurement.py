@@ -4,7 +4,7 @@ import sys
 import threading
 import time
 
-from perf_metrics import HEADER_MAGIC, HEADER_SIZE, decode_header
+from perf_metrics import HEADER_MAGIC, HEADER_SIZE, _decode_header_fields
 
 
 MAX_BURST_PER_SENDER = 64
@@ -113,28 +113,26 @@ class CatchUp:
 def metric_header(data, size, run_id, *, marker=False):
     if len(data) != (HEADER_SIZE if marker else max(size, HEADER_SIZE)):
         return None
-    header = decode_header(data)
-    if (
-        header["magic"] != HEADER_MAGIC
-        or header["run_id"] != run_id
-        or header["msg_size"] != size
-    ):
+    fields = _decode_header_fields(data)
+    if fields is None:
         return None
-    return header
+    magic, header_run_id, phase, msg_size, seq, sent_ts_ns = fields
+    if magic != HEADER_MAGIC or header_run_id != run_id or msg_size != size:
+        return None
+    return phase, seq, sent_ts_ns
 
 
 def record_receive(data, size, run_id, observed, deadline, sampler, divisor=1, *, sample_start=None):
     header = metric_header(data, size, run_id)
     if header is None:
         return False
+    phase, _seq, sent_ts_ns = header
     if sampler is None:
-        return header["phase"] == PHASE_ACTIVE and active_receive(observed, deadline)
-    sent = header["sent_ts_ns"]
-    if header["phase"] == PHASE_LATENCY and 0 < sent <= observed:
-        sampler.add((observed - sent) / divisor)
+        return phase == PHASE_ACTIVE and active_receive(observed, deadline)
+    if phase == PHASE_LATENCY and 0 < sent_ts_ns <= observed:
+        sampler.add((observed - sent_ts_ns) / divisor)
     return (
-        header["phase"] in (PHASE_WARMUP, PHASE_LATENCY)
-        and sample_start <= observed < deadline
+        phase in (PHASE_WARMUP, PHASE_LATENCY) and sample_start <= observed < deadline
     )
 
 

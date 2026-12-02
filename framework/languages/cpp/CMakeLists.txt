@@ -225,6 +225,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/mesh/service_liveness_registry.cpp
   framework/src/runtime/mesh/service_mailbox.cpp
   framework/src/runtime/mesh/service_topology_registry.cpp
+  framework/src/runtime/locations/relocation_completion_store.cpp
   framework/src/runtime/locations/location_store_format.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
   framework/src/runtime/locations/service_descriptor_registry.cpp
@@ -1756,6 +1757,34 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;maintenance;relocation;recovery;resource"
     TIMEOUT 30)
 
+  add_executable(test_cpp_framework_instance_spot_relocation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp)
+  target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_instance_spot_relocation PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  target_link_libraries(test_cpp_framework_instance_spot_relocation PRIVATE
+    zlink_framework Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_instance_spot_relocation
+    COMMAND test_cpp_framework_instance_spot_relocation
+    LABELS "framework-unit;framework-m6-runtime;relocation"
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_instance_spot_request_identity
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_request_identity.cpp)
+  target_compile_features(test_cpp_framework_instance_spot_request_identity PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_instance_spot_request_identity PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  target_link_libraries(test_cpp_framework_instance_spot_request_identity PRIVATE
+    zlink_framework Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_instance_spot_request_identity
+    COMMAND test_cpp_framework_instance_spot_request_identity
+    LABELS "framework-unit;framework-m6-runtime;relocation"
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_route_mesh_placement_conformance
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_mesh_placement_conformance.cpp)
   target_compile_features(test_cpp_framework_route_mesh_placement_conformance PRIVATE cxx_std_20)
@@ -1900,6 +1929,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_registration.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_route_owner_lease.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_shutdown_seal.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_source_id.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_startup.cpp
     tests/support/mesh_node_vertical_transport_fixture.cpp)
   target_include_directories(zlink_cpp_framework_mesh_node_vertical_test PRIVATE
@@ -2355,6 +2385,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_app_host.cpp
     "framework-unit;framework-host;framework-config;framework-http;framework-http-e2e")
   add_zlink_framework_test(
+    test_cpp_framework_logging_async
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_logging_async.cpp
+    "framework-unit;framework-regression;framework-config"
+    unit)
+  target_use_zlink_gtest_main(test_cpp_framework_logging_async)
+  add_zlink_framework_test(
     test_cpp_framework_http_startup
     tests/Zlink.Framework.UnitTests/test_cpp_framework_http_startup.cpp
     "framework-unit;framework-contract;framework-host;framework-http;framework-regression"
@@ -2657,6 +2693,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_async_task.cpp
     "framework-unit;framework-regression;async")
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_async_task)
+  add_zlink_framework_test(
+    test_cpp_framework_observe_until
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_observe_until.cpp
+    "framework-unit;framework-regression;async")
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_coroutine_executor_capture_lifetime
     COMMAND test_cpp_framework_async_task --coroutine-executor-capture-lifetime
@@ -2709,6 +2749,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_receive_role_completion PRIVATE
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_receive_role_completion)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    add_zlink_framework_test(
+      test_cpp_framework_receive_management
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_management.cpp
+      "framework-unit;framework-regression;execution"
+      unit)
+    target_use_zlink_gtest_main(test_cpp_framework_receive_management)
+    target_include_directories(test_cpp_framework_receive_management PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  endif()
   # The wait-entry hook uses GNU's 64-bit libstdc++ chrono ABI.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
      AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
@@ -2936,7 +2986,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-regression;framework-location"
     TIMEOUT 30)
   add_executable(test_cpp_framework_in_memory_location_store
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_in_memory_location_store.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_in_memory_location_store.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_standalone_actor_inventory.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_singleton_spot_inventory.cpp
+    tests/support/m6c_public_authority_fixture.cpp)
   target_compile_features(test_cpp_framework_in_memory_location_store PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_in_memory_location_store)
   target_use_zlink_gtest_main(test_cpp_framework_in_memory_location_store)
@@ -2975,10 +3028,24 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
   target_compile_definitions(test_cpp_framework_authority_aggregate_relocation PRIVATE
-    ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/golden/authority-aggregate-relocation-v1.json")
+    ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/golden/authority-aggregate-relocation-v2.json")
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_authority_aggregate_relocation
     COMMAND test_cpp_framework_authority_aggregate_relocation
+    LABELS "framework-unit;framework-contract;framework-location"
+    TIER unit
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_relocation_completion
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_completion.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_relocation_completion)
+  target_link_libraries(test_cpp_framework_relocation_completion PRIVATE zlink::framework)
+  target_include_directories(test_cpp_framework_relocation_completion PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_relocation_completion
+    COMMAND test_cpp_framework_relocation_completion
     LABELS "framework-unit;framework-contract;framework-location"
     TIER unit
     TIMEOUT 30)
@@ -3213,6 +3280,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relocation_settlement.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_deferred_join_reservation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_canonical_replay.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_remote_entry_join_return.cpp
     tests/support/actor_maintenance_join_actors.cpp
     tests/support/actor_maintenance_join_host_access.cpp
     tests/support/actor_maintenance_join_host_fixture.cpp
@@ -4576,7 +4644,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE)
   # language's real package. It is part of the normal framework build; the
   # per-language scenario e2e apps above are opt-in.
   add_executable(zlink_cpp_cross_language_host
-    cross-language/cross_language_host.cpp)
+    cross-language/cross_language_host.cpp
+    cross-language/actor_destroy_host.cpp)
   target_link_libraries(zlink_cpp_cross_language_host PRIVATE
     zlink::framework
     zlink::framework_locations_redis

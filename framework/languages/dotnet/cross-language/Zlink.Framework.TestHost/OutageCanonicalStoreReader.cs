@@ -5,9 +5,10 @@ using System.Text;
 using System.Text.Json;
 using Systems.Zlink;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Locations;
 
 // Location runtime canonical Store records and service-wire-v1 authority payload.
-// Read only fields asserted by the outage scenario; never call runtime codecs.
+// Read only fields asserted by the outage scenario; use runtime codecs for canonical keys.
 internal static class OutageCanonicalStoreReader
 {
     internal sealed record Authority(
@@ -25,12 +26,19 @@ internal static class OutageCanonicalStoreReader
         ulong CoordinatorLeaseGeneration
     );
 
-    internal static ZLinkStoreKey ActorKey(string actorId) => new($"authority\0actor\0{actorId}");
+    internal static ZLinkStoreKey ActorKey(string actorId) =>
+        ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
 
-    internal static ZLinkStoreKey OwnerKey(string ownerId) => new($"owner-lease\0{ownerId}");
+    internal static ZLinkStoreKey OwnerKey(string ownerId) =>
+        ZLinkProviderLocationRepository.OwnerKey(ownerId);
 
     internal static ZLinkStoreKey MeshKey(string meshName, RoutingId rid) =>
-        new($"mesh-node\0{meshName}\0{rid.ToHex()}");
+        ZLinkProviderLocationRepository.MeshKey(meshName, rid);
+
+    internal static string MeshPrefix(string meshName) =>
+        ZLinkProviderLocationRepository.MeshPrefix(meshName);
 
     private static JsonDocument Record(ReadOnlyMemory<byte> bytes)
     {

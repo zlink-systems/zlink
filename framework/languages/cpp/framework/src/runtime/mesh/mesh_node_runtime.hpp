@@ -40,6 +40,9 @@ class zlink_builder_t;
 
 namespace zlink::framework::detail
 {
+framework_error_kind_t classify_remote_actor_join_target_failure (
+  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept;
+
 class delay_owner_t;
 
 std::string canonical_actor_join_handoff_id (const std::vector<std::uint8_t> &source_actor_node_rid,
@@ -559,6 +562,9 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
+    task_t<std::chrono::milliseconds>
+    await_actor_relocation_publication (const actor_ref_t &actor,
+                                        std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>
     join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state,
                                            std::optional<observed_spot_authority_t> observed);
@@ -625,6 +631,7 @@ class mesh_node_runtime_t
     make_session_relocation_abort (const session_relocation_checkpoint_t &checkpoint) const;
     task_t<bool>
     abort_bound_sessions (const std::vector<session_relocation_checkpoint_t> &checkpoints);
+    task_t<void> abort_relocation_session_routes (session_relocation_seal_outcome_t &session_seal);
 
     struct peer_callback_gate_t
     {
@@ -750,14 +757,13 @@ class mesh_node_runtime_t
 // transfer/commit stages the direct-transfer flow already runs
 // (admit_remote_actor_to_spot → prepare_remote_actor_to_spot → finalize).
 // A newer attempt for the same actor identity replaces a parked older
-// attempt (later-attempt-wins, spec 15 §4.2). JoinEntrySpot has no
-// approval preparation: entry admission approves without registering a
-// temporary queue; its preparation rides the later Restore request.
-host::actor_join_operation_result_t
-admit_wire_actor_join (const std::shared_ptr<spot_node_builder_state_t> &spot_state,
-                       const zlink::routing_id_t &local_node_rid,
-                       const runtime::protocol::actor_join_request_t &request,
-                       const std::optional<runtime::protocol::application_payload_t> &payload,
+// attempt (later-attempt-wins, spec 15 §4.2). Entry Spot admission registers
+// the same preparation and skips the User Spot admission callback.
+task_t<host::actor_join_operation_result_t>
+admit_wire_actor_join (std::shared_ptr<spot_node_builder_state_t> spot_state,
+                       zlink::routing_id_t local_node_rid,
+                       runtime::protocol::actor_join_request_t request,
+                       std::optional<runtime::protocol::application_payload_t> payload,
                        serializer_registry_t *serializers);
 
 } // namespace zlink::framework::detail

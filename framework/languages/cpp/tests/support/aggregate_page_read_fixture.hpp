@@ -312,7 +312,13 @@ void aggregate_read_keeps_source_version_until_commit (
     if (!relocation_record.is_null ()) {
         const auto target_read = repository.read_authority (key).result ().value ();
         const auto &target_authority = std::get<authority_snapshot_t> (target_read);
-        EXPECT_FALSE (target_authority.aggregate && target_authority.aggregate->relocation);
+        // Public authority reads project the committed phase from the aggregate record.
+        if (relocation_record.at ("relocation").at ("phase") == "prepared") {
+            ASSERT_TRUE (target_authority.aggregate && target_authority.aggregate->relocation);
+            EXPECT_EQ (target_authority.aggregate->relocation->phase, "committed");
+        } else {
+            EXPECT_FALSE (target_authority.aggregate && target_authority.aggregate->relocation);
+        }
     }
 }
 

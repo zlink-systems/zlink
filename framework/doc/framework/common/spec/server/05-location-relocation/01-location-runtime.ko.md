@@ -1684,6 +1684,13 @@ key 상한 때문에 여러 batch로 나눌 수 있다. 읽는 쪽은 aggregate 
 없으면 정리가 끝난 것으로 보고, aggregate 기록이 `preparing`·`prepared`인데 root나 page가 없으면 손상된
 record로 처리한다.
 
+**Aggregate 기록 없이 남은 목록도 진행 정보를 지우는 쪽이 지운다.** §8.1의 진행 정보 제거 변경이 성공한 뒤 그
+relocation의 aggregate 기록이 없으면(seal 때 목록을 쓰고 aggregate 기록을 쓰기 전에 취소한 경우), 제거한 쪽이 같은
+`(aggregateId, aggregateGeneration)`의 page와 participant 변경 record를 먼저, 목록 root를 그다음에 지운다. 그
+runtime이 아직 이 record들을 쓰는 중이면 쓰기가 끝난 뒤에 지운다. Process가 먼저 끝나거나 삭제가 실패해 남은
+record는 그대로 둔다. 진행 정보가 없는 relocation의 목록은 어느 runtime도 사용하지 않으며, 남은 record를 찾아
+지우는 scan, timer와 만료를 두지 않는다.
+
 ## 9. Restore·완료 기록과 Store의 관계
 
 Queue 중지, 동시 이동 수, payload 구성, timer와 Session 처리는
@@ -1870,6 +1877,8 @@ Relay-ready reply가 accepted 상태가 되기 전 명시적으로 취소할 때
 6. Source가 새 작업을 다시 받는다.
 
 위 정리가 끝나기 전에 source가 새 작업을 받으면 안 된다.
+Location Store에서 진행 정보를 지우는 §8.1 변경과 그 뒤의 이동 대상 목록 정리(§8.3)는 위 순서에 들지 않으며,
+source가 새 작업을 받는 조건이 아니다.
 
 Relay-ready 뒤의 source 재개는 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 `Preserve` fence 성공으로 결정한다. Target CAS가 실패하면 target staging을 정리한다.
 

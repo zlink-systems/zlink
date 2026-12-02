@@ -198,7 +198,7 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
                               const std::vector<protocol::relocation_data_t> &batch) {
         relocation_crc32c_accumulator_t checksum;
         for (const auto &data : batch)
-            checksum.update (protocol::encode_relocation_control (data));
+            checksum.update (data.record.canonical_bytes);
         protocol::relocation_cutover_t value{relocation, target_descriptor.lifecycle_generation,
                                              coordinator, protocol::relocation_role_t::source,
                                              object};

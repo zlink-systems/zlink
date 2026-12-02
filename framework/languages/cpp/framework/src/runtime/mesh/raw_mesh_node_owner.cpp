@@ -2358,29 +2358,52 @@ raw_mesh_node_owner_t::relocated_request_source (const protocol::wire_operation_
       _options.descriptor.node_routing_id, _options.descriptor.lifecycle_generation};
 }
 
-bool raw_mesh_node_owner_t::owns_request_source (const protocol::request_source_fence_t &source,
-                                                 const service_node_descriptor_t &local) noexcept
+std::optional<protocol::request_source_fence_t>
+raw_mesh_node_owner_t::local_relocation_reply_source () const
 {
-    return source.node_routing_id == local.node_routing_id
-           && source.node_generation == local.lifecycle_generation;
+    const auto identity = request_identity (std::nullopt);
+    if (!identity)
+        return std::nullopt;
+    return protocol::request_source_fence_t{
+      identity->lease->owner_id, static_cast<std::uint64_t> (identity->lease->lease_generation),
+      _options.descriptor.node_routing_id, _options.descriptor.lifecycle_generation};
+}
+
+bool raw_mesh_node_owner_t::authenticates_relocation_reply (
+  const service_mailbox_record_t &record,
+  const protocol::relocation_coordinator_fence_t &peer) const
+{
+    if (record.source_routing_id != peer.node_routing_id
+        || record.source_node_generation != peer.node_generation)
+        return false;
+    if (peer.node_routing_id == _options.descriptor.node_routing_id) {
+        const auto source = local_relocation_reply_source ();
+        return source && source->node_generation == peer.node_generation
+               && source->owner_id == peer.owner_id
+               && source->lease_generation == peer.lease_generation;
+    }
+    if (!_request_sources)
+        return false;
+    const auto source = _request_sources->cached_request_source (
+      _options.descriptor.mesh_name, peer.node_routing_id, peer.node_generation);
+    return source && *source && (*source)->owner_id == peer.owner_id
+           && static_cast<std::uint64_t> ((*source)->lease_generation) == peer.lease_generation;
 }
 
 bool raw_mesh_node_owner_t::complete_relocated_request (
   const protocol::reply_relay_t &relay, const std::optional<protocol::application_payload_t> &reply)
 {
-    if (!relocated_request_source (relay.operation, relay.reply_route_id))
-        return false;
-    if (relay.terminal_result == 0 && !reply)
-        return false;
-    const auto owner =
-      _operation_owner_resolver ({relay.operation.high, relay.operation.low}, relay.reply_route_id);
-    if (!owner)
+    const foundation::call_id_t operation{relay.operation.high, relay.operation.low};
+    const auto owner = _operation_owner_resolver (operation, relay.reply_route_id);
+    if (!owner || !owner->first->request_identity (owner->second, operation)
+        || (relay.terminal_result == 0 && !reply))
         return false;
     const auto &id = owner->second;
     const auto &operations = owner->first;
     if (relay.terminal_result == 0 && reply)
-        return operations->complete (id, detail::backend::materialize_binding_part (
-                                           protocol::encode_application_payload (*reply)));
+        return operations->complete_relocated (id,
+                                               detail::backend::materialize_binding_part (
+                                                 protocol::encode_application_payload (*reply)));
     const protocol::reply_header_t failure{relay.reply_route_id, relay.terminal_result,
                                            static_cast<std::uint32_t> (relay.failure_code)};
     return operations->fail (
@@ -3066,10 +3089,23 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     parts.push_back (protocol::encode_application_payload (application_payload));
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
+    auto relocated_reply_packer = [correlation] (std::uint32_t terminal_result,
+                                                 std::uint32_t failure_code,
+                                                 std::optional<zlink::message_t> payload) {
+        std::vector<std::vector<std::uint8_t>> parts{
+          protocol::encode_reply_header (correlation, terminal_result, failure_code)};
+        if (payload) {
+            const auto payload_bytes = protocol::message_bytes (*payload);
+            parts.emplace_back (payload_bytes.begin (), payload_bytes.end ());
+        }
+        auto packed = protocol::pack_infrastructure_reply (parts);
+        return detail::backend::materialize_binding_part (std::move (packed));
+    };
     if (!_operations->register_operation (
           id, deadline, std::move (callback).with_admission (admitted), target_routing_id,
-          mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot), {},
-          detail::current_wait_owner ())) {
+          mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot),
+          request_identity (request.operation), detail::current_wait_owner (),
+          relocated_reply_packer)) {
         co_return false;
     }
     if (target_routing_id == local.node_routing_id) {
@@ -3084,8 +3120,8 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         co_return accepted;
     }
     const auto operations = _operations;
-    auto observe = [operations, id,
-                    correlation] (result_t<detail::backend::raw_request_completion_t> settled) {
+    auto observe = [operations, id, correlation, relocated_reply_packer] (
+                     result_t<detail::backend::raw_request_completion_t> settled) {
         if (!settled) {
             (void) operations->fail (id, foundation::operation_terminal_t::transport_failed);
             return;
@@ -3121,9 +3157,14 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
                   "failed Instance Spot activation reply carries a payload");
             if (reply_parts.size () == reply_with_payload_part_count)
                 (void) protocol::decode_application_payload (reply_parts[header_part_count], false);
+            std::optional<zlink::message_t> payload;
+            if (reply_parts.size () == reply_with_payload_part_count)
+                payload =
+                  detail::backend::materialize_binding_part (reply_parts[header_part_count]);
             (void) operations->complete (id,
-                                         detail::backend::materialize_binding_part (
-                                           protocol::pack_infrastructure_reply (reply_parts)),
+                                         relocated_reply_packer (reply.terminal_result,
+                                                                 reply.failure_code,
+                                                                 std::move (payload)),
                                          {}, request_metric_terminal (reply));
         }
         catch (const protocol::service_wire_error_t &) {
@@ -4501,6 +4542,12 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
 }
 
 void raw_mesh_node_owner_t::signal_activity () noexcept
+{
+    _activity_sequence.fetch_add (1, std::memory_order_release);
+    wake_activity_waiter ();
+}
+
+void raw_mesh_node_owner_t::wake_activity_waiter () noexcept
 {
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     try {

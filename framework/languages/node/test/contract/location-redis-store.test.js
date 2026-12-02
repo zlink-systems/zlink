@@ -18,6 +18,12 @@ const {
   decodeAuthorityKey,
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  decodeServiceReadySpotAuthority
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 // Mirrors location-store-repository.ts's authorityKey(): the public opaque
 // record preimage is `authority\0{actor|spot}\0{Id}`
@@ -705,21 +711,31 @@ test('redis-backed aggregate prepare commit and abort converge across repository
       assert.equal(moved.kind, 'snapshot');
       assert.equal(moved.ownerId, targetOwner.token.ownerId);
       assert.equal(moved.objectGeneration, snapshots[index].objectGeneration);
-      assert.ok(
-        moved.authorityOwnerGeneration
-          > snapshots[index].authorityOwnerGeneration
-      );
-      assert.equal(moved.authorityOwnerGeneration, BigInt(index + 3));
-      assert.equal(
-        Buffer.from(moved.payload).toString(),
-        `relocated-room-${index.toString().padStart(2, '0')}`
+      assert.ok(moved.authorityOwnerGeneration > snapshots[index].authorityOwnerGeneration);
+      assert.equal(moved.authorityOwnerGeneration, 2n);
+      assert.deepEqual(
+        decodeServiceReadySpotAuthority(moved.payload),
+        {
+          kind: 'user_spot',
+          state: 'ready',
+          operationKind: 0,
+          stableType: 'lobby',
+          spotId: `room-${index.toString().padStart(2, '0')}`,
+          ownerId: targetOwner.token.ownerId,
+          ownerLeaseGeneration: targetOwner.token.leaseGeneration,
+          ownerMeshName: 'play',
+          ownerNodeRid: 'target-node',
+          ownerNodeGeneration: 1n
+        }
       );
     }
-    const authorityOwnerCounter = await providerA.read({
-      value: 'zlink:v11:authority-owner-counter'
-    });
-    assert.equal(authorityOwnerCounter.kind, 'found');
-    assert.deepEqual(Buffer.from(authorityOwnerCounter.value.bytes), Buffer.from('5'));
+    for (let index = 0; index < request.participants.length; index++) {
+      const authorityOwnerCounter = await providerA.read({
+        value: `zlink:v12:authority-owner-counter\0spot\0room-${index.toString().padStart(2, '0')}`
+      });
+      assert.equal(authorityOwnerCounter.kind, 'found');
+      assert.deepEqual(Buffer.from(authorityOwnerCounter.value.bytes), Buffer.from('3'));
+    }
 
     const abortSnapshot = await createReadyUserSpot(
       source,
@@ -1102,28 +1118,32 @@ test('in-memory aggregate prepare, commit, and abort converge across repository 
   assert.equal(foreignPrepared.kind, 'prepared');
   if (foreignPrepared.kind !== 'prepared') return;
   const foreignSourceCapacityKey = {
-    value: 'zlink:v11:capacity:memory-play:memory-source-node'
+    value: `zlink:v12:capacity\0memory-play\0${Buffer.from('memory-source-node').toString('hex')}\0spots\0active`
   };
   const foreignSourceCapacity = await provider.read(foreignSourceCapacityKey);
   assert.equal(foreignSourceCapacity.kind, 'found');
   if (foreignSourceCapacity.kind !== 'found') return;
-  assert.equal((await provider.write({
-    conditions: [{
-      kind: 'version',
-      key: foreignSourceCapacityKey,
-      expected: foreignSourceCapacity.value.version
-    }],
-    mutations: [{ kind: 'delete', key: foreignSourceCapacityKey }]
-  })).kind, 'applied');
-  assert.deepEqual(
-    await recovery.commitAggregate(foreignPrepared.fence),
-    { kind: 'committed' }
+  assert.equal(
+    (
+      await provider.write({
+        conditions: [
+          {
+            kind: 'version',
+            key: foreignSourceCapacityKey,
+            expected: foreignSourceCapacity.value.version
+          }
+        ],
+        mutations: [{ kind: 'delete', key: foreignSourceCapacityKey }]
+      })
+    ).kind,
+    'applied'
   );
-  const foreignMoved = await recovery.readAuthority(
-    foreignRequest.participants[0].authorityKey
-  );
-  assert.equal(foreignMoved.kind, 'snapshot');
-  assert.equal(foreignMoved.ownerId, targetOwner.token.ownerId);
+  await assert.rejects(recovery.commitAggregate(foreignPrepared.fence), {
+    kind: frameworkInternal.ZLinkFrameworkErrorKind.DataLost
+  });
+  const retained = await recovery.readAuthority(foreignRequest.participants[0].authorityKey);
+  assert.equal(retained.kind, 'snapshot');
+  assert.equal(retained.ownerId, sourceOwner.token.ownerId);
 });
 
 test('redis opaque Relocation Store uses Framework-issued immutable references', async (t) => {
@@ -1239,16 +1259,22 @@ test('redis-backed repository writes the golden canonical authority allocation e
     );
     assert.ok(objectCounter);
     assert.ok(authorityOwnerCounter);
+    const idCounter = (counter) =>
+      key(counter.logicalKey.replace('zlink:v11:', 'zlink:v12:') + '\0actor\0user:42');
     const seededCounters = await store.write({
       conditions: [
-        { kind: 'missing', key: key(objectCounter.logicalKey) },
-        { kind: 'missing', key: key(authorityOwnerCounter.logicalKey) }
+        { kind: 'missing', key: idCounter(objectCounter) },
+        { kind: 'missing', key: idCounter(authorityOwnerCounter) }
       ],
       mutations: [
-        { kind: 'put', key: key(objectCounter.logicalKey), bytes: Buffer.from(objectCounter.issuedValue) },
         {
           kind: 'put',
-          key: key(authorityOwnerCounter.logicalKey),
+          key: idCounter(objectCounter),
+          bytes: Buffer.from(objectCounter.issuedValue)
+        },
+        {
+          kind: 'put',
+          key: idCounter(authorityOwnerCounter),
           bytes: Buffer.from(authorityOwnerCounter.issuedValue)
         }
       ]
@@ -1275,7 +1301,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
       BigInt(authorityOwnerCounter.issuedValue)
     );
     for (const counter of [objectCounter, authorityOwnerCounter]) {
-      const read = await store.read(key(counter.logicalKey));
+      const read = await store.read(idCounter(counter));
       assert.equal(read.kind, 'found');
       assert.deepEqual(
         Buffer.from(read.value.bytes),
@@ -1293,7 +1319,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
     assert.equal(committed.kind, 'committed');
 
     // Read the opaque row written by reserve()/commit(), rather than injecting
-    // fixture bytes into the provider. Dynamic Store-wide generations and the
+    // fixture bytes into the provider. Dynamic ID generations and the
     // lease token are intentionally compared by type; every fixed envelope
     // field must match the authoritative golden allocation exactly.
     const read = await store.read(key(authorityPreimage(authorityKey)));
@@ -1740,7 +1766,16 @@ function aggregateCommitterPlan(aggregateId, snapshot, spotId, target) {
         key,
         expected: snapshot,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from(`relocated-${spotId}`),
+        authorityPayload: encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: 'lobby',
+          spotId,
+          ownerId: snapshot.ownerId,
+          ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+          ownerMeshName: snapshot.allocation.descriptor.meshName,
+          ownerNodeRid: snapshot.allocation.descriptor.rid,
+          ownerNodeGeneration: snapshot.allocation.descriptorLifecycleGeneration
+        }),
         membershipMutation: Buffer.from('[]')
       }
     ],
@@ -2169,7 +2204,18 @@ for (const transition of ['preserve', 'newOwner']) {
       assert.equal(visible.storeVersion.value, finalized.value.version.value);
       assert.deepEqual(
         visible.payload,
-        outcome === 'abort' ? ready.payload : request.participants[0].authorityPayload
+        outcome === 'abort'
+          ? ready.payload
+          : transition === 'preserve'
+            ? request.participants[0].authorityPayload
+            : encodeServiceUserSpotAuthorityPayload({
+                ...decodeServiceReadySpotAuthority(request.participants[0].authorityPayload),
+                ownerId: request.targetOwner.ownerId,
+                ownerLeaseGeneration: request.targetOwner.leaseGeneration,
+                ownerMeshName: request.targetDescriptor.meshName,
+                ownerNodeRid: request.targetDescriptor.rid,
+                ownerNodeGeneration: request.targetDescriptorLifecycleGeneration
+              })
       );
       assert.equal(
         visible.ownerId,
@@ -2299,7 +2345,8 @@ test('committed aggregate projects target and physical version with prepared rel
     target,
     ['projection-room']
   );
-  assert.equal((await repository.prepareAggregate(request)).kind, 'prepared');
+  const prepared = await repository.prepareAggregate(request);
+  assert.equal(prepared.kind, 'prepared');
   const rowKey = { value: authorityPreimage(key) };
   const row = await provider.read(rowKey);
   const record = JSON.parse(Buffer.from(row.value.bytes).toString());
@@ -2342,4 +2389,20 @@ test('committed aggregate projects target and physical version with prepared rel
   assert.equal(snapshot.ownerId, targetOwner.token.ownerId);
   assert.equal(snapshot.relocation.phase, 'committed');
   assert.equal(snapshot.relocation.target.ownerId, targetOwner.token.ownerId);
+  const sourceAuthority = decodeServiceReadySpotAuthority(request.participants[0].authorityPayload);
+  const projectedPayload = encodeServiceUserSpotAuthorityPayload({
+    ...sourceAuthority,
+    ownerId: request.targetOwner.ownerId,
+    ownerLeaseGeneration: request.targetOwner.leaseGeneration,
+    ownerMeshName: request.targetDescriptor.meshName,
+    ownerNodeRid: request.targetDescriptor.rid,
+    ownerNodeGeneration: request.targetDescriptorLifecycleGeneration
+  });
+  assert.deepEqual(snapshot.payload, projectedPayload);
+  assert.equal((await repository.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
+  const normalized = await provider.read(rowKey);
+  const normalizedRecord = JSON.parse(Buffer.from(normalized.value.bytes).toString());
+  assert.equal(normalizedRecord.aggregate.aggregateId, undefined);
+  assert.equal(normalizedRecord.aggregate.relocation.phase, 'prepared');
+  assert.deepEqual(Buffer.from(normalizedRecord.payload, 'base64'), projectedPayload);
 });

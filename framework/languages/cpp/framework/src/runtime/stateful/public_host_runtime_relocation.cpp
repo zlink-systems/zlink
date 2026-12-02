@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
@@ -7,16 +8,21 @@
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/actor_join_recovery_codec.hpp"
+#include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include <algorithm>
 #include <exception>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_codec.hpp>
 #include <service_wire_constants.hpp>
@@ -463,13 +469,14 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
       });
 }
 
-task_t<stateful::relocation_reason_t>
+task_t<stateful::relocation_prepare_result_t>
 public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &target_node,
                                                   protocol::relocation_prepare_t prepare,
                                                   std::chrono::milliseconds timeout)
 {
     if (timeout <= std::chrono::milliseconds::zero ())
-        co_return stateful::relocation_reason_t::restore_failed;
+        co_return stateful::relocation_prepare_result_t{
+          stateful::relocation_reason_t::restore_failed};
     const auto response =
       co_await _transport->request_relocation_prepare (target_node.to_bytes (), prepare, timeout);
     if (response.failed) {
@@ -482,18 +489,22 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
         trace_mesh_host ("relocation-prepare-failed",
                          "wire_failure_code=" + std::to_string (response.failed->failure_code)
                            + " kind=" + std::to_string (static_cast<int> (kind)));
-        co_return classify_relocation_failure_reason (response.failed->failure_code);
+        co_return stateful::relocation_prepare_result_t{
+          classify_relocation_failure_reason (response.failed->failure_code),
+          static_cast<protocol::framework_error_code> (response.failed->failure_code)};
     }
     if (!response.ready)
-        co_return stateful::relocation_reason_t::restore_failed;
+        co_return stateful::relocation_prepare_result_t{
+          stateful::relocation_reason_t::restore_failed};
     const auto &ready = *response.ready;
     if (ready.relocation != prepare.relocation
         || ready.target_attempt_generation != prepare.target_attempt_generation
         || ready.coordinator != prepare.coordinator || ready.target != prepare.target
         || ready.object != prepare.object
         || ready.sender_role != protocol::relocation_role_t::target)
-        co_return stateful::relocation_reason_t::restore_failed;
-    co_return stateful::relocation_reason_t::none;
+        co_return stateful::relocation_prepare_result_t{
+          stateful::relocation_reason_t::restore_failed};
+    co_return stateful::relocation_prepare_result_t{stateful::relocation_reason_t::none};
 }
 
 task_t<bool>
@@ -515,6 +526,28 @@ spot_handle_t public_host_runtime_t::bind_relocation_spot (stateful::object_ref_
 {
     return spot_handle_t (shared_from_this (), std::move (object));
 }
+
+task_t<void>
+public_host_runtime_t::await_relocation_publication (const authority_snapshot_t &authority,
+                                                     std::chrono::steady_clock::time_point deadline)
+{
+    const auto previous = finishing_relocation (authority);
+    if (!previous)
+        co_return;
+    const auto relocation = protocol::actor_join_relocation_id (previous->id);
+    const auto terminal = co_await _relocation_session_terminal_lane.run_task ([&] {
+        const auto found = _relocation_target_attempts.find (
+          {relocation.high, relocation.low, previous->attempt_generation});
+        return found == _relocation_target_attempts.end ()
+                 ? std::shared_ptr<task_completion_source_t<void>>{}
+                 : found->second.terminal;
+    });
+    if (!terminal)
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "Previous relocation target is unavailable");
+    (co_await observe_until (terminal->task (), deadline)).value ();
+}
+
 
 bool public_host_runtime_t::relocation_target_wire_ready (
   const relocation_target_attempt_t &attempt) noexcept
@@ -663,6 +696,45 @@ task_t<void> public_host_runtime_t::discard_unverified_relocation_targets (
         }
     });
     co_await discard_relocation_target_attempts (std::move (discarded));
+}
+
+void public_host_runtime_t::cancel_actor_join_relocation (std::string handoff_id)
+{
+    const auto cancel = [] (std::shared_ptr<public_host_runtime_t> host,
+                            std::string handoff_id) -> task_t<void> {
+        std::vector<pending_relocation_assembly_t> assemblies;
+        std::vector<std::shared_ptr<std::stop_source>> cancellations;
+        const auto matches = [&] (const auto &prepare) {
+            return prepare.object.kind == protocol::relocation_object_kind_t::actor
+                   && protocol::actor_join_handoff_id (prepare.relocation) == handoff_id;
+        };
+        co_await host->_relocation_session_terminal_lane.run_task ([&] {
+            for (auto found = host->_relocation_assemblies.begin ();
+                 found != host->_relocation_assemblies.end ();) {
+                if (!matches (found->second.prepare)) {
+                    ++found;
+                    continue;
+                }
+                assemblies.push_back (std::move (found->second));
+                found = host->_relocation_assemblies.erase (found);
+            }
+            for (const auto &[key, attempt] : host->_relocation_target_attempts)
+                if (attempt.pending && matches (attempt.prepare))
+                    cancellations.push_back (attempt.pending->cancellation);
+        });
+        for (const auto &cancellation : cancellations)
+            cancellation->request_stop ();
+        for (const auto &assembly : assemblies)
+            host->reply_relocation_assembly_failure (
+              assembly, static_cast<protocol::framework_error_code> (
+                          messaging::request_failure_mapper_t{}.target_failure_code (
+                            framework_error_kind_t::unavailable)));
+    };
+    auto cancelled = cancel (shared_from_this (), std::move (handoff_id));
+    detail::observe_task_completion (
+      cancelled, [self = shared_from_this ()] (const result_t<void> &outcome) {
+          self->_options.mesh.runtime_failures->capture ([&] { outcome.value (); });
+      });
 }
 
 task_t<void> public_host_runtime_t::seal_relocation_targets ()
@@ -841,9 +913,7 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             if (relocation_target_terminal (attempt) || !relocation_target_wire_ready (attempt)
                 || attempt.next_finalize_at > now)
                 continue;
-            if (attempt.phase >= relocation_target_phase_t::dispatch_open)
-                continue;
-            if (attempt.phase == relocation_target_phase_t::cutover_received) {
+            if (attempt.phase != relocation_target_phase_t::waiting_cutover) {
                 pending.push_back (key);
                 continue;
             }
@@ -1081,18 +1151,28 @@ void public_host_runtime_t::start_relocation_session_route_submission (relocatio
     detail::observe_task_completion (*pending, [pending] (const result_t<void> &) {});
 }
 
-bool public_host_runtime_t::submit_relocation_target_authority (
+std::optional<stateful::actor_relocation_spot_t>
+public_host_runtime_t::actor_relocation_target_spot (
+  const stateful::object_ref_t &target, const protocol::relocation_prepare_t &prepare) const
+{
+    if (target.kind != stateful::object_kind_t::actor || !_actor_relocation_authority_resolver)
+        return std::nullopt;
+    return _actor_relocation_authority_resolver (target, prepare);
+}
+
+public_host_runtime_t::relocation_target_settlement_t
+public_host_runtime_t::submit_relocation_target_authority (
   relocation_target_attempt_t &attempt) noexcept
 {
     if (!_relocation_authority || attempt.sources.empty ()
         || attempt.sources.size () != attempt.targets.size ())
-        return false;
+        return relocation_target_settlement_t::retry;
 
     const location_owner_token_t target_owner{
       attempt.prepare.target.target_owner_id,
       static_cast<std::int64_t> (attempt.prepare.target.target_owner_lease_generation)};
     if (target_owner.owner_id.empty () || target_owner.lease_generation <= 0)
-        return false;
+        return relocation_target_settlement_t::retry;
 
     try {
         const auto adopt_store_fences = [&] {
@@ -1138,38 +1218,30 @@ bool public_host_runtime_t::submit_relocation_target_authority (
             return true;
         };
         if (adopt_store_fences ())
-            return true;
+            return relocation_target_settlement_t::committed;
 
         if (attempt.sources.size () == 1) {
             const object_creation_target_t target_placement{
               attempt.targets.front ().mesh_name,
               node_rid_t::from_string (attempt.targets.front ().node_id),
               attempt.prepare.target.target_node_generation, target_owner};
-            std::vector<std::byte> target_application_payload;
-            if (attempt.targets.front ().kind == stateful::object_kind_t::actor
-                && _actor_relocation_authority_resolver) {
-                const auto spot = _actor_relocation_authority_resolver (attempt.targets.front ());
-                if (spot) {
-                    auto payload = *spot;
-                    payload.owner_id = target_owner.owner_id;
-                    payload.owner_lease_generation =
-                      static_cast<std::uint64_t> (target_owner.lease_generation);
-                    payload.node_generation = attempt.prepare.target.target_node_generation;
-                    target_application_payload = runtime::encode_actor_authority_payload (payload);
-                }
-            }
             const auto published = _relocation_authority->publish (
               attempt.sources.front (), attempt.targets.front (), target_owner, target_placement,
               attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c,
-              attempt.restore_identity.inventory_digest, std::move (target_application_payload),
+              attempt.restore_identity.inventory_digest,
               attempt.prepare.coordinator.expected_authority_store_version,
               attempt.prepare.relocation,
               {attempt.prepare.coordinator.owner_id,
                static_cast<std::int64_t> (attempt.prepare.coordinator.lease_generation)},
-              &attempt.prepare);
+              &attempt.prepare,
+              actor_relocation_target_spot (attempt.targets.front (), attempt.prepare), {},
+              *attempt.replies);
+            if (published.status == stateful::authority_publish_status_t::reply_batch_rejected)
+                return relocation_target_settlement_t::reply_batch_rejected;
             if (published.status != stateful::authority_publish_status_t::published
                 || !published.current || published.current->source != attempt.sources.front ())
-                return adopt_store_fences ();
+                return adopt_store_fences () ? relocation_target_settlement_t::committed
+                                             : relocation_target_settlement_t::retry;
             const auto &committed = published.current->target;
             const auto &staged = attempt.targets.front ();
             if (committed.kind != staged.kind || committed.key != staged.key
@@ -1182,27 +1254,28 @@ bool public_host_runtime_t::submit_relocation_target_authority (
                 || published.current->relocation_reference != attempt.restore_identity.reference
                 || published.current->checksum_crc32c != attempt.restore_identity.checksum_crc32c
                 || published.current->inventory_digest != attempt.restore_identity.inventory_digest)
-                return false;
+                return relocation_target_settlement_t::retry;
             if (committed != staged
                 && _objects.reconcile_relocation_restore_authority (staged, committed,
                                                                     attempt.restore_identity)
                      != stateful::stateful_error_t::none)
-                return false;
+                return relocation_target_settlement_t::retry;
             attempt.ready = {published.current->ready};
             attempt.sources.front () = published.current->source;
             attempt.targets.front () = committed;
-            return true;
+            return relocation_target_settlement_t::committed;
         }
 
         if (!_aggregate_relocation_authority)
-            return false;
+            return relocation_target_settlement_t::retry;
         if (!attempt.authority_fence) {
             const auto prepared = _aggregate_relocation_authority->prepare (
               attempt.sources, attempt.targets.front ().node_id, target_owner,
               attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c,
-              attempt.restore_identity.inventory_digest, relocation_target_fence (attempt));
+              attempt.restore_identity.inventory_digest, relocation_target_fence (attempt),
+              *attempt.replies);
             if (prepared.status != stateful::aggregate_publish_status_t::prepared)
-                return false;
+                return relocation_target_settlement_t::retry;
             attempt.authority_fence = prepared.fence;
             const relocation_attempt_key_t key{attempt.prepare.relocation.high,
                                                attempt.prepare.relocation.low,
@@ -1217,8 +1290,10 @@ bool public_host_runtime_t::submit_relocation_target_authority (
         /* The committed aggregate record identifies this move; adopt the
          * Store-assigned owner generation of every staged participant. */
         const auto committed = _aggregate_relocation_authority->commit (*attempt.authority_fence);
+        if (committed.status == stateful::aggregate_publish_status_t::reply_batch_rejected)
+            return relocation_target_settlement_t::reply_batch_rejected;
         if (committed.status != stateful::aggregate_publish_status_t::committed)
-            return false;
+            return relocation_target_settlement_t::retry;
         attempt.ready.clear ();
         std::vector<stateful::object_ref_t> adopted;
         adopted.reserve (attempt.targets.size ());
@@ -1236,21 +1311,21 @@ bool public_host_runtime_t::submit_relocation_target_authority (
                      <= attempt.sources[index].authority_owner_generation
                 || placement->target_owner.owner_id != target_owner.owner_id
                 || placement->target_owner.lease_generation != target_owner.lease_generation)
-                return false;
+                return relocation_target_settlement_t::retry;
             if (placement->target != staged
                 && _objects.reconcile_relocation_restore_authority (staged, placement->target,
                                                                     attempt.restore_identity)
                      != stateful::stateful_error_t::none)
-                return false;
+                return relocation_target_settlement_t::retry;
             adopted.push_back (placement->target);
             attempt.ready.push_back (placement->ready);
         }
         attempt.targets = std::move (adopted);
-        return true;
+        return relocation_target_settlement_t::committed;
     }
     catch (...) {
         _options.mesh.runtime_failures->report (std::current_exception ());
-        return false;
+        return relocation_target_settlement_t::retry;
     }
 }
 
@@ -1259,10 +1334,13 @@ public_host_runtime_t::commit_relocation_target_authority (
   relocation_target_attempt_t &attempt) noexcept
 {
     /* The original NewOwner CAS (the SpotWide whole-unit batch) with the same
-     * RelocationId and expected StoreVersion; a CAS that does not commit is
-     * settled by the Store reading, never by a count or a timer (01 §10). */
-    if (submit_relocation_target_authority (attempt))
+     * RelocationId and expected StoreVersion. A failed submission is settled
+     * by reading authority, except a batch rejected before its commit. */
+    if (attempt.authority_committed_at != std::chrono::steady_clock::time_point{})
         return relocation_target_settlement_t::committed;
+    const auto submitted = submit_relocation_target_authority (attempt);
+    if (submitted != relocation_target_settlement_t::retry)
+        return submitted;
     return observe_relocation_target (relocation_target_fence (attempt))
                == relocation_target_settlement_t::discard
              ? relocation_target_settlement_t::discard
@@ -1317,7 +1395,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             attempt = found->second;
         } else {
             const auto now = std::chrono::steady_clock::now ();
-            if (found->second.phase != relocation_target_phase_t::cutover_received
+            if (found->second.phase == relocation_target_phase_t::waiting_cutover
                 || !relocation_target_wire_ready (found->second)
                 || now < found->second.next_finalize_at)
                 return false;
@@ -1331,6 +1409,8 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         co_return false;
     if (relocation_target_terminal (attempt))
         co_return true;
+    if (attempt.phase == relocation_target_phase_t::dispatch_open)
+        co_return co_await finish_relocation_target (key, attempt, true);
 
     const auto discard_attempt = [&] () -> task_t<void> {
         std::vector<relocation_target_attempt_t> discarded;
@@ -1345,6 +1425,16 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         co_await discard_relocation_target_attempts (std::move (discarded));
     };
     const auto settlement = commit_relocation_target_authority (attempt);
+    if (settlement == relocation_target_settlement_t::reply_batch_rejected) {
+        trace_mesh_host ("relocation-completion-rejected",
+                         "Accepted relocation replies exceed the Location Store commit batch");
+        if (attempt.authority_fence)
+            _aggregate_relocation_authority->abort (*attempt.authority_fence);
+        if (co_await _relocation_authority->cancel_source_capture (
+              relocation_target_fence (attempt)))
+            co_await discard_attempt ();
+        co_return false;
+    }
     if (settlement == relocation_target_settlement_t::discard) {
         co_await discard_attempt ();
         co_return false;
@@ -1367,6 +1457,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         found->second.sources = attempt.sources;
         found->second.targets = attempt.targets;
         found->second.authority_fence = attempt.authority_fence;
+        found->second.ready = attempt.ready;
         for (std::size_t index = 0; index != attempt.session_routes.size (); ++index) {
             if (found->second.session_routes[index].send_attempted)
                 return false;
@@ -1411,22 +1502,65 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
 
     stateful::stateful_error_t committed = stateful::stateful_error_t::none;
     std::exception_ptr commit_failure;
-    std::shared_ptr<task_completion_source_t<void>> normalized_before_join;
+    // Membership §4.2 step 7: normalize a request-free Join before its callback.
+    // Location §9.3: accepted replies retain their own rows after dispatch opens.
+    const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
     std::function<void ()> before_actor_join_completion;
-    if (canonical_application_join) {
+    std::function<void ()> actor_join_dispatch_open;
+    if (normalize_before_join) {
         before_actor_join_completion = [&] {
-            auto normalization =
-              complete_relocation_target_when_delivered (key, &normalized_before_join).result ();
-            commit_failure = normalization.exception ();
-            normalization.value ();
+            try {
+                if (!normalize_relocation_target (attempt))
+                    throw framework_exception_t (
+                      framework_error_kind_t::unavailable,
+                      "Relocation target lost its authority publication fence");
+            }
+            catch (...) {
+                commit_failure = std::current_exception ();
+                throw;
+            }
+        };
+    } else if (canonical_application_join) {
+        // The Actor lifecycle opens dispatch asynchronously. Resume publication from that boundary.
+        co_await _relocation_session_terminal_lane.run_task ([&] {
+            const auto found = _relocation_target_attempts.find (key);
+            if (found != _relocation_target_attempts.end ())
+                set_relocation_finalize_at_on_lane (found->second,
+                                                    std::chrono::steady_clock::time_point::max ());
+        });
+        actor_join_dispatch_open = [weak = weak_from_this (), key,
+                                    committed_at = attempt.authority_committed_at,
+                                    kind = attempt.sources.front ().kind] {
+            if (const auto host = weak.lock ()) {
+                try {
+                    const auto opened = host->_relocation_session_terminal_lane.run_sync ([&] {
+                        const auto found = host->_relocation_target_attempts.find (key);
+                        if (found == host->_relocation_target_attempts.end ()
+                            || relocation_target_terminal (found->second)
+                            || found->second.phase != relocation_target_phase_t::cutover_received)
+                            return false;
+                        found->second.phase = relocation_target_phase_t::dispatch_open;
+                        host->set_relocation_finalize_at_on_lane (
+                          found->second, std::chrono::steady_clock::now ());
+                        return true;
+                    });
+                    if (opened) {
+                        host->record_relocation_target_resume (kind, committed_at);
+                        host->signal_dispatch_activity ();
+                    }
+                }
+                catch (...) {
+                    host->_options.mesh.runtime_failures->report (std::current_exception ());
+                }
+            }
         };
     }
     try {
         // Membership §4.2 steps 7-8: lifecycle and queue opening precede command 44.
         committed = attempt.targets.size () == 1
-                      ? _objects.commit_relocation_restore (attempt.targets.front (),
-                                                            attempt.restore_identity,
-                                                            before_actor_join_completion)
+                      ? _objects.commit_relocation_restore (
+                          attempt.targets.front (), attempt.restore_identity,
+                          before_actor_join_completion, actor_join_dispatch_open)
                       : _objects.commit_relocation_restore_aggregate (attempt.targets,
                                                                       attempt.restore_identity);
     }
@@ -1453,39 +1587,72 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         }
     }
 
+    if (actor_join_dispatch_open)
+        co_return true;
+    if (committed == stateful::stateful_error_t::none)
+        record_relocation_target_resume (attempt.sources.front ().kind,
+                                         attempt.authority_committed_at);
+    co_return co_await finish_relocation_target (key, attempt, !normalize_before_join);
+}
+
+void public_host_runtime_t::record_relocation_target_resume (
+  stateful::object_kind_t kind, std::chrono::steady_clock::time_point committed_at)
+{
+    if (committed_at == std::chrono::steady_clock::time_point{})
+        return;
+    const auto elapsed =
+      std::chrono::duration<double> (std::chrono::steady_clock::now () - committed_at).count ();
+    if (_relocation_metrics)
+        _relocation_metrics->resume (kind, elapsed);
+    if (_relocation_target_metrics.target_resume_seconds)
+        _relocation_target_metrics.target_resume_seconds (elapsed);
+}
+
+bool public_host_runtime_t::normalize_relocation_target (const relocation_target_attempt_t &attempt)
+{
+    return std::ranges::all_of (attempt.targets, [&] (const auto &target) {
+        return _relocation_authority->finish_relocation (target, attempt.prepare);
+    });
+}
+
+task_t<bool> public_host_runtime_t::finish_relocation_target (
+  relocation_attempt_key_t key, const relocation_target_attempt_t &attempt, bool normalize)
+{
+    try {
+        if (normalize && !normalize_relocation_target (attempt))
+            co_return false;
+    }
+    catch (const framework_exception_t &error) {
+        if (!detail::is_transient_error (error.kind ()))
+            throw;
+        co_return false;
+    }
+
     for (const auto &object : attempt.wire_objects)
         (void) _relocation_wire->unregister_target (
           attempt.prepare.relocation, attempt.prepare.target_attempt_generation, object);
 
-    /* Metrics 25: target_resume is the target-local S2 (owner CAS) to
-     * dispatch-open duration, independent of captured request delivery. */
-    if (_relocation_metrics && !attempt.sources.empty ()
-        && attempt.authority_committed_at != std::chrono::steady_clock::time_point{})
-        _relocation_metrics->resume (
-          attempt.sources.front ().kind,
-          std::chrono::duration<double> (std::chrono::steady_clock::now ()
-                                         - attempt.authority_committed_at)
-            .count ());
-    if (_relocation_target_metrics.target_resume_seconds
-        && attempt.authority_committed_at != std::chrono::steady_clock::time_point{}) {
-        const auto elapsed = std::chrono::duration<double> (std::chrono::steady_clock::now ()
-                                                            - attempt.authority_committed_at);
-        _relocation_target_metrics.target_resume_seconds (elapsed.count ());
-    }
+    const auto finalized = co_await _relocation_session_terminal_lane.run_task ([&] {
+        const auto found = _relocation_target_attempts.find (key);
+        if (found == _relocation_target_attempts.end ())
+            return std::shared_ptr<task_completion_source_t<void>>{};
+        return found->second.terminal;
+    });
+    if (!finalized)
+        co_return false;
     /* Relocation flow §4.6: command 44 follows target dispatch opening.
      * A completion on another execution resource may run before this stack
      * returns (Submit and completion §11), so send completion cannot order
      * the Session owner's route commit after the target becomes Ready. */
     start_relocation_session_route_submission (key);
+    finalized->complete (result_t<void>::success ());
     co_await _relocation_session_terminal_lane.run_task ([&] {
         const auto found = _relocation_target_attempts.find (key);
-        if (found != _relocation_target_attempts.end () && !normalized_before_join)
-            found->second.phase = relocation_target_phase_t::dispatch_open;
+        if (found != _relocation_target_attempts.end () && found->second.terminal == finalized) {
+            found->second.replies.reset ();
+            found->second.authority_fence.reset ();
+        }
     });
-    if (normalized_before_join)
-        normalized_before_join->complete (result_t<void>::success ());
-    else
-        co_await complete_relocation_target_when_delivered (key);
     for (const auto &target : attempt.targets) {
         auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
         detail::observe_task_completion (
@@ -1494,69 +1661,6 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
           });
     }
     co_return true;
-}
-
-task_t<void> public_host_runtime_t::complete_relocation_target_when_delivered (
-  relocation_attempt_key_t key,
-  std::shared_ptr<task_completion_source_t<void>> *before_actor_join_completion)
-{
-    using publication_t = std::pair<stateful::object_ref_t, protocol::relocation_prepare_t>;
-    std::optional<publication_t> publication;
-    const auto terminal = co_await _relocation_session_terminal_lane.run_task ([&] {
-        const auto found = _relocation_target_attempts.find (key);
-        if (found == _relocation_target_attempts.end ())
-            return std::shared_ptr<task_completion_source_t<void>>{};
-        auto &attempt = found->second;
-        // Membership §4.2 step 7: only a Join without captured requests normalizes
-        // before its callback. Captured replies can be delivered after dispatch opens.
-        const bool can_release =
-          before_actor_join_completion
-            ? attempt.phase == relocation_target_phase_t::cutover_received
-                && attempt.captured_requests.empty ()
-            : attempt.phase == relocation_target_phase_t::dispatch_open
-                && std::ranges::all_of (attempt.captured_requests, [] (const auto &request) {
-                       return request.delivery->task ().await_ready ();
-                   });
-        if (!can_release)
-            return std::shared_ptr<task_completion_source_t<void>>{};
-        if (_relocation_authority && attempt.targets.size () == 1
-            && attempt.targets.front ().kind == stateful::object_kind_t::actor)
-            publication.emplace (attempt.targets.front (), attempt.prepare);
-        attempt.phase = relocation_target_phase_t::releasing_publication;
-        attempt.captured_requests.clear ();
-        return attempt.terminal;
-    });
-    if (!terminal)
-        co_return;
-
-    try {
-        if (publication
-            && !_relocation_authority->finish_relocation (publication->first, publication->second))
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "Relocation target lost its authority publication fence");
-        if (before_actor_join_completion)
-            *before_actor_join_completion = terminal;
-        else
-            terminal->complete (result_t<void>::success ());
-    }
-    catch (...) {
-        if (!before_actor_join_completion)
-            terminal->complete (
-              result_t<void>::failure (framework_error_kind_t::unavailable,
-                                       "Relocation target could not release publication"));
-        throw;
-    }
-}
-
-void public_host_runtime_t::record_relocation_reply_delivered (
-  relocation_attempt_key_t key, const std::shared_ptr<task_completion_source_t<void>> &delivery)
-{
-    delivery->complete (result_t<void>::success ());
-    auto settled = complete_relocation_target_when_delivered (key);
-    detail::observe_task_terminal (
-      settled, [self = shared_from_this ()] (const result_t<void> &result) {
-          self->_options.mesh.runtime_failures->capture ([&] { result.value (); });
-      });
 }
 
 void public_host_runtime_t::reply_relocation_assembly_failure (
@@ -1579,13 +1683,15 @@ void public_host_runtime_t::reply_relocation_assembly_failure (
 }
 
 task_t<void> public_host_runtime_t::rollback_actor_join_recoveries (
-  const std::vector<std::pair<std::string, stateful::object_ref_t>> &consumed)
+  const std::vector<std::pair<std::string, stateful::object_ref_t>> &consumed,
+  const protocol::relocation_prepare_t &prepare)
 {
     if (!_actor_join_recovery_rollback)
         co_return;
+    const auto handoff_id = protocol::actor_join_handoff_id (prepare.relocation);
     for (const auto &[stable_type, target] : consumed) {
         try {
-            co_await _actor_join_recovery_rollback (stable_type, target);
+            co_await _actor_join_recovery_rollback (stable_type, target, handoff_id);
         }
         catch (...) {
             _options.mesh.runtime_failures->report (std::current_exception ());
@@ -1619,11 +1725,15 @@ void public_host_runtime_t::unregister_relocation_wire_targets (
 
 task_t<bool> public_host_runtime_t::restore_relocation_assembly (
   std::shared_ptr<const pending_relocation_assembly_t> pending,
-  std::shared_ptr<const relocation_assembly_staging_t> staging)
+  std::shared_ptr<const relocation_assembly_staging_t> staging,
+  const std::optional<stateful::actor_relocation_spot_t> &spot)
 {
     stateful::stateful_error_t restored = stateful::stateful_error_t::conflict;
     std::optional<framework_exception_t> failure;
     try {
+        const location_owner_token_t writer{
+          pending->prepare.target.target_owner_id,
+          static_cast<std::int64_t> (pending->prepare.target.target_owner_lease_generation)};
         // Location §9.3: relocation preserves the source recorded at first acceptance.
         const auto previous_actor_identities = co_await _spot_actor_index_lane.run_task ([&] {
             std::vector<stateful::object_ref_t> previous;
@@ -1637,33 +1747,41 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
             return previous;
         });
         std::optional<stateful::object_ref_t> actor_target_spot;
-        if (staging->targets.size () == 1
-            && staging->targets.front ().kind == stateful::object_kind_t::actor
-            && _actor_relocation_authority_resolver) {
-            const auto spot = _actor_relocation_authority_resolver (staging->targets.front ());
-            if (spot) {
-                actor_target_spot = stateful::object_ref_t{
-                  stateful::object_kind_t::user_spot,  spot->current_spot_id,
-                  spot->current_spot_generation,       0,
-                  staging->targets.front ().mesh_name, staging->targets.front ().node_id};
-            }
-        }
+        if (spot)
+            actor_target_spot = stateful::object_ref_t{stateful::object_kind_t::user_spot,
+                                                       spot->id,
+                                                       spot->generation,
+                                                       0,
+                                                       staging->targets.front ().mesh_name,
+                                                       staging->targets.front ().node_id};
         auto restored_state = staging->frozen;
         std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>
           saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
-            if (!_stateful_dispatch
-                && staging->targets[index].kind != stateful::object_kind_t::actor)
+            const auto &target = staging->targets[index];
+            if (!_stateful_dispatch && target.kind != stateful::object_kind_t::actor)
                 continue;
-            for (auto &turn : restored_state[index].pending_application)
+            auto &work = restored_state[index].pending_application;
+            std::vector<stateful::turn_record_t> other;
+            for (auto &turn : work) {
+                if (!turn.frozen_record || !turn.frozen_record->application) {
+                    other.push_back (std::move (turn));
+                    continue;
+                }
+                if (target.kind == stateful::object_kind_t::instance_spot
+                    && !stateful::frozen_matches_relocation_participant (
+                      *turn.frozen_record, staging->wire_objects[index]))
+                    throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                                 "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
-                  staging->targets[index],
+                  target,
                   protocol::relocation_data_t{
                     pending->prepare.relocation, pending->prepare.target_attempt_generation,
                     pending->prepare.coordinator, protocol::relocation_role_t::source,
                     staging->wire_objects[index], std::move (turn.frozen_record.value ())},
                   index + 1);
-            restored_state[index].pending_application.clear ();
+            }
+            work = std::move (other);
         }
         restored = co_await (
           staging->targets.size () == 1
@@ -1677,7 +1795,8 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         // saved payload together with its original terminal, before Ready.
         if (restored == stateful::stateful_error_t::none)
             for (const auto &[target, data, participant_id] : saved_application)
-                if (!co_await stage_relocation_record (target, data, participant_id))
+                if (!co_await stage_relocation_record (target, data, participant_id, writer,
+                                                       *staging->replies))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
                                                  "Restored application intake failed");
         if (restored == stateful::stateful_error_t::none
@@ -1910,51 +2029,15 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
   std::shared_ptr<const pending_relocation_assembly_t> pending,
   std::shared_ptr<relocation_assembly_staging_t> staging)
 {
-    std::vector<std::pair<std::string, stateful::object_ref_t>> consumed;
-    std::optional<protocol::framework_error_code> consumption_failure;
-    try {
-        if (_actor_join_recovery_consumer) {
-            for (std::size_t index = 0; index != staging->frozen.size (); ++index) {
-                auto &frozen = staging->frozen[index];
-                if (frozen.owner.kind != stateful::object_kind_t::actor)
-                    continue;
-                const auto stable_type = frozen.stable_type;
-                if (!co_await _actor_join_recovery_consumer (frozen, staging->targets[index],
-                                                             pending->prepare)) {
-                    consumption_failure = protocol::framework_error_code::requestProtocolError;
-                    break;
-                }
-                consumed.emplace_back (stable_type, staging->targets[index]);
-            }
-        }
-    }
-    catch (const framework_exception_t &error) {
-        _options.mesh.runtime_failures->report (std::current_exception ());
-        consumption_failure = static_cast<protocol::framework_error_code> (
-          messaging::request_failure_mapper_t{}.target_failure_code (error.kind (),
-                                                                     detail::failure_code (error)));
-    }
-    catch (const std::exception &) {
-        _options.mesh.runtime_failures->report (std::current_exception ());
-        consumption_failure = static_cast<protocol::framework_error_code> (
-          messaging::request_failure_mapper_t{}.target_failure_code (
-            framework_error_kind_t::internal_failure));
-    }
-    if (consumption_failure) {
-        co_await rollback_actor_join_recoveries (consumed);
-        unregister_relocation_wire_targets (pending->prepare.relocation,
-                                            pending->prepare.target_attempt_generation,
-                                            staging->wire_objects);
-        co_await reply_relocation_assembly_failure (key, pending, *consumption_failure);
-        co_return;
-    }
-    const auto registered = co_await _relocation_session_terminal_lane.run_task ([&] {
+    const auto owns_attempt = [&] {
         const auto found = _relocation_target_attempts.find (key);
+        return found != _relocation_target_attempts.end () && found->second.pending == pending;
+    };
+    const auto registered = co_await _relocation_session_terminal_lane.run_task ([&] {
         return !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)
-               && found != _relocation_target_attempts.end () && found->second.pending == pending;
+               && owns_attempt ();
     });
     if (!registered) {
-        co_await rollback_actor_join_recoveries (consumed);
         discard_relocation_assembly_staging (*pending, *staging);
         co_await reply_relocation_assembly_failure (
           key, pending,
@@ -1963,10 +2046,39 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
               framework_error_kind_t::shutting_down)));
         co_return;
     }
+    std::vector<std::pair<std::string, stateful::object_ref_t>> consumed;
     bool restored = false;
     std::optional<framework_exception_t> failure;
     try {
-        restored = co_await restore_relocation_assembly (pending, staging);
+        std::optional<stateful::actor_relocation_spot_t> spot;
+        if (staging->sources.size () == 1
+            && staging->sources.front ().kind == stateful::object_kind_t::actor) {
+            if (!_relocation_authority)
+                throw framework_exception_t (
+                  framework_error_kind_t::unavailable,
+                  "Relocation target preparation has no source authority");
+            const auto &target = staging->targets.front ();
+            spot = actor_relocation_target_spot (target, pending->prepare);
+            co_await _relocation_authority->verify_actor_target_inventory (
+              staging->sources.front (), pending->prepare);
+        }
+        if (_actor_join_recovery_consumer) {
+            const auto deadline =
+              messaging::request_deadline_from_unix_ms (pending->prepare.deadline_unix_ms);
+            const auto cancellation = pending->cancellation->get_token ();
+            consumed.reserve (staging->frozen.size ());
+            for (std::size_t index = 0; index != staging->frozen.size (); ++index) {
+                auto &frozen = staging->frozen[index];
+                if (frozen.owner.kind != stateful::object_kind_t::actor)
+                    continue;
+                auto actor = std::pair{frozen.stable_type, staging->targets[index]};
+                if (co_await _actor_join_recovery_consumer (frozen, actor.second, pending->prepare,
+                                                            deadline, cancellation)) {
+                    consumed.push_back (std::move (actor));
+                }
+            }
+        }
+        restored = co_await restore_relocation_assembly (pending, staging, spot);
         if (restored) {
             const auto &primary = stateful::relocation_primary (staging->targets);
             if (primary.kind != stateful::object_kind_t::actor && _stateful_dispatch
@@ -1987,7 +2099,12 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
     catch (const std::exception &error) {
         failure.emplace (framework_error_kind_t::internal_failure, error.what ());
     }
-    co_await rollback_actor_join_recoveries (consumed);
+    bool owns_relocation_attempt = false;
+    if (!consumed.empty ())
+        owns_relocation_attempt =
+          co_await _relocation_session_terminal_lane.run_task (owns_attempt);
+    if (owns_relocation_attempt)
+        co_await rollback_actor_join_recoveries (consumed, pending->prepare);
     if (!restored) {
         auto code = protocol::framework_error_code::requestFailed;
         if (failure) {
@@ -2041,6 +2158,7 @@ task_t<bool> public_host_runtime_t::activate_relocation_assembly (
         attempt.restore_identity = staging->restore_identity;
         attempt.sources = std::move (staging->sources);
         attempt.targets = std::move (staging->targets);
+        attempt.replies = std::move (staging->replies);
         attempt.wire_objects = std::move (staging->wire_objects);
         attempt.spot_restore = std::move (staging->spot_restore);
         for (auto &route : staging->session_routes) {
@@ -2129,7 +2247,8 @@ void public_host_runtime_t::complete_relocation_assembly (
             reply_failure ();
             return;
         }
-        if (envelope->object != pending.prepare.object
+        if (protocol::relocation_wire_object::canonical_identity (envelope->object)
+              != protocol::relocation_wire_object::canonical_identity (pending.prepare.object)
             || envelope->application_version != pending.prepare.application_version) {
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");
@@ -2303,7 +2422,10 @@ void public_host_runtime_t::complete_relocation_assembly (
             protocol::relocation_object_t wire_object{kind, saved.stable_type, saved.owner.key,
                                                       saved.owner.object_generation,
                                                       saved.owner.authority_owner_generation};
-            principal_found = principal_found || wire_object == pending.prepare.object;
+            principal_found =
+              principal_found
+              || protocol::relocation_wire_object::canonical_identity (wire_object)
+                   == protocol::relocation_wire_object::canonical_identity (pending.prepare.object);
             auto target = saved.owner;
             target.node_id = local.routing_id ().to_string ();
             // Hidden staging has no target-issued generation until Store CAS.
@@ -2443,49 +2565,133 @@ bool public_host_runtime_t::register_relocation_target_queue (
     }
 }
 
+namespace
+{
+relocation_completion::row_t completion_identity (const stateful::object_ref_t &target,
+                                                  const protocol::request_source_fence_t &source,
+                                                  const protocol::reply_relay_t &relay,
+                                                  const location_owner_token_t &writer)
+{
+    auto operation =
+      authority_aggregate_codec::wire_uuid (relay.operation.high, relay.operation.low);
+    std::erase (operation, '-');
+    return {authority_aggregate_codec::wire_uuid (relay.relocation.high, relay.relocation.low),
+            stateful::relocation_authority_key (target).value,
+            {source.owner_id, source.lease_generation,
+             detail::encode_hex (std::span<const std::uint8_t> (source.node_routing_id)),
+             source.node_generation},
+            std::move (operation),
+            relay.reply_route_id,
+            writer};
+}
+}
+
+relocation_completion::repository_t &public_host_runtime_t::relocation_replies () const
+{
+    if (_relocation_authority)
+        if (auto *rows = _relocation_authority->relocation_replies ())
+            return *rows;
+    throw framework_exception_t (framework_error_kind_t::not_configured,
+                                 "Relocation replies require a Location Store");
+}
+
+bool public_host_runtime_t::register_relocation_completion (
+  relocation_completion::row_t identity,
+  const protocol::request_source_fence_t &source,
+  protocol::reply_relay_t relay,
+  const std::optional<protocol::application_payload_t> &reply)
+{
+    using relocation_completion::delivery_t;
+    auto saved_reply = std::make_shared<std::optional<std::vector<std::byte>>> ();
+    const auto confirm = [this, identity] (delivery_t state) {
+        return infrastructure_result (
+                 [&] { return relocation_replies ().confirm (identity, state); })
+          .value ();
+    };
+    return _relocation_wire->register_terminal_target (
+      {std::move (relay), source, reply,
+       [confirm] (protocol::reply_relay_ack_status_t status) {
+           return confirm (status == protocol::reply_relay_ack_status_t::terminal_received
+                             ? delivery_t::terminal_received
+                             : delivery_t::already_terminal);
+       },
+       [confirm] { return confirm (delivery_t::source_lease_expired); },
+       [this, identity = std::move (identity), saved_reply] (
+         protocol::reply_relay_t &wire, std::optional<protocol::application_payload_t> &payload) {
+           using stateful::raw_relocation_delivery_t;
+           try {
+               if (!*saved_reply) {
+                   auto &rows = relocation_replies ();
+                   auto failure = wire;
+                   failure.terminal_result =
+                     static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
+                   failure.failure_code = protocol::framework_error_code::requestFailed;
+                   const auto saved =
+                     infrastructure_result ([&] {
+                         return rows.record_result (
+                           identity, protocol::encode_relocation_completion_reply (wire, payload),
+                           protocol::encode_relocation_completion_reply (failure, std::nullopt));
+                     }).value ();
+                   if (!saved || saved->state != delivery_t::pending)
+                       return raw_relocation_delivery_t::already_confirmed;
+                   *saved_reply = saved->reply;
+               }
+               if (!infrastructure_result ([&] {
+                        return relocation_replies ().source_lease_live (identity.source);
+                    }).value ())
+                   return raw_relocation_delivery_t::source_lease_expired;
+               std::tie (wire, payload) =
+                 protocol::decode_relocation_completion_reply (**saved_reply, capture_flow ());
+               return raw_relocation_delivery_t::ready;
+           }
+           catch (const framework_exception_t &error) {
+               if (!detail::is_transient_error (error.kind ()))
+                   throw;
+               return raw_relocation_delivery_t::retry;
+           }
+       }});
+}
+
 task_t<bool>
 public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &target,
                                                 const protocol::relocation_data_t &data,
-                                                std::uint64_t participant_id)
+                                                std::uint64_t participant_id,
+                                                const location_owner_token_t &writer,
+                                                std::vector<store_put_t> &accepted)
 {
     if (!_stateful_dispatch)
         co_return false;
-    const relocation_attempt_key_t key{data.relocation.high, data.relocation.low,
-                                       data.target_attempt_generation};
-    auto delivery =
-      data.record.reply_route_id ? std::make_shared<task_completion_source_t<void>> () : nullptr;
-    const auto delivered = [weak = weak_from_this (), key, delivery] {
-        if (const auto owner = weak.lock ())
-            owner->record_relocation_reply_delivered (key, delivery);
-        return true;
-    };
+    std::optional<store_put_t> row;
+    std::function<bool (const std::optional<protocol::application_payload_t> &)> complete;
+    if (data.record.reply_route_id) {
+        (void) relocation_replies ();
+        const auto local = _transport->topology ().local_descriptor ();
+        const protocol::relocation_coordinator_fence_t relay_peer{
+          writer.owner_id, static_cast<std::uint64_t> (writer.lease_generation),
+          local.node_routing_id, local.lifecycle_generation,
+          data.coordinator.expected_authority_store_version};
+        auto relay = stateful::maintenance_runtime_t::terminal_identity (
+          data.relocation, data.target_attempt_generation, relay_peer, participant_id, data.record);
+        auto identity = completion_identity (target, data.record.source, relay, writer);
+        row = relocation_completion::accepted (identity);
+        complete = [this, source = data.record.source, identity = std::move (identity),
+                    relay] (const std::optional<protocol::application_payload_t> &reply) {
+            auto terminal = relay;
+            if (!reply) {
+                terminal.terminal_result =
+                  static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
+                terminal.failure_code = protocol::framework_error_code::requestFailed;
+            }
+            return register_relocation_completion (identity, source, std::move (terminal), reply);
+        };
+    } else
+        complete = [] (const auto &) { return true; };
     const auto staged = co_await _stateful_dispatch->stage_relocated (
-      target, {0, protocol::encode_frozen_record (data.record)},
-      [this, relocation = data.relocation,
-       target_attempt_generation = data.target_attempt_generation, coordinator = data.coordinator,
-       participant_id, delivered,
-       frozen_record = data.record] (const std::optional<protocol::application_payload_t> &reply) {
-          if (!frozen_record.reply_route_id)
-              return true;
-          auto relay = stateful::maintenance_runtime_t::terminal_identity (
-            relocation, target_attempt_generation, coordinator, participant_id, frozen_record);
-          relay.terminal_result =
-            reply ? 0u
-                  : static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
-          relay.failure_code = reply ? protocol::framework_error_code::none
-                                     : protocol::framework_error_code::requestFailed;
-          return _relocation_wire->register_terminal_target (
-            {relay, frozen_record.source, reply,
-             [delivered] (protocol::reply_relay_ack_status_t) { return delivered (); }, delivered});
-      });
+      target, {0, protocol::encode_frozen_record (data.record)}, std::move (complete));
     if (staged != stateful::stateful_error_t::none)
         co_return false;
-    if (delivery)
-        co_await _relocation_session_terminal_lane.run_task ([&] {
-            const auto found = _relocation_target_attempts.find (key);
-            if (found != _relocation_target_attempts.end ())
-                found->second.captured_requests.push_back ({target.kind, target.key, delivery});
-        });
+    if (row)
+        accepted.push_back (std::move (*row));
     co_return true;
 }
 
@@ -2505,8 +2711,7 @@ void public_host_runtime_t::publish_relocation_next_due_on_lane () const
     for (const auto &[key, assembly] : _relocation_assemblies)
         include (assembly.expires_at);
     for (const auto &[key, attempt] : _relocation_target_attempts) {
-        if (!relocation_target_terminal (attempt) && relocation_target_wire_ready (attempt)
-            && attempt.phase < relocation_target_phase_t::dispatch_open)
+        if (!relocation_target_terminal (attempt) && relocation_target_wire_ready (attempt))
             include (attempt.next_finalize_at);
     }
     for (const auto &[key, seal] : _session_seal_terminals) {

@@ -104,7 +104,15 @@ export class ZLinkInMemoryLocationStore
   private ownerLeaseGeneration = 0n;
   private readonly authority: ZLinkInMemoryAuthorityStore;
   protected readonly aggregateInventory: ZLinkAggregateInventoryStore =
-    new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+    new ZLinkAggregateInventoryStore(
+      new ZLinkInMemoryProviderLocationStore(),
+      (fence) => this.authority.aggregateState(fence),
+      (fence) => {
+        const state = this.authority.aggregateState(fence);
+        if (state === 'committed' || state === 'aborted')
+          this.authority.deleteTerminalAggregate(fence, state);
+      }
+    );
 
   async storeAggregateInventory(
     request: ZLinkAggregateFence & {
@@ -113,6 +121,13 @@ export class ZLinkInMemoryLocationStore
     signal?: AbortSignal
   ): Promise<string> {
     return this.aggregateInventory.store(request, signal);
+  }
+
+  async deleteAggregateInventoryIfUnclaimed(
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.aggregateInventory.deleteIfAggregateMissing(fence, signal);
   }
 
   async readAggregateInventory(fence: ZLinkAggregateFence, digest: string, signal?: AbortSignal) {
@@ -148,32 +163,6 @@ export class ZLinkInMemoryLocationStore
             (generationTransition === 'preserve' ||
               (descriptor.leaseGeneration === owner.leaseGeneration &&
                 descriptor.state === ZLinkFrameworkRuntimeState.Serving))
-          );
-        },
-        placementCapacityAvailable: (key, requested, reserved, active) => {
-          const descriptor = this.meshNodes.rows.get(meshNodeKey(key.meshName, key.rid));
-          if (descriptor === undefined) return false;
-          const spotType = requested.spotType;
-          const typeCapacity =
-            spotType === undefined
-              ? undefined
-              : descriptor.populationCapacity.spotTypes.find(
-                  (candidate) =>
-                    candidate.objectKind === spotType.objectKind &&
-                    candidate.stableType === spotType.stableType
-                );
-          return (
-            active.actors + reserved.actors + requested.actors <=
-              descriptor.populationCapacity.actors.limit &&
-            active.spots + reserved.spots + requested.spots <=
-              descriptor.populationCapacity.spots.limit &&
-            (spotType === undefined ||
-              (typeCapacity !== undefined &&
-                (typeCapacity.limit === 0 ||
-                  (active.spotType?.count ?? 0) +
-                    (reserved.spotType?.count ?? 0) +
-                    spotType.count <=
-                    typeCapacity.limit)))
           );
         }
       },
@@ -280,9 +269,16 @@ export class ZLinkInMemoryLocationStore
 
   async commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
-    return this.authority.commitAggregate(fence, signal);
+    return this.authority.commitAggregate(
+      fence,
+      signal,
+      targetAttemptGeneration,
+      representativeAuthorityKey
+    );
   }
 
   async abortAggregate(
@@ -433,28 +429,10 @@ export class ZLinkInMemoryLocationStore
     const rows = [...this.meshNodes.rows.values()]
       .filter((row) => row.meshName === meshName)
       .map((row) => {
-        const descriptor = { meshName: row.meshName, rid: row.rid };
-        const objectCapabilities = row.objectCapabilities.map((capability) => {
-          return { ...capability };
-        });
-        const spotTypes = row.populationCapacity.spotTypes.map((capacity) => {
-          const usage = this.authority.capacityUsage(
-            descriptor,
-            capacity.objectKind,
-            capacity.stableType
-          );
-          return { ...capacity, ...usage };
-        });
-        const actors = this.authority.capacityUsage(descriptor, 'actor', '');
-        const spots = this.authority.capacityUsage(descriptor, 'spot', '');
         return {
           ...row,
-          objectCapabilities,
-          populationCapacity: {
-            actors: { ...row.populationCapacity.actors, ...actors },
-            spots: { ...row.populationCapacity.spots, ...spots },
-            spotTypes
-          }
+          objectCapabilities: row.objectCapabilities.map((capability) => ({ ...capability })),
+          populationCapacity: this.authority.projectCapacity(row)
         };
       });
     return pageValues(rows, page ?? {}, (row) => meshNodeKey(row.meshName, row.rid));

@@ -65,6 +65,18 @@ final class ZLinkAggregateInventoryStore {
 
     CompletionStage<Void> store(
             ZLinkAggregatePrepareRequest request, ZLinkStoreCancellation cancellation) {
+        return store(request, cancellation, false).thenApply(ignored -> null);
+    }
+
+    CompletionStage<Boolean> storeForPrepare(
+            ZLinkAggregatePrepareRequest request, ZLinkStoreCancellation cancellation) {
+        return store(request, cancellation, true);
+    }
+
+    private CompletionStage<Boolean> store(
+            ZLinkAggregatePrepareRequest request,
+            ZLinkStoreCancellation cancellation,
+            boolean reportConflict) {
         Tree tree = tree(entries(request.participants()));
         if (!Arrays.equals(tree.digest(), request.inventoryDigest())) {
             return failed(dataLost("aggregate inventory differs from the prepare request"));
@@ -75,11 +87,32 @@ final class ZLinkAggregateInventoryStore {
                         read -> {
                             if (read instanceof ZLinkStoreReadFound found) {
                                 return Arrays.equals(found.value().bytes(), canonical(tree.root()))
-                                        ? completed(null)
-                                        : failed(dataLost("immutable inventory root changed"));
+                                        ? completed(false)
+                                        : reportConflict
+                                                ? completed(true)
+                                                : failed(
+                                                        dataLost(
+                                                                "immutable inventory root changed"));
                             }
                             return store(fence, request.participants(), tree, cancellation)
-                                    .thenApply(ignored -> null);
+                                    .thenApply(ignored -> false)
+                                    .exceptionallyCompose(
+                                            failure -> {
+                                                Throwable cause = failure;
+                                                while (cause
+                                                                instanceof
+                                                                java.util.concurrent
+                                                                        .CompletionException
+                                                        && cause.getCause() != null) {
+                                                    cause = cause.getCause();
+                                                }
+                                                return reportConflict
+                                                                && cause
+                                                                        instanceof
+                                                                        InventoryConflictException
+                                                        ? completed(true)
+                                                        : failed(failure);
+                                            });
                         });
     }
 
@@ -163,6 +196,27 @@ final class ZLinkAggregateInventoryStore {
             int expectedCount,
             byte[] digest,
             ZLinkStoreCancellation cancellation) {
+        return loadEntries(fence, expectedCount, digest, cancellation)
+                .thenCompose(entries -> readParticipants(fence, entries, cancellation));
+    }
+
+    CompletionStage<Integer> representativeIndex(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation) {
+        return loadEntries(fence, expectedCount, digest, cancellation)
+                .thenApply(
+                        entries ->
+                                ZLinkAggregatePrepareRequest.representativeIndex(
+                                        entries, entry -> text(entry, "authorityKey")));
+    }
+
+    private CompletionStage<List<ObjectNode>> loadEntries(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation) {
         return readValue(rootKey(fence), cancellation)
                 .thenCompose(
                         bytes -> {
@@ -196,14 +250,14 @@ final class ZLinkAggregateInventoryStore {
                                                     pageIndices,
                                                     entries,
                                                     cancellation);
-                            return reads.thenCompose(
+                            return reads.thenApply(
                                     ignored -> {
                                         if (entries.size() != count
                                                 || !Arrays.equals(tree(entries).digest(), digest)) {
                                             throw dataLost(
                                                     "aggregate inventory root checksum or partition is invalid");
                                         }
-                                        return readParticipants(fence, entries, cancellation);
+                                        return entries;
                                     });
                         });
     }
@@ -522,13 +576,19 @@ final class ZLinkAggregateInventoryStore {
                                                     Arrays.equals(existing, bytes)
                                                             ? completed(null)
                                                             : failed(
-                                                                    new IllegalStateException(
+                                                                    new InventoryConflictException(
                                                                             "immutable aggregate"
                                                                                     + " inventory value"
                                                                                     + " changed: "
                                                                                     + key
                                                                                             .value())));
                         });
+    }
+
+    static final class InventoryConflictException extends IllegalStateException {
+        InventoryConflictException(String message) {
+            super(message);
+        }
     }
 
     private static Tree tree(List<ObjectNode> entries) {

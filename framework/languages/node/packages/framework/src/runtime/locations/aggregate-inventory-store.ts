@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { ZLinkLocationStore, ZLinkStoreKey } from '../../contracts';
+import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
+import type { ZLinkLocationStore, ZLinkStoreKey, ZLinkStoreScanCursor } from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { aggregateKey } from './legacy-aggregate-record';
+import { deleteVersionedStoreItems, type VersionedStoreItem } from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -13,6 +16,7 @@ const MAX_PAGE_BYTES = 1_024 * 1_024;
 const MAX_MEMBERSHIP_MUTATION_BYTES = 1_024 * 1_024;
 const MAX_COUNT = 0x7fff_ffff;
 const IO_CONCURRENCY = 64;
+const EMPTY_MEMBERSHIP_MUTATION = Buffer.from('[]');
 
 interface InventoryEntry {
   readonly index: number;
@@ -60,9 +64,152 @@ type InventoryRequest = ZLinkAggregateFence & {
 
 export class ZLinkAggregateInventoryError extends Error {}
 
+export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {}
+
+export function standaloneActorInventoryDigest(
+  authorityKey: ZLinkAggregateParticipant['authorityKey'],
+  expectedStoreVersion: ZLinkAggregateParticipant['expectedStoreVersion'],
+  authorityPayload: Uint8Array
+): string {
+  return planAggregateInventory([
+    {
+      authorityKey,
+      expectedStoreVersion,
+      ownerTransition: 'newOwner',
+      authorityPayload,
+      membershipMutation: encodeMembershipMutation(undefined)
+    }
+  ]).tree.root.digestSha256;
+}
+
+export function encodeMembershipMutation(
+  membership: ServiceRelocationMembership | undefined
+): Buffer {
+  if (membership === undefined) return EMPTY_MEMBERSHIP_MUTATION;
+  return Buffer.from(
+    JSON.stringify([
+      {
+        ...membership,
+        spotObjectGeneration: membership.spotObjectGeneration.toString(),
+        membershipEpoch: membership.membershipEpoch.toString()
+      }
+    ])
+  );
+}
+
+function planAggregateInventory(inputs: readonly ZLinkAggregateParticipant[]) {
+  const participants = inputs.map((participant, index) => {
+    const authorityPayload = Buffer.from(participant.authorityPayload);
+    const membershipMutation = Buffer.from(participant.membershipMutation);
+    if (!validMembershipMutationLength(membershipMutation)) {
+      throw new RangeError(
+        'Aggregate inventory participant membership mutation length is invalid.'
+      );
+    }
+    return {
+      authorityPayload,
+      membershipMutation,
+      entry: {
+        index,
+        authorityKey: participant.authorityKey.value,
+        expectedStoreVersion: participant.expectedStoreVersion.value,
+        ownerTransition: participant.ownerTransition,
+        authorityPayloadSha256: sha256(authorityPayload),
+        membershipMutationSha256: sha256(membershipMutation)
+      }
+    };
+  });
+  const entries = participants.map(({ entry }) => entry);
+  const entryError = invalidEntry(entries);
+  if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
+  const tree = buildTree(entries);
+  return { participants, entries, tree };
+}
+
 /** Owns §8.3 inventory records above the opaque Location Store provider. */
 export class ZLinkAggregateInventoryStore {
-  constructor(private readonly provider: ZLinkLocationStore) {}
+  constructor(
+    private readonly provider: ZLinkLocationStore,
+    private readonly localAggregateState?: (fence: ZLinkAggregateFence) => string | undefined,
+    private readonly deleteLocalAggregate?: (fence: ZLinkAggregateFence) => void
+  ) {}
+
+  async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
+    validateFence(fence);
+    const recordKey = this.localAggregateState === undefined ? aggregateKey(fence) : undefined;
+    const recordRead =
+      recordKey === undefined ? undefined : await this.provider.read(recordKey, signal);
+    const recordState =
+      recordRead?.kind === 'found'
+        ? (JSON.parse(Buffer.from(recordRead.value.bytes).toString('utf8')) as { state?: string })
+            .state
+        : undefined;
+    const localState = this.localAggregateState?.(fence);
+    const state = localState ?? recordState;
+    const terminalCleanupState = state === 'committed' || state === 'aborted' ? state : undefined;
+    if (state !== undefined && terminalCleanupState === undefined) return;
+    const conditions =
+      recordKey === undefined
+        ? []
+        : terminalCleanupState === undefined
+          ? [{ kind: 'missing' as const, key: recordKey }]
+          : recordRead?.kind === 'found'
+            ? [{ kind: 'version' as const, key: recordKey, expected: recordRead.value.version }]
+            : [];
+    const prefix = aggregatePrefix(fence);
+    const rootKeyValue = rootKey(fence).value;
+    const children: VersionedStoreItem[] = [];
+    let root: VersionedStoreItem | undefined;
+    let cursor: ZLinkStoreScanCursor | undefined;
+    for (;;) {
+      const page = await this.provider.scan({ prefix, cursor, limit: 256 }, signal);
+      if (page.kind === 'expired') {
+        children.length = 0;
+        root = undefined;
+        cursor = undefined;
+        continue;
+      }
+      for (const { key, value } of page.value.items) {
+        const item = { key, value: { version: value.version } };
+        if (key.value === rootKeyValue) root = item;
+        else children.push(item);
+      }
+      cursor = page.value.nextCursor;
+      if (cursor === undefined) break;
+    }
+    for (const records of [children, root === undefined ? [] : [root]]) {
+      for (let offset = 0; offset < records.length; offset += 128) {
+        // The in-memory provider applies each batch synchronously with this check.
+        const currentState = this.localAggregateState?.(fence);
+        if (
+          terminalCleanupState === undefined
+            ? currentState !== undefined
+            : currentState !== undefined && currentState !== terminalCleanupState
+        )
+          return;
+        const result = await this.provider.write(
+          deleteVersionedStoreItems(records.slice(offset, offset + 128), conditions),
+          signal
+        );
+        if (result.kind === 'conflict') return;
+        if (result.kind !== 'applied') throw new Error('Aggregate inventory cleanup failed.');
+      }
+    }
+    if (terminalCleanupState !== undefined) {
+      if (recordKey !== undefined && recordRead?.kind === 'found') {
+        const result = await this.provider.write(
+          deleteVersionedStoreItems(
+            [{ key: recordKey, value: { version: recordRead.value.version } }],
+            []
+          ),
+          signal
+        );
+        if (result.kind !== 'applied') return;
+      } else {
+        this.deleteLocalAggregate?.(fence);
+      }
+    }
+  }
 
   async store(request: InventoryRequest, signal?: AbortSignal): Promise<string> {
     const inventory = this.plan(request);
@@ -70,33 +217,14 @@ export class ZLinkAggregateInventoryStore {
     return inventory.digest;
   }
 
+  async hasRoot(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<boolean> {
+    validateFence(fence);
+    return (await this.provider.read(rootKey(fence), signal)).kind === 'found';
+  }
+
   plan(request: InventoryRequest) {
     validateFence(request);
-    const participants = request.participants.map((participant, index) => {
-      const authorityPayload = Buffer.from(participant.authorityPayload);
-      const membershipMutation = Buffer.from(participant.membershipMutation);
-      if (!validMembershipMutationLength(membershipMutation)) {
-        throw new RangeError(
-          'Aggregate inventory participant membership mutation length is invalid.'
-        );
-      }
-      return {
-        authorityPayload,
-        membershipMutation,
-        entry: {
-          index,
-          authorityKey: participant.authorityKey.value,
-          expectedStoreVersion: participant.expectedStoreVersion.value,
-          ownerTransition: participant.ownerTransition,
-          authorityPayloadSha256: sha256(authorityPayload),
-          membershipMutationSha256: sha256(membershipMutation)
-        }
-      };
-    });
-    const entries = participants.map(({ entry }) => entry);
-    const entryError = invalidEntry(entries);
-    if (entryError !== undefined) throw new TypeError(`Aggregate inventory ${entryError}.`);
-    const tree = buildTree(entries);
+    const { participants, entries, tree } = planAggregateInventory(request.participants);
     return {
       digest: tree.root.digestSha256,
       entries,
@@ -121,7 +249,12 @@ export class ZLinkAggregateInventoryStore {
         await parallelForEach(tree.pages, async ({ position, bytes }) => {
           await this.putImmutable(request, pageKey(request, position), bytes, writeSignal);
         });
-        await this.putImmutable(request, rootKey(request), encode(tree.root), writeSignal);
+        await this.putImmutable(
+          request,
+          rootKey(request),
+          encodeAggregateStorageJson(tree.root),
+          writeSignal
+        );
       }
     };
   }
@@ -205,7 +338,7 @@ export class ZLinkAggregateInventoryStore {
     for (const reference of root.topPages) await readPage(reference, root.topLevel);
     const entryError = invalidEntry(entries);
     if (entryError !== undefined) throw dataLost(fence, entryError);
-    if (!encode(buildTree(entries).root).equals(Buffer.from(rootBytes))) {
+    if (!encodeAggregateStorageJson(buildTree(entries).root).equals(Buffer.from(rootBytes))) {
       throw dataLost(fence, 'root checksum or canonical page partition is invalid');
     }
     const participants: StoredAggregateInventoryEntry[] = [];
@@ -262,7 +395,9 @@ export class ZLinkAggregateInventoryStore {
     if (result.kind === 'applied') return;
     const current = await this.requireFound(fence, key, signal);
     if (!Buffer.from(current).equals(bytes)) {
-      throw dataLost(fence, `immutable value changed at '${key.value}'`);
+      throw new ZLinkAggregateInventoryConflictError(
+        `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory immutable value changed at '${key.value}'.`
+      );
     }
   }
 
@@ -301,7 +436,7 @@ function buildTree(entries: readonly InventoryEntry[]) {
     );
   }
   const body: InventoryRootBody = { totalCount: entries.length, topLevel, topPages };
-  return { root: { ...body, digestSha256: sha256(encode(body)) }, pages };
+  return { root: { ...body, digestSha256: sha256(encodeAggregateStorageJson(body)) }, pages };
 
   function pack<T extends InventoryEntry | InventoryReference>(
     level: number,
@@ -310,7 +445,7 @@ function buildTree(entries: readonly InventoryEntry[]) {
     end: (value: T) => number
   ): InventoryReference[] {
     const references: InventoryReference[] = [];
-    const serialized = values.map(encode);
+    const serialized = values.map(encodeAggregateStorageJson);
     for (let offset = 0; offset < values.length;) {
       const index = references.length;
       const startIndex = start(values[offset]!);
@@ -415,7 +550,7 @@ function isCount(value: number): boolean {
   return Number.isInteger(value) && value >= 0 && value <= MAX_COUNT;
 }
 
-function encode(value: unknown): Buffer {
+export function encodeAggregateStorageJson(value: unknown): Buffer {
   return Buffer.from(
     JSON.stringify(value, (_, item: unknown) => {
       if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;

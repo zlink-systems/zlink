@@ -9,6 +9,7 @@ void verify_unselected_object_role_defaults_to_none ();
 void verify_route_internal_packets_precede_application_dispatch ();
 void verify_local_join_timeout_releases_membership ();
 void verify_actor_route_resolver_preserves_unavailable ();
+void verify_source_id_spot_send_request_during_maintenance ();
 void verify_server_descriptor_publishes_framework_entry_spot_without_application_entry ();
 void verify_descriptor_retire_order_and_pre_seal_rollback ();
 void verify_local_node_submit_bridge ();

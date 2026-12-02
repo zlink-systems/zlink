@@ -34,7 +34,8 @@ internal sealed record TestHostOptions(
     string? ActorDestroyScenario = null,
     string? ActorDestroyRunId = null,
     string? ActorDestroyControlPrefix = null,
-    string? AdvertiseHost = null
+    string? AdvertiseHost = null,
+    string? PeerStreamEndpoint = null
 )
 {
     public static TestHostOptions Parse(string[] args)
@@ -92,6 +93,7 @@ internal sealed record TestHostOptions(
         public string? PublishTopic { get; set; }
         public string? PublishValue { get; set; }
         public string? StreamEndpoint { get; set; }
+        public string? PeerStreamEndpoint { get; set; }
         public string? MeshName { get; set; }
         public string? NodeRid { get; set; }
         public string? BindEndpoint { get; set; }
@@ -173,6 +175,9 @@ internal sealed record TestHostOptions(
                 case "--stream-endpoint":
                     StreamEndpoint = readValue();
                     break;
+                case "--peer-stream-endpoint":
+                    PeerStreamEndpoint = readValue();
+                    break;
                 case "--mesh-name":
                     MeshName = readValue();
                     break;
@@ -245,7 +250,8 @@ internal sealed record TestHostOptions(
                 ActorDestroyScenario,
                 ActorDestroyRunId,
                 ActorDestroyControlPrefix,
-                AdvertiseHost
+                AdvertiseHost,
+                PeerStreamEndpoint
             );
         }
     }

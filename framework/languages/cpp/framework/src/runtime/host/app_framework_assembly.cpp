@@ -654,10 +654,11 @@ void app_t::_apply_zlink_framework ()
         if (!_state->services.contains (
               std::type_index (typeid (runtime::stateful::authority_relocation_port_t)))) {
             _state->services.add_factory<runtime::stateful::authority_relocation_port_t> (
-              [] (service_provider_t &provider) {
+              [logger = detail::dispatch_options_access_t::logger (options.configure_dispatch ())] (
+                service_provider_t &provider) {
                   return std::unique_ptr<runtime::stateful::authority_relocation_port_t> (
                     std::make_unique<runtime::stateful::public_authority_store_adapter_t> (
-                      provider.get_required<location_repository_t> ()));
+                      provider.get_required<location_repository_t> (), logger));
               },
               service_lifetime_t::singleton);
         }

@@ -75,19 +75,21 @@ class actor_cutover_authority_t final
     using authority_publish_status_t =
       zlink::framework::runtime::stateful::authority_publish_status_t;
 
-    authority_publish_result_t
-    publish (const object_ref_t &source,
-             const object_ref_t &target,
-             zlink::framework::location_owner_token_t target_owner,
-             zlink::framework::object_creation_target_t,
-             std::string relocation_reference,
-             std::uint32_t checksum_crc32c,
-             inventory_digest_t inventory_digest,
-             std::vector<std::byte> target_application_payload = {},
-             std::string expected_store_version = {},
-             zlink::framework::runtime::protocol::relocation_id_t = {},
-             zlink::framework::location_owner_token_t = {},
-             const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr) override
+    authority_publish_result_t publish (
+      const object_ref_t &source,
+      const object_ref_t &target,
+      zlink::framework::location_owner_token_t target_owner,
+      zlink::framework::object_creation_target_t,
+      std::string relocation_reference,
+      std::uint32_t checksum_crc32c,
+      inventory_digest_t inventory_digest,
+      std::string expected_store_version = {},
+      zlink::framework::runtime::protocol::relocation_id_t = {},
+      zlink::framework::location_owner_token_t = {},
+      const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
+      const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
+      std::vector<std::byte> target_application_payload = {},
+      std::span<const zlink::framework::store_put_t> = {}) override
     {
         if (on_publish)
             on_publish ();
@@ -132,12 +134,15 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     constexpr const char *transfer_id = "join-commit-transfer";
     auto source_leave_failures_owner = std::make_shared<std::atomic_int> (0);
     auto source_leave_identity_owner = std::make_shared<std::atomic_bool> (false);
-    auto commit_failures_owner = std::make_shared<std::atomic_int> (0);
-    auto commit_identity_owner = std::make_shared<std::atomic_bool> (false);
     auto &source_leave_failures = *source_leave_failures_owner;
     auto &source_leave_identity = *source_leave_identity_owner;
-    auto &commit_failures = *commit_failures_owner;
-    auto &commit_identity = *commit_identity_owner;
+    struct join_error_observations_t
+    {
+        std::atomic_int total{0};
+        std::atomic_int lifecycle{0};
+        std::atomic_int completion{0};
+    };
+    auto errors = std::make_shared<join_error_observations_t> ();
     // Declared before the node so work queued on its Spot never outlives them.
     std::atomic_int completions{0};
     std::atomic_bool completion_identity{false};
@@ -191,24 +196,31 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     constexpr std::string_view lifecycle_error = "materialized lifecycle failure";
     constexpr std::string_view completion_error = "materialized completion failure";
     dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-      node->dispatch,
-      [commit_failures_owner, commit_identity_owner, completion_failure, lifecycle_error,
-       completion_error, transfer_id] (const message_dispatch_error_event_t &event) {
-          if (event.packet_name != "JoinSpot" || event.correlation_id != transfer_id)
+      node->dispatch, [errors, lifecycle_error, completion_error,
+                       transfer_id] (const message_dispatch_error_event_t &event) {
+          const bool lifecycle_report =
+            event.packet_name == "JoinSpot" && event.correlation_id == transfer_id;
+          const bool completion_report =
+            event.packet_name == "OnJoinCompleted" && event.actor_id == "joined-actor";
+          if (!lifecycle_report && !completion_report)
               return;
-          ++*commit_failures_owner;
+          ++errors->total;
           if (!event.exception)
               return;
           try {
               std::rethrow_exception (event.exception);
           }
           catch (const framework_exception_t &failure) {
-              if (failure.kind ()
-                    == (completion_failure ? framework_error_kind_t::deadline_exceeded
-                                           : framework_error_kind_t::unavailable)
-                  && std::string_view (failure.what ())
-                       == (completion_failure ? completion_error : lifecycle_error))
-                  commit_identity_owner->store (true);
+              const bool lifecycle = lifecycle_report
+                                     && failure.kind () == framework_error_kind_t::unavailable
+                                     && std::string_view (failure.what ()) == lifecycle_error;
+              const bool completion =
+                completion_report && failure.kind () == framework_error_kind_t::deadline_exceeded
+                && std::string_view (failure.what ()) == completion_error;
+              if (lifecycle)
+                  ++errors->lifecycle;
+              if (completion)
+                  ++errors->completion;
           }
       });
     spot->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
@@ -219,15 +231,12 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     spot_node_builder_state_t::actor_factory_registration_t factory;
     factory.actor_type = std::type_index (typeid (int));
     factory.on_join_completed =
-      [&completions, &completion_identity, lifecycle_failure, completion_failure,
+      [&completions, &completion_identity, completion_failure,
        completion_error] (void *, actor_join_completion_outcome_t outcome, std::uint64_t high,
                           std::uint64_t low, const actor_ref_t *, const std::optional<message_t> &,
-                          framework_error_kind_t kind, bool) -> task_t<void> {
+                          framework_error_kind_t, bool) -> task_t<void> {
         completion_identity.store (high == operation_high && low == operation_low
-                                   && (lifecycle_failure
-                                         ? outcome == actor_join_completion_outcome_t::failed
-                                             && kind == framework_error_kind_t::unavailable
-                                         : outcome == actor_join_completion_outcome_t::accepted));
+                                   && outcome == actor_join_completion_outcome_t::accepted);
         ++completions;
         if (completion_failure)
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
@@ -347,28 +356,37 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
                  && has (dispatch_event_field::error_message,
                          "Actor OnLeave node notification transport is not configured");
       });
-    const bool failure_preserved =
-      completions.load () == 1 && completion_identity.load () && commit_failures.load () == 1
-      && commit_identity.load () && source_leave_failures.load () == 0
-      && node->actor_transfer_coordinator->phase (key) == actor_move_phase_t::reconcile
-      && node->actor_transfer_coordinator->blocks_dispatch (key)
-      && authority->read (target.kind, target.key)->target == target;
-    if (lifecycle_failure && !failure_preserved) {
-        std::cerr << "materialized Join failure: callbacks=" << completions.load ()
-                  << " identity=" << completion_identity.load ()
-                  << " commit-errors=" << commit_failures.load ()
-                  << " dispatch-blocked=" << node->actor_transfer_coordinator->blocks_dispatch (key)
-                  << " callback-failure=" << completion_failure << '\n';
+    auto &coordinator = *node->actor_transfer_coordinator;
+    const auto phase = coordinator.phase (key);
+    const auto next_request = coordinator.try_append_backlog (key, {.is_request = true});
+    const bool dispatch_settled =
+      completion_failure ? phase == actor_move_phase_t::remote_join_completion_sealed
+                             && next_request == handoff_append_result_t::join_completion_failed
+                         : !phase && !coordinator.blocks_dispatch (key)
+                             && next_request == handoff_append_result_t::not_moving;
+    const bool errors_preserved =
+      errors->lifecycle.load () == static_cast<int> (lifecycle_failure)
+      && errors->completion.load () == static_cast<int> (completion_failure)
+      && errors->total.load ()
+           == static_cast<int> (lifecycle_failure) + static_cast<int> (completion_failure);
+    const auto published = authority->read (target.kind, target.key);
+    const bool target_preserved = published && published->target == target;
+    const bool source_leave_observed =
+      source_leave_failures.load () == 1 && source_leave_identity.load () && source_cause;
+    const bool passed = progressed && committed.load () && completions.load () == 1
+                        && completion_identity.load () && errors_preserved && target_preserved
+                        && source_leave_observed && dispatch_settled;
+    if (!passed) {
+        std::cerr << "materialized Join: callbacks=" << completions.load ()
+                  << " accepted-with-operation-id=" << completion_identity.load ()
+                  << " errors=" << errors->total.load ()
+                  << " lifecycle-reports=" << errors->lifecycle.load ()
+                  << " completion-reports=" << errors->completion.load ()
+                  << " target-preserved=" << target_preserved
+                  << " source-leave=" << source_leave_observed
+                  << " phase=" << (phase ? static_cast<int> (*phase) : -1)
+                  << " next-request=" << static_cast<int> (next_request) << '\n';
     }
-    const bool accepted_completed =
-      completions.load () == 1 && completion_identity.load () && commit_failures.load () == 0
-      && source_leave_failures.load () == 1 && source_leave_identity.load () && source_cause;
-    if (!lifecycle_failure && !accepted_completed) {
-        std::cerr << "materialized Join SourceLeave: observations=" << source_leave_failures.load ()
-                  << " identity=" << source_leave_identity.load () << '\n';
-    }
-    const auto passed = progressed && committed.load ()
-                        && (lifecycle_failure ? failure_preserved : accepted_completed);
     zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
     return passed;
 }

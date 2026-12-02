@@ -235,7 +235,7 @@ Source는 target의 relay 수신 준비 reply를 받은 뒤, capture 뒤 ingress
 현재까지 수락한 message 뒤에 one-way cutover control을 `[send]`로 넣는다. Cutover는 target에
 **boundary보다 앞선 relay를 모두 보냈으므로 Location Store owner CAS, queue 병합과 application
 dispatch 개방을 진행할 수 있다**고 알린다. Cutover control에는 `RelocationId`, boundary 전에
-보낸 relay record 수와 그 relay 전체의 CRC-32C checksum을 함께 싣는다. Target은 cutover
+보낸 relay record 수와 그 relay 전체의 CRC-32C checksum을 함께 싣는다(checksum의 입력은 [Wire protocol의 CRC-32C 규약](../02-channel-transport/06-wire-protocol.ko.md#crc-32c-규약과-capability)이 정한다). Target은 cutover
 reply를 보내지 않는다. 이 control을 보내는 동안 새 message가 계속 도착해도 boundary 뒤
 구간에 넣으므로 cutover가 mailbox drain을 기다리지 않는다.
 
@@ -266,10 +266,13 @@ boundary 전 relay 구간을 폐기하고 재전송된 batch 전체로 한 번�
 대기 시간이 끝나도 검증된 cutover 없이 CAS나 application dispatch를 시작하지 않는다. Target은 `cutover_timeout` Warning을 기록한다. 늦은 cutover와 duplicate cutover는 Store가 승인한 authority를 다시 바꾸지 않는다.
 
 **검증된 cutover 전의 target staging은 source `Preserve` 확인, target lease 만료, target host의 종료 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal), target User Spot의 [Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여) 폐기 기록 중 먼저 확정된 것으로 끝나고 staging을 폐기한다.** 종료 seal 또는 폐기 기록과 cutover 검증의 순서는 그 target attempt를 소유한 실행 경계에서 한 번만 확정한다. Seal이나 폐기 기록이 먼저 확정되면 같은 attempt는 이후 Restore·cutover 수락·CAS를 시작하지 않는다. 폐기 기록은 [Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의 latch가 그 Spot이 수락한 attempt에 전달한다. 폐기 기록이 relay 수신 준비 reply가 accepted 상태가 되기 전에 확정되면 target은 §4.3과 같이 명시적 실패 reply(`Unavailable`)를 보내고, source는 §4.3·§9의 명시적 실패 복원 경로를 따른다. Cutover 검증이 먼저 확정되면 종료나 폐기는 그 attempt를 폐기하지 않으며, CAS 결과는 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다. Relay 수신 준비 reply가 accepted 상태가 된 뒤이거나 결과를 알 수 없는 경로에서는 어느 경우에도 source는 `Preserve` 성공 전에는 재개하지 않는다.
+Actor Join에서 이 폐기 뒤 도착한 Restore가 받는 결과 종류는 [Spot과 Actor 모델 §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)를 따른다.
 
 Source는 이 경계 뒤에도 이전 주소로 늦게 도착하는 message를 받을 수 있다. Owner 변경 전에는
 temporary queue로 relay하고, owner 변경 뒤에는 이전 owner가 그 message를 새 owner에게 대신
 전달하는 [Message Follow](../00-foundation/02-glossary.ko.md#message-follow) 경로로 target에 전달한다(§10).
+
+Ready Instance Spot의 `send`·`request`(command 39)도 같은 경로를 쓴다. Owner 변경 전에 이 message를 relay할 때 source는 operation ID, reply route, metadata와 deadline을 바꾸지 않고, boundary·cutover와 같은 TCP connection으로 command 39 그대로 target attempt에 보낸다. 바꾸는 값은 전달 대상 node RID와 node generation뿐이며, 새 command나 field를 두지 않는다. Target은 [Spot 모델 §3.1](../03-spot-actor/01-spot-model.ko.md#31-relocation-중에는-temporary-queue를-먼저-확인한다)의 temporary queue 확인을 이 message에도 적용해 owner 조회 전에 queue에 넣는다. Boundary 뒤에 도착한 이 message는 boundary 전 relay의 record 수와 checksum에 들어가지 않는다.
 
 Source lease가 만료되면 source는 해당 unit의 dispatch를 중단하고 보관 작업을 폐기한다. Terminal을 아직
 관찰하지 못한 pending request는 원래 deadline 안에서 원래 reply route로 `Unavailable`을 한 번 받는다.

@@ -2,7 +2,6 @@ package systems.zlink.crosslanguage.host;
 
 import static systems.zlink.crosslanguage.host.CrossLanguageOutageStore.actorPayload;
 import static systems.zlink.crosslanguage.host.CrossLanguageOutageStore.json;
-import static systems.zlink.crosslanguage.host.CrossLanguageOutageStore.key;
 import static systems.zlink.crosslanguage.host.CrossLanguageOutageStore.text;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -10,6 +9,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.runtime.internal.locations.ZLinkCapacityCounters;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRecordCodec;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderDescriptorRepository;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -40,7 +44,8 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
 
     ActorDestroyStore(ZLinkRedisLocationStore redis, HostArgs args, EventSink sink) {
         this.redis = redis;
-        actorKey = key("authority", "actor", args.require("actor-id"));
+        actorKey = ZLinkAuthorityKeyCodec.storeKey(
+                ZLinkAuthorityKeyCodec.actor(args.require("actor-id")));
         owner = args.mode().equals("actor-destroy-owner");
         scenario = args.require("actor-destroy-scenario");
         events = new ActorDestroyEvents(sink, args.require("actor-destroy-run-id"));
@@ -93,7 +98,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
     }
 
     boolean placementPublished(String mesh, RoutingId rid, int weight) {
-        var descriptorKey = key("mesh-node", mesh, rid.toHex());
+        var descriptorKey = ZLinkProviderDescriptorRepository.meshKey(mesh, rid);
         return await(redis.read(descriptorKey, ACTIVE)) instanceof ZLinkStoreReadFound found
                 && json(found.value().bytes()).path("descriptor").path("placementWeight").asInt(-1)
                         == weight;
@@ -231,9 +236,14 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                 default -> {}
             }
         }
+        String ownerLeaseKey = original == null ? "" : original.leaseKey().value();
         if (owner
                 && request.mutations().stream()
-                        .anyMatch(mutation -> mutation.key().value().startsWith("owner-lease\0"))) {
+                        .anyMatch(
+                                mutation ->
+                                        mutation.key()
+                                                .value()
+                                                .equals(ownerLeaseKey))) {
             return writeLease(request, cancellation);
         }
         return writeBackend(request, cancellation);
@@ -297,8 +307,12 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
             ZLinkStoreCancellation cancellation,
             Authority authority) {
         String mesh = text(authority.row().path("allocation").path("descriptor"), "meshName");
-        var descriptor = key("mesh-node", mesh, authority.ridHex());
-        var capacity = key("zlink:v12:capacity", mesh, authority.ridHex(), "actors", "active");
+        var descriptor = ZLinkProviderDescriptorRepository.meshKey(
+                mesh, RoutingId.fromHex(authority.ridHex()));
+        var capacity = ZLinkCapacityCounters.key(
+                new ZLinkMeshNodeDescriptorKey(mesh, RoutingId.fromHex(authority.ridHex())),
+                "actors",
+                "active");
         var version =
                 request.conditions().stream()
                         .filter(
@@ -323,8 +337,10 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
                         .flatMap(condition -> condition.keys().stream())
                         .anyMatch(
                                 key ->
-                                        key.value().startsWith("mesh-node\0")
-                                                && !key.equals(descriptor));
+                                        !key.equals(actorKey)
+                                                && !key.equals(descriptor)
+                                                && !key.equals(capacity)
+                                                && !key.equals(authority.leaseKey()));
         return redis.read(actorKey, cancellation)
                 .thenCombine(redis.read(authority.leaseKey(), cancellation), ReleaseReads::new)
                 .thenCompose(
@@ -429,7 +445,7 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
         }
 
         ZLinkStoreKey leaseKey() {
-            return key("owner-lease", ownerId());
+            return ZLinkOwnerLeaseRecordCodec.key(ownerId());
         }
 
         boolean closing() {

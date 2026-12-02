@@ -47,8 +47,8 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                 new ZLinkServiceAuthorityPayloadCodec()
                         .decode(participant.authorityPayload())
                         .orElseThrow();
-        assertEquals("owner-b", stagedOwner.ownerId());
-        assertEquals(12, stagedOwner.ownerLeaseGeneration());
+        assertEquals("owner-a", stagedOwner.ownerId());
+        assertEquals(6, stagedOwner.ownerLeaseGeneration());
 
         var published =
                 coordinator
@@ -97,21 +97,11 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                 source, source, request.aggregateId(), "0".repeat(64), 1)
                         .phase("captured");
         var prepared =
-                ZLinkAuthorityRelocation.prepared(
-                        new ZLinkAuthoritySnapshot(
-                                source.storeVersion(),
-                                source.payload(),
-                                source.objectGeneration(),
-                                source.authorityOwnerGeneration(),
-                                source.ownerId(),
-                                source.ownerLeaseGeneration(),
-                                source.allocation(),
-                                source.pendingCreation(),
-                                source.storeNow(),
-                                relocation,
-                                0),
-                        request,
-                        new byte[32]);
+                relocation.forPreparedTarget(
+                        request.targetOwner(),
+                        request.targetDescriptor().rid(),
+                        request.targetDescriptorLifecycleGeneration(),
+                        request.targetAttemptGeneration());
         authority.rows.put(
                 key,
                 new ZLinkAuthoritySnapshot(
@@ -132,7 +122,13 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                         java.util.concurrent.CompletionException.class,
                         () ->
                                 coordinator
-                                        .readCapturedAuthority(request.aggregateId(), key, NEVER)
+                                        .readCapturedAuthority(
+                                                request.aggregateId(),
+                                                key,
+                                                request.targetOwner(),
+                                                request.targetDescriptor().rid(),
+                                                request.targetDescriptorLifecycleGeneration(),
+                                                NEVER)
                                         .toCompletableFuture()
                                         .join());
         assertInstanceOf(
@@ -244,14 +240,22 @@ final class ZLinkAggregateRelocationCoordinatorTest {
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
                 ZLinkAggregateFence fence,
                 java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
-                ZLinkStoreCancellation cancellation) {
+                ZLinkStoreCancellation cancellation,
+                String representativeKey,
+                long targetAttemptGeneration,
+                String representativeStoreVersion) {
             commitCount++;
             for (var participant : prepared.participants()) {
                 rows.put(
                         participant.authorityKey(),
                         new ZLinkAuthoritySnapshot(
                                 "committed-" + participant.authorityKey(),
-                                participant.authorityPayload(),
+                                ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
+                                        participant.authorityPayload(),
+                                        prepared.targetDescriptor(),
+                                        prepared.targetDescriptorLifecycleGeneration(),
+                                        prepared.targetOwner(),
+                                        participant.ownerTransition()),
                                 participant.objectGeneration(),
                                 participant.sourceAuthorityOwnerGeneration() + 1,
                                 prepared.targetOwner().ownerId(),

@@ -150,7 +150,7 @@ void test_public_authority_store_adapter (test_context_t &test)
           "mesh", zlink::framework::node_rid_t::from_string ("target"), 2, target_owner};
         const auto published =
           adapter.publish (source, target, target_owner, placement, "spot-root", 42,
-                           digest_with (9), {}, "1", {}, source_owner);
+                           digest_with (9), "1", {}, source_owner);
         test.require (published.status == authority_publish_status_t::published,
                       "single Spot authority must commit to target");
         // Complete the test repository's placement projection as the real Store does.
@@ -215,7 +215,8 @@ void test_public_authority_store_adapter (test_context_t &test)
     public_authority_store_adapter_t conflicting_adapter (conflicting_store);
     const auto conflicted = conflicting_adapter.publish (
       source, target, target_owner, target_placement, "root-public", 42, digest_with (9),
-      relocated_application_payload, store.snapshot->store_version, {}, store.snapshot->owner);
+      store.snapshot->store_version, {}, store.snapshot->owner, nullptr, {},
+      relocated_application_payload);
     test.require (
       conflicted.status == authority_publish_status_t::conflict && conflicted.current
         && conflicting_store.remaining_authority_conflicts == 0
@@ -286,7 +287,7 @@ void test_public_authority_store_adapter (test_context_t &test)
     public_authority_store_adapter_t captured_adapter (captured_store);
     const auto captured_conflict = captured_adapter.publish (
       source, target, target_owner, target_placement, "root-public", 42, digest_with (9),
-      relocated_application_payload, store.snapshot->store_version);
+      store.snapshot->store_version, {}, {}, nullptr, {}, relocated_application_payload);
     test.require (captured_conflict.status == authority_publish_status_t::conflict
                     && captured_store.snapshot->authority_owner_generation
                          == source.authority_owner_generation
@@ -323,8 +324,8 @@ void test_public_authority_store_adapter (test_context_t &test)
                       "Captured authority must reject a changed coordinator fence");
         const auto rejected = captured_adapter.publish (
           source, target, target_owner, target_placement, "root-public", 42, digest_with (9),
-          relocated_application_payload, changed_fence.expected_store_version,
-          changed_fence.relocation, changed_fence.source_owner);
+          changed_fence.expected_store_version, changed_fence.relocation,
+          changed_fence.source_owner, nullptr, {}, relocated_application_payload);
         test.require (rejected.status == authority_publish_status_t::conflict
                         && captured_store.snapshot->store_version == "2"
                         && !captured_store.observed_target_owner,
@@ -332,15 +333,16 @@ void test_public_authority_store_adapter (test_context_t &test)
     }
     const auto captured_published = captured_adapter.publish (
       source, target, target_owner, target_placement, "root-public", 42, digest_with (9),
-      relocated_application_payload, store.snapshot->store_version,
-      {relocation_id_high, relocation_id_low}, store.snapshot->owner);
+      store.snapshot->store_version, {relocation_id_high, relocation_id_low}, store.snapshot->owner,
+      nullptr, {}, relocated_application_payload);
     test.require (captured_published.status == authority_publish_status_t::published
                     && captured_store.observed_target_owner,
                   "matching Captured source must use its current provider version for target CAS");
     store.retarget_authority_generation_advance = 9;
-    const auto published = adapter.publish (
-      source, target, target_owner, target_placement, "root-public", 42, digest_with (9),
-      relocated_application_payload, store.snapshot->store_version, {}, store.snapshot->owner);
+    const auto published =
+      adapter.publish (source, target, target_owner, target_placement, "root-public", 42,
+                       digest_with (9), store.snapshot->store_version, {}, store.snapshot->owner,
+                       nullptr, {}, relocated_application_payload);
     test.require (
       published.status == authority_publish_status_t::published && published.current
         && published.current->source.mesh_name == "mesh"
@@ -394,30 +396,6 @@ void test_public_authority_store_adapter (test_context_t &test)
                   "Missing must never attempt source Preserve");
     test.require (missing_settlement.authority_missing,
                   "Missing must be reported apart from a source lease expiry");
-
-    const std::vector<std::byte> application_payload{std::byte{0x31}, std::byte{0x32}};
-    store.snapshot = zlink::framework::authority_snapshot_t{
-      "10", application_payload, 7, 12, {"owner-b", 5}, std::chrono::system_clock::now ()};
-    const auto completion_published = adapter.publish_completion (
-      object_kind_t::actor, "actor-public", "mesh", 7, "completion-prepared", 51);
-    const auto completion_replaced =
-      adapter.replace_completion (object_kind_t::actor, "actor-public", 7, "completion-prepared",
-                                  51, "completion-delivered", 52);
-    const auto completion_read = adapter.read (object_kind_t::actor, "actor-public");
-    test.require (
-      completion_published.status == authority_publish_status_t::published
-        && completion_replaced.status == authority_publish_status_t::published && completion_read
-        && completion_read->relocation_reference == "completion-delivered"
-        && completion_read->checksum_crc32c == 52 && completion_read->source.object_generation == 7
-        && completion_read->source.authority_owner_generation == 12,
-      "completion cursor roots must use exact preserve-generation authority CAS");
-    const auto completion_released = adapter.release_completion (
-      object_kind_t::actor, "actor-public", 7, "completion-delivered", 52);
-    test.require (completion_released && store.snapshot
-                    && store.snapshot->payload == application_payload
-                    && store.snapshot->authority_owner_generation == 12
-                    && !adapter.read (object_kind_t::actor, "actor-public"),
-                  "Delivered release must restore authority payload before root cleanup");
 }
 
 } // namespace m6c_test

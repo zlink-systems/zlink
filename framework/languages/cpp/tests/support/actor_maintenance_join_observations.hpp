@@ -70,9 +70,16 @@ struct ordinary_spot_observation_t
     fw::task_completion_source_t<void> release;
     std::vector<int> handled;
 };
+struct actor_relocation_gate_t
+{
+    fw::task_completion_source_t<void> entered;
+    fw::task_completion_source_t<void> release;
+};
 struct observations_t
 {
     std::shared_ptr<ordinary_spot_observation_t> ordinary_spot;
+    std::shared_ptr<actor_relocation_gate_t> actor_capture;
+    std::shared_ptr<actor_relocation_gate_t> actor_restore;
     bool relay_completed = false;
 
     std::mutex mutex;
@@ -103,6 +110,8 @@ struct observations_t
     std::atomic<fw::actor_client_t *> joined_sender{nullptr};
     std::function<fw::task_t<void> (fw::actor_id_t)> joined_view;
     std::function<fw::task_t<void> ()> join_completion_view;
+    bool fail_joined_callback = false;
+    fw::task_completion_source_t<void> joined_callback_failed;
     std::function<fw::task_t<void> ()> before_room_probe_reply;
     bool release_replay_post = false;
     bool next_join_attempted = false;
@@ -118,6 +127,7 @@ struct observations_t
     bool fail_completion = false;
     bool transfer_suffix = false;
     bool suffix_request = false;
+    std::optional<std::string> suffix_request_join_target;
     std::function<fw::result_t<int> ()> suffix_reply;
     std::vector<std::string> handled_spots;
     std::vector<std::string> handled_nodes;

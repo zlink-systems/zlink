@@ -4,6 +4,9 @@ const test = require('node:test');
 const {
   ZLinkFormalRemoteActorAdmissionRegistry
 } = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
+const {
+  decodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
@@ -267,17 +270,34 @@ test('Spot relocation seals every member Session before the Spot capture stops d
         ]
       ])
     },
-    locationStore: relocationAuthorityStore(async () => ({
-      kind: 'snapshot',
-      storeVersion: { value: 'v1' },
-      payload: Buffer.alloc(0),
-      objectGeneration: 5n,
-      authorityOwnerGeneration: 11n,
-      ownerId: 'owner',
-      ownerLeaseGeneration: 13n,
-      allocation: { state: 'active', objectKind: 'user_spot', stableType: 'Spot' },
-      storeNow: new Date()
-    })),
+    locationStore: relocationAuthorityStore(async (key) => {
+      const { objectKind } = decodeAuthorityKey(key);
+      const isActor = objectKind === 'actor';
+      return {
+        kind: 'snapshot',
+        storeVersion: { value: 'v1' },
+        payload: Buffer.alloc(0),
+        objectGeneration: 5n,
+        authorityOwnerGeneration: 11n,
+        ownerId: 'owner',
+        ownerLeaseGeneration: 13n,
+        allocation: {
+          state: 'active',
+          objectKind,
+          stableType: isActor ? 'Actor' : 'Spot',
+          descriptor: { meshName: 'mesh', rid: rid('source') },
+          descriptorLifecycleGeneration: 2n,
+          capacity: isActor
+            ? { actors: 1, spots: 0 }
+            : {
+                actors: 0,
+                spots: 1,
+                spotType: { objectKind: 'user_spot', stableType: 'Spot', count: 1 }
+              }
+        },
+        storeNow: new Date()
+      };
+    }),
     spotManager: () => ({
       formalRemoteActorAdmissions: admissions,
       pendingSpotCloseDecision: () => undefined,
