@@ -260,7 +260,7 @@ const FIRST_TARGET_ATTEMPT_GENERATION = 1n;
 
 const RELOCATION_AUTHORITY_POLL_INTERVAL_MS = 10;
 
-const RELOCATION_RESEND_DELAY_MS = 250;
+const REPLY_RELAY_RESEND_DELAY_MS = 250;
 
 const RELOCATION_ABORTABLE_OPERATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
@@ -485,7 +485,6 @@ interface PendingSessionRelocation {
   readonly promise: Promise<ServiceSessionRelocationSealed>;
   readonly resolve: (response: ServiceSessionRelocationSealed) => void;
   readonly reject: (error: unknown) => void;
-  retryTimer?: ReturnType<typeof setTimeout>;
   deadlineTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -764,7 +763,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.pendingReplyRelays.clear();
     for (const pending of this.pendingSessionRelocations.values()) {
-      if (pending.retryTimer !== undefined) clearTimeout(pending.retryTimer);
       if (pending.deadlineTimer !== undefined) clearTimeout(pending.deadlineTimer);
       pending.reject(stopped);
     }
@@ -1553,7 +1551,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       settled = true;
       const current = this.pendingSessionRelocations.get(key);
       if (current === pending) {
-        if (current.retryTimer !== undefined) clearTimeout(current.retryTimer);
         if (current.deadlineTimer !== undefined) clearTimeout(current.deadlineTimer);
         this.pendingSessionRelocations.delete(key);
       }
@@ -1563,26 +1560,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       action();
     };
     let pending!: PendingSessionRelocation;
-    // Spec 48:205/20:408 — the seal control keeps the operation's deadline
-    // and cancellation contract; an unbounded identical-bytes resend loop
-    // turned a lost ACK into a permanent relocation stall (observed ~30s
-    // admission interruption until teardown). Resends stay within the
-    // relocation seal window, then the join terminates DeadlineExceeded
-    // (spec 32:88).
-    // Spec 06 — the configured SessionRelocationSealTimeout is an additional
-    // finite upper bound; the caller's earlier absolute deadline still wins.
     const registration = Object.hasOwn(this.options, 'registration')
       ? this.options.registration
       : undefined;
     const sealTimeoutMs =
       registration?.locations.options.sessionRelocationSealTimeoutMs ??
       zlinkRuntimeDefaultLocationOptions.sessionRelocationSealTimeoutMs;
-    const resendDeadline = performance.now() + sealTimeoutMs;
     const send = async (): Promise<void> => {
-      if (signal?.aborted === true) {
-        finish(() => rejectPromise(signal.reason));
-        return;
-      }
       //  A seal whose session owner IS this node has no RouteMesh self
       //  connection (NotConnected); dispatch through the inbound handler
       //  locally instead of the wire.
@@ -1601,16 +1585,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         return;
       }
-      if (performance.now() >= resendDeadline) {
-        pending.reject(
-          createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-            `Session relocation seal '${key}' was not acknowledged within the relocation seal timeout.`,
-            true
-          )
-        );
-        return;
-      }
       try {
         const submitted = await this.sendInfrastructureControl(meshName, targetNodeRid, bytes);
         if (submitted !== SubmitResult.Ok) {
@@ -1621,10 +1595,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               true
             )
           );
-          return;
-        }
-        if (this.pendingSessionRelocations.get(key) === pending) {
-          pending.retryTimer = setTimeout(() => void send(), RELOCATION_RESEND_DELAY_MS);
         }
       } catch (error) {
         pending.reject(
@@ -1663,7 +1633,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             true
           )
         ),
-      Math.max(0, resendDeadline - performance.now())
+      sealTimeoutMs
     );
     pending.deadlineTimer.unref();
     abortListener = () =>
@@ -4577,7 +4547,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             encodeMaintenanceReplyRelay(request)
           );
           if (this.pendingReplyRelays.get(key) === pending) {
-            pending.timer = setTimeout(() => void send(), RELOCATION_RESEND_DELAY_MS);
+            pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
           }
         } catch (error) {
           if (
@@ -4594,7 +4564,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               detail: { key },
               error
             });
-            pending.timer = setTimeout(() => void send(), RELOCATION_RESEND_DELAY_MS);
+            pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
           }
         }
       };
