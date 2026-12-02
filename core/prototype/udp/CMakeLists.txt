@@ -112,7 +112,8 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
             "${CMAKE_CURRENT_BINARY_DIR}/cross/openssl/udp_yjmb_server"
             "${CMAKE_CURRENT_BINARY_DIR}/cross/sodium/udp_yjmb_client")
-    set_tests_properties(udp_low_bandwidth_liveness_window1_sequential PROPERTIES TIMEOUT 180 FIXTURES_REQUIRED udp_cross_binaries)
+    # Measured at 172.7s; 180s left only 7s of headroom.
+    set_tests_properties(udp_low_bandwidth_liveness_window1_sequential PROPERTIES TIMEOUT 300 FIXTURES_REQUIRED udp_cross_binaries)
     add_test(NAME udp_auth_security
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth.py"
             "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>"
