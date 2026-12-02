@@ -55,6 +55,10 @@ public:
         return true;
     }
 
+    // Drops queued frames without sending them. Used when the transport is gone: "latest only,
+    // 100 ms lifetime" means a frame that missed its connection is never replayed on a later one.
+    void ClearPending() { pending_.clear(); }
+
     size_t SendPending(const Sender &send) {
         size_t sent = 0;
         for (auto it = pending_.begin(); it != pending_.end();) {

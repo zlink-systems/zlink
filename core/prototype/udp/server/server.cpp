@@ -54,10 +54,10 @@ yojimbo::ClientServerConfig ServerConfig(uint64_t protocol) {
 }
 class UdpServer {
 public:
-    UdpServer(boost::asio::io_context &io, uint16_t port, uint64_t protocol, const uint8_t *key, unsigned hz, bool amplification_probe)
-        : io_(io), socket_(io_, udp::endpoint(udp::v4(), port)), timer_(io_), interval_(1000 / hz),
+    UdpServer(boost::asio::io_context &io, uint16_t port, const std::string &public_host, const std::string &bind_host, uint64_t protocol, const uint8_t *key, unsigned hz, bool amplification_probe)
+        : io_(io), socket_(io_, udp::endpoint(boost::asio::ip::make_address_v4(bind_host), port)), timer_(io_), interval_(1000 / hz),
           adapter_([this](const yojimbo::Address &to, const uint8_t *data, int size){ Send(to,data,size); }),
-          server_(yojimbo::GetDefaultAllocator(), key, yojimbo::Address("127.0.0.1", port), ServerConfig(protocol), adapter_, zlink_udp::Now()),
+          server_(yojimbo::GetDefaultAllocator(), key, yojimbo::Address(public_host.c_str(), port), ServerConfig(protocol), adapter_, zlink_udp::Now()),
           port_(port), amplification_probe_(amplification_probe) {
         boost::system::error_code buffer_error;
         socket_.set_option(boost::asio::socket_base::receive_buffer_size(RequestedReceiveBufferBytes), buffer_error);
@@ -194,6 +194,23 @@ private:
 };
 }
 int main(int argc,char **argv) {
+    // Optional `--public-host <ipv4>` (anywhere after the key): the address netcode checks connect
+    // tokens against. Default 127.0.0.1. Tokens must be issued for <public-host>:<port>.
+    // Optional `--bind-host <ipv4>`: local interface for the UDP socket (default 0.0.0.0). Needed only
+    // when replies must leave from the public address itself, e.g. a loopback alias in tests.
+    std::string public_host="127.0.0.1", bind_host="0.0.0.0";
+    std::vector<char *> args;
+    for(int i=0;i<argc;i++) {
+        if(i>=4 && std::strcmp(argv[i],"--public-host")==0) { if(i+1>=argc)return 64; public_host=argv[++i]; }
+        else if(i>=4 && std::strcmp(argv[i],"--bind-host")==0) { if(i+1>=argc)return 64; bind_host=argv[++i]; }
+        else args.push_back(argv[i]);
+    }
+    if(!yojimbo::Address(public_host.c_str(),1).IsValid() || yojimbo::Address(public_host.c_str(),1).GetType()!=yojimbo::ADDRESS_IPV4) {
+        std::fprintf(stderr,"--public-host must be an IPv4 address\n"); return 64;
+    }
+    boost::system::error_code bind_error; boost::asio::ip::make_address_v4(bind_host,bind_error);
+    if(bind_error) { std::fprintf(stderr,"--bind-host must be an IPv4 address\n"); return 64; }
+    argc=static_cast<int>(args.size()); argv=args.data();
     if(argc<4||argc>5)return 64;
     uint64_t protocol=std::strtoull(argv[2],nullptr,0); uint8_t key[yojimbo::KeyBytes]{};
     if(std::strlen(argv[3])!=yojimbo::KeyBytes*2)return 64;
@@ -227,7 +244,7 @@ int main(int argc,char **argv) {
     if (ports.empty()) return 64;
     std::vector<std::unique_ptr<UdpServer>> servers;
     for (const auto port : ports) {
-        servers.emplace_back(new UdpServer(io, port, protocol, key, hz, amplification_probe));
+        servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, amplification_probe));
         if (!servers.back()->Started()) {
             std::fprintf(stderr, "server object failed to start on port %u\n", port);
             for (auto &server : servers) server->Stop();
