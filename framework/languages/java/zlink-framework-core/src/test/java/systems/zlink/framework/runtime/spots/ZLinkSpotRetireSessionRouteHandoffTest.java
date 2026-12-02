@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -19,6 +20,8 @@ import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
@@ -62,11 +65,14 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 final class ZLinkSpotRetireSessionRouteHandoffTest {
@@ -88,15 +94,20 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
 
     @RepeatedTest(40)
     void twoSealedActorBindingsFollowParticipantOrderThroughReadyAndCommit() throws Exception {
-        exerciseSessionRoutes(false);
+        exerciseSessionRoutes(false, false);
     }
 
     @RepeatedTest(20)
     void boundSessionRoutesAreReleasedBeforeProgressClearCompletes() throws Exception {
-        exerciseSessionRoutes(true);
+        exerciseSessionRoutes(true, false);
     }
 
-    private void exerciseSessionRoutes(boolean abort) throws Exception {
+    @Test
+    void lostCommand42FailsAtSealDeadlineAndAbortsConfirmedParticipant() throws Exception {
+        exerciseSessionRoutes(false, true);
+    }
+
+    private void exerciseSessionRoutes(boolean abort, boolean dropSecondSeal) throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var gate = new ZLinkProgressClearGate(locations, ZLinkAuthorityKeyCodec.spot(SPOT_ID));
         var repository = new ZLinkProviderLocationRepository(abort ? gate : locations);
@@ -112,9 +123,44 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         var targetCommitted = new AtomicReference<>(false);
 
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            var peer = peer(wire, seals, routes, sealCommands, abort ? host : null);
-            var sessionPeer = new ZLinkSessionRelocationPeerClient(peer);
+            var sealDeadline = dropSecondSeal ? Duration.ofMillis(1500) : Duration.ofSeconds(3);
+            var dropStarted = new AtomicLong();
+            var restoreObserved = new CompletableFuture<Void>();
             var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(host);
+            Supplier<CompletionStage<Void>> beforeAbort =
+                    dropSecondSeal
+                            ? () ->
+                                    repository
+                                            .read(ZLinkAuthorityKeyCodec.spot(SPOT_ID), NEVER)
+                                            .thenCompose(
+                                                    value -> {
+                                                        var snapshot = assertInstanceOf(
+                                                                ZLinkAuthoritySnapshot.class, value);
+                                                        assertTrue(snapshot.relocation().aborted());
+                                                        return spotRuntime
+                                                                .spotLifecycle()
+                                                                .spotActivationFor(SPOT_ID)
+                                                                .context.serials.spotQueue
+                                                                .relocationPreparationSeal();
+                                                    })
+                                            .thenAccept(seal -> assertTrue(
+                                                    seal.isEmpty(), "source capture is restored"))
+                                            .whenComplete((ignored, failure) -> {
+                                                if (failure == null) restoreObserved.complete(null);
+                                                else restoreObserved.completeExceptionally(failure);
+                                            })
+                            : () -> CompletableFuture.completedFuture(null);
+            var peer =
+                    peer(
+                            wire,
+                            seals,
+                            routes,
+                            sealCommands,
+                            abort || dropSecondSeal ? host : null,
+                            dropSecondSeal,
+                            dropStarted,
+                            beforeAbort);
+            var sessionPeer = new ZLinkSessionRelocationPeerClient(peer);
             var sourceDescriptor = descriptor(repository, nodeRegistration.routingId());
             var targetOwner =
                     assertInstanceOf(
@@ -179,16 +225,44 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 nodeRegistration.relocatableSpotFactories(),
                                 nodeRegistration.relocatableActorFactories(),
                                 spotRuntime,
-                                sessionPeer);
-                var prepared =
+                                sessionPeer,
+                                sealDeadline);
+                var preparation =
                         sourceBuilder
                                 .prepare(
                                         SPOT_ID,
                                         rollingToVersionOne(),
                                         NEVER,
                                         new CompletableFuture<>())
-                                .toCompletableFuture()
-                                .get(15, TimeUnit.SECONDS);
+                                .toCompletableFuture();
+                if (dropSecondSeal) {
+                    var failure =
+                            preparation.handle(
+                                            (prepared, error) -> {
+                                                source.set(prepared);
+                                                return error;
+                                            })
+                                    .get(15, TimeUnit.SECONDS);
+                    assertEquals(2, sealCommands.size(), "one command 42 per participant");
+                    var requestFailure =
+                            failure instanceof CompletionException completion
+                                    ? completion.getCause()
+                                    : failure;
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            assertInstanceOf(ZLinkFrameworkException.class, requestFailure).kind());
+                    assertTrue(System.nanoTime() - dropStarted.get() >= sealDeadline.toNanos());
+                    assertEquals(1, seals.size());
+                    assertEquals(1, routes.size());
+                    var route = routes.getFirst().command();
+                    assertEquals(ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
+                            route.action());
+                    assertEquals(seals.getFirst().actor().actor().actorId(), route.actor().actorId());
+                    assertEquals(seals.getFirst().relocation(), route.relocation());
+                    restoreObserved.get(5, TimeUnit.SECONDS);
+                    return;
+                }
+                var prepared = preparation.get(15, TimeUnit.SECONDS);
                 source.set(prepared);
 
                 var request = prepared.stageRequest();
@@ -606,7 +680,10 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
             List<ZLinkServiceM6BWireCodec.SessionRelocationSealed> seals,
             List<SubmittedRoute> routes,
             List<ZLinkServiceM6BWireCodec.SessionRelocationSeal> sealCommands,
-            ZLinkFrameworkRuntime sessionHost) {
+            ZLinkFrameworkRuntime sessionHost,
+            boolean dropSecondSeal,
+            AtomicLong dropStarted,
+            Supplier<CompletionStage<Void>> beforeAbort) {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalMeshNode.class.getClassLoader(),
@@ -616,6 +693,18 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 var seal = wire.decodeSessionRelocationSeal((byte[]) arguments[1]);
                                 if (sessionHost != null) {
                                     sealCommands.add(seal);
+                                    if (dropSecondSeal && sealCommands.size() == 2) {
+                                        dropStarted.set(System.nanoTime());
+                                        var timeout = (Duration) arguments[2];
+                                        return CompletableFuture.supplyAsync(
+                                                () -> {
+                                                    throw new ZLinkFrameworkException(
+                                                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                            "Command 42 was lost");
+                                                },
+                                                CompletableFuture.delayedExecutor(
+                                                        timeout.toNanos(), TimeUnit.NANOSECONDS));
+                                    }
                                     return sessionHost
                                             .sessionActors("gateway", seal.session().sessionRid())
                                             .applyRelocationSealCommand(seal)
@@ -639,9 +728,11 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                         wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
                                 routes.add(new SubmittedRoute((RoutingId) arguments[0], route));
                                 if (sessionHost != null) {
-                                    return sessionHost
-                                            .sessionActors("gateway", route.session().sessionRid())
-                                            .applyRelocationRouteCommand(route);
+                                    return beforeAbort.get().thenCompose(
+                                            ignored -> sessionHost
+                                                    .sessionActors(
+                                                            "gateway", route.session().sessionRid())
+                                                    .applyRelocationRouteCommand(route));
                                 }
                                 return CompletableFuture.completedFuture(null);
                             }

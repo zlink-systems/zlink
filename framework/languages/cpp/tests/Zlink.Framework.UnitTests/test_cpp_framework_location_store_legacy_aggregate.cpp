@@ -244,11 +244,12 @@ TEST_F (LegacyAggregateConversion, NormalizesMainCppMarkerAndReturnsPreparedPend
     EXPECT_EQ (capacity_count (store, capacity_key (target, "actors", "pending")), 0u);
 }
 
-TEST_F (LegacyAggregateConversion, SettlesJavaBinaryAndNodeJsonWithSharedAuthorityEnvelope)
+constexpr std::string_view java_aggregate_id = "00000000-0000-4000-8000-0000000000a1";
+
+std::string java_aggregate (unsigned state, unsigned spot_slots)
 {
     // Java DataOutputStream writes the state, UUID, generation and the target
     // fence before the inventory digest and capacity vector.
-    constexpr std::string_view uuid = "00000000-0000-4000-8000-0000000000a1";
     std::string java;
     const auto number = [&] (std::uint64_t value, unsigned width) {
         while (width != 0)
@@ -258,7 +259,7 @@ TEST_F (LegacyAggregateConversion, SettlesJavaBinaryAndNodeJsonWithSharedAuthori
         number (value.size (), 2);
         java += value;
     };
-    number (2, 1);
+    number (state, 1);
     number (0x4000, 8);
     number (0x80000000000000a1ULL, 8);
     number (1, 8);
@@ -270,16 +271,22 @@ TEST_F (LegacyAggregateConversion, SettlesJavaBinaryAndNodeJsonWithSharedAuthori
     number (32, 4);
     java.append (32, 'd');
     number (0, 4);
-    number (0, 4);
+    number (spot_slots, 4);
     number (0, 1);
     number (1, 4);
     number (32, 4);
     java.append (32, 'f');
+    return java;
+}
+
+TEST_F (LegacyAggregateConversion, SettlesJavaBinaryAndNodeJsonWithSharedAuthorityEnvelope)
+{
+    const auto uuid = java_aggregate_id;
     const store_key_t java_root{"zlink:v11:aggregate:" + std::string (uuid) + ":1"};
     const store_key_t java_payload{"zlink:v11:aggregate-inventory:" + std::string (uuid)
                                    + ":1:participant:0:payload"};
     const store_key_t authority{std::string ("authority") + '\0' + "actor" + '\0' + "java"};
-    put (java_root, java);
+    put (java_root, java_aggregate (2, 0));
     put (java_payload, "hello");
     auto java_authority = legacy_authority ();
     java_authority["aggregate"] = {
@@ -323,6 +330,37 @@ TEST_F (LegacyAggregateConversion, SettlesJavaBinaryAndNodeJsonWithSharedAuthori
         store, capacity_key (target, std::string ("spot-type") + '\0' + "userSpot" + '\0' + "room",
                              "pending")),
       1u);
+}
+
+TEST_F (LegacyAggregateConversion, SettlesAbortedJavaBinaryWithoutReturningPendingCapacity)
+{
+    const auto suffix = std::string (java_aggregate_id) + ":1";
+    const store_key_t root{"zlink:v11:aggregate:" + suffix};
+    const store_key_t inventory{"zlink:v11:aggregate-inventory:" + suffix + ":root"};
+    const store_key_t payload{"zlink:v11:aggregate-inventory:" + suffix + ":participant:0:payload"};
+    const store_key_t authority{std::string ("authority") + '\0' + "actor" + '\0' + "java"};
+    put (root, java_aggregate (3, 1));
+    put (inventory, "inventory");
+    put (payload, "new");
+    auto record = legacy_authority ();
+    record["aggregate"] = {{"aggregateId", java_aggregate_id}, {"aggregateGeneration", "1"}};
+    put (authority, record.dump ());
+    put (
+      legacy_capacity_key,
+      R"({"active":{"actors":0,"spots":2,"spotTypes":{}},"pending":{"actors":0,"spots":2,"spotTypes":{}}})");
+
+    ASSERT_NO_THROW (start ());
+    const auto marker = std::get<store_found_t> (read (format_key));
+    EXPECT_EQ (marker.value.bytes, bytes ("converted"));
+    for (const auto &key : {root, inventory, payload})
+        EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (key))) << key.value;
+    const auto normalized = json_t::parse (std::get<store_found_t> (read (authority)).value.bytes);
+    EXPECT_FALSE (normalized.contains ("aggregate"));
+    EXPECT_EQ (normalized.at ("payload"), record.at ("payload"));
+    mesh_node_descriptor_t target;
+    target.mesh_name = "mesh";
+    target.rid = zlink::routing_id_t::from ("target");
+    EXPECT_EQ (capacity_count (store, capacity_key (target, "spots", "pending")), 2u);
 }
 
 TEST_F (LegacyAggregateConversion, NormalizesCommittedDotnetParticipantBeforeDeletingChildren)

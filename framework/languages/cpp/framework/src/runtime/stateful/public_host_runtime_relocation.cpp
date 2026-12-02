@@ -1616,9 +1616,16 @@ void public_host_runtime_t::record_relocation_target_resume (
 
 bool public_host_runtime_t::normalize_relocation_target (const relocation_target_attempt_t &attempt)
 {
-    return std::ranges::all_of (attempt.targets, [&] (const auto &target) {
+    if (attempt.targets.empty ())
+        return true;
+    const auto &representative = stateful::relocation_primary (attempt.targets);
+    const auto finish = [&] (const auto &target) {
         return _relocation_authority->finish_relocation (target, attempt.prepare);
-    });
+    };
+    return std::ranges::all_of (
+             attempt.targets,
+             [&] (const auto &target) { return &target == &representative || finish (target); })
+           && finish (representative);
 }
 
 task_t<bool> public_host_runtime_t::finish_relocation_target (

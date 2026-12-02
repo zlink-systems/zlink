@@ -14,7 +14,7 @@
     "replyRouteId": "non-zero u64 as decimal string",
     "reply": "RFC 4648 section 4 standard base64 with padding, no line breaks",
     "order": "entries in UTF-8 authority-key byte order of objectKey, then source acceptance order within one object",
-    "authorityCounts": "completedResults = entries length, pendingDeliveries = entries with delivery pending; compare with aggregate.relocation.completion, mismatch is DataLost"
+    "authorityCounts": "completedResults = entries length, pendingDeliveries = entries with delivery pending; these are the expected values computed from entries. aggregate.relocation has no completion field (01-location-runtime §3.4, #5379), so there is nothing to compare them with in the authority record"
   },
   "cases": [
     {

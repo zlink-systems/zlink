@@ -39,7 +39,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool post_seal_lookup_failure = false,
                                                          bool missing_target_session_peer = false,
                                                          bool command44_order = false,
-                                                         bool binding_absent = false);
+                                                         bool binding_absent = false,
+                                                         bool lose_first_seal = false);
 void test_return_actor_relocation_replaces_departed_spot_instance (
   test_context_t &test, bool source_leave_fails = false, bool delayed_source_completion = false);
 void test_relocation_target_cutover_and_authority_settlement (test_context_t &test);

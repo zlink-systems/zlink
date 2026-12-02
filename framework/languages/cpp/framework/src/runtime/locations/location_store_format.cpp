@@ -325,10 +325,7 @@ class provider_location_repository_t::store_format_t
         java_aggregate_reader_t reader (bytes);
         legacy_aggregate_t root{};
         root.writer = legacy_writer_t::java;
-        const auto state = reader.number (1);
-        if (state > 2)
-            invalid_format ("Invalid Java v11 aggregate state");
-        root.state = legacy_state (state);
+        root.state = legacy_state (reader.number (1));
         root.id = dashed_uuid (detail::encode_hex (reader.take (16)));
         root.generation = legacy_generation (reader.number (8));
         root.identity = root.id + ":" + std::to_string (root.generation);
@@ -1010,7 +1007,7 @@ class provider_location_repository_t::store_format_t
         }
         store_write_request_t remove_root{{version_condition (root.key, root.value.version), lease},
                                           {store_delete_t{root.key}}};
-        // Java v11 has no Aborted state. Deleting its root is the abort publication.
+        // Java's Prepared capacity return commits in the same batch as the root deletion.
         bool ready = true;
         if (java_release)
             ready = co_await append_legacy_release (aggregate, remove_root);

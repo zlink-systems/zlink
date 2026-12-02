@@ -4841,16 +4841,32 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         new IllegalStateException(
                                 "local Session relocation seal handler is unavailable"));
             }
-            return handler.handle(routingId, record)
-                    .thenApply(
-                            reply -> {
-                                if (reply == null) {
-                                    // An unanswered command 42 fails this attempt like a
-                                    // remote request that received no reply.
+            var terminal =
+                    ZLinkExecutionSubmission.orTimeout(
+                            new CompletableFuture<byte[]>(),
+                            timeout.toNanos(),
+                            TimeUnit.NANOSECONDS);
+            handler.handle(routingId, record)
+                    .whenComplete(
+                            (reply, failure) -> {
+                                if (failure != null) {
+                                    terminal.completeExceptionally(failure);
+                                } else if (reply != null) {
+                                    terminal.complete(reply);
+                                }
+                            });
+            return terminal
+                    .exceptionally(
+                            failure -> {
+                                if (failure instanceof TimeoutException) {
                                     throw new ZLinkFrameworkException(
                                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                                             "Session relocation seal was not answered");
                                 }
+                                throw new CompletionException(failure);
+                            })
+                    .thenApply(
+                            reply -> {
                                 statefulWire.decodeSessionRelocationSealed(reply);
                                 return reply.clone();
                             });

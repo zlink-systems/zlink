@@ -81,6 +81,11 @@ int main (int argc, char **argv)
         test_aggregate_lost_session_seal_aborts_confirmed_participant (test);
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--lost-command42") {
+        test_application_relocation_remote_production_path (
+          test, false, false, false, false, false, true);
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--binding-absent") {
         test_application_relocation_remote_production_path (test, false, false, false, false, true);
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -248,6 +253,8 @@ int main (int argc, char **argv)
     test_application_relocation_remote_production_path (test, false, false, true);
     test_application_relocation_remote_production_path (test, false, false, false, true);
     test_application_relocation_remote_production_path (test, false, false, false, false, true);
+    test_application_relocation_remote_production_path (
+      test, false, false, false, false, false, true);
     test_application_relocation_remote_production_path (test);
     test_application_relocation_remote_production_path (test, false, true);
     test_application_relocation_remote_production_path (test, true);
