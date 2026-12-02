@@ -111,8 +111,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     task_t<std::optional<actor_create_result_t>>
     complete_remote_actor_creation (std::shared_ptr<detail::mesh_node_runtime_t> source,
                                     mesh_node_descriptor_t target,
-                                    protocol::actor_create_header_t command,
-                                    std::chrono::milliseconds timeout,
+                                    std::chrono::steady_clock::time_point deadline,
+                                    std::chrono::system_clock::time_point operation_deadline,
                                     actor_id_t actor_id,
                                     std::string stable_type,
                                     object_creation_key_t reserve_key,

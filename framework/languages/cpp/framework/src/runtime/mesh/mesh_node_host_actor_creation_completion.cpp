@@ -235,14 +235,41 @@ task_t<std::optional<actor_create_result_t>>
 mesh_node_host_service_t::complete_remote_actor_creation (
   std::shared_ptr<detail::mesh_node_runtime_t> source,
   mesh_node_descriptor_t target,
-  protocol::actor_create_header_t command,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
+  std::chrono::system_clock::time_point operation_deadline,
   actor_id_t actor_id,
   std::string stable_type,
   object_creation_key_t reserve_key,
   object_reservation_fence_t fence,
   creation_operation_identity_t operation)
 {
+    const auto source_status = source->native_node ().status ();
+    protocol::actor_create_header_t command;
+    command.operation = {operation.operation_id.high, operation.operation_id.low};
+    command.source_node_routing_id = source_status.routing_id ().to_bytes ();
+    command.source_node_generation = source_status.lifecycle_generation ();
+    command.actor_id = std::string (actor_id.value ());
+    command.stable_type = stable_type;
+    command.reservation = {fence.reservation_id,
+                           fence.expected_store_version,
+                           fence.object_generation,
+                           fence.authority_owner_generation,
+                           target.rid.to_bytes (),
+                           target.lifecycle_generation,
+                           fence.target.owner.owner_id,
+                           static_cast<std::uint64_t> (fence.target.owner.lease_generation),
+                           static_cast<std::uint32_t> (fence.capacity_bundle.actor_slots)};
+    command.deadline_unix_ms = static_cast<std::uint64_t> (
+      std::chrono::duration_cast<std::chrono::milliseconds> (operation_deadline.time_since_epoch ())
+        .count ());
+    using remote_result_t = result_t<std::optional<actor_create_result_t>>;
+    const auto now = std::chrono::steady_clock::now ();
+    if (now >= deadline) {
+        (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+        co_return remote_result_t::failure (framework_error_kind_t::deadline_exceeded,
+                                            "Actor creation timed out");
+    }
+    const auto remaining = deadline - now;
     struct remote_actor_create_completion_t
     {
         foundation::operation_terminal_t terminal =
@@ -251,11 +278,10 @@ mesh_node_host_service_t::complete_remote_actor_creation (
         std::optional<protocol::application_payload_t> application_reply;
     };
     auto remote = std::make_shared<task_completion_source_t<remote_actor_create_completion_t>> ();
-    using remote_result_t = result_t<std::optional<actor_create_result_t>>;
     std::optional<result_t<actor_create_result_t>> incomplete_result;
     try {
         const auto accepted = co_await source->native_node ().create_actor_remote (
-          target.rid, std::move (command), timeout,
+          target.rid, std::move (command), std::chrono::ceil<std::chrono::milliseconds> (remaining),
           [remote] (foundation::operation_terminal_t terminal, protocol::actor_create_reply_t reply,
                     std::optional<protocol::application_payload_t> application_reply) mutable {
               remote->complete (result_t<remote_actor_create_completion_t>::success (

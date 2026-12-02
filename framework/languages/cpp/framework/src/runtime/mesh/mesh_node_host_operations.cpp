@@ -293,34 +293,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                       co_await select_target ();
                     continue;
                 }
-                const auto source_status = (*source_runtime)->native_node ().status ();
-                protocol::actor_create_header_t command;
-                command.operation = {operation.operation_id.high, operation.operation_id.low};
-                command.source_node_routing_id = source_status.routing_id ().to_bytes ();
-                command.source_node_generation = source_status.lifecycle_generation ();
-                command.actor_id = std::string (actor_id.value ());
-                command.stable_type = stable_type;
-                command.reservation = {
-                  winner->fence.reservation_id,
-                  winner->fence.expected_store_version,
-                  winner->fence.object_generation,
-                  winner->fence.authority_owner_generation,
-                  target.rid.to_bytes (),
-                  target.lifecycle_generation,
-                  winner->fence.target.owner.owner_id,
-                  static_cast<std::uint64_t> (winner->fence.target.owner.lease_generation),
-                  static_cast<std::uint32_t> (winner->fence.capacity_bundle.actor_slots)};
-                command.deadline_unix_ms = static_cast<std::uint64_t> (
-                  std::chrono::duration_cast<std::chrono::milliseconds> (
-                    operation_deadline.time_since_epoch ())
-                    .count ());
-                const auto remaining = std::max (deadline - std::chrono::steady_clock::now (),
-                                                 std::chrono::steady_clock::duration::zero ());
-                const auto remaining_timeout =
-                  std::chrono::ceil<std::chrono::milliseconds> (remaining);
                 auto remote = co_await await_result (complete_remote_actor_creation (
-                  *source_runtime, target, std::move (command), remaining_timeout, actor_id,
-                  stable_type, reserve.key, winner->fence, operation));
+                  *source_runtime, target, deadline, operation_deadline, actor_id, stable_type,
+                  reserve.key, winner->fence, operation));
                 if (!remote)
                     co_return detail::propagate_failure<actor_create_result_t> (
                       remote, "Remote Actor creation failed");
