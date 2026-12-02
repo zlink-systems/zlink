@@ -363,9 +363,9 @@ class PerfMultiRunnerTests(unittest.TestCase):
             wait_connection_ready_count(monitor, 3, 1000)
         self.assertEqual(wait_event.call_count, 3)
 
-    def test_python_multi_default_io_threads_avoid_gil_contention(self):
-        # PERF_POLICY.md §2.1 gives Python multi the one-thread GIL exception.
-        self.assertEqual(PYTHON_MULTI_DEFAULT_IO_THREADS, 1)
+    def test_python_multi_default_io_threads_match_the_c_reference(self):
+        # PERF_POLICY.md multi defaults: every binding, Python included, uses 4.
+        self.assertEqual(PYTHON_MULTI_DEFAULT_IO_THREADS, 4)
 
     def test_routed_sendsend_clients_recalculate_hwm_before_active_phase(self):
         multi_dir = PERF_DIR / "multi"
