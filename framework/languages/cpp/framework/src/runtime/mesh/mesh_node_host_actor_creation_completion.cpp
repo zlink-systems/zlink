@@ -5,6 +5,7 @@
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 
 #include "runtime/execution/task_result.hpp"
+#include "runtime/dispatch/owned_task.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -265,7 +266,18 @@ mesh_node_host_service_t::complete_remote_actor_creation (
     using remote_result_t = result_t<std::optional<actor_create_result_t>>;
     const auto now = std::chrono::steady_clock::now ();
     if (now >= deadline) {
-        (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+        auto store = _location_store;
+        auto aborted = store->abort ({reserve_key, fence});
+        auto failures = _runtime_failures;
+        detail::observe_task_terminal (
+          aborted,
+          [store = std::move (store), reserve_key = std::move (reserve_key),
+           fence = std::move (fence), failures = std::move (failures)] (const auto &result) {
+              failures->capture ([&] { result.value (); });
+              (void) store;
+              (void) reserve_key;
+              (void) fence;
+          });
         co_return remote_result_t::failure (framework_error_kind_t::deadline_exceeded,
                                             "Actor creation timed out");
     }
