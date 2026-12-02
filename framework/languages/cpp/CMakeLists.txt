@@ -3110,6 +3110,21 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-location"
     TIMEOUT 60)
 
+  add_executable(test_cpp_framework_location_aggregate_inventory
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_aggregate_inventory.cpp)
+  target_compile_features(test_cpp_framework_location_aggregate_inventory PRIVATE cxx_std_20)
+  target_link_zlink_test_harness(test_cpp_framework_location_aggregate_inventory)
+  target_use_zlink_gtest_main(test_cpp_framework_location_aggregate_inventory)
+  target_link_libraries(test_cpp_framework_location_aggregate_inventory PRIVATE zlink::framework)
+  target_include_directories(test_cpp_framework_location_aggregate_inventory PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_location_aggregate_inventory
+    COMMAND test_cpp_framework_location_aggregate_inventory
+    LABELS "framework-unit;framework-contract;framework-location"
+    TIER unit
+    TIMEOUT 60)
+
   add_executable(test_cpp_framework_location_aggregate_abort
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_aggregate_abort.cpp)
   target_compile_features(test_cpp_framework_location_aggregate_abort PRIVATE cxx_std_20)

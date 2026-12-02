@@ -1287,10 +1287,28 @@ task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (aggre
 {
     co_return co_await _lane.run_task ([&] {
         const auto aggregate = _aggregates.find (aggregate_id_key (fence.aggregate_id));
-        if (aggregate != _aggregates.end ()
-            && aggregate->second.request.aggregate_generation == fence.aggregate_generation)
-            return completed (true);
+        const bool matches =
+          aggregate != _aggregates.end ()
+          && aggregate->second.request.aggregate_generation == fence.aggregate_generation;
+        if (matches) {
+            if (aggregate->second.status == aggregate_status_t::prepared)
+                return completed (true);
+            const auto id = aggregate_inventory::uuid (fence.aggregate_id);
+            const bool progress_remains = std::ranges::any_of (
+              aggregate->second.request.participants, [&] (const auto &participant) {
+                  const auto authority = _authorities.find (participant.key.value);
+                  if (authority == _authorities.end ())
+                      return false;
+                  const auto &progress = authority->second.aggregate;
+                  return progress && progress->relocation
+                         && progress->relocation->relocation_id == id;
+              });
+            if (progress_remains)
+                return completed (true);
+        }
         _sealed_inventories.erase (aggregate_inventory::key_suffix (fence));
+        if (matches)
+            _aggregates.erase (aggregate);
         return completed (true);
     });
 }

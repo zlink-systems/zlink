@@ -328,7 +328,10 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_inventory (const aggregate_fence_t &fence, const std::string &digest);
 
-    task_t<resolved_authority_t> resolve_authority_async (const store_found_t &row);
+    task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
+                                                                         store_read_result_t &read);
+
+    task_t<std::optional<resolved_authority_t>> project_authority_async (const store_found_t &row);
 
     task_t<store_write_result_t>
     write_async (store_write_request_t request,
@@ -573,7 +576,8 @@ class provider_location_repository_t final : public location_repository_t
                             const object_reservation_fence_t &right);
 
     task_t<authority_compare_exchange_result_t>
-    authority_conflict (store_read_result_t current,
+    authority_conflict (const store_key_t &key,
+                        store_read_result_t current,
                         std::optional<framework_error_kind_t> membership_failure = std::nullopt);
 
     static std::string version_of (const store_write_applied_t &applied, const store_key_t &key);
