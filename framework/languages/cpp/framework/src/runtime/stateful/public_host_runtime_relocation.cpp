@@ -426,12 +426,8 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
                 completion (terminal, result);
             }
             catch (...) {
-                const auto failure = detail::current_exception_result<void> ();
-                const auto *error = failure.error ();
-                completion (error && error->kind () == framework_error_kind_t::deadline_exceeded
-                              ? foundation::operation_terminal_t::timed_out
-                              : foundation::operation_terminal_t::transport_failed,
-                            std::nullopt);
+                // The seal reply arrived. A journal failure still requires recovery.
+                completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
             }
         });
 

@@ -158,9 +158,8 @@ mesh_node_runtime_t::seal_bound_sessions (
         }
         const auto completed = co_await completion_task;
         if (completed.terminal != operation_terminal_t::completed || !completed.result) {
-            // The request may have reached the owner even when its reply was
-            // lost. The source cannot safely infer the seal state.
-            outcome.recovery_required = true;
+            // The reply deadline leads to the coordinator's abort of confirmed seals.
+            outcome.recovery_required = completed.terminal != operation_terminal_t::timed_out;
             co_return outcome;
         }
 
