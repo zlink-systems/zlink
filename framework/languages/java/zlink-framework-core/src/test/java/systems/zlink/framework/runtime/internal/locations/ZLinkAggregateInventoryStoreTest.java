@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationSt
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -74,6 +75,25 @@ final class ZLinkAggregateInventoryStoreTest {
                         payload,
                         "[]".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String digest = HEX.formatHex(ZLinkAggregateInventoryStore.digest(List.of(participant)));
+        var sourceSnapshot =
+                new ZLinkAuthoritySnapshot(
+                        input.required("expectedStoreVersion").asText(),
+                        payload,
+                        input.required("objectGeneration").asLong(),
+                        input.required("sourceAuthorityOwnerGeneration").asLong(),
+                        owner,
+                        lease,
+                        new ZLinkPlacementAllocation(
+                                ZLinkPlacementAllocationState.ACTIVE,
+                                systems.zlink.framework.locations.ZLinkPlacementObjectKind.ACTOR,
+                                stableType,
+                                new ZLinkMeshNodeDescriptorKey(mesh, node),
+                                generation,
+                                ZLinkPlacementCapacityBundle.actor(1)),
+                        Instant.now());
+        assertArrayEquals(
+                payload,
+                ZLinkAggregateRelocationCoordinator.inventoryAuthorityPayload(sourceSnapshot));
         var mapper = new ObjectMapper();
         var expected =
                 mapper.createObjectNode()

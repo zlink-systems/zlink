@@ -42,6 +42,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityEntry;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityNewOwner;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
@@ -125,9 +126,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(0, fixture.endpoint.published.get());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void markerlessActorRestoresOnlyWhenTheReconstructedInventoryMatches(boolean differentDigest) {
+    @Test
+    void markerlessActorInventoryUsesSourceAuthorityWhenTargetProjectionChanges() {
         var provider = new ZLinkInMemoryProviderLocationStore(STORE_CLOCK);
         Fixture fixture =
                 fixture(
@@ -139,12 +139,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                             java.util.function.Supplier<CompletionStage<Void>>
                                                     awaitShellPublication) {
                                 return CompletableFuture.completedFuture(
-                                        differentDigest
-                                                ? new ZLinkSpotRetireControl.TargetProfile(
-                                                        profile.request(),
-                                                        profile.actorSpotGeneration() + 1,
-                                                        profile.actorSpotKind())
-                                                : profile);
+                                        new ZLinkSpotRetireControl.TargetProfile(
+                                                profile.request(),
+                                                profile.actorSpotGeneration() + 1,
+                                                profile.actorSpotKind()));
                             }
                         },
                         false,
@@ -167,34 +165,76 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                 Duration.ofSeconds(2),
                                 STAGE_DEADLINE)
                         .toCompletableFuture();
-        if (!differentDigest) {
-            stage.join();
-            assertEquals(1, fixture.endpoint().staged.get());
-            assertInstanceOf(
-                    ZLinkStoreReadMissing.class,
-                    provider.read(root, () -> false).toCompletableFuture().join());
-            var aggregate =
-                    new ZLinkStoreKey("zlink:v11:aggregate:" + fixture.relocationId() + ":1");
-            assertInstanceOf(
-                    ZLinkStoreReadMissing.class,
-                    provider.read(aggregate, () -> false).toCompletableFuture().join());
-            var authority =
-                    assertInstanceOf(
-                            ZLinkAuthoritySnapshot.class,
-                            fixture.locations()
-                                    .read(fixture.authorityKey(), OPEN)
-                                    .toCompletableFuture()
-                                    .join());
-            assertEquals(0, authority.aggregateGeneration());
-            return;
-        }
-        var failure = assertThrows(java.util.concurrent.CompletionException.class, stage::join);
-        var result =
+        stage.join();
+        assertEquals(1, fixture.endpoint().staged.get());
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                provider.read(root, () -> false).toCompletableFuture().join());
+        var aggregate = new ZLinkStoreKey("zlink:v11:aggregate:" + fixture.relocationId() + ":1");
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                provider.read(aggregate, () -> false).toCompletableFuture().join());
+        var authority =
                 assertInstanceOf(
-                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                        failure.getCause());
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST, result.kind());
+                        ZLinkAuthoritySnapshot.class,
+                        fixture.locations()
+                                .read(fixture.authorityKey(), OPEN)
+                                .toCompletableFuture()
+                                .join());
+        assertEquals(0, authority.aggregateGeneration());
+        assertEquals(1, fixture.prepareInvocations().get());
+    }
+
+    @Test
+    void markerlessActorRejectsSourceAuthorityThatDiffersFromSealedInventory() {
+        Fixture fixture = fixture();
+        var snapshot =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        fixture.locations()
+                                .read(fixture.authorityKey(), OPEN)
+                                .toCompletableFuture()
+                                .join());
+        var relocationId = UUID.randomUUID();
+        var mutation =
+                ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.sourcePhaseMutation(
+                        snapshot,
+                        relocationId,
+                        "captured",
+                        1,
+                        snapshot.storeVersion(),
+                        false,
+                        "00".repeat(32));
+        var stored =
+                assertInstanceOf(
+                        ZLinkAuthorityStored.class,
+                        fixture.locations()
+                                .compareExchange(
+                                        fixture.authorityKey(),
+                                        new ZLinkAuthorityExpectFound(snapshot.storeVersion()),
+                                        mutation,
+                                        OPEN)
+                                .toCompletableFuture()
+                                .join());
+        var primary =
+                new ZLinkAuthorityEntry(
+                        fixture.authorityKey(),
+                        assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                fixture.locations()
+                                        .read(fixture.authorityKey(), OPEN)
+                                        .toCompletableFuture()
+                                        .join()));
+
+        var failure =
+                assertThrows(
+                        ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
+                        () ->
+                                ZLinkAggregateRelocationCoordinator.reconstructActorInventory(
+                                        primary, snapshot.payload(), snapshot.payload()));
+
+        assertEquals("Actor authority differs from sealed inventory", failure.getMessage());
+        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
         assertEquals(0, fixture.endpoint().staged.get());
         assertEquals(0, fixture.prepareInvocations().get());
     }
