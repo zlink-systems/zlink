@@ -152,6 +152,12 @@ void report_spot_dispatch_error (const std::shared_ptr<detail::spot_node_builder
                                  std::exception_ptr exception = nullptr,
                                  std::optional<std::string> correlation_id = std::nullopt);
 
+void report_actor_join_failure (const std::shared_ptr<spot_node_builder_state_t> &node,
+                                const actor_ref_t &actor,
+                                const spot_id_t &target_spot_id,
+                                const std::string &transfer_id,
+                                const result_t<void> &failure) noexcept;
+
 void report_actor_control_terminal (const std::shared_ptr<detail::spot_node_builder_state_t> &node,
                                     const result_t<void> &terminal,
                                     std::optional<std::string> spot_id = {},
