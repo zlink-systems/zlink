@@ -15,6 +15,7 @@
 #include <boost/asio/io_context.hpp>
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #endif
 
@@ -190,8 +191,10 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
 struct stream_host_test_connection_t
 {
     template <typename Connection>
-    stream_host_test_connection_t (const std::shared_ptr<Connection> &connection) :
-        owner (connection)
+    stream_host_test_connection_t (const std::shared_ptr<Connection> &connection,
+                                   boost::asio::any_io_executor executor = {},
+                                   std::chrono::steady_clock::time_point established_ = {}) :
+        owner (connection), liveness_executor (std::move (executor)), established (established_)
     {
         if constexpr (requires { connection->socket; }) {
             socket =
@@ -201,6 +204,8 @@ struct stream_host_test_connection_t
 
     std::weak_ptr<void> owner;
     std::weak_ptr<boost::asio::ip::tcp::socket> socket;
+    boost::asio::any_io_executor liveness_executor;
+    std::chrono::steady_clock::time_point established;
 };
 
 struct stream_host_shutdown_test_hooks_t

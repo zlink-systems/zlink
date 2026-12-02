@@ -519,7 +519,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     schedule_core_liveness (created);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     if (_shutdown_test_hooks.registered)
-        _shutdown_test_hooks.registered (shared_from_this (), created);
+        _shutdown_test_hooks.registered (
+          shared_from_this (), {created, created->liveness_timer->get_executor (), established});
 #endif
     return created;
 }
