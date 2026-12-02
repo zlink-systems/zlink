@@ -133,7 +133,8 @@ private:
     }
     void Tick() {
         timer_.expires_after(interval_); timer_.async_wait([this](boost::system::error_code ec){ if(ec)return; const auto tick_start=std::chrono::steady_clock::now();
-            server_.ReceivePackets(); server_.AdvanceTime(zlink_udp::Now());
+            server_.AdvanceTime(zlink_udp::Now());
+            server_.ReceivePackets();
             for(int i=0;i<yojimbo::MaxClients;i++) {
                 if(!server_.IsClientConnected(i)) { incoming_[i].reset(); outgoing_[i].reset(); latest_state_sent_us_[i]=0; continue; }
                 if(!incoming_[i]) incoming_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));

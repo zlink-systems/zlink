@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # Run: bash core/prototype/udp/tests/compare/run_compare.sh OUTPUT_DIR
+# Set ZLINK_COMPARE_UDP_ONLY=1 to measure only UDP.
 set -euo pipefail
 if [[ ${ZLINK_COMPARE_IN_DOCKER:-0} != 1 ]]; then
     if [[ $# != 1 ]]; then
@@ -10,7 +11,9 @@ if [[ ${ZLINK_COMPARE_IN_DOCKER:-0} != 1 ]]; then
     WT=$(cd "$(dirname "$0")/../../../../.." && pwd)
     JOB=$1
     mkdir -p "$JOB"
-    docker run --rm --cap-add NET_ADMIN -e ZLINK_COMPARE_IN_DOCKER=1 -v "$WT:/src" -v "$JOB:/out" ubuntu:24.04 bash /src/core/prototype/udp/tests/compare/run_compare.sh
+    docker run --rm --cap-add NET_ADMIN -e ZLINK_COMPARE_IN_DOCKER=1 \
+        -e ZLINK_COMPARE_UDP_ONLY="${ZLINK_COMPARE_UDP_ONLY:-0}" \
+        -v "$WT:/src" -v "$JOB:/out" ubuntu:24.04 bash /src/core/prototype/udp/tests/compare/run_compare.sh
     exit $?
 fi
 apt-get update -qq
@@ -19,7 +22,11 @@ SRC=/src/core/prototype/udp
 BUILD=/tmp/zlink-udp-build
 cmake -S "$SRC" -B "$BUILD" -DZLINK_UDP_CRYPTO=sodium -DZLINK_UDP_CROSS_CHILD=ON -DCMAKE_BUILD_TYPE=Release >/out/build-configure.log
 cmake --build "$BUILD" --target zlink_udp_server udp_load_client -j8 >/out/build.log
-g++ -O2 -std=c++17 -pthread "$SRC/tests/compare/tcp_age.cpp" -o /tmp/tcp_age
+transports=(udp)
+if [[ ${ZLINK_COMPARE_UDP_ONLY:-0} != 1 ]]; then
+    transports=(tcp udp)
+    g++ -O2 -std=c++17 -pthread "$SRC/tests/compare/tcp_age.cpp" -o /tmp/tcp_age
+fi
 printf 'rtt_ms,loss_percent,ping_samples,ping_avg_ms,ping_min_ms,ping_max_ms\n' > /out/ping.csv
 printf 'rtt_ms,loss_percent,transport,p50_us,p95_us,p99_us,samples\n' > /out/measurements.csv
 : > /out/scenarios.log
@@ -36,7 +43,7 @@ m=re.search(r'rtt min/avg/max/(?:mdev|stddev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)',s
 if not m: raise SystemExit('ping RTT summary not found: '+path)
 print(f'{rtt},{loss},5,{m[2]},{m[1]},{m[3]}')
 PY
-    for transport in tcp udp; do
+    for transport in "${transports[@]}"; do
       tag="rtt${rtt}_loss${loss}_${transport}"
       if [[ $transport == tcp ]]; then
         /tmp/tcp_age server 127.0.0.1 41000 "/out/${tag}_age.csv" >"/out/${tag}_server.log" 2>&1 & server_pid=$!
@@ -47,6 +54,8 @@ PY
         sleep 0.2
         "$BUILD/udp_load_client" --ports 127.0.0.1:41001 --clients 1 --duration 60 --ramp-seconds 0 --idle-percent 0 --hz20-percent 0 --hz60-percent 100 --csv "/out/${tag}_load.csv" --age-raw-csv "/out/${tag}_client_age.csv" --unreliable-bytes 64 --reliable-bytes 8 --reliable-ms 1000 --sim-rtt-ms 0 --sim-loss-percent 0 >"/out/${tag}_client.log" 2>&1
         kill -TERM "$server_pid"
+        # The server handles SIGTERM and exits with status 0. With set -e, wait
+        # aborts the run if shutdown fails, before the age CSV is processed.
         wait "$server_pid"
         server_pid=
         # The prototype server retains a disconnected netcode client until timeout; exclude ticks after the 60 s client run.
