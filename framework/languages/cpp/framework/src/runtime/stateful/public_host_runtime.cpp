@@ -1502,6 +1502,60 @@ task_t<void> public_host_runtime_t::admit_spot_application (
     }
 }
 
+protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instance_spot (
+  const protocol::instance_activation_recovery_t &command,
+  protocol::request_source_fence_t source,
+  bool capture_flow)
+{
+    const auto &activation = command.activation;
+    const auto &route = activation.target;
+    std::map<std::string, std::string> metadata;
+    if (command.metadata && !detail::mesh_metadata_codec_t::decode (*command.metadata, metadata))
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "Invalid Instance Spot metadata");
+    // Validate the application before accepting its original. The same frozen
+    // record is used for native dispatch, relocation relay and source Preserve.
+    messaging::decode_instance_spot_application (
+      command.application_payload,
+      activation.request ? messaging::message_kind_t::request : messaging::message_kind_t::command,
+      capture_flow)
+      .value ();
+    protocol::frozen_application_record_t frozen;
+    frozen.kind = protocol::frozen_record_kind_t::instance_spot_activation;
+    frozen.source = std::move (source);
+    if (activation.source_spot_id) {
+        frozen.source_kind = protocol::frozen_source_kind_t::spot;
+        frozen.source_spot_id = activation.source_spot_id;
+    }
+    frozen.operation = activation.operation;
+    frozen.message_follow_hop_count = activation.message_follow_hop_count;
+    if (activation.request) {
+        frozen.operation_kind = static_cast<std::uint32_t> (
+          protocol::generated::detail::mesh_operation_kind_t::instanceSpotRequest);
+        frozen.reply_route_id = activation.reply_route_id;
+    }
+    for (auto &[name, value] : metadata)
+        frozen.metadata.push_back ({name, std::move (value)});
+    // The Ready wire variant projects only the address fence. Factory fields
+    // used by authority validation are absent from its canonical record.
+    protocol::instance_spot_activation_target_t frozen_route{
+      .target_node_routing_id = route.target_node_routing_id,
+      .target_node_generation = route.target_node_generation,
+      .spot_id = route.spot_id,
+      .object_generation = route.object_generation,
+      .authority_owner_generation = route.authority_owner_generation,
+      .owner_id = route.owner_id,
+      .owner_lease_generation = route.owner_lease_generation,
+      .store_version = route.store_version,
+      .instance_intent = route.instance_intent};
+    frozen.body = protocol::frozen_instance_spot_application_body_t{
+      {std::move (frozen_route), activation.source_node_generation},
+      activation.request,
+      command.application_payload};
+
+    return frozen;
+}
+
 task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instance_spot (
   const protocol::instance_activation_recovery_t &command,
   const mesh::service_mailbox_t::claim_handle_t &slot,
@@ -1535,49 +1589,7 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
     if (!gate)
         co_return error_t::not_found;
 
-    std::map<std::string, std::string> metadata;
-    if (command.metadata && !detail::mesh_metadata_codec_t::decode (*command.metadata, metadata))
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "Invalid Instance Spot metadata");
-    // Validate the application before accepting its original. The same frozen
-    // record is used for native dispatch, relocation relay and source Preserve.
-    messaging::decode_instance_spot_application (
-      command.application_payload,
-      activation.request ? messaging::message_kind_t::request : messaging::message_kind_t::command,
-      capture_flow ())
-      .value ();
-    protocol::frozen_application_record_t frozen;
-    frozen.kind = protocol::frozen_record_kind_t::instance_spot_activation;
-    frozen.source = authority->source;
-    if (activation.source_spot_id) {
-        frozen.source_kind = protocol::frozen_source_kind_t::spot;
-        frozen.source_spot_id = activation.source_spot_id;
-    }
-    frozen.operation = activation.operation;
-    frozen.message_follow_hop_count = activation.message_follow_hop_count;
-    if (activation.request) {
-        frozen.operation_kind = static_cast<std::uint32_t> (
-          protocol::generated::detail::mesh_operation_kind_t::instanceSpotRequest);
-        frozen.reply_route_id = activation.reply_route_id;
-    }
-    for (auto &[name, value] : metadata)
-        frozen.metadata.push_back ({name, std::move (value)});
-    // The Ready wire variant projects only the address fence. Factory fields
-    // used by authority validation are absent from its canonical record.
-    protocol::instance_spot_activation_target_t frozen_route{
-      .target_node_routing_id = route.target_node_routing_id,
-      .target_node_generation = route.target_node_generation,
-      .spot_id = route.spot_id,
-      .object_generation = route.object_generation,
-      .authority_owner_generation = route.authority_owner_generation,
-      .owner_id = route.owner_id,
-      .owner_lease_generation = route.owner_lease_generation,
-      .store_version = route.store_version,
-      .instance_intent = route.instance_intent};
-    frozen.body = protocol::frozen_instance_spot_application_body_t{
-      {std::move (frozen_route), activation.source_node_generation},
-      activation.request,
-      command.application_payload};
+    auto frozen = freeze_ready_instance_spot (command, authority->source, capture_flow ());
 
     auto accepted = std::make_shared<runtime::serial_application_record_t> ();
     accepted->admission.jobs = _options.mesh.application_jobs;

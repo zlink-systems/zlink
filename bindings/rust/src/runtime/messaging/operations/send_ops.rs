@@ -277,7 +277,10 @@ impl<Target: SendTarget> SendFuture<Target> {
         match attempt {
             Ok(SendAttempt::Waiting(completion_id)) => {
                 self.publish(completion_id)
-                    .map_err(SendAttemptError::without_token)?;
+                    .map_err(|error| SendAttemptError {
+                        error,
+                        live_token: Some(completion_id),
+                    })?;
                 Ok(SendAttempt::Waiting(completion_id))
             }
             Err(failure) => {
@@ -484,6 +487,12 @@ fn submit_send_attempt<Target: SendTarget>(
         return Ok(SendAttempt::Admitted);
     }
     if is_writable_wait(rc, errno, completion_id) {
+        #[cfg(test)]
+        AFTER_SEND_WAIT_TOKEN.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        });
         return Ok(SendAttempt::Waiting(completion_id));
     }
     if completion_id != 0 {
@@ -557,4 +566,82 @@ mod writable_wait_tests {
             7
         ));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_SEND_WAIT_TOKEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[test]
+fn early_writable_progress_joins_first() {
+    use crate::{
+        Context as ZlinkContext, Message, POLLCOMPLETION, PollEvent, Poller, Received, RecvFlags,
+    };
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let ctx = ZlinkContext::new().unwrap();
+    let dealer = ctx.create_dealer_socket().unwrap();
+    let router = ctx.create_router_socket().unwrap();
+    let endpoint = "inproc://send-early-writable";
+    let poller = Poller::new().unwrap();
+    poller.add_socket(&dealer, POLLCOMPLETION, 1).unwrap();
+    dealer.connect(endpoint).unwrap();
+
+    let (issued_tx, issued_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let submitter = thread::spawn(move || {
+        AFTER_SEND_WAIT_TOKEN.with(|hook| {
+            hook.set(Some(Box::new(move || {
+                issued_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })))
+        });
+        let submission = dealer
+            .send()
+            .message(Message::try_from(b"joined").unwrap())
+            .submit()
+            .unwrap();
+        assert_eq!(submission.result, SubmitResult::Backpressured);
+        (dealer, submission)
+    });
+    issued_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    router.bind(endpoint).unwrap();
+
+    let (pulled_tx, pulled_rx) = mpsc::channel();
+    let (progress_tx, progress_rx) = mpsc::channel();
+    let drainer = thread::spawn(move || {
+        crate::runtime::messaging::completion_owner::BEFORE_COMPLETION_CAPTURE.with(|hook| {
+            hook.set(Some(Box::new(move || pulled_tx.send(()).unwrap())));
+        });
+        let mut events = [PollEvent::default()];
+        let count = poller.wait(&mut events, 5_000).unwrap();
+        progress_tx.send((count, events[0].revents)).unwrap();
+        poller
+    });
+
+    pulled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let before_join = progress_rx.recv_timeout(Duration::from_millis(500));
+    release_tx.send(()).unwrap();
+    let (_dealer, mut submission) = submitter.join().unwrap();
+    let progress =
+        before_join.unwrap_or_else(|_| progress_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    let _poller = drainer.join().unwrap();
+    assert_eq!(progress, (1, POLLCOMPLETION));
+    let mut task_context = Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(
+        submission.admitted.as_mut().poll(&mut task_context),
+        Poll::Ready(Ok(()))
+    ));
+    let mut message = Received::empty();
+    assert!(router.recv(&mut message, RecvFlags::DONT_WAIT).unwrap());
+    assert_eq!(message.parts()[0].as_bytes(), b"joined");
+    assert!(
+        before_join.is_err(),
+        "PollCompletion returned before SEND published its wait token"
+    );
 }

@@ -1593,6 +1593,8 @@ record 저장 bytes의 SHA-256이다. 목록을 저장하지 않는 Actor 하나
 source 그대로 둔다. 현재 Spot 값은 Cross-node Actor Join이면 target이 승인한 User Spot, Entry Spot Actor host
 relocation이면 target node의 Entry Spot이다([Relocation flow §8](04-relocation-flow.ko.md#8-actor와-spot별-차이)).
 
+**`ownerTransition`이 `preserve`인 participant는 owner 위치 값을 바꾸지 않는다.** 그 participant의 owner는 이 aggregate가 바꾸지 않으므로 commit은 새 authority payload record bytes의 owner 위치 값(owner ID·owner lease generation·mesh 이름·node RID·node generation)이 aggregate 기록의 target 값(`targetOwner`·`targetDescriptor`·`targetDescriptorLifecycleGeneration`)과 이미 같은지 비교한다. 같으면 그 bytes를 바꾸지 않고 payload로 쓰고, 하나라도 다르면 그 aggregate를 commit하지 않고 `DataLost`로 처리한다. `newOwner`인 participant는 위 규칙대로 owner 위치 값을 target 값으로 바꿔 쓴다. 네 언어는 같은 비교를 한다.
+
 **Membership 변경 bytes는 opaque이며 다른 runtime은 내용을 해석하지 않고 SHA-256만 비교한다.** Membership 변경이
 없는 participant의 본문은 UTF-8 `[]`(2 bytes)다. 빈 본문은 쓰지 않는다. 논리 Spot ID와 generation이 그대로인
 `SpotWide` host 이동에서 이미 그 Spot에 속한 Actor의 membership은 바뀌지 않으므로 그 본문은 `[]`다 —

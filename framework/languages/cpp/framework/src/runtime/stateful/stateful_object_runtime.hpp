@@ -497,11 +497,12 @@ class stateful_object_runtime_t
     enqueue_admitted (const object_ref_t &owner,
                       Admit admit,
                       bool restored,
-                      const committed_target_ingress_t *committed = nullptr)
+                      const committed_target_ingress_t *committed = nullptr,
+                      const relocation_restore_identity_t *temporary = nullptr)
     {
         return _lane.run_task (
-          [this, &owner, admit = std::move (admit), restored, committed] () mutable {
-              return admit_on_lane (owner, admit, restored, committed);
+          [this, &owner, admit = std::move (admit), restored, committed, temporary] () mutable {
+              return admit_on_lane (owner, admit, restored, committed, temporary);
           });
     }
     template <class Admit>
@@ -670,15 +671,17 @@ class stateful_object_runtime_t
     const relocation_seal_binding_t *seal_binding_on_lane (const object_record_t &object) const;
     object_record_t *find_application_owner_on_lane (const object_ref_t &owner,
                                                      const committed_target_ingress_t *committed,
+                                                     const relocation_restore_identity_t *temporary,
                                                      stateful_error_t &error);
     template <class Admit>
     enqueue_outcome_t admit_on_lane (const object_ref_t &owner,
                                      Admit &admit,
                                      bool restored,
-                                     const committed_target_ingress_t *committed = nullptr)
+                                     const committed_target_ingress_t *committed = nullptr,
+                                     const relocation_restore_identity_t *temporary = nullptr)
     {
         enqueue_outcome_t outcome;
-        auto *object = find_application_owner_on_lane (owner, committed, outcome.error);
+        auto *object = find_application_owner_on_lane (owner, committed, temporary, outcome.error);
         if (object == nullptr)
             return outcome;
         auto admitted = admit (seal_binding_on_lane (*object));

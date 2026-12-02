@@ -3015,6 +3015,20 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_follow (
       == zlink::submit_result_t::ok;
 }
 
+task_t<bool>
+raw_mesh_node_owner_t::relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
+                                                 std::optional<std::vector<std::uint8_t>> metadata,
+                                                 protocol::application_payload_t application)
+{
+    co_return co_await send_with_header_result (
+      header.target.target_node_routing_id,
+      detail::backend::materialize_binding_part (
+        protocol::encode_instance_spot_activation_header (header)),
+      std::move (application), {}, false, std::move (metadata),
+      header.target.target_node_generation)
+      == zlink::submit_result_t::ok;
+}
+
 task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
   const std::vector<std::uint8_t> &target_routing_id,
   protocol::instance_spot_activation_header_t request,
@@ -3031,12 +3045,8 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
           "Instance Spot send source, target, metadata, or operation kind is inconsistent");
     }
     if (target_routing_id != local.node_routing_id)
-        co_return co_await send_with_header_result (
-          target_routing_id,
-          detail::backend::materialize_binding_part (
-            protocol::encode_instance_spot_activation_header (request)),
-          std::move (application_payload), {}, false, std::move (metadata))
-          == zlink::submit_result_t::ok;
+        co_return co_await relay_instance_spot_send (std::move (request), std::move (metadata),
+                                                     std::move (application_payload));
     detail::backend::raw_message_t parts{
       protocol::encode_instance_spot_activation_header (request)};
     if (metadata)
@@ -4130,10 +4140,14 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             const auto activation = protocol::decode_instance_spot_activation_header (
               protocol::message_bytes (received->parts ().front ()));
             const auto expected_parts = activation.has_metadata ? 3u : 2u;
+            const bool ready_send =
+              !activation.request && activation.target.authority_owner_generation != 0;
+            // The relocation target authenticates a Ready relay against its attempt.
             if (received->parts ().size () != expected_parts
-                || activation.source_node_routing_id != received->source_routing_id
-                || activation.source_node_routing_id != admitted->descriptor.node_routing_id
-                || activation.source_node_generation != admitted->descriptor.lifecycle_generation) {
+                || (!ready_send
+                    && (activation.source_node_routing_id != received->source_routing_id
+                        || activation.source_node_generation
+                             != admitted->descriptor.lifecycle_generation))) {
                 return reject ();
             }
             const auto local = _topology.local_descriptor ();
@@ -4148,7 +4162,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             return enqueue_received (
               route_received (
                 owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-                activation.request ? std::make_optional (activation.reply_route_id) : std::nullopt),
+                activation.request ? std::make_optional (activation.reply_route_id) : std::nullopt,
+                admitted->descriptor.lifecycle_generation),
               raw_mesh_pump_result_t::infrastructure);
         }
         if (header.kind == protocol::command::actorCreate
