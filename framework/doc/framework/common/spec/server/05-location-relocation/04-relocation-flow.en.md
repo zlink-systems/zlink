@@ -306,6 +306,8 @@ boundary. Before owner change it relays it to the temporary queue; after owner c
 delivers it through the path by which the previous owner forwards it to the new owner on
 its behalf, [Message Follow](../00-foundation/02-glossary.en.md#message-follow) (§10).
 
+A Ready Instance Spot `send` or `request` (command 39) takes the same path. When the source relays it before owner change, it leaves the operation ID, reply route, metadata and deadline unchanged and sends command 39 as received to the target attempt over the same TCP connection as the boundary and cutover. Only the destination node RID and node generation change, and no new command or field is added. The target applies the temporary queue check of [Spot model §3.1](../03-spot-actor/01-spot-model.en.md#31-during-relocation-the-temporary-queue-is-checked-first) to this message too and puts it in the queue before the owner lookup. A message of this kind that arrives after the boundary is not counted in the record count or checksum of the pre-boundary relay.
+
 When the source lease expires, the source stops dispatch for that unit and discards retained work. Each
 pending request without an observed terminal receives `Unavailable` once on its original reply route,
 within its original deadline.
