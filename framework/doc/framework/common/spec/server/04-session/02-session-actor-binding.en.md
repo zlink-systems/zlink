@@ -857,7 +857,7 @@ Session message sequence or high-water. `sealResult` is `sealed` (1) or
 **When the Session owner rejects command 42, it sends no command 43.** A rejection is a missing
 descriptor under §4 or a mismatch or protocol error under §8.3. The Session owner records the
 rejection in the [message flow](../06-observability/03-message-flow-tracing.en.md), and the
-coordinator settles that participant's failure through the seal wait deadline under "Failure" below.
+coordinator settles that participant's failure through the seal wait deadline under "Failure" below. **Command 42 is submitted once and is not retransmitted at the application level.** A command 43 that does not arrive by that deadline is the same failure, and no retransmission interval or separate response wait is added. Delivery relies on the order and retransmission of the TCP connection between servers.
 
 Command 44 is a one-way control that carries the target runtime's commit,
 or the relocation coordinator's abort before relay-ready becomes accepted.
