@@ -2073,12 +2073,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_tests_properties(test_cpp_framework_actor_join_relocation_policy PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
-  add_zlink_framework_test(test_cpp_framework_actor_late_result
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_late_result.cpp
-    "framework-unit;actor")
-  target_use_zlink_gtest_main(test_cpp_framework_actor_late_result)
-  target_include_directories(test_cpp_framework_actor_late_result PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    add_zlink_framework_test(test_cpp_framework_actor_late_result
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_late_result.cpp
+      "framework-unit;actor")
+    target_use_zlink_gtest_main(test_cpp_framework_actor_late_result)
+    target_include_directories(test_cpp_framework_actor_late_result PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  endif()
 
   function(add_zlink_connector_test target_name source_file labels)
     set(tier "${ARGV3}")
@@ -3264,102 +3266,104 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIMEOUT 30
     PROPERTIES
       RESOURCE_LOCK zlink_cpp_heavy_runtime)
-  add_executable(test_cpp_framework_spot_close_conformance
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_preparation.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_callback_cause.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_join_route.cpp
-    tests/support/spot_close_scenario_fixture.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_contract.cpp
-    # Keep the original GoogleTest registration order across translation units.
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_user_spot_creation.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relay_admission.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_consecutive_joins.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_bound_session_sequence.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_bound_session_close.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_joined_view.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_backlog_replay.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_successor_join.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_maintenance_seal.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_accepted_records.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_failure.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_native_claim.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_acceptance_store.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_entry_join.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_accepted_source_restore.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_join_settlement.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_publication.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_previous_publication.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_host_relocation.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_lifecycle_turns.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_turns.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_return_join.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_join_failure.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_late_ingress.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_entry_placement.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relocation_settlement.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_deferred_join_reservation.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_canonical_replay.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_remote_entry_join_return.cpp
-    tests/support/actor_maintenance_join_actors.cpp
-    tests/support/actor_maintenance_join_host_access.cpp
-    tests/support/actor_maintenance_join_host_fixture.cpp
-    tests/support/actor_maintenance_join_location_store_fixtures.cpp
-    tests/support/actor_maintenance_join_native_fixture.cpp
-    tests/support/actor_maintenance_join_placement.cpp
-    tests/support/actor_maintenance_join_replay_access.cpp
-    tests/support/actor_maintenance_join_stream_fixture.cpp
-    tests/support/actor_maintenance_join_suffix_fixture.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_operation_id.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_context_close_join.cpp)
-  target_compile_features(test_cpp_framework_spot_close_conformance PRIVATE cxx_std_20)
-  target_link_zlink_test_harness(test_cpp_framework_spot_close_conformance)
-  target_use_zlink_gtest_main(test_cpp_framework_spot_close_conformance)
-  target_link_libraries(test_cpp_framework_spot_close_conformance PRIVATE
-    opentelemetry-cpp::metrics
-    zlink::framework
-    zlink::stream_connector
-    nlohmann_json::nlohmann_json)
-  target_include_directories(test_cpp_framework_spot_close_conformance PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
-    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
-  target_compile_definitions(test_cpp_framework_spot_close_conformance PRIVATE
-    ZLINK_TEST_CHECK_CORE_CONTEXTS
-    ZLINK_SPOT_CLOSE_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/spot-close-v1.json")
-  # Split the cases into GoogleTest shards, so unrelated cases cannot consume
-  # the next case's execution budget under CPU load.
-  set(spot_close_shards 8)
-  math(EXPR spot_close_last_shard "${spot_close_shards} - 1")
-  foreach(shard RANGE ${spot_close_last_shard})
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_spot_close_conformance_shard_${shard}
-      COMMAND test_cpp_framework_spot_close_conformance
-      ENVIRONMENT
-        GTEST_TOTAL_SHARDS=${spot_close_shards}
-        GTEST_SHARD_INDEX=${shard}
-      LABELS "framework-unit;framework-regression;spot"
-      TIMEOUT 120
-      PROPERTIES
-        RESOURCE_LOCK zlink_cpp_heavy_runtime)
-  endforeach()
-  find_program(ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE NAMES valgrind)
-  string(FIND "${CMAKE_CXX_FLAGS}" "-fsanitize=" zlink_framework_cpp_sanitizer_flag)
-  if(ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE
-      AND zlink_framework_cpp_sanitizer_flag EQUAL -1)
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_local_handoff_lifetime_memcheck
-      COMMAND "${ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE}"
-        --tool=memcheck --leak-check=no --error-exitcode=99
-        $<TARGET_FILE:test_cpp_framework_spot_close_conformance>
-        --gtest_filter=ActorMaintenanceJoin.LocalHandoffCancellationRetainsQueuedLaneInputs
-      LABELS "framework-regression;spot"
-      TIER unit
-      TIMEOUT 30
-      PROPERTIES
-        RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    add_executable(test_cpp_framework_spot_close_conformance
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_preparation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_callback_cause.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_join_route.cpp
+      tests/support/spot_close_scenario_fixture.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_contract.cpp
+      # Keep the original GoogleTest registration order across translation units.
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_user_spot_creation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relay_admission.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_consecutive_joins.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_bound_session_sequence.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_bound_session_close.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_joined_view.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_backlog_replay.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_successor_join.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_maintenance_seal.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_accepted_records.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_failure.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_native_claim.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_acceptance_store.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_entry_join.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_accepted_source_restore.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_join_settlement.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_publication.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_previous_publication.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_host_relocation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_lifecycle_turns.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_turns.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_return_join.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_join_failure.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_late_ingress.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_entry_placement.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relocation_settlement.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_deferred_join_reservation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_canonical_replay.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_remote_entry_join_return.cpp
+      tests/support/actor_maintenance_join_actors.cpp
+      tests/support/actor_maintenance_join_host_access.cpp
+      tests/support/actor_maintenance_join_host_fixture.cpp
+      tests/support/actor_maintenance_join_location_store_fixtures.cpp
+      tests/support/actor_maintenance_join_native_fixture.cpp
+      tests/support/actor_maintenance_join_placement.cpp
+      tests/support/actor_maintenance_join_replay_access.cpp
+      tests/support/actor_maintenance_join_stream_fixture.cpp
+      tests/support/actor_maintenance_join_suffix_fixture.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_operation_id.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_context_close_join.cpp)
+    target_compile_features(test_cpp_framework_spot_close_conformance PRIVATE cxx_std_20)
+    target_link_zlink_test_harness(test_cpp_framework_spot_close_conformance)
+    target_use_zlink_gtest_main(test_cpp_framework_spot_close_conformance)
+    target_link_libraries(test_cpp_framework_spot_close_conformance PRIVATE
+      opentelemetry-cpp::metrics
+      zlink::framework
+      zlink::stream_connector
+      nlohmann_json::nlohmann_json)
+    target_include_directories(test_cpp_framework_spot_close_conformance PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+      ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+      ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+    target_compile_definitions(test_cpp_framework_spot_close_conformance PRIVATE
+      ZLINK_TEST_CHECK_CORE_CONTEXTS
+      ZLINK_SPOT_CLOSE_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/spot-close-v1.json")
+    # Split the cases into GoogleTest shards, so unrelated cases cannot consume
+    # the next case's execution budget under CPU load.
+    set(spot_close_shards 8)
+    math(EXPR spot_close_last_shard "${spot_close_shards} - 1")
+    foreach(shard RANGE ${spot_close_last_shard})
+      zlink_framework_cpp_add_test(
+        NAME test_cpp_framework_spot_close_conformance_shard_${shard}
+        COMMAND test_cpp_framework_spot_close_conformance
+        ENVIRONMENT
+          GTEST_TOTAL_SHARDS=${spot_close_shards}
+          GTEST_SHARD_INDEX=${shard}
+        LABELS "framework-unit;framework-regression;spot"
+        TIMEOUT 120
+        PROPERTIES
+          RESOURCE_LOCK zlink_cpp_heavy_runtime)
+    endforeach()
+    find_program(ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE NAMES valgrind)
+    string(FIND "${CMAKE_CXX_FLAGS}" "-fsanitize=" zlink_framework_cpp_sanitizer_flag)
+    if(ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE
+        AND zlink_framework_cpp_sanitizer_flag EQUAL -1)
+      zlink_framework_cpp_add_test(
+        NAME test_cpp_framework_local_handoff_lifetime_memcheck
+        COMMAND "${ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE}"
+          --tool=memcheck --leak-check=no --error-exitcode=99
+          $<TARGET_FILE:test_cpp_framework_spot_close_conformance>
+          --gtest_filter=ActorMaintenanceJoin.LocalHandoffCancellationRetainsQueuedLaneInputs
+        LABELS "framework-regression;spot"
+        TIER unit
+        TIMEOUT 30
+        PROPERTIES
+          RESOURCE_LOCK zlink_cpp_heavy_runtime)
+    endif()
   endif()
   add_zlink_framework_test(
     test_cpp_framework_handler_registry
@@ -3997,15 +4001,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_ended_route_claim PRIVATE
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   add_zlink_framework_test(
-    test_cpp_framework_receive_allocations
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_allocations.cpp
-    "framework-unit;framework-regression;messaging")
-  target_use_zlink_gtest_main(test_cpp_framework_receive_allocations)
-  target_sources(test_cpp_framework_receive_allocations PRIVATE
-    tests/support/allocation_counter.cpp)
-  target_include_directories(test_cpp_framework_receive_allocations PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
-  add_zlink_framework_test(
     test_cpp_framework_mailbox_fifo_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_fifo_cost.cpp
     "framework-unit;framework-regression;messaging")
@@ -4096,33 +4091,44 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       target_link_options(test_cpp_framework_request_native_counts PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()
   endif()
-  add_zlink_framework_test(
-    test_cpp_framework_request_call_allocations
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_request_call_allocations.cpp
-    "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_use_zlink_gtest_main(test_cpp_framework_request_call_allocations)
-  if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_definitions(test_cpp_framework_request_call_allocations PRIVATE
-      ZLINK_TEST_COUNT_REPLY_NOTIFICATIONS)
-    target_link_options(test_cpp_framework_request_call_allocations PRIVATE
-      "-Wl,--wrap=_ZNSt18condition_variable10notify_allEv")
-  endif()
-  target_sources(test_cpp_framework_request_call_allocations PRIVATE
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_request_transport.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_request_transport_projection.cpp
-    tests/support/allocation_counter.cpp)
-  target_include_directories(test_cpp_framework_request_call_allocations PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
-  foreach(_allocation_test IN ITEMS test_cpp_framework_receive_allocations test_cpp_framework_request_call_allocations)
-    target_sources(${_allocation_test} PRIVATE tests/support/native_call_counter.cpp)
-    target_compile_definitions(${_allocation_test} PRIVATE ZLINK_TEST_COUNT_NATIVE_COPIES)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
-      foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
-        target_link_options(${_allocation_test} PRIVATE "-Wl,--wrap=${_native_call}")
-      endforeach()
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    add_zlink_framework_test(
+      test_cpp_framework_receive_allocations
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_allocations.cpp
+      "framework-unit;framework-regression;messaging")
+    target_use_zlink_gtest_main(test_cpp_framework_receive_allocations)
+    target_sources(test_cpp_framework_receive_allocations PRIVATE
+      tests/support/allocation_counter.cpp)
+    target_include_directories(test_cpp_framework_receive_allocations PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+    add_zlink_framework_test(
+      test_cpp_framework_request_call_allocations
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_request_call_allocations.cpp
+      "framework-unit;framework-contract;framework-regression;messaging"
+      "unit")
+    target_use_zlink_gtest_main(test_cpp_framework_request_call_allocations)
+    if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_definitions(test_cpp_framework_request_call_allocations PRIVATE
+        ZLINK_TEST_COUNT_REPLY_NOTIFICATIONS)
+      target_link_options(test_cpp_framework_request_call_allocations PRIVATE
+        "-Wl,--wrap=_ZNSt18condition_variable10notify_allEv")
     endif()
-  endforeach()
+    target_sources(test_cpp_framework_request_call_allocations PRIVATE
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_request_transport.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_request_transport_projection.cpp
+      tests/support/allocation_counter.cpp)
+    target_include_directories(test_cpp_framework_request_call_allocations PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+    foreach(_allocation_test IN ITEMS test_cpp_framework_receive_allocations test_cpp_framework_request_call_allocations)
+      target_sources(${_allocation_test} PRIVATE tests/support/native_call_counter.cpp)
+      target_compile_definitions(${_allocation_test} PRIVATE ZLINK_TEST_COUNT_NATIVE_COPIES)
+      if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
+        foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
+          target_link_options(${_allocation_test} PRIVATE "-Wl,--wrap=${_native_call}")
+        endforeach()
+      endif()
+    endforeach()
+  endif()
   add_zlink_framework_test(
     test_cpp_framework_request_snapshots
     tests/Zlink.Framework.UnitTests/test_cpp_framework_request_snapshots.cpp
