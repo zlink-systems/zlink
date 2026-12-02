@@ -2725,12 +2725,16 @@ task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
         co_return false;
 
     auto *sources = _transport->request_sources ();
-    if (!sources)
+    if (!sources) {
+        stateful::report_instance_spot_follow_drop (*_transport, header, payload);
         co_return true;
+    }
     const auto sender = co_await sources->request_source (
       staging->first.mesh_name, header.source_node_routing_id, header.source_node_generation);
-    if (!sender)
+    if (!sender) {
+        stateful::report_instance_spot_follow_drop (*_transport, header, payload);
         co_return true;
+    }
     auto application =
       protocol::decode_application_payload (protocol::message_bytes (payload), capture_flow ());
     stateful::turn_record_t turn;

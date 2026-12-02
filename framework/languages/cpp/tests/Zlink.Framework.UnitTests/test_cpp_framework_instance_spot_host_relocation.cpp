@@ -529,17 +529,13 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
     if (relay_send)
         ASSERT_TRUE (send (3, true));
     auto rejected_reply = reject_request ? std::optional{read (true)} : std::nullopt;
-    std::this_thread::sleep_for (100ms);
-    EXPECT_EQ (native->objects ().pending (*owner, stateful::turn_domain_t::application),
-               relay_send ? 3u : 2u)
-      << "The source must retain the Ready send until authority settles";
-    EXPECT_EQ (target_admitted_sends.load (), staged_sends + (relay_send ? 1u : 0u))
-      << "The target attempt must accept the Ready send before owner CAS";
-    EXPECT_EQ (target_admitted_requests.load (), staged_requests);
-    EXPECT_FALSE (reply.await_ready ());
+    if (relay_send) {
+        ASSERT_TRUE (observe ([&] { return target_admitted_sends.load () == staged_sends + 1u; }))
+          << "The target attempt must accept the Ready send before owner CAS";
+    }
     if (rejected_reply) {
-        const auto rejected = rejected_reply->result_for (100ms);
-        EXPECT_TRUE (rejected && !*rejected && rejected->error ()
+        const auto rejected = rejected_reply->result_for (wait_budget);
+        ASSERT_TRUE (rejected && !*rejected && rejected->error ()
                      && rejected->error ()->kind () == fw::framework_error_kind_t::unavailable);
     }
     if (wire_retry) {
@@ -554,6 +550,14 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
           fw::framework_error_kind_t::unavailable);
     }
     ASSERT_TRUE (target_spot);
+    std::this_thread::sleep_for (100ms);
+    EXPECT_EQ (native->objects ().pending (*owner, stateful::turn_domain_t::application),
+               relay_send ? 3u : 2u)
+      << "The source must retain the Ready send until authority settles";
+    EXPECT_EQ (target_admitted_sends.load (), staged_sends + (relay_send ? 1u : 0u))
+      << "The target attempt must admit exactly the expected Ready sends before owner CAS";
+    EXPECT_EQ (target_admitted_requests.load (), staged_requests);
+    EXPECT_FALSE (reply.await_ready ());
     EXPECT_EQ (target_spot->sends.load (), 0u);
     EXPECT_EQ (target_spot->requests.load (), 0u);
     if (commit)
