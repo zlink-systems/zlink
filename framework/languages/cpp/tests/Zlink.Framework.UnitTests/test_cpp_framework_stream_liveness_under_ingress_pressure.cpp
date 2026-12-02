@@ -1,13 +1,64 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stream_liveness_fixture.hpp"
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
+
+#include <mutex>
+#endif
+
 namespace
 {
 using namespace stream_liveness_test;
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+struct heartbeat_timer_observations_t
+{
+    std::mutex mutex;
+    std::vector<steady_clock::time_point> dispatches;
+    std::exception_ptr failure;
+    bool stopped = false;
+
+    int finish (steady_clock::time_point start, steady_clock::time_point end)
+    {
+        const std::lock_guard lock (mutex);
+        stopped = true;
+        if (failure)
+            std::rethrow_exception (failure);
+        return static_cast<int> (
+          std::count_if (dispatches.begin (), dispatches.end (),
+                         [start, end] (auto time) { return start <= time && time < end; }));
+    }
+};
+
+// Observe the same timer executor independently of the STREAM reader and writer.
+asio::awaitable<void>
+observe_heartbeat_slots (std::shared_ptr<heartbeat_timer_observations_t> observations,
+                         steady_clock::time_point established)
+{
+    asio::steady_timer timer (co_await asio::this_coro::executor);
+    auto due = established + server_ping_period;
+    for (;;) {
+        timer.expires_at (due);
+        co_await timer.async_wait (asio::use_awaitable);
+        const auto now = steady_clock::now ();
+        {
+            const std::lock_guard lock (observations->mutex);
+            if (observations->stopped)
+                co_return;
+            observations->dispatches.push_back (now);
+        }
+        // One execution covers every elapsed slot and keeps the connection phase.
+        due = established + ((now - established) / server_ping_period + 1) * server_ping_period;
+    }
+}
+#endif
+
 void check_liveness (std::string_view transport,
                      std::string_view scenario,
                      std::chrono::milliseconds idle_timeout,
+                     [[maybe_unused]] rt::stream_host_service_t &host,
                      const detail::stream_runtime_t &runtime,
                      const std::string &endpoint,
                      session_callbacks_t &session,
@@ -29,6 +80,21 @@ void check_liveness (std::string_view transport,
     // An incomplete Asio frame starts the permit wait and leaves the inbound
     // clock dependent on the permit release, without a decoded frame to refresh it.
     const bool partial_ping = silent_after_release && !core;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    const auto heartbeat_timer =
+      saturate && core ? std::make_shared<heartbeat_timer_observations_t> () : nullptr;
+    if (heartbeat_timer) {
+        rt::stream_host_service_test_access_t::observe_shutdown (
+          host, {.registered = [heartbeat_timer] (auto, const auto &connection) {
+              asio::co_spawn (connection.liveness_executor,
+                              observe_heartbeat_slots (heartbeat_timer, connection.established),
+                              [heartbeat_timer] (std::exception_ptr error) {
+                                  const std::lock_guard lock (heartbeat_timer->mutex);
+                                  heartbeat_timer->failure = std::move (error);
+                              });
+          }});
+    }
+#endif
     ping_only_client_t client (endpoint, runtime);
     const auto &peer = client.observation ();
     client.send_ping ();
@@ -152,8 +218,19 @@ void check_liveness (std::string_view transport,
                  "Expected successful ping writes without pongs while the permit was held");
         require (!at_release.closed && !at_release.closing,
                  "The session closed while the reader was waiting for the application permit");
-        require (at_release.server_pings - server_pings_at_wait >= std::max (
-                   decltype (duration / server_ping_period){1}, duration / server_ping_period - 1),
+        const auto pings_while_waiting = at_release.server_pings - server_pings_at_wait;
+        auto timer_dispatches = static_cast<int> (duration / server_ping_period);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (heartbeat_timer) {
+            timer_dispatches = heartbeat_timer->finish (*reader_waiting, released);
+            require (timer_dispatches > 0, "The timer executor did not run during the permit hold");
+            std::cout << "HEARTBEAT timer_dispatches_in_window=" << timer_dispatches << std::endl;
+            // A timer dispatch at either edge can straddle the corresponding wire read.
+            require (pings_while_waiting <= timer_dispatches + 1,
+                     "The server sent extra heartbeat pings during the permit hold");
+        }
+#endif
+        require (pings_while_waiting >= std::max (1, timer_dispatches - 1),
                  "The server did not keep sending heartbeat pings during the permit hold");
         const auto expected_pongs = partial_ping ? 0 : at_release.writes - at_release.pongs;
         require (pongs_after_release == expected_pongs,
@@ -203,10 +280,10 @@ int main (int argc, char **argv)
         const std::string_view scenario = argv[2];
         const auto idle_timeout = scenario == "idle_after_release" ? 450ms : 0ms;
         with_stream_host (transport, idle_timeout,
-                          [&] (auto &, const auto &runtime, const auto &endpoint, auto &session,
+                          [&] (auto &host, const auto &runtime, const auto &endpoint, auto &session,
                                auto &jobs, auto &metrics) {
-                              check_liveness (transport, scenario, idle_timeout, runtime, endpoint,
-                                              session, jobs, metrics);
+                              check_liveness (transport, scenario, idle_timeout, host, runtime,
+                                              endpoint, session, jobs, metrics);
                           });
         return 0;
     }
