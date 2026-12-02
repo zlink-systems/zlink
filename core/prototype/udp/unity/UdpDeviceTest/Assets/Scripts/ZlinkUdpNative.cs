@@ -31,13 +31,13 @@ namespace Zlink.Udp
     public sealed class Client : IDisposable
     {
         const int MaxEvents = 32;
-        static readonly int EvSize = IntPtr.Size == 8 ? 32 : 20;
-        static readonly int OffData = IntPtr.Size == 8 ? 16 : 12;
-        static readonly int OffLen = IntPtr.Size == 8 ? 24 : 16;
+        // 64-bit only (Android arm64, Windows x64): sizeof(zlink_udp_event) == 32, data at 16, len at 24.
+        const int EvSize = 32, OffData = 16, OffLen = 24;
         IntPtr handle; IntPtr evBuf;
 
         public Client(ulong protocolId, ulong clientId)
         {
+            if (IntPtr.Size != 8) throw new PlatformNotSupportedException("64-bit only");
             handle = Native.zlink_udp_client_create(protocolId, clientId);
             if (handle == IntPtr.Zero) throw new InvalidOperationException("zlink_udp_client_create returned null");
             evBuf = Marshal.AllocHGlobal(EvSize * MaxEvents);
@@ -46,8 +46,8 @@ namespace Zlink.Udp
         public int Send(int channel, byte[] data) { return Native.zlink_udp_client_send(handle, channel, data, (UIntPtr)data.Length); }
         public int Update(double t) { return Native.zlink_udp_client_update(handle, t); }
 
-        /// <summary>Polls and copies events out; payloads are copied into managed arrays and released.</summary>
-        public int Poll(UdpEvent[] outEvents, byte[][] outData)
+        /// <summary>Polls events (type, reason, channel, len) and releases each native event; payload bytes are not copied.</summary>
+        public int Poll(UdpEvent[] outEvents)
         {
             int n = (int)(ulong)Native.zlink_udp_client_poll(handle, evBuf, (UIntPtr)Math.Min(MaxEvents, outEvents.Length));
             for (int i = 0; i < n; i++)
@@ -58,10 +58,9 @@ namespace Zlink.Udp
                 ev.Reason = Marshal.ReadInt32(e, 4);
                 ev.Channel = Marshal.ReadInt32(e, 8);
                 ev.Data = Marshal.ReadIntPtr(e, OffData);
-                ev.Len = IntPtr.Size == 8 ? Marshal.ReadInt64(e, OffLen) : Marshal.ReadInt32(e, OffLen);
-                byte[] copy = null;
-                if (ev.Data != IntPtr.Zero && ev.Len > 0) { copy = new byte[ev.Len]; Marshal.Copy(ev.Data, copy, 0, (int)ev.Len); }
-                outEvents[i] = ev; outData[i] = copy;
+                ev.Len = Marshal.ReadInt64(e, OffLen);
+                ev.Data = IntPtr.Zero; // payload bytes are not exposed; the native buffer is released right below
+                outEvents[i] = ev;
                 Native.zlink_udp_event_release(e);
             }
             return n;

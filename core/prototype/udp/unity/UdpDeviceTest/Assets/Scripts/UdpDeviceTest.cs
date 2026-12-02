@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using UnityEngine;
@@ -17,9 +16,9 @@ public class UdpDeviceTest : MonoBehaviour
     double statInterval = 10; int unreliableHz = 20;
     Client client; bool connected; double nextConnectAt; bool wantConnect = true;
     readonly Stopwatch clock = Stopwatch.StartNew();
-    double t0 = 0, nextUnrel, nextRel, nextStat; uint seqU, seqR; int tokenUsed = -1;
+    double nextUnrel, nextRel, nextStat; uint seqU, seqR; int tokenUsed = -1;
     long tx0, tx1, rx0, rx1, connects, disconnects; double connectedAt;
-    readonly UdpEvent[] evs = new UdpEvent[32]; readonly byte[][] evData = new byte[32][];
+    readonly UdpEvent[] evs = new UdpEvent[32];
     bool quitting;
 
     static void Log(string s) { UnityEngine.Debug.Log("ZLINK-UDP " + s); }
@@ -85,7 +84,7 @@ public class UdpDeviceTest : MonoBehaviour
         if (client == null) return;
         int rc = client.Update(100.0 + now);
         if (rc != 0) Log("update rc=" + rc);
-        int n = client.Poll(evs, evData);
+        int n = client.Poll(evs);
         for (int i = 0; i < n; i++)
         {
             var e = evs[i];

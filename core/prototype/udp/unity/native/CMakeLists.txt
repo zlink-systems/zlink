@@ -10,9 +10,6 @@ set(ZLINK_UDP_CLIENT_SRC "${UDP_DIR}/client/client.cpp" CACHE FILEPATH "client.c
 add_library(zlink_udp_client SHARED
     "${ZLINK_UDP_CLIENT_SRC}" ${YJ_CPP}
     "${YJ}/tlsf/tlsf.c" "${YJ}/netcode/netcode.c" "${YJ}/reliable/reliable.c")
-add_library(zlink_udp_sodium_probe OBJECT "${YJ}/sodium/sodium.c") # measured only, not linked
-target_include_directories(zlink_udp_sodium_probe PRIVATE "${YJ}/sodium")
-set_target_properties(zlink_udp_sodium_probe PROPERTIES EXCLUDE_FROM_ALL ON)
 target_sources(zlink_udp_client PRIVATE "${YJ}/sodium/sodium.c")
 target_include_directories(zlink_udp_client PRIVATE
     "${UDP_DIR}/client/include" "${UDP_DIR}/server" "${UDP_DIR}/../../external/boost"

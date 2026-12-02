@@ -51,7 +51,8 @@ int main(int argc,char**argv){
             FILE*f=fopen(tokfile,"rb"); if(!f){ printf("ZLINK-UDP token file open failed\n"); return 2; }
             fseek(f,(long)idx*2048,SEEK_SET); size_t n=fread(tok,1,2048,f); fclose(f);
             if(n!=2048){ printf("ZLINK-UDP tokens exhausted idx=%d\n",idx); return 3; }
-            c=zlink_udp_client_create(proto,base+idx); int rc=zlink_udp_client_connect(c,tok,2048);
+            c=zlink_udp_client_create(proto,base+idx); if(!c){ printf("ZLINK-UDP create failed\n"); return 4; }
+            int rc=zlink_udp_client_connect(c,tok,2048);
             printf("ZLINK-UDP connect token=%d clientId=%llu rc=%d t=%.2f\n",idx,base+idx,rc,now); idx++; want=0; connected=0;
         }
         if(c){

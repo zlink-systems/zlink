@@ -16,14 +16,14 @@ public static class BuildScript
         var cam = new GameObject("Camera").AddComponent<Camera>(); cam.clearFlags = CameraClearFlags.SolidColor;
         EditorSceneManager.SaveScene(scene, ScenePath);
     }
-    static void Common(string company)
+    static void Common()
     {
         PlayerSettings.companyName = "zlink"; PlayerSettings.productName = "UdpDeviceTest";
         PlayerSettings.runInBackground = false;
     }
     public static void BuildAndroid()
     {
-        MakeScene(); Common("zlink");
+        MakeScene(); Common();
         PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.zlink.udpdevtest");
         PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
@@ -39,7 +39,7 @@ public static class BuildScript
     }
     public static void BuildWindows()
     {
-        MakeScene(); Common("zlink");
+        MakeScene(); Common();
         PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.IL2CPP);
         var r = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
             scenes = new[] { ScenePath }, locationPathName = "Build/Win/UdpDeviceTest.exe",
