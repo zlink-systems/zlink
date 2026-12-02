@@ -68,12 +68,13 @@ def yojimbo_interop(server, client):
 def main():
     source = pathlib.Path(sys.argv[1]).resolve()
     build = pathlib.Path(sys.argv[2]).resolve()
+    cmake_options = sys.argv[3:]
     build.mkdir(parents=True, exist_ok=True)
     dirs = {backend: build / backend for backend in ("openssl", "sodium")}
     for backend, directory in dirs.items():
         run(["cmake", "-S", str(source), "-B", str(directory),
              f"-DZLINK_UDP_CRYPTO={backend}", "-DZLINK_UDP_CROSS_CHILD=ON",
-             "-DCMAKE_BUILD_TYPE=Release"])
+             "-DCMAKE_BUILD_TYPE=Release", *cmake_options])
     run(["cmake", "--build", str(dirs["openssl"]), "--target", "udp_crypto_probe", "udp_crypto_tests", "udp_yjmb_server", "zlink_udp_server", "udp_token_issuer", "-j8"])
     run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "udp_client_lifecycle_tests", "-j8"])
     cross_crypto(str(dirs["openssl"] / "udp_crypto_probe"), str(dirs["sodium"] / "udp_crypto_probe"))
@@ -108,7 +109,8 @@ def main():
             str(pathlib.Path(source).parents[1] / "external/boost")))
         expiry_build = temp_source / "build"
         run(["cmake", "-S", str(mutated_source), "-B", str(expiry_build),
-             "-DZLINK_UDP_CRYPTO=openssl", "-DZLINK_UDP_CROSS_CHILD=ON", "-DCMAKE_BUILD_TYPE=Release"])
+             "-DZLINK_UDP_CRYPTO=openssl", "-DZLINK_UDP_CROSS_CHILD=ON", "-DCMAKE_BUILD_TYPE=Release",
+             *cmake_options])
         run(["cmake", "--build", str(expiry_build), "--target", "zlink_udp_server", "udp_token_issuer", "-j8"])
         result = run([sys.executable, str(source / "tests" / "test_expired_request.py"),
                       str(expiry_build / "zlink_udp_server"), str(expiry_build / "udp_token_issuer"),
@@ -118,7 +120,7 @@ def main():
     response_mutation_build = build / "response-mutation"
     run(["cmake", "-S", str(source), "-B", str(response_mutation_build),
          "-DZLINK_UDP_CRYPTO=openssl", "-DZLINK_UDP_CROSS_CHILD=ON",
-         "-DZLINK_UDP_AUTH_MUTATION_INFLATE=ON", "-DCMAKE_BUILD_TYPE=Release"])
+         "-DZLINK_UDP_AUTH_MUTATION_INFLATE=ON", "-DCMAKE_BUILD_TYPE=Release", *cmake_options])
     run(["cmake", "--build", str(response_mutation_build), "--target", "zlink_udp_server", "-j8"])
     result = run([sys.executable, str(source / "tests" / "test_inflate_mutation.py"),
                   str(response_mutation_build / "zlink_udp_server")], timeout=5)

@@ -4,6 +4,23 @@ project(zlink_udp_prototype LANGUAGES C CXX)
 
 option(ZLINK_UDP_CROSS_CHILD "Disable the CTest that recursively builds both backends" OFF)
 option(ZLINK_UDP_AUTH_MUTATION_INFLATE "Test-only: append one byte to each server response" OFF)
+# Configure a separate build with -DZLINK_UDP_ASAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo,
+# then build it and run ctest --test-dir <build-dir> --output-on-failure.
+option(ZLINK_UDP_ASAN "Instrument the UDP prototype and its tests with AddressSanitizer" OFF)
+if(ZLINK_UDP_ASAN)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$"
+       OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        message(FATAL_ERROR "ZLINK_UDP_ASAN requires GCC or Clang")
+    endif()
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # A randomized PIE load address can collide with ASan shadow memory on Linux.
+        add_compile_options(-fno-pie)
+        add_link_options(-no-pie)
+    endif()
+endif()
+
 find_package(Threads REQUIRED)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 set(ZLINK_UDP_CRYPTO "sodium" CACHE STRING "Crypto backend: openssl or sodium")
@@ -104,6 +121,10 @@ add_test(NAME udp_channel_semantics COMMAND udp_channel_tests)
 add_test(NAME udp_adapter_receive_drain COMMAND udp_adapter_tests)
 if(NOT ZLINK_UDP_CROSS_CHILD)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME udp_server_state_age
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_state_age.py"
+            "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_load_client>")
+    set_tests_properties(udp_server_state_age PROPERTIES TIMEOUT 20)
     add_executable(udp_client_timeout_probe tests/client_timeout.cpp)
     target_link_libraries(udp_client_timeout_probe PRIVATE zlink_udp_client)
     foreach(scenario timeout public_address)
@@ -115,7 +136,8 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
     endforeach()
     add_test(NAME udp_crypto_cross_and_yojimbo_interop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"
-            "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross")
+            "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross"
+            "-DZLINK_UDP_ASAN=${ZLINK_UDP_ASAN}")
     set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300 ENVIRONMENT "ZLINK_UDP_AUTH_TRAFFIC=1" FIXTURES_SETUP udp_cross_binaries)
     add_test(NAME udp_low_bandwidth_liveness_window1_sequential
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"

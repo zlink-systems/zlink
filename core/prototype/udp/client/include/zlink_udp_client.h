@@ -14,7 +14,8 @@ zlink_udp_client *zlink_udp_client_create(uint64_t protocol_id, uint64_t client_
 void zlink_udp_client_destroy(zlink_udp_client *client);
 /* Copies token bytes immediately; token must be exactly ZLINK_UDP_CONNECT_TOKEN_BYTES. */
 int zlink_udp_client_connect(zlink_udp_client *client, const uint8_t *token, size_t token_len);
-/* Copies data before returning. channel 0 is reliable ordered; channel 1 is unreliable unordered. */
+/* Copies and queues data before returning. Channel 0 is reliable ordered. Channel 1 is
+ * unreliable unordered. Call update after send to let the client attempt transmission in the same frame. */
 int zlink_udp_client_send(zlink_udp_client *client, int channel, const uint8_t *data, size_t len);
 /* update drives socket completions and yojimbo. time_seconds must be monotonic. */
 int zlink_udp_client_update(zlink_udp_client *client, double time_seconds);

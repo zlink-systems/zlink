@@ -131,7 +131,9 @@ int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data,
 int zlink_udp_client_update(zlink_udp_client *c, double time) {
     if (!c) return -1;
     try {
-        c->io.restart(); c->io.poll(); c->client->ReceivePackets(); c->client->AdvanceTime(time);
+        c->io.restart(); c->io.poll();
+        c->client->AdvanceTime(time);
+        c->client->ReceivePackets();
         bool send_failed = false;
         // A timeout in AdvanceTime calls Client::Disconnect (yojimbo_client.cpp:220), which runs
         // DestroyInternal (yojimbo_client.cpp:169) and deletes the message factory
@@ -147,9 +149,6 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             c->channels.ClearPending();
         }
         if (send_failed) return -1;
-        c->send_failed = false;
-        c->client->SendPackets();
-        if (c->send_failed) return -1;
         bool connected = c->client->IsConnected();
         // Status events bypass the cap: at most one CONNECTED and one DISCONNECTED per connect.
         if (connected && !c->was_connected) c->events.push_back({ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0});
@@ -180,7 +179,9 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             c->events.push_back({ZLINK_UDP_MESSAGE, 0, channel, data, length});
             c->client->ReleaseMessage(base);
         }
-        return 0;
+        c->send_failed = false;
+        c->client->SendPackets();
+        return c->send_failed ? -1 : 0;
     } catch (...) { return -1; }
 }
 size_t zlink_udp_client_poll(zlink_udp_client *c, zlink_udp_event *events, size_t max) {
