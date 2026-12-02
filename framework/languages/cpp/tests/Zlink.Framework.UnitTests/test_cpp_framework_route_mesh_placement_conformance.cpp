@@ -10,6 +10,8 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
+#include "runtime/dispatch/coroutine_executor.hpp"
+#include "../support/manual_deadlines.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -48,6 +50,11 @@
 
 namespace zlink::framework::detail
 {
+// The host's normal scheduling functions remain responsible for delivery.
+task_scheduler_t capture_host_continuation_scheduler (bool scope_exit_only,
+                                                      completion_dispatcher_borrow_t *dispatcher);
+void check_blocking_submit_context ();
+
 runtime::mesh_node_host_service_t *app_test_access_t::mesh_host (app_t &app)
 {
     for (const auto &service : app._state->hosted_services) {
@@ -83,28 +90,6 @@ struct public_host_runtime_test_access_t
 
 namespace zlink::framework::runtime
 {
-struct mesh_node_host_service_test_access_t
-{
-    static task_t<std::optional<actor_create_result_t>>
-    submit_remote_creation (mesh_node_host_service_t &service,
-                            std::shared_ptr<detail::mesh_node_runtime_t> source,
-                            mesh_node_descriptor_t target,
-                            const object_reserve_request_t &request,
-                            const object_reservation_fence_t &fence,
-                            std::chrono::steady_clock::time_point deadline)
-    {
-        const auto status = source->native_node ().status ();
-        const creation_operation_identity_t operation{
-          node_rid_t::from_string (status.routing_id ().to_string ()),
-          status.lifecycle_generation (),
-          {6065, 1}};
-        return service.complete_remote_actor_creation (
-          std::move (source), std::move (target), deadline, request.operation_deadline,
-          actor_id_t (request.key.global_id), request.intent.stable_type, request.key, fence,
-          operation);
-    }
-};
-
 struct state_lane_test_access_t
 {
     static std::size_t pending (state_lane_t &lane)
@@ -1360,7 +1345,83 @@ bool actor_reservation_deadline (const nlohmann::json &lease)
     return ok;
 }
 
-bool remote_actor_creation_deadline (const nlohmann::json &lease)
+// The Store observer rejects responses delivered after the deadline. Delay
+// delivery to the create coordinator after the observer accepts the winner.
+class reservation_handoff_gate_t
+{
+    using clock_t = std::chrono::steady_clock;
+    using deadline_t = fw::detail::deadline_scheduler_test_access_t::pending_deadline_t;
+
+    struct state_t
+    {
+        std::atomic<std::shared_ptr<const deadline_t>> observer_deadline;
+        std::atomic<bool> held_before_deadline{false};
+
+        void pause ()
+        {
+            auto deadline = observer_deadline.load ();
+            if (!deadline || !deadline->state->cancelled.load ()
+                || !observer_deadline.compare_exchange_strong (deadline, {}))
+                return;
+            held_before_deadline = clock_t::now () < deadline->at;
+            std::this_thread::sleep_until (deadline->at);
+        }
+    };
+
+    static inline std::atomic<std::shared_ptr<state_t>> active;
+    static inline const fw::detail::runtime_execution_hooks_t hooks{
+      [] {
+          fw::detail::completion_dispatcher_borrow_t dispatcher;
+          fw::detail::capture_host_continuation_scheduler (true, &dispatcher);
+          return dispatcher;
+      },
+      [] (fw::detail::completion_dispatcher_borrow_t *dispatcher) {
+          auto schedule = fw::detail::capture_host_continuation_scheduler (false, dispatcher);
+          auto state = active.load ();
+          if (!schedule || !state
+              || fw::detail::application_job_context_t::current () != state.get ())
+              return schedule;
+          return fw::detail::task_scheduler_t{
+            [schedule = std::move (schedule),
+             state = std::move (state)] (std::function<void ()> &&work) {
+                state->pause ();
+                schedule (std::move (work));
+            }};
+      },
+      [] { return fw::detail::capture_host_continuation_scheduler (true, nullptr); },
+      &fw::detail::check_blocking_submit_context};
+
+  public:
+    reservation_handoff_gate_t ()
+    {
+        active = state;
+        fw::detail::set_runtime_execution_hooks (&hooks);
+    }
+
+    ~reservation_handoff_gate_t ()
+    {
+        fw::runtime::install_host_context_hooks ();
+        active = nullptr;
+    }
+
+    fw::task_t<fw::actor_create_result_t> submit (fw::actor_create_call_t &call)
+    {
+        const fw::detail::ambient_context_scope_t scope ({}, state.get ());
+        return call.async ();
+    }
+
+    void arm (deadline_t deadline)
+    {
+        state->observer_deadline = std::make_shared<const deadline_t> (std::move (deadline));
+    }
+
+    bool held_before_deadline () const { return state->held_before_deadline.load (); }
+
+  private:
+    const std::shared_ptr<state_t> state = std::make_shared<state_t> ();
+};
+
+bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_handoff)
 {
     using namespace std::chrono_literals;
     constexpr auto mesh_name = "remote-reservation-deadline";
@@ -1427,51 +1488,54 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease)
         return false;
     }
     constexpr auto caller_timeout = 150ms;
-    fw::object_reserve_request_t request{
-      .key = {fw::placement_object_kind_t::actor, deadline_actor_id},
-      .intent = {.stable_type = "placement-actor"},
-      .target = {.mesh_name = mesh_name,
-                 .node_rid = fw::node_rid_t::from_string (descriptor->rid.to_string ()),
-                 .node_lifecycle_generation = descriptor->lifecycle_generation,
-                 .owner = {descriptor->owner_id, descriptor->lease_generation}},
-      .capacity_bundle = {.actor_slots = 1},
-      .operation_deadline = std::chrono::system_clock::now () + caller_timeout};
-    const auto deadline = std::chrono::steady_clock::now () + caller_timeout;
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto call = actors.create (fw::actor_id_t (deadline_actor_id), "placement-actor");
+    call.in_mesh (mesh_name).timeout (caller_timeout);
+    std::optional<reservation_handoff_gate_t> handoff_gate;
+    if (hold_handoff)
+        handoff_gate.emplace ();
     auto entered = store->entered.get_future ();
     store->hold_next = true;
-    auto reserved = locations.reserve (request);
+    const auto scheduled_before = fw::detail::deadline_scheduler_t::instance ().scheduled_count ();
+    const auto submitted_at = std::chrono::steady_clock::now ();
+    auto pending = hold_handoff ? handoff_gate->submit (call) : call.async ();
     const bool reservation_held = entered.wait_for (operation_timeout) == std::future_status::ready;
-    if (reservation_held)
-        std::this_thread::sleep_until (deadline);
-    store->release.complete (fw::result_t<void>::success ());
-    const auto reserved_result = reserved.result_for (operation_timeout);
-    const auto *winner = reserved_result && *reserved_result
-                           ? std::get_if<fw::object_reserved_t> (&reserved_result->value ())
-                           : nullptr;
-    if (!reservation_held || !winner) {
-        std::cerr << "[6065] Store did not return a delayed winning reservation\n";
-        return false;
+    const auto earliest_deadline = submitted_at + caller_timeout;
+    const auto latest_deadline = std::chrono::steady_clock::now () + caller_timeout;
+    if (reservation_held && hold_handoff) {
+        // The in-memory Store completes all other calls immediately. Wait
+        // until the observer registers the deadline for the pending write.
+        while (std::chrono::steady_clock::now () < earliest_deadline) {
+            if (auto deadline = fw::detail::deadline_scheduler_test_access_t::find_pending (
+                  earliest_deadline, latest_deadline, scheduled_before)) {
+                handoff_gate->arm (std::move (*deadline));
+                break;
+            }
+            std::this_thread::yield ();
+        }
+    } else if (reservation_held) {
+        std::this_thread::sleep_until (latest_deadline);
     }
-    // The public host's Store observer consumes a late result itself. Drive
-    // the shared handoff boundary with the winning fence to test expiry
-    // after the result has passed that observer.
-    const auto expired = fw::runtime::mesh_node_host_service_test_access_t::submit_remote_creation (
-                           *source_host, source_node, *descriptor, request, winner->fence, deadline)
-                           .result_for (operation_timeout);
+    store->release.complete (fw::result_t<void>::success ());
+    const auto expired = pending.result_for (operation_timeout);
+    std::this_thread::sleep_for (500ms);
+    const bool handoff_held = handoff_gate && handoff_gate->held_before_deadline ();
     const bool deadline_exceeded =
       expired && !*expired
       && expired->error_kind () == fw::framework_error_kind_t::deadline_exceeded;
     const auto expired_requests = requests->load ();
     const auto aborts = store->authority_deletes.load ();
-    std::cout << "[6065] remote handoff: deadline_exceeded=" << deadline_exceeded
+    std::cout << "[6065] " << (hold_handoff ? "remote handoff" : "late remote reservation")
+              << ": reservation_held=" << reservation_held << " handoff_held=" << handoff_held
+              << " deadline_exceeded=" << deadline_exceeded
               << " target_requests=" << expired_requests << " aborts=" << aborts;
     if (expired && expired->error ())
         std::cout << " error=" << expired->error ()->what ();
     std::cout << '\n';
 
-    if (!deadline_exceeded || expired_requests != 0 || aborts != 1)
+    if (!reservation_held || (hold_handoff && !handoff_held) || !deadline_exceeded
+        || expired_requests != 0 || aborts != 1)
         return false;
-    auto &actors = services.get_required<fw::actor_manager_t> ();
     const auto retry = actors.create (fw::actor_id_t (deadline_actor_id), "placement-actor")
                          .in_mesh (mesh_name)
                          .timeout (operation_timeout)
@@ -1480,7 +1544,7 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease)
     const auto *created =
       retry && *retry ? std::get_if<fw::actor_create_created_t> (&retry->value ()) : nullptr;
     const bool created_on_target =
-      created && created->actor.node_rid ().value () == request.target.node_rid.value ();
+      created && created->actor.node_rid ().value () == descriptor->rid.to_string ();
     const auto retry_requests = requests->load () - expired_requests;
     std::cout << "[6065] same-key create with no delay: created_on_target=" << created_on_target
               << " target_requests=" << retry_requests
@@ -1488,6 +1552,13 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease)
     if (retry && !*retry)
         std::cerr << "[6065] same-key create error: " << retry->error ()->what () << '\n';
     return created_on_target && retry_requests == 1 && store->authority_deletes == 1;
+}
+
+bool remote_actor_creation_deadline (const nlohmann::json &lease)
+{
+    const bool late_reservation = remote_actor_creation_deadline (lease, false);
+    const bool late_handoff = remote_actor_creation_deadline (lease, true);
+    return late_reservation && late_handoff;
 }
 
 } // namespace
