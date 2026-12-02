@@ -68,6 +68,8 @@ public:
         }
         const bool rate_limited = bandwidth_bps && !unlimited_shaper;
         if (rate_limited) {
+            // The byte cap includes packets retained during 40 ms propagation.
+            // The serialization queue is therefore about 210 ms, not 250 ms.
             const size_t cap = std::max<size_t>(1200, bandwidth_bps / 8 / 4);
             if (queued_bytes_ + size_t(bytes) > cap) {
                 ++drops_;
@@ -189,11 +191,13 @@ int server_main() {
     double reliable_completion_s = 0.0;
     uint32_t unreliable_received = 0;
     uint32_t last_unreliable = 0;
+    std::chrono::steady_clock::time_point last_unreliable_at;
+    double unreliable_gap_max_ms = 0.0;
     zlink_udp::ChannelLayer unreliable_receiver([] { return uint64_t(Now() * 1000.0); });
     std::chrono::steady_clock::time_point completion_started;
     auto next_tick = std::chrono::steady_clock::now();
     while (true) {
-        if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::yield(); continue; }
+        if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
         next_tick += std::chrono::milliseconds(bandwidth_bps ? 16 : 2);
         server.SendPackets(); server.ReceivePackets(); server.AdvanceTime(Now());
         for (int channel : {ReliableChannel, UnreliableChannel}) {
@@ -209,8 +213,11 @@ int server_main() {
                         server.ReleaseMessage(0, base); server.Stop(); return 4;
                     }
                     ++reliable_received;
-                    if (reliable_received == ReliableCount)
+                    if (reliable_received == ReliableCount) {
                         reliable_completion_s = std::chrono::duration<double>(std::chrono::steady_clock::now()-transfer_started).count();
+                        if (bandwidth_bps && last_unreliable_at != std::chrono::steady_clock::time_point())
+                            unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-last_unreliable_at).count());
+                    }
                 } else {
                     zlink_udp::UnreliableFrame frame;
                     if (unreliable_receiver.ReceiveUnreliable(bytes.data(), bytes.size(), 0, frame)) {
@@ -219,15 +226,20 @@ int server_main() {
                             std::fprintf(stderr, "server unreliable error last=%u got=%u\n", last_unreliable, sequence);
                             server.ReleaseMessage(0, base); server.Stop(); return 5;
                         }
+                        const auto received_at = std::chrono::steady_clock::now();
+                        if (bandwidth_bps && reliable_received < ReliableCount && last_unreliable_at != std::chrono::steady_clock::time_point())
+                            unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(received_at-last_unreliable_at).count());
+                        last_unreliable_at = received_at;
                         if (sequence > last_unreliable) {
                             last_unreliable = sequence;
                             ++unreliable_received;
-                            if (frame.body.size() >= 20) {
-                                uint64_t sent = 0;
-                                for (int i=12;i<20;++i) sent=(sent<<8)|frame.body[i];
-                                const uint64_t received = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+                        }
+                        if (frame.body.size() >= 20) {
+                            uint64_t sent = 0;
+                            for (int i=12;i<20;++i) sent=(sent<<8)|frame.body[i];
+                            const uint64_t received = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(received_at.time_since_epoch()).count());
+                            if (!bandwidth_bps || reliable_received < ReliableCount)
                                 unreliable_ages_ms.push_back(double(received-sent));
-                            }
                         }
                     }
                 }
@@ -244,7 +256,6 @@ int server_main() {
                 server.Stop(); return 6;
             }
         }
-        std::this_thread::yield();
     }
     server.Stop();
     adapter.link.Report("server link");
@@ -252,10 +263,10 @@ int server_main() {
     std::sort(unreliable_ages_ms.begin(), unreliable_ages_ms.end());
     const double p50 = unreliable_ages_ms.empty() ? 0.0 : unreliable_ages_ms[(unreliable_ages_ms.size()-1)*50/100];
     const double p99 = unreliable_ages_ms.empty() ? 0.0 : unreliable_ages_ms[(unreliable_ages_ms.size()-1)*99/100];
-    std::printf("server verified reliable=%u unreliable=%u unreliable_last=%u max_frame=%zu simulator_loss=%g%% rtt=%dms bandwidth=%llu duration_s=%.3f reliable_completion_s=%.3f unreliable_age_p50_ms=%.3f unreliable_age_p99_ms=%.3f disconnect_reason=none\n",
+    std::printf("server verified reliable=%u unreliable=%u unreliable_last=%u max_frame=%zu simulator_loss=%g%% rtt=%dms bandwidth=%llu duration_s=%.3f reliable_completion_s=%.3f unreliable_age_p50_ms=%.3f unreliable_age_p99_ms=%.3f unreliable_gap_max_ms=%.3f unreliable_during_reliable=%zu disconnect_reason=none\n",
                 reliable_received, unreliable_received, last_unreliable, MaxFrameSize, (bandwidth_bps ? BandwidthLossPermille : DefaultLossPermille) / 10.0,
                 2 * LinkDelayMs, (unsigned long long) bandwidth_bps,
-                std::chrono::duration<double>(std::chrono::steady_clock::now()-transfer_started).count(), reliable_completion_s, p50, p99);
+                std::chrono::duration<double>(std::chrono::steady_clock::now()-transfer_started).count(), reliable_completion_s, p50, p99, unreliable_gap_max_ms, unreliable_ages_ms.size());
     return 0;
 }
 
@@ -269,11 +280,13 @@ int client_main() {
     uint32_t next_reliable = 1, reliable_received = 0, next_unreliable = 1;
     double reliable_completion_s = 0.0;
     uint32_t last_unreliable = 0;
+    std::chrono::steady_clock::time_point last_unreliable_at;
+    double unreliable_gap_max_ms = 0.0;
     auto next_state = std::chrono::steady_clock::now();
     auto next_tick = next_state;
     auto next_legacy_report = next_state + std::chrono::seconds(5);
     while (true) {
-        if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::yield(); continue; }
+        if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
         next_tick += std::chrono::milliseconds(bandwidth_bps ? 16 : 2);
         client.SendPackets(); client.ReceivePackets(); client.AdvanceTime(Now());
         if (client.ConnectionFailed() || client.IsDisconnected()) {
@@ -288,7 +301,8 @@ int client_main() {
                 if (!Send(client, ReliableChannel, Payload(next_reliable, size))) return 9;
                 ++next_reliable;
             }
-            if (std::chrono::steady_clock::now() >= next_state && (next_unreliable <= UnreliableCount || last_unreliable != UnreliableCount)) {
+            if (std::chrono::steady_clock::now() >= next_state &&
+                (next_unreliable <= UnreliableCount || reliable_received != ReliableCount || last_unreliable != UnreliableCount)) {
                 next_state += bandwidth_bps ? std::chrono::milliseconds(1000/60) : std::chrono::milliseconds(0);
                 const uint32_t sequence = std::min(next_unreliable, UnreliableCount);
                 uint8_t frame_body[20] = {0, 0, 0, 0, 0, 0, 0, 0,
@@ -312,21 +326,27 @@ int client_main() {
                     const uint32_t sequence = Sequence(bytes);
                     if (sequence != reliable_received + 1 || !IsExpectedPayload(bytes, sequence)) { client.ReleaseMessage(base); return 12; }
                     ++reliable_received;
-                    if (reliable_received == ReliableCount)
+                    if (reliable_received == ReliableCount) {
                         reliable_completion_s = std::chrono::duration<double>(std::chrono::steady_clock::now()-transfer_started).count();
+                        if (bandwidth_bps && last_unreliable_at != std::chrono::steady_clock::time_point())
+                            unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-last_unreliable_at).count());
+                    }
                 } else {
                     zlink_udp::UnreliableFrame frame;
                     if (unreliable_receiver.ReceiveUnreliable(bytes.data(), bytes.size(), 0, frame)) {
                         const uint32_t sequence = GameSequence(frame.body);
                         if (sequence < last_unreliable || sequence > UnreliableCount) { client.ReleaseMessage(base); return 13; }
-                        if (sequence > last_unreliable) {
-                            last_unreliable = sequence;
-                            if (frame.body.size() >= 20) {
-                                uint64_t sent = 0;
-                                for (int i=12;i<20;++i) sent=(sent<<8)|frame.body[i];
-                                const uint64_t received = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+                        const auto received_at = std::chrono::steady_clock::now();
+                        if (bandwidth_bps && reliable_received < ReliableCount && last_unreliable_at != std::chrono::steady_clock::time_point())
+                            unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(received_at-last_unreliable_at).count());
+                        last_unreliable_at = received_at;
+                        if (sequence > last_unreliable) last_unreliable = sequence;
+                        if (frame.body.size() >= 20) {
+                            uint64_t sent = 0;
+                            for (int i=12;i<20;++i) sent=(sent<<8)|frame.body[i];
+                            const uint64_t received = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(received_at.time_since_epoch()).count());
+                            if (!bandwidth_bps || reliable_received < ReliableCount)
                                 unreliable_ages_ms.push_back(double(received-sent));
-                            }
                         }
                     }
                 }
@@ -339,7 +359,6 @@ int client_main() {
                          reliable_received, next_reliable, last_unreliable);
             next_legacy_report += std::chrono::seconds(5);
         }
-        std::this_thread::yield();
     }
     client.Disconnect();
     adapter.link.Report("client link");
@@ -351,10 +370,10 @@ int client_main() {
     std::sort(unreliable_ages_ms.begin(), unreliable_ages_ms.end());
     const double p50 = unreliable_ages_ms.empty() ? 0.0 : unreliable_ages_ms[(unreliable_ages_ms.size()-1)*50/100];
     const double p99 = unreliable_ages_ms.empty() ? 0.0 : unreliable_ages_ms[(unreliable_ages_ms.size()-1)*99/100];
-    std::printf("client verified reliable=%u unreliable_last=%u max_frame=%zu simulator_loss=%g%% rtt=%dms bandwidth=%llu duration_s=%.3f reliable_completion_s=%.3f unreliable_age_p50_ms=%.3f unreliable_age_p99_ms=%.3f disconnect_reason=none\n",
+    std::printf("client verified reliable=%u unreliable_last=%u max_frame=%zu simulator_loss=%g%% rtt=%dms bandwidth=%llu duration_s=%.3f reliable_completion_s=%.3f unreliable_age_p50_ms=%.3f unreliable_age_p99_ms=%.3f unreliable_gap_max_ms=%.3f unreliable_during_reliable=%zu disconnect_reason=none\n",
                 reliable_received, last_unreliable, MaxFrameSize, (bandwidth_bps ? BandwidthLossPermille : DefaultLossPermille) / 10.0,
                 2 * LinkDelayMs, (unsigned long long) bandwidth_bps,
-                std::chrono::duration<double>(std::chrono::steady_clock::now()-transfer_started).count(), reliable_completion_s, p50, p99);
+                std::chrono::duration<double>(std::chrono::steady_clock::now()-transfer_started).count(), reliable_completion_s, p50, p99, unreliable_gap_max_ms, unreliable_ages_ms.size());
     return 0;
 }
 }

@@ -16,6 +16,8 @@ def free_port():
 def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False, outage_ms=0):
     port = free_port()
     args = ["--bandwidth", str(bandwidth), "--count", "4", "--timeout", str(timeout)]
+    # Four reliable blocks are sent sequentially with one in flight.
+    args.extend(("--reliable-window", "1"))
     if unlimited:
         args.append("--unlimited")
     if outage_ms:
@@ -47,6 +49,20 @@ def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False
                                  f"simulator_loss=1% rtt=80ms bandwidth={bandwidth}"):
                     if required not in peer_output:
                         raise RuntimeError(f"bandwidth={bandwidth}: missing {required!r}\n{output}")
+                if not unlimited and not outage_ms:
+                    # 256 kbps measured p99 <=400 ms and 1 Mbps <=192 ms.
+                    # 210 ms serialization queue + 80 ms RTT + 17 ms tick is
+                    # about 307 ms; allow 600/350 ms for loss and host jitter.
+                    # Receive gaps get another 300/150 ms for dropped ticks.
+                    age_limit, gap_limit = ((600, 900) if bandwidth == 256_000 else (350, 500))
+                    samples = re.search(r"\bunreliable_during_reliable=(\d+)", peer_output)
+                    if not samples or int(samples.group(1)) < 50:
+                        raise RuntimeError(f"bandwidth={bandwidth}: too few states during reliable transfer\n{output}")
+                    for metric, limit in (("unreliable_age_p99_ms", age_limit),
+                                          ("unreliable_gap_max_ms", gap_limit)):
+                        match = re.search(rf"\b{metric}=([0-9.]+)", peer_output)
+                        if not match or float(match.group(1)) > limit:
+                            raise RuntimeError(f"bandwidth={bandwidth}: {metric} exceeds {limit} ms during reliable transfer\n{output}")
             print(output, end="")
             return output
         if client_proc.returncode == 0:
