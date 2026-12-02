@@ -272,6 +272,8 @@ Source는 이 경계 뒤에도 이전 주소로 늦게 도착하는 message를 �
 temporary queue로 relay하고, owner 변경 뒤에는 이전 owner가 그 message를 새 owner에게 대신
 전달하는 [Message Follow](../00-foundation/02-glossary.ko.md#message-follow) 경로로 target에 전달한다(§10).
 
+Ready Instance Spot의 `send`·`request`(command 39)도 같은 경로를 쓴다. Owner 변경 전에 이 message를 relay할 때 source는 operation ID, reply route, metadata와 deadline을 바꾸지 않고, boundary·cutover와 같은 TCP connection으로 command 39 그대로 target attempt에 보낸다. 바꾸는 값은 전달 대상 node RID와 node generation뿐이며, 새 command나 field를 두지 않는다. Target은 [Spot 모델 §3.1](../03-spot-actor/01-spot-model.ko.md#31-relocation-중에는-temporary-queue를-먼저-확인한다)의 temporary queue 확인을 이 message에도 적용해 owner 조회 전에 queue에 넣는다. Boundary 뒤에 도착한 이 message는 boundary 전 relay의 record 수와 checksum에 들어가지 않는다.
+
 Source lease가 만료되면 source는 해당 unit의 dispatch를 중단하고 보관 작업을 폐기한다. Terminal을 아직
 관찰하지 못한 pending request는 원래 deadline 안에서 원래 reply route로 `Unavailable`을 한 번 받는다.
 
