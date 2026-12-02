@@ -2130,7 +2130,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             return std::nullopt;
         if (auto state = decode_instance_spot_authority_payload (snapshot->payload))
             return state;
-        authority_snapshot_t application{.payload = snapshot->payload};
+        auto application = *snapshot;
         stateful::authority_relocation_payload_codec_t::project_application_payload (application);
         return decode_instance_spot_authority_payload (application.payload);
     };

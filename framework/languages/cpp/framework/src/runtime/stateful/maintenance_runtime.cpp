@@ -1324,13 +1324,7 @@ maintenance_runtime_t::recover_aggregate (const std::vector<object_ref_t> &sourc
 
     const auto &root = authority.front ();
     for (const auto &current : authority) {
-        if (current.relocation_reference != root.relocation_reference
-            || current.checksum_crc32c != root.checksum_crc32c
-            || current.inventory_digest != root.inventory_digest
-            || current.target.node_id != root.target.node_id
-            || current.target.mesh_name != root.target.mesh_name
-            || current.target_owner.owner_id != root.target_owner.owner_id
-            || current.target_owner.lease_generation != root.target_owner.lease_generation) {
+        if (!authority_relocation_payload_codec_t::same_settlement_identity (current, root)) {
             return {relocation_terminal_t::data_lost, relocation_reason_t::inventory_mismatch,
                     authority};
         }

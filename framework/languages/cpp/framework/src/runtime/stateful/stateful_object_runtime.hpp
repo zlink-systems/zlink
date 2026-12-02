@@ -207,7 +207,6 @@ struct relocation_restore_identity_t
 {
     std::string reference;
     std::uint32_t checksum_crc32c = 0;
-    std::array<std::uint8_t, 32> inventory_digest{};
 
     friend bool operator== (const relocation_restore_identity_t &,
                             const relocation_restore_identity_t &) = default;

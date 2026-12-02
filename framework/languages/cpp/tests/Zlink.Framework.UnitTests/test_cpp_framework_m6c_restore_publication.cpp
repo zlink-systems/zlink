@@ -52,7 +52,7 @@ void test_restore_validates_generation_before_spot_publication (test_context_t &
     auto single_target = single_frozen.owner;
     single_target.authority_owner_generation = 2;
     single_target.node_id = "target";
-    const relocation_restore_identity_t single_identity{"single-root", 1, digest_with (1)};
+    const relocation_restore_identity_t single_identity{"single-root", 1};
     test.require (
       single.restore_relocation (single_frozen, single_target, single_identity).result ().value ()
           == stateful_error_t::generation_stale
@@ -118,7 +118,7 @@ void test_restore_validates_generation_before_spot_publication (test_context_t &
         target.authority_owner_generation = 2;
         target.node_id = "target";
     }
-    const relocation_restore_identity_t aggregate_identity{"aggregate-root", 2, digest_with (2)};
+    const relocation_restore_identity_t aggregate_identity{"aggregate-root", 2};
     test.require (
       aggregate.restore_relocation_aggregate (participants, aggregate_targets, aggregate_identity)
             .result ()
@@ -189,7 +189,7 @@ void test_return_relocation_replaces_departed_remnant (test_context_t &test)
     frozen.owner.node_id = "node-b";
     auto returning = spot;
     returning.authority_owner_generation = spot.authority_owner_generation + 2;
-    const relocation_restore_identity_t identity{"return-root", 4, digest_with (4)};
+    const relocation_restore_identity_t identity{"return-root", 4};
 
     /* A restore that is NOT newer than the remnant is still a real conflict. */
     auto not_newer = returning;
@@ -249,7 +249,7 @@ void test_pending_restore_holds_ingress_before_rollback (test_context_t &test)
     auto restored_target = frozen.owner;
     restored_target.authority_owner_generation = 2;
     restored_target.node_id = "target";
-    const relocation_restore_identity_t identity{"rollback-root", 3, digest_with (3)};
+    const relocation_restore_identity_t identity{"rollback-root", 3};
     stateful_error_t restore_result = stateful_error_t::none;
     std::thread restoring ([&] {
         restore_result =

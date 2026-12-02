@@ -114,6 +114,250 @@ void test_public_relocation_store_adapter (test_context_t &test)
 void test_public_authority_store_adapter (test_context_t &test)
 {
     {
+        authority_relocation_reference_t committed;
+        committed.committed_relocation_id =
+          zlink::framework::runtime::authority_aggregate_codec::wire_uuid (0, 1);
+        committed.committed_target_attempt = 3;
+        committed.source = {object_kind_t::instance_spot, "room", 12, 7, "mesh", "source"};
+        committed.target = {object_kind_t::instance_spot, "room", 12, 4, "mesh", "target"};
+        committed.target_owner = {"target-owner", 2};
+        committed.committed_target_node_generation = 9;
+        const object_ref_t expected_source{
+          object_kind_t::instance_spot, "room", 12, 3, "mesh", "source"};
+        const auto &target = committed.target;
+        const auto &target_owner = committed.target_owner;
+        test.require (
+          authority_relocation_payload_codec_t::matches_restore_identity (
+            committed, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
+          "committed identity must match the source, target, relocation ID and attempt");
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        committed,
+                        object_ref_t{object_kind_t::instance_spot, "room", 12, 3, "mesh", "other"},
+                        target, 9, target_owner, "direct:0:1:3", 42)
+                        && !authority_relocation_payload_codec_t::matches_restore_identity (
+                          committed, expected_source, target, 9, target_owner, "direct:0:1:4", 42)
+                        && !authority_relocation_payload_codec_t::matches_restore_identity (
+                          committed, expected_source, target, 8, target_owner, "direct:0:1:3", 42),
+                      "committed identity must reject another source, attempt or node generation");
+
+        const auto rejects_reference = [&] (std::string_view reference, const char *message) {
+            test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                            committed, expected_source, target, 9, target_owner, reference, 42),
+                          message);
+        };
+        rejects_reference ("direct:1:1:3",
+                           "committed restore must reject another relocation ID high half");
+        rejects_reference ("direct:0:2:3",
+                           "committed restore must reject another relocation ID low half");
+        rejects_reference ("0:1:3",
+                           "committed restore must reject a reference without direct: prefix");
+        rejects_reference ("direct:0:x:3",
+                           "committed restore must reject a nonnumeric reference field");
+        rejects_reference ("direct:0:1",
+                           "committed restore must reject a reference without an attempt field");
+
+        test.require (
+          !authority_relocation_payload_codec_t::matches_restore_identity (
+            committed, expected_source, target, 9, {"other-owner", 2}, "direct:0:1:3", 42),
+          "committed restore must reject another target owner ID");
+        test.require (
+          !authority_relocation_payload_codec_t::matches_restore_identity (
+            committed, expected_source, target, 9, {"target-owner", 3}, "direct:0:1:3", 42),
+          "committed restore must reject another target owner lease generation");
+
+        const auto rejects_target = [&] (auto field, auto value, const char *message) {
+            auto changed = committed;
+            changed.target.*field = value;
+            test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                            changed, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
+                          message);
+        };
+        rejects_target (&object_ref_t::kind, object_kind_t::user_spot,
+                        "committed restore must reject another target kind");
+        rejects_target (&object_ref_t::key, "other-room",
+                        "committed restore must reject another target key");
+        rejects_target (&object_ref_t::object_generation, 13,
+                        "committed restore must reject another target object generation");
+        rejects_target (&object_ref_t::mesh_name, "other-mesh",
+                        "committed restore must reject another target mesh");
+        rejects_target (&object_ref_t::node_id, "other-node",
+                        "committed restore must reject another target node");
+        rejects_target (
+          &object_ref_t::authority_owner_generation, expected_source.authority_owner_generation,
+          "committed restore must reject a target authority owner generation equal to source");
+        rejects_target (
+          &object_ref_t::authority_owner_generation, expected_source.authority_owner_generation - 1,
+          "committed restore must reject a target authority owner generation below source");
+
+        authority_relocation_reference_t legacy;
+        legacy.source = expected_source;
+        legacy.target = target;
+        legacy.target_owner = target_owner;
+        legacy.relocation_reference = "direct:0:1:3";
+        legacy.checksum_crc32c = 42;
+        legacy.inventory_digest = digest_with (9);
+        test.require (authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, expected_source, target, 9, target_owner, "direct:0:1:3", 42),
+                      "legacy ZLRA3 restore identity must remain readable");
+        auto other_source = expected_source;
+        other_source.authority_owner_generation = 2;
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, other_source, target, 9, target_owner, "direct:0:1:3", 42),
+                      "legacy restore must reject another source authority owner generation");
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, expected_source, target, 9, target_owner, "direct:0:2:3", 42),
+                      "legacy restore must reject another reference");
+        test.require (!authority_relocation_payload_codec_t::matches_restore_identity (
+                        legacy, expected_source, target, 9, target_owner, "direct:0:1:3", 43),
+                      "legacy restore must reject another CRC32C");
+    }
+    {
+        namespace runtime = zlink::framework::runtime;
+        namespace aggregate = zlink::framework::runtime::authority_aggregate_codec;
+        const auto now = std::chrono::system_clock::now ();
+        const zlink::framework::location_owner_token_t source_owner{"instance-source", 1};
+        const zlink::framework::location_owner_token_t target_owner{"instance-target", 2};
+        const auto payload = runtime::encode_instance_spot_authority_payload (
+          {.state = runtime::instance_spot_authority_state_t::ready,
+           .stable_type = "room",
+           .spot_id = "instance-room",
+           .owner_id = source_owner.owner_id,
+           .owner_lease_generation = 1,
+           .mesh_name = "mesh",
+           .node_rid = zlink::framework::node_rid_t::from_string ("source"),
+           .node_generation = 1});
+        public_memory_authority_store_t instance;
+        instance.snapshot =
+          zlink::framework::authority_snapshot_t{"1", payload, 4, 1, source_owner, now};
+        instance.snapshot->allocation.state =
+          zlink::framework::placement_allocation_state_t::active;
+        instance.snapshot->allocation.object_kind =
+          zlink::framework::placement_object_kind_t::instance_spot;
+        instance.snapshot->allocation.stable_type = "room";
+        instance.snapshot->allocation.target = {
+          "mesh", zlink::framework::node_rid_t::from_string ("source"), 1, source_owner};
+        const auto sealed_digest = digest_with (9);
+        const auto digest_hex = zlink::framework::detail::encode_hex (sealed_digest);
+        auto relocation = aggregate::json_t{
+          {"relocationId", aggregate::wire_uuid (1, 2)},
+          {"phase", "prepared"},
+          {"source",
+           {{"nodeRid", zlink::routing_id_t::from (std::string ("source")).to_hex ()},
+            {"nodeGeneration", "1"},
+            {"ownerId", "instance-source"},
+            {"ownerLeaseGeneration", "1"}}},
+          {"target",
+           {{"nodeRid", zlink::routing_id_t::from (std::string ("target")).to_hex ()},
+            {"nodeGeneration", "2"},
+            {"ownerId", "instance-target"},
+            {"ownerLeaseGeneration", "2"},
+            {"attemptGeneration", "5"}}},
+          {"coordinator",
+           {{"nodeRid", zlink::routing_id_t::from (std::string ("source")).to_hex ()},
+            {"nodeGeneration", "1"},
+            {"ownerId", "instance-source"},
+            {"ownerLeaseGeneration", "1"},
+            {"expectedStoreVersion", "1"}}},
+          {"sourceInventorySha256", digest_hex},
+          {"applicationVersion", "1"}};
+        instance.snapshot->aggregate = aggregate::read ({{"relocation", relocation}});
+        const auto source_rid = zlink::routing_id_t::from (std::string ("source")).to_bytes ();
+        const auto target_rid = zlink::routing_id_t::from (std::string ("target")).to_bytes ();
+        const runtime::protocol::relocation_prepare_t prepare{
+          .relocation = {1, 2},
+          .target_attempt_generation = 5,
+          .coordinator = {source_owner.owner_id, 1, source_rid, 1, "1"},
+          .target = {target_rid, 2, target_owner.owner_id, 2},
+          .source_node_routing_id = source_rid,
+          .source_node_generation = 1};
+        public_authority_store_adapter_t instance_adapter (instance);
+        const object_ref_t source{
+          object_kind_t::instance_spot, "instance-room", 4, 1, "mesh", "source"};
+        auto target = source;
+        target.node_id = "target";
+        const zlink::framework::object_creation_target_t placement{
+          "mesh", zlink::framework::node_rid_t::from_string ("target"), 2, target_owner};
+        const auto published =
+          instance_adapter.publish (source, target, target_owner, placement, "direct:1:2:5", 42, {},
+                                    "1", prepare.relocation, source_owner, &prepare);
+        test.require (
+          published.status == authority_publish_status_t::published && published.current
+            && runtime::decode_instance_spot_authority_payload (instance.snapshot->payload)
+            && instance.snapshot->aggregate && instance.snapshot->aggregate->relocation
+            && instance.snapshot->aggregate->relocation->phase == "committed"
+            && instance.snapshot->aggregate->encoded.at ("relocation").at ("sourceInventorySha256")
+                 == digest_hex,
+          "Instance Spot publish must store ZLAU with the committed aggregate fence");
+        auto damaged = *instance.snapshot;
+        auto damaged_aggregate =
+          std::make_shared<zlink::framework::authority_aggregate_t> (*damaged.aggregate);
+        damaged_aggregate->encoded["relocation"]["target"]["attemptGeneration"] = "damaged";
+        damaged.aggregate = std::move (damaged_aggregate);
+        test.require (!authority_relocation_payload_codec_t::decode_committed (
+                        damaged, object_kind_t::instance_spot, "instance-room"),
+                      "damaged committed aggregate record must decode as nullopt");
+        const auto target_digest = maintenance_runtime_t::compute_inventory_digest ({source});
+        test.require (published.current && target_digest != sealed_digest
+                        && authority_relocation_payload_codec_t::matches_restore_identity (
+                          *published.current, source, target, 2, target_owner, "direct:1:2:5", 42),
+                      "published committed aggregate must match restore identity with a distinct "
+                      "sealed root digest");
+        using codec = authority_relocation_payload_codec_t;
+        const auto &committed = published.current.value ();
+        const auto equal_committed = committed;
+        test.require (codec::same_settlement_identity (committed, equal_committed),
+                      "settlement must match equal committed identities");
+        const auto rejects_change = [&] (const authority_relocation_reference_t &identity,
+                                         auto field, auto value, const char *message) {
+            auto changed = identity;
+            changed.*field = std::move (value);
+            test.require (!codec::same_settlement_identity (identity, changed), message);
+        };
+        rejects_change (committed, &authority_relocation_reference_t::committed_relocation_id,
+                        aggregate::wire_uuid (1, 3),
+                        "committed settlement must reject another relocation ID");
+        rejects_change (committed, &authority_relocation_reference_t::committed_target_attempt, 6,
+                        "committed settlement must reject another target attempt");
+        rejects_change (committed,
+                        &authority_relocation_reference_t::committed_target_node_generation, 3,
+                        "committed settlement must reject another target node generation");
+        rejects_change (committed, &authority_relocation_reference_t::target_owner,
+                        zlink::framework::location_owner_token_t{"other-owner", 2},
+                        "committed settlement must reject another target owner ID");
+        rejects_change (committed, &authority_relocation_reference_t::target_owner,
+                        zlink::framework::location_owner_token_t{"instance-target", 3},
+                        "committed settlement must reject another target owner lease generation");
+
+        auto changed_digest = committed;
+        auto changed_aggregate =
+          std::make_shared<zlink::framework::authority_aggregate_t> (*committed.ready->aggregate);
+        changed_aggregate->encoded["relocation"]["sourceInventorySha256"] = std::string (64, 'b');
+        changed_digest.ready->aggregate = std::move (changed_aggregate);
+        test.require (!codec::same_settlement_identity (committed, changed_digest),
+                      "committed settlement must reject another source inventory SHA-256");
+
+        authority_relocation_reference_t legacy;
+        legacy.source = source;
+        legacy.target = committed.target;
+        legacy.target_owner = committed.target_owner;
+        test.require (!codec::same_settlement_identity (committed, legacy),
+                      "settlement must reject committed identity followed by legacy identity");
+        test.require (!codec::same_settlement_identity (legacy, committed),
+                      "settlement must reject legacy identity followed by committed identity");
+        legacy.relocation_reference = "direct:1:2:5";
+        legacy.checksum_crc32c = 42;
+        legacy.inventory_digest = sealed_digest;
+        const auto equal_legacy = legacy;
+        test.require (codec::same_settlement_identity (legacy, equal_legacy),
+                      "settlement must match equal legacy identities");
+        rejects_change (legacy, &authority_relocation_reference_t::relocation_reference,
+                        "direct:1:3:5", "legacy settlement must reject another reference");
+        rejects_change (legacy, &authority_relocation_reference_t::checksum_crc32c, 43,
+                        "legacy settlement must reject another CRC32C");
+        rejects_change (legacy, &authority_relocation_reference_t::inventory_digest, target_digest,
+                        "legacy settlement must reject another inventory digest");
+    }
+    {
         namespace runtime = zlink::framework::runtime;
         const auto now = std::chrono::system_clock::now ();
         public_memory_authority_store_t spots;
@@ -385,6 +629,12 @@ void test_public_authority_store_adapter (test_context_t &test)
     test.require (read && read->target.key == "actor-public" && read->target.object_generation == 7
                     && read->target.node_id == "node-b" && read->target_owner.lease_generation == 5,
                   "public authority adapter must decode its canonical actor authority row");
+
+    store.snapshot->payload = authority_relocation_payload_codec_t::encode (*read);
+    const auto legacy_read = adapter.read (object_kind_t::actor, "actor-public");
+    test.require (legacy_read && legacy_read->target.node_id == "node-b"
+                    && legacy_read->application_payload == read->application_payload,
+                  "public authority adapter must read an existing ZLRA3 relocation row");
 
     store.snapshot.reset ();
     test.require (adapter.observe_relocation (captured_fence)

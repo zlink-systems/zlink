@@ -57,7 +57,7 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
     staged.node_id = "target";
     auto committed = staged;
     committed.authority_owner_generation = 19;
-    const sf::relocation_restore_identity_t identity{"relocation/member", 704, {7}};
+    const sf::relocation_restore_identity_t identity{"relocation/member", 704};
     auto &objects = target->objects ();
     auto &dispatch = host::public_host_runtime_test_access_t::dispatch (*target);
     ASSERT_EQ (

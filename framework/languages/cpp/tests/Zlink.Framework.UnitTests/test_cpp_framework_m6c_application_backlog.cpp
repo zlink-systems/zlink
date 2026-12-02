@@ -143,8 +143,7 @@ void test_stateful_application_queue_accepts_active_backlog (test_context_t &tes
           relocation_aborted = true;
           co_return;
       });
-    const relocation_restore_identity_t restore_identity{"restore-byte-root", 1,
-                                                         digest_with (0x61)};
+    const relocation_restore_identity_t restore_identity{"restore-byte-root", 1};
     const frozen_object_state_t frozen{
       .owner = {.kind = object_kind_t::actor,
                 .key = restore_target.key,
@@ -255,8 +254,7 @@ void test_stateful_application_queue_accepts_active_backlog (test_context_t &tes
         target.authority_owner_generation = 2;
         target.node_id = "node-b";
     }
-    const relocation_restore_identity_t aggregate_identity{"aggregate-progressive-root", 2,
-                                                           digest_with (0x62)};
+    const relocation_restore_identity_t aggregate_identity{"aggregate-progressive-root", 2};
     const auto aggregate_restored =
       aggregate_restore
         .restore_relocation_aggregate (aggregate_frozen, aggregate_targets, aggregate_identity)
@@ -648,8 +646,7 @@ void test_relocation_hold_restores_without_dedicated_limits (test_context_t &tes
     auto target_ref = target_frozen.owner;
     target_ref.authority_owner_generation = 2;
     target_ref.node_id = "target";
-    const relocation_restore_identity_t target_identity{"target-unbounded-root", 7,
-                                                        digest_with (0x71)};
+    const relocation_restore_identity_t target_identity{"target-unbounded-root", 7};
     stateful_error_t target_restore_result = stateful_error_t::conflict;
     std::thread target_restoring ([&] {
         target_restore_result =
@@ -723,7 +720,7 @@ void test_relocation_hold_restores_without_dedicated_limits (test_context_t &tes
     auto abort_target = abort_frozen.owner;
     abort_target.authority_owner_generation = 2;
     abort_target.node_id = "target";
-    const relocation_restore_identity_t abort_identity{"target-abort-root", 8, digest_with (0x72)};
+    const relocation_restore_identity_t abort_identity{"target-abort-root", 8};
     stateful_error_t abort_restore_result = stateful_error_t::conflict;
     std::thread abort_restoring ([&] {
         abort_restore_result =
