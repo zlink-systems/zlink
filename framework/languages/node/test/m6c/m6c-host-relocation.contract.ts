@@ -2832,7 +2832,7 @@ test(
       });
       assert.ok(
         performance.now() - started < 5_000,
-        'the explicit Failed must resolve the relocation well before the 30s control deadline'
+        'the explicit Failed must resolve the relocation well before the control deadline'
       );
       assert.equal(
         harness.location.aborts,
@@ -4119,7 +4119,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           `-${canonicalHandoffId!.slice(12, 16)}-${canonicalHandoffId!.slice(16, 20)}` +
           `-${canonicalHandoffId!.slice(20)}`
         : relocationId;
-    sourceDeadlineAtMs = performance.now() + 30_000;
+    // Leave time for the explicit Failed test's five-second pre-deadline assertion.
+    sourceDeadlineAtMs = performance.now() + 8_000;
     const result = await sourceRuntime.relocateActorJoin({
       meshName: 'mesh-a',
       actor: sourceActor as never,
@@ -5035,7 +5036,7 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   const relocation = harness.relocate();
   void relocation.catch(() => undefined);
   try {
-    await preserving; // The original 30s absolute deadline is unchanged.
+    await preserving; // Wait for the original operation's absolute deadline.
     assert.equal(harness.location.preserves, 0);
     assert.equal(harness.sourceState.isMoving, true);
     assert.equal(harness.resumeObservations.length, 0);
