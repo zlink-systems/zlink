@@ -1,5 +1,6 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -14,44 +15,129 @@ internal sealed class ZLinkActorSessionRegistry(
     private readonly ZLinkStateLane _lane = lane ?? new();
     private readonly Dictionary<ZLinkActorId, ZLinkActorRuntimeState> _states = [];
     private readonly Dictionary<
-        (RoutingId Sender, ulong Generation, ServiceWireCodec.ActorLeft29 Command),
-        ZLinkActorHandoffState.SourceMembershipNotice
+        SourceMembershipKey,
+        SourceMembershipEntry
     > _sourceMembershipNotices = [];
 
-    internal async ValueTask<Action> RegisterSourceMembershipNoticeAsync(
-        ZLinkActorHandoffState.SourceMembershipNotice notice
+    internal sealed record SourceMembershipNotice(
+        ServiceWireCodec.ActorRef ActorRef,
+        ServiceWireCodec.SpotMembership PreviousMembership,
+        ulong PreviousAuthorityOwnerGeneration,
+        RoutingId TargetNodeRid,
+        ulong TargetNodeGeneration,
+        IZLinkActor Actor,
+        ZLinkSpotActivation? UserSpot,
+        ZLinkEntrySpotActivation? EntrySpot
     )
     {
-        var key = (notice.TargetNodeRid, notice.TargetNodeGeneration, notice.Command);
+        internal SourceMembershipKey Key =>
+            new(TargetNodeRid, TargetNodeGeneration, ActorRef, PreviousMembership);
+    }
+
+    internal readonly record struct SourceMembershipKey(
+        RoutingId Sender,
+        ulong Generation,
+        ServiceWireCodec.ActorRef Actor,
+        ServiceWireCodec.SpotMembership PreviousMembership
+    );
+
+    private readonly record struct SourceMembershipEntry(
+        SourceMembershipNotice Notice,
+        SourceMembershipPhase Phase
+    );
+
+    private enum SourceMembershipPhase
+    {
+        AwaitingSettlement,
+        Received,
+        Committed,
+    }
+
+    internal async ValueTask<Action> RegisterSourceMembershipNoticeAsync(
+        SourceMembershipNotice notice
+    )
+    {
+        var key = notice.Key;
         await _lane
             .RunAsync(() =>
             {
-                _sourceMembershipNotices[key] = notice;
+                _sourceMembershipNotices[key] = new(
+                    notice,
+                    SourceMembershipPhase.AwaitingSettlement
+                );
             })
             .ConfigureAwait(false);
-        var registered = new WeakReference<ZLinkActorHandoffState.SourceMembershipNotice>(notice);
+        var registered = new WeakReference<SourceMembershipNotice>(notice);
         return () =>
             _lane.TryPost(() =>
             {
                 if (
                     _sourceMembershipNotices.TryGetValue(key, out var current)
                     && registered.TryGetTarget(out var expected)
-                    && ReferenceEquals(current, expected)
+                    && ReferenceEquals(current.Notice, expected)
                 )
                     _sourceMembershipNotices.Remove(key);
             });
     }
 
-    internal ValueTask<ZLinkActorHandoffState.SourceMembershipNotice?> TakeSourceMembershipNoticeAsync(
+    internal ValueTask<(
+        bool Matched,
+        SourceMembershipNotice? Ready
+    )> ReceiveSourceMembershipNoticeAsync(
         RoutingId sender,
         ulong senderGeneration,
         ServiceWireCodec.ActorLeft29 command
     ) =>
-        _lane.RunAsync(() =>
-            _sourceMembershipNotices.Remove((sender, senderGeneration, command), out var notice)
-                ? notice
-                : null
-        );
+        _lane.RunAsync<(bool, SourceMembershipNotice?)>(() =>
+        {
+            var key = new SourceMembershipKey(
+                sender,
+                senderGeneration,
+                command.Actor,
+                command.PreviousMembership
+            );
+            if (
+                !_sourceMembershipNotices.TryGetValue(key, out var entry)
+                || command.CurrentAuthorityOwnerGeneration.Value
+                    <= entry.Notice.PreviousAuthorityOwnerGeneration
+            )
+                return (false, null);
+
+            return ObserveSourceMembership(key, entry, SourceMembershipPhase.Received);
+        });
+
+    internal ValueTask<SourceMembershipNotice?> ConfirmSourceMembershipCommitAsync(
+        SourceMembershipNotice notice
+    ) =>
+        _lane.RunAsync<SourceMembershipNotice?>(() =>
+        {
+            var key = notice.Key;
+            if (
+                !_sourceMembershipNotices.TryGetValue(key, out var entry)
+                || !ReferenceEquals(entry.Notice, notice)
+            )
+                return null;
+
+            return ObserveSourceMembership(key, entry, SourceMembershipPhase.Committed).Ready;
+        });
+
+    private (bool Matched, SourceMembershipNotice? Ready) ObserveSourceMembership(
+        SourceMembershipKey key,
+        SourceMembershipEntry entry,
+        SourceMembershipPhase observed
+    )
+    {
+        if (entry.Phase == observed)
+            return (false, null);
+        if (entry.Phase == SourceMembershipPhase.AwaitingSettlement)
+        {
+            _sourceMembershipNotices[key] = entry with { Phase = observed };
+            return (true, null);
+        }
+
+        _sourceMembershipNotices.Remove(key);
+        return (true, entry.Notice);
+    }
 
     internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
         _lane.TryPost(() =>

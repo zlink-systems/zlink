@@ -1006,7 +1006,12 @@ internal sealed partial class ZLinkFrameworkRuntime
         RoutingId sender,
         ulong senderGeneration,
         ServiceWireCodec.ActorLeft29 command
-    ) => _actorSessionManager.SubmitSourceMembershipLeave(sender, senderGeneration, command);
+    ) =>
+        _ = _actorSessionManager.SubmitSourceMembershipLeaveAsync(
+            sender,
+            senderGeneration,
+            command
+        );
 
     // Direct relocation consumes the canonical cutover payload at the target.
     // Accepted request results are published separately after their handlers run.

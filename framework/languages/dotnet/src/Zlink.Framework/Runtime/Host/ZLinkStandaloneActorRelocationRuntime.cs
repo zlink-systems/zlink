@@ -3840,11 +3840,10 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal async ValueTask FailStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
-        ZLinkBackendActorRef sourceActorRef,
-        bool targetMayCommit = true
+        ZLinkBackendActorRef sourceActorRef
     )
     {
-        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef, targetMayCommit);
+        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef);
         var unavailable = new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.Unavailable,
             $"Actor '{actorState.ActorId}' source owner lease expired during relocation."

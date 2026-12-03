@@ -1,6 +1,4 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
-using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -501,15 +499,6 @@ internal sealed class ZLinkActorHandoffState(
         _releaseSourceMembershipNotice?.Invoke();
         _releaseSourceMembershipNotice = null;
     }
-
-    internal sealed record SourceMembershipNotice(
-        ServiceWireCodec.ActorLeft29 Command,
-        RoutingId TargetNodeRid,
-        ulong TargetNodeGeneration,
-        IZLinkActor Actor,
-        ZLinkSpotActivation? UserSpot,
-        ZLinkEntrySpotActivation? EntrySpot
-    );
 
     public ZLinkActorHandoffCaptureResult TryCapture(ZLinkSpotActorFrame frame) =>
         TryCapture<object?>(frame, null, null);
@@ -2236,8 +2225,7 @@ internal sealed class ZLinkActorHandoffState(
     }
 
     internal IReadOnlyList<ZLinkActorHandoffFrame> ExpireSourceCapture(
-        ZLinkBackendActorRef sourceActor,
-        bool targetMayCommit = true
+        ZLinkBackendActorRef sourceActor
     )
     {
         TaskCompletionSource? completion = null;
@@ -2256,11 +2244,7 @@ internal sealed class ZLinkActorHandoffState(
                     .ToArray();
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
                 _staleSourceActor = sourceActor;
-                // An expired source lease does not fence the target's original CAS.
-                if (targetMayCommit)
-                    _releaseSourceMembershipNotice = null;
-                else
-                    ReleaseSourceMembershipNotice();
+                ReleaseSourceMembershipNotice();
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
                 _frames.Clear();

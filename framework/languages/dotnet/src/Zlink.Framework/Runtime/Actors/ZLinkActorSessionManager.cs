@@ -321,19 +321,24 @@ internal sealed partial class ZLinkActorSessionManager(
     }
 
     internal ValueTask<Action> RegisterSourceMembershipNoticeAsync(
-        ZLinkActorHandoffState.SourceMembershipNotice notice
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
     ) => _actorSessions.RegisterSourceMembershipNoticeAsync(notice);
 
     internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
         _actorSessions.RetireSourceMembershipNotices(sender, senderGeneration);
 
-    internal void SubmitSourceMembershipLeave(
-        RoutingId sender,
-        ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
-    ) => _ = DispatchSourceMembershipLeaveAsync(sender, senderGeneration, command);
+    internal async ValueTask ConfirmSourceMembershipCommitAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        var ready = await _actorSessions
+            .ConfirmSourceMembershipCommitAsync(notice)
+            .ConfigureAwait(false);
+        if (ready is not null)
+            SubmitSourceMembershipCallback(ready);
+    }
 
-    private async Task DispatchSourceMembershipLeaveAsync(
+    internal async Task SubmitSourceMembershipLeaveAsync(
         RoutingId sender,
         ulong senderGeneration,
         ServiceWireCodec.ActorLeft29 command
@@ -341,26 +346,44 @@ internal sealed partial class ZLinkActorSessionManager(
     {
         try
         {
-            var notice = await _actorSessions
-                .TakeSourceMembershipNoticeAsync(sender, senderGeneration, command)
+            var (matched, ready) = await _actorSessions
+                .ReceiveSourceMembershipNoticeAsync(sender, senderGeneration, command)
                 .ConfigureAwait(false);
-            if (notice is null)
+            if (ready is not null)
+                SubmitSourceMembershipCallback(ready);
+            else if (!matched)
                 runtime.LogActorHandoff(
                     $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration}"
-                );
-            else if (notice.UserSpot is { } spot)
-                spot.SubmitMigratedActorLeft(notice.Actor);
-            else if (notice.EntrySpot is { } entry)
-                entry.SubmitMigratedActorLeft(notice.Actor);
-            else
-                runtime.LogActorHandoff(
-                    $"source_leave_spot_missing actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration}"
                 );
         }
         catch (Exception failure)
         {
             runtime.ErrorSink.ReportRuntimeTaskException(
-                nameof(SubmitSourceMembershipLeave),
+                nameof(SubmitSourceMembershipLeaveAsync),
+                failure
+            );
+        }
+    }
+
+    private void SubmitSourceMembershipCallback(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        try
+        {
+            if (notice.UserSpot is { } spot)
+                spot.SubmitMigratedActorLeft(notice.Actor);
+            else if (notice.EntrySpot is { } entry)
+                entry.SubmitMigratedActorLeft(notice.Actor);
+            else
+                runtime.LogActorHandoff(
+                    $"source_leave_spot_missing actor={notice.ActorRef.ActorId.Value} sender={notice.TargetNodeRid} generation={notice.TargetNodeGeneration}"
+                );
+        }
+        catch (Exception failure)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitSourceMembershipLeaveAsync),
                 failure
             );
         }
