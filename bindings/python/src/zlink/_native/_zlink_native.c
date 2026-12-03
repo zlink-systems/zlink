@@ -1644,6 +1644,7 @@ static PyMethodDef zlink_native_methods[] = {
   {"subscribe_into", py_subscribe_into, METH_VARARGS, "Receive a topic into public storage."},
   {"install_entry_methods", py_install_entry_methods, METH_VARARGS, "Install native completion entry operations."},
   {"materialize_parts", py_materialize_parts, METH_VARARGS, "Build independently owned native parts."},
+  {"managed_send_op", py_managed_send_op, METH_O, "Create a native managed send builder."},
   {"submit_payload_sync", py_submit_payload_sync, METH_VARARGS,
    "Build and submit native parts in one blocking call."},
   {"submit_storage", py_submit_storage, METH_VARARGS, "Submit stable native part storage."},
@@ -1679,6 +1680,8 @@ static struct PyModuleDef zlink_native_module = {
 PyMODINIT_FUNC PyInit__zlink_native (void)
 {
     PyObject *module = NULL;
+    if (PyType_Ready (&managed_send_op_type) < 0)
+        return NULL;
     if (PyType_Ready (&socket_send_op_type) < 0)
         return NULL;
     if (PyType_Ready (&routed_send_op_type) < 0)
