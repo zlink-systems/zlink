@@ -195,7 +195,7 @@ private:
                 for (int i=0;i<yojimbo::MaxClients;i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
                 age_metrics_file << std::setprecision(12) << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
             }
-            server_.SendPackets();
+            zlink_udp::SendPacketsForTick(server_);
             if (metrics_file) {
                 const auto now = std::chrono::steady_clock::now();
                 const auto elapsed = std::chrono::duration<double>(now - metrics_origin).count();
