@@ -1669,8 +1669,11 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     const auto key = key_aggregate (fence);
     const auto prepared = encode_aggregate (request, aggregate_status::prepared, inventory);
     const auto target = decode_aggregate_target (prepared);
-    if (fence.relocation_attempt && !co_await aggregate_attempt_condition (fence, target, false))
-        co_return aggregate_prepare_conflict_t{};
+    if (fence.relocation_attempt) {
+        const auto attempt = co_await aggregate_attempt_condition (fence, target, false);
+        if (!attempt)
+            co_return aggregate_prepare_conflict_t{};
+    }
     auto preparing = prepared;
     preparing[location_record_fields::state] = aggregate_status::preparing;
     auto current = co_await _store.read (key);
