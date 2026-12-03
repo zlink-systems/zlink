@@ -5,7 +5,6 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/aggregate_commit_payload.hpp"
-#include "runtime/locations/aggregate_authority_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -1916,7 +1915,8 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                 || !matches_aggregate_marker (snapshot.aggregate->encoded, fence,
                                               aggregate_inventory::entry (participant, index)))
                 co_return aggregate_commit_result_t::stale;
-            require_aggregate_commit_payload (participant, snapshot.allocation.object_kind, target);
+            (void) aggregate_commit_payload (participant, snapshot.allocation.object_kind, target,
+                                             fence.relocation_attempt.has_value ());
             if (participant.owner_transition != authority_generation_transition_t::new_owner)
                 continue;
             const auto &source_target = snapshot.allocation.target;
@@ -2425,8 +2425,11 @@ provider_location_repository_t::project_authority_async (const store_found_t &ro
         const auto &transition =
           authority_aggregate_codec::text (aggregate, location_record_fields::ownerTransition);
         if (transition == "newOwner") {
+            // Relocation commit validates projection before publishing the root.
+            // The same durable format also stores opaque application aggregates.
             snapshot.payload = project_aggregate_authority_payload (
-              stored->value.bytes, snapshot.allocation.object_kind, target);
+              stored->value.bytes, snapshot.allocation.object_kind, target,
+              /*require_projection=*/false);
             snapshot.owner = target.owner;
             snapshot.allocation.target = target;
             snapshot.authority_owner_generation = authority_aggregate_codec::number (

@@ -20,7 +20,8 @@ void set_authority_owner_location (Payload &payload, const object_creation_targe
 inline std::vector<std::byte>
 project_aggregate_authority_payload (std::span<const std::byte> sealed,
                                      placement_object_kind_t kind,
-                                     const object_creation_target_t &target)
+                                     const object_creation_target_t &target,
+                                     bool require_projection = true)
 {
     if (kind == placement_object_kind_t::actor) {
         if (auto actor = decode_direct_actor_authority_payload (sealed)) {
@@ -33,7 +34,10 @@ project_aggregate_authority_payload (std::span<const std::byte> sealed,
             return encode_user_spot_authority_payload (*spot);
         }
     }
-    // The repository also accepts opaque payloads from non-relocation callers.
+    if (require_projection)
+        throw framework_exception_t (
+          framework_error_kind_t::data_lost,
+          "Relocation participant authority payload cannot be projected");
     return {sealed.begin (), sealed.end ()};
 }
 

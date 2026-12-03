@@ -2,7 +2,6 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 
 #include "runtime/locations/aggregate_commit_payload.hpp"
-#include "runtime/locations/aggregate_authority_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -1199,6 +1198,8 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               || !capacity_bundle_present (_pending_by_placement, target,
                                            aggregate->second.request.capacity_bundle))
               return completed (aggregate_commit_result_t::stale);
+          std::vector<std::vector<std::byte>> payloads;
+          payloads.reserve (aggregate->second.request.participants.size ());
           for (const auto &participant : aggregate->second.request.participants) {
               const auto authority = _authorities.find (participant.key.value);
               if (authority == _authorities.end ()
@@ -1207,8 +1208,9 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                                authority->second.allocation.target,
                                                authority->second.allocation.capacity_bundle))
                   return completed (aggregate_commit_result_t::stale);
-              require_aggregate_commit_payload (participant,
-                                                authority->second.allocation.object_kind, target);
+              payloads.push_back (
+                aggregate_commit_payload (participant, authority->second.allocation.object_kind,
+                                          target, fence.relocation_attempt.has_value ()));
           }
           auto next_owner_generation = _authority_owner_generation;
           if (!issue_generations ({{&_authority_owner_generation, participant_count}}))
@@ -1221,9 +1223,8 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               snapshot.store_now = now;
               snapshot.aggregate =
                 authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
+              snapshot.payload = std::move (payloads[index]);
               if (participant.owner_transition == authority_generation_transition_t::new_owner) {
-                  snapshot.payload = project_aggregate_authority_payload (
-                    participant.authority_payload, snapshot.allocation.object_kind, target);
                   snapshot.authority_owner_generation = ++next_owner_generation;
                   snapshot.owner = aggregate->second.request.target_owner;
                   const auto source_allocation = snapshot.allocation;
@@ -1232,8 +1233,6 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                          source_allocation.capacity_bundle, false);
                   apply_capacity_bundle (_active_by_placement, target,
                                          snapshot.allocation.capacity_bundle, true);
-              } else {
-                  snapshot.payload = participant.authority_payload;
               }
           }
           apply_capacity_bundle (_pending_by_placement, target,
@@ -1928,7 +1927,12 @@ bool in_memory_location_repository_t::same_aggregate_request (
     for (std::size_t index = 0; index < left.participants.size (); ++index) {
         const auto &l = left.participants[index];
         const auto &r = right.participants[index];
+        const bool representative =
+          left.relocation_attempt && right.relocation_attempt
+          && left.relocation_attempt->representative.value == l.key.value
+          && right.relocation_attempt->representative.value == r.key.value;
         if (l.key.value != r.key.value || l.expected_store_version != r.expected_store_version
+            || (!representative && l.prepared_store_version != r.prepared_store_version)
             || l.authority_payload != r.authority_payload
             || l.membership_mutation != r.membership_mutation
             || l.owner_transition != r.owner_transition)

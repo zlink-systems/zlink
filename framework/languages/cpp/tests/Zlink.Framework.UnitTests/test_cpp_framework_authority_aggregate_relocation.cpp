@@ -1307,6 +1307,40 @@ TEST_F (ActorAuthorityRelocation, PreparedTargetFenceControlsCommit)
     EXPECT_GT (committed.authority_owner_generation, original.authority_owner_generation);
 }
 
+TEST_F (ActorAuthorityRelocation, CapturedSourceRejectsReplacementWithoutPreparedAttempt)
+{
+    capture_until (false);
+    auto context = wire ();
+    const auto first = target_prepare (context);
+    auto next = first;
+    ++next.target_attempt_generation;
+    context.prepare_target = [&] (const auto &,
+                                  const auto &) -> task_t<stateful_relocation_prepare_result_t> {
+        ++prepares;
+        const auto captured = read ();
+        EXPECT_TRUE (captured.aggregate && captured.aggregate->relocation);
+        if (captured.aggregate && captured.aggregate->relocation)
+            EXPECT_EQ (captured.aggregate->relocation->phase, "captured");
+        const auto initial =
+          co_await runtime::await_result (authority->verify_target_restore_source (actor, first));
+        EXPECT_TRUE (initial);
+        const auto replacement =
+          co_await runtime::await_result (authority->verify_target_restore_source (actor, next));
+        EXPECT_FALSE (replacement);
+        if (!replacement)
+            EXPECT_EQ (replacement.error ()->kind (), framework_error_kind_t::data_lost);
+        const auto written = co_await authority->record_target_prepared (actor, next);
+        EXPECT_FALSE (written);
+        EXPECT_EQ (read ().store_version, captured.store_version);
+        co_return stateful_relocation_reason_t::restore_failed;
+    };
+    const auto result =
+      runtime.relocate (actor, "t", target.owner, 1024, {}, context).result ().value ();
+    EXPECT_EQ (result.terminal, relocation_terminal_t::blocked);
+    EXPECT_EQ (prepares, 1u);
+    expect_source_preserved ();
+}
+
 TEST_F (ActorAuthorityRelocation, SteadySourceCannotRecordPrepared)
 {
     const auto before = read ();

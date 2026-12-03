@@ -967,6 +967,18 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
                   "host must execute saved send, retry send, request, and one reply");
     if (!delivered)
         return;
+    const auto relocated = std::get<fw::authority_snapshot_t> (
+      await_task (locations.read_authority (runtime::spot_authority_key ("room"))));
+    const auto projected = runtime::decode_instance_spot_authority_payload (relocated.payload);
+    test.require (projected && projected->state == runtime::instance_spot_authority_state_t::ready
+                    && projected->owner_id == target_lease.owner_id
+                    && projected->owner_lease_generation
+                         == static_cast<std::uint64_t> (target_lease.lease_generation)
+                    && projected->mesh_name == to.mesh_name
+                    && projected->node_rid.value ()
+                         == zlink::routing_id_t::from (to.node_routing_id).to_string ()
+                    && projected->node_generation == to.lifecycle_generation,
+                  "standalone Instance Spot commit must publish the target owner location");
     // A later transport operation confirms target processing completed after cutover.
     auto barrier =
       source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
