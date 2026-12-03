@@ -54,14 +54,18 @@ with tempfile.TemporaryDirectory(prefix="udp-auth-") as tmp:
         srv = launch(port)
         other_srv = launch(other_port)
         good = make_token(tmp, port, suffix="good")
-        expired = make_token(tmp, port, lifetime=0, suffix="expired")
+        expired = make_token(tmp, port, lifetime=1, suffix="expired")
+        expiry_deadline = time.monotonic() + 1
         other_addr_good = make_token(tmp, other_port, suffix="address-valid")
         assert_case("valid other-address control", run_probe(other_port, other_addr_good, True)==0, "connected+echo on target server")
         other_addr = make_token(tmp, other_port, suffix="address-reject", ident=client_id+1)
         assert_case("normal token", run_probe(port, good, True)==0, "connected; reliable+unreliable echoes received")
         if os.getenv("ZLINK_UDP_TEST_KILL_SERVER_BEFORE_REJECTION") == "1":
             srv.kill(); srv.wait(timeout=2)
+        time.sleep(max(0, expiry_deadline - time.monotonic()))
         assert_case("expired token", reject_probe(port, expired, srv), "no connected event; server remained alive")
+        wrong_key = make_token(tmp, port, token_key="01" * 32, suffix="wrong-key")
+        assert_case("wrong-key token", reject_probe(port, wrong_key, srv), "no connected event; server remained alive")
         addr_capture=pathlib.Path(tmp)/"address-request.bin"
         addr_env=dict(os.environ,ZLINK_UDP_CAPTURE_REQUEST=str(addr_capture),ZLINK_UDP_DROP_PACKETS="1")
         addr_probe=subprocess.Popen([probe,"127.0.0.1",str(other_port),hex(protocol),hex(client_id+1),str(other_addr),"1","1200"],env=addr_env)

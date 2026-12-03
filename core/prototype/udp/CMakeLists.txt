@@ -16,8 +16,8 @@ if(ZLINK_UDP_ASAN)
     add_link_options(-fsanitize=address)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # A randomized PIE load address can collide with ASan shadow memory on Linux.
-        add_compile_options(-fno-pie)
-        add_link_options(-no-pie)
+        add_compile_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-fno-pie>")
+        add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-no-pie>")
     endif()
 endif()
 
@@ -40,7 +40,9 @@ target_sources(yojimbo PRIVATE ${YOJIMBO_CPP} "${YOJIMBO_DIR}/tlsf/tlsf.c"
 target_include_directories(yojimbo PUBLIC ${YOJIMBO_INCLUDES})
 target_compile_features(yojimbo PUBLIC cxx_std_11)
 target_compile_definitions(yojimbo PRIVATE NETCODE_ENABLE_TESTS=0 RELIABLE_ENABLE_TESTS=0)
-if(NOT WIN32)
+if(WIN32)
+    target_link_libraries(yojimbo PUBLIC ws2_32)
+else()
     target_link_libraries(yojimbo PUBLIC m)
 endif()
 
@@ -56,6 +58,22 @@ else()
 endif()
 target_link_libraries(yojimbo PUBLIC zlink_udp_crypto)
 
+include(CheckSymbolExists)
+check_symbol_exists(explicit_bzero "string.h" ZLINK_UDP_HAVE_EXPLICIT_BZERO)
+add_library(zlink_udp_issuer issuer/issuer.c)
+target_include_directories(zlink_udp_issuer PUBLIC issuer/include)
+target_compile_features(zlink_udp_issuer PRIVATE c_std_11)
+target_link_libraries(zlink_udp_issuer PRIVATE yojimbo Threads::Threads)
+target_compile_definitions(zlink_udp_issuer PRIVATE
+    $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
+if(BUILD_SHARED_LIBS)
+    set_target_properties(zlink_udp_issuer PROPERTIES C_VISIBILITY_PRESET hidden)
+    set_target_properties(yojimbo zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+    target_compile_definitions(zlink_udp_issuer PUBLIC ZLINK_UDP_ISSUER_SHARED
+        PRIVATE ZLINK_UDP_ISSUER_BUILD)
+endif()
+
 add_executable(zlink_udp_server server/server.cpp)
 target_include_directories(zlink_udp_server PRIVATE server "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/external/boost")
 target_link_libraries(zlink_udp_server PRIVATE yojimbo Threads::Threads)
@@ -70,7 +88,9 @@ target_include_directories(zlink_udp_client_test PUBLIC client/include server "$
 target_compile_definitions(zlink_udp_client_test PRIVATE ZLINK_UDP_TEST_HOOKS=1)
 target_link_libraries(zlink_udp_client_test PUBLIC yojimbo Threads::Threads)
 add_executable(udp_token_issuer tools/token_issuer.c)
-target_link_libraries(udp_token_issuer PRIVATE yojimbo)
+target_link_libraries(udp_token_issuer PRIVATE zlink_udp_issuer)
+target_compile_definitions(udp_token_issuer PRIVATE
+    $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
 add_executable(udp_load_client tools/load_client.cpp)
 target_include_directories(udp_load_client PRIVATE server "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/external/boost")
 target_link_libraries(udp_load_client PRIVATE yojimbo Threads::Threads)
@@ -110,6 +130,17 @@ add_executable(udp_yjmb_client tests/interop_peer.cpp)
 target_compile_definitions(udp_yjmb_client PRIVATE ZLINK_UDP_PEER_CLIENT=1)
 target_link_libraries(udp_yjmb_client PRIVATE zlink_udp_client)
 enable_testing()
+add_executable(udp_issuer_abi_tests tests/issuer_abi_tests.c issuer/issuer.c)
+target_include_directories(udp_issuer_abi_tests PRIVATE issuer/include)
+target_compile_features(udp_issuer_abi_tests PRIVATE c_std_11)
+target_compile_definitions(udp_issuer_abi_tests PRIVATE ZLINK_UDP_TEST_HOOKS
+    $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
+target_link_libraries(udp_issuer_abi_tests PRIVATE yojimbo Threads::Threads)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_definitions(udp_issuer_abi_tests PRIVATE ZLINK_UDP_TEST_WRAP_NETCODE)
+    target_link_options(udp_issuer_abi_tests PRIVATE "LINKER:--wrap=netcode_generate_connect_token")
+endif()
+add_test(NAME udp_issuer_abi COMMAND udp_issuer_abi_tests)
 add_test(NAME udp_crypto_${ZLINK_UDP_CRYPTO} COMMAND udp_crypto_tests)
 if(TARGET udp_crypto_openssl_tests)
     add_test(NAME udp_crypto_openssl COMMAND udp_crypto_openssl_tests)
@@ -137,7 +168,10 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
     add_test(NAME udp_crypto_cross_and_yojimbo_interop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"
             "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross"
-            "-DZLINK_UDP_ASAN=${ZLINK_UDP_ASAN}")
+            "-DZLINK_UDP_ASAN=${ZLINK_UDP_ASAN}"
+            "$<IF:$<CONFIG:Debug>,-DCMAKE_BUILD_TYPE=Debug,-DCMAKE_BUILD_TYPE=Release>"
+            "-DCMAKE_C_FLAGS_DEBUG=${CMAKE_C_FLAGS_DEBUG}"
+            "-DCMAKE_CXX_FLAGS_DEBUG=${CMAKE_CXX_FLAGS_DEBUG}")
     set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300 ENVIRONMENT "ZLINK_UDP_AUTH_TRAFFIC=1" FIXTURES_SETUP udp_cross_binaries)
     add_test(NAME udp_low_bandwidth_liveness_window1_sequential
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
@@ -178,7 +212,8 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
 
     add_executable(udp_fallback_tests tests/fallback_tests.cpp)
     # Resolve the client symbols with the test variant before the transitive production archive.
-    target_link_libraries(udp_fallback_tests PRIVATE zlink_udp_fallback zlink_udp_client_test)
+    target_link_libraries(udp_fallback_tests PRIVATE zlink_udp_fallback zlink_udp_client_test
+        zlink_udp_issuer)
     foreach(scenario udp local_failure blocked stalled denied expired race timeout plaintext auth_denied
                      token_reuse token_auth_failure token_expiry)
         add_test(NAME udp_fallback_${scenario} COMMAND udp_fallback_tests ${scenario})

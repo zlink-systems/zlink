@@ -2,6 +2,7 @@
 #include "coordinator.hpp"
 #include "message.hpp"
 #include "netcode.h"
+#include "zlink_udp_issuer.h"
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/endian/conversion.hpp>
@@ -65,7 +66,7 @@ void make_certificate(ssl::context &server, ssl::context &client) {
 }
 
 enum class UdpMode { normal, blocked, stalled, full, race, reject_auth };
-enum class TlsMode { normal, mute, race, plaintext, reject_first_auth };
+enum class TlsMode { normal, mute, race, plaintext, different_client_on_second_auth };
 enum class AuthDecision { accepted, invalid_or_expired, wrong_client, spent };
 
 uint64_t token_expiry(const Token &token) {
@@ -130,7 +131,7 @@ class Fixture {
                     auto &f = self->fixture;
                     f.udp_disconnected_before_tls_auth = f.udp_disconnect_seen_.load();
                     const int attempts = ++f.tls_auth;
-                    const auto client = f.tls_mode_ == TlsMode::reject_first_auth && attempts == 1
+                    const auto client = f.tls_mode_ == TlsMode::different_client_on_second_auth && attempts == 2
                         ? client_id + 1 : client_id;
                     const auto decision = f.authenticate(self->token.data(), self->token.size(), client, Path::tls);
                     f.last_tls_auth = decision;
@@ -175,12 +176,17 @@ public:
         return {protocol, client_id, "loopback", std::move(scheme), tls_endpoint_};
     }
 
-    Token issue(int lifetime = 30, uint64_t client = client_id) {
+    Token issue(uint32_t lifetime = 30, uint64_t client = client_id) {
         Token token;
-        std::array<uint8_t, NETCODE_USER_DATA_BYTES> user_data{};
+        const uint8_t empty_user_data = 0;
         const auto *address = udp_address_.c_str();
-        require(netcode_generate_connect_token(1, &address, &address, lifetime, 10, client, protocol,
-            key_.data(), user_data.data(), token.data()) == NETCODE_OK, "fixture token issuance failed");
+        auto issuer_key = key_;
+        size_t length;
+        const auto result = zlink_udp_issue_connect_token(protocol, client, &address, 1,
+            &empty_user_data, 0, lifetime, issuer_key.data(), issuer_key.size(), token.data(),
+            token.size(), &length);
+        OPENSSL_cleanse(issuer_key.data(), issuer_key.size());
+        require(result == ZLINK_UDP_ISSUE_OK && length == token.size(), "fixture token issuance failed");
         TokenHash hash;
         require(SHA256(token.data(), token.size(), hash.data()) != nullptr, "fixture token hash failed");
         std::lock_guard<std::mutex> lock(issued_mutex_);
@@ -448,7 +454,9 @@ void run(const std::string &name) {
         // Fails if an expired token authenticates or a rejected TLS attempt creates UDP failure memory.
         Fixture f;
         Coordinator coordinator(f.client_context);
-        auto result = coordinator.connect(f.target(), [&] { return f.issue(0); });
+        const auto expired = f.issue(1);
+        std::this_thread::sleep_until(std::chrono::system_clock::from_time_t(token_expiry(expired)));
+        auto result = coordinator.connect(f.target(), [&] { return expired; });
         check_tls_trigger(result);
         require(result.winner == Path::tls && result.outcome == Outcome::auth_denied &&
             !result.udp.connected && !result.memory_updated && f.udp_auth == 0 && f.tls_auth == 1 && f.binds == 0,
@@ -473,9 +481,9 @@ void run(const std::string &name) {
             f.recorded_tokens() == 0, "race must authenticate and bind once without consuming on TLS");
     } else if (name == "token_reuse" || name == "token_auth_failure") {
         const bool reject_first = name == "token_auth_failure";
-        Fixture f(UdpMode::blocked, reject_first ? TlsMode::reject_first_auth : TlsMode::normal);
+        Fixture f(UdpMode::blocked, reject_first ? TlsMode::different_client_on_second_auth : TlsMode::normal);
         Coordinator coordinator(f.client_context);
-        const auto token = f.issue();
+        const auto token = f.issue(30, reject_first ? client_id + 1 : client_id);
         auto first = coordinator.connect(f.target(), [&] { return token; });
         check_tls_trigger(first);
         if (reject_first) {
