@@ -2,6 +2,7 @@
 #include "../common/perf_common_multi.hpp"
 #include "../common/perf_multi_client_helpers.hpp"
 #include "../common/perf_multi_handshake.hpp"
+#include "../common/perf_multi_measurement.hpp"
 #include <set>
 #include <memory>
 #include <thread>
@@ -183,7 +184,8 @@ bool run_recv_duration (const std::vector<void *> &sockets,
         const auto deadline = std::chrono::steady_clock::now ()
                               + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
                                 std::chrono::duration<double> (seconds));
-        const auto drain_deadline = deadline + std::chrono::seconds (10);
+        const auto drain_deadline =
+          deadline + std::chrono::milliseconds (perf_multi_measurement::pubsub_drain_limit_ms);
         auto last_payload = std::chrono::steady_clock::now ();
         std::set<void *> stopped;
         while (!perf_stop_requested ().load (std::memory_order_acquire)

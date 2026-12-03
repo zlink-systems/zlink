@@ -4,31 +4,40 @@ import time
 from contextlib import ExitStack
 
 import zlink
-
 from perf_multi_common import (
     HEADER_SIZE,
     TOPIC,
+    LatencySampler,
     apply_multi_socket_options,
     benchmark_run_id,
     configure_multi_tls_client,
-    LatencySampler,
+    measurement_part_count,
     parse_client_args,
     perf_client_context,
-    resolve_multi_monitor_hwm_bytes,
-    print_result_lines,
     print_multi_auto_hwm_detail,
+    print_result_lines,
     recv_nonblocking,
     resolve_multi_connect_ready_timeout_ms,
+    resolve_multi_monitor_hwm_bytes,
     result_metrics,
-    measurement_part_count,
     safe_poll,
     wait_monitor_event,
 )
-
+# perf_multi_common puts bindings/python/perf on sys.path; import after it.
 from perf_metrics import interpolated_percentile
 from perf_multi_measurement import (
-    CatchUp, MAX_BURST_PER_SENDER, NS_PER_SECOND, PHASE_ACTIVE, PHASE_LATENCY,
-    PHASE_WARMUP, Schedule, active_receive, latency_duration, metric_header, phase_commands,
+    MAX_BURST_PER_SENDER,
+    NS_PER_SECOND,
+    PHASE_ACTIVE,
+    PHASE_LATENCY,
+    PHASE_WARMUP,
+    PUBSUB_DRAIN_LIMIT_SECONDS,
+    CatchUp,
+    Schedule,
+    active_receive,
+    latency_duration,
+    metric_header,
+    phase_commands,
 )
 
 
@@ -91,7 +100,7 @@ def main(argv=None):
                 def receive_phase(phase, seconds, schedule=None):
                     nonlocal epoch, caught_up, inflight_floor, next_progress
                     deadline = time.monotonic_ns() + int(seconds * NS_PER_SECOND)
-                    drain_end = deadline + 10 * NS_PER_SECOND
+                    drain_end = deadline + PUBSUB_DRAIN_LIMIT_SECONDS * NS_PER_SECOND
                     last_payload = time.monotonic()
                     done_at = None
                     done_line = f"PHASE_DONE,{args.msg_size},{phase}"

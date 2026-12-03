@@ -737,6 +737,10 @@ forward_one_way_phases() {
   local phase_line
   local phase_timeout_ms=$(( CASE_TIMEOUT_SECONDS * 1000 ))
   if [[ "${pattern}" == "PUBSUB" ]]; then
+    if [[ -z "${PERF_MULTI_TIMEOUT_SECONDS:-}" ]]; then
+      # PERF_MULTI_TEST_POLICY.md §5.1: allow a 60s drain plus control forwarding.
+      phase_timeout_ms=$(( (DURATION + 2 * LATENCY_DURATION + 75) * 1000 ))
+    fi
     phase_line="$(wait_for_phase_token "${server_log}" "PHASE_DONE,${size},1" "${phase_timeout_ms}")" || return 1
     write_control_line "${client_control_fd}" '%s\n' "${phase_line}"
   fi

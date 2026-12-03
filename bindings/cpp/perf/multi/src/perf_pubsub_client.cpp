@@ -28,7 +28,8 @@ static const char *k_topic = "bench";
 static const uint32_t k_run_id = 1U;
 static constexpr auto k_receive_poll = std::chrono::milliseconds (10);
 static constexpr auto k_drain_quiet = std::chrono::milliseconds (50);
-static constexpr auto k_drain_duration = std::chrono::seconds (10);
+// PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
+static constexpr auto k_drain_duration = std::chrono::seconds (60);
 struct phase_config_t
 {
     int active_seconds;

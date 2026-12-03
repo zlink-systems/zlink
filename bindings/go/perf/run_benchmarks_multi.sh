@@ -1219,6 +1219,10 @@ resolve_client_timeout_seconds() {
     return
   fi
   local paced=$((2 * 10#${LATENCY_DURATION}))
+  if [[ "${pattern}" == "PUBSUB" ]]; then
+    # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
+    paced=$((paced + 120))
+  fi
   if [[ "${pattern}" == "STREAM" ]]; then
     local stream_timeout=$((duration * 3 + paced + 20))
     (( stream_timeout < 45 )) && stream_timeout=45

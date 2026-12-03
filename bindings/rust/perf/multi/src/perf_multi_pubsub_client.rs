@@ -8,7 +8,6 @@ use zlink::{
     POLLIN, PollEvent, Poller, RecvFlags, RecvResult, SocketMonitor, SubSocket, TopicMessage,
 };
 
-const DRAIN_LIMIT: Duration = Duration::from_secs(10);
 const DRAIN_QUIET: Duration = Duration::from_millis(50);
 const RECEIVE_POLL_MS: i64 = 10;
 fn main() {
@@ -92,7 +91,7 @@ fn main() {
                              active_counts: &mut [u64]| {
         let mut last_payload = Instant::now();
         let deadline = common::now_ns() + seconds * common::SECOND_NS;
-        let drain_deadline = deadline + DRAIN_LIMIT.as_nanos() as u64;
+        let drain_deadline = deadline + common::PUBSUB_DRAIN_LIMIT.as_nanos() as u64;
         let mut stopped = HashSet::with_capacity(sockets.len());
         let mut done = None;
         loop {

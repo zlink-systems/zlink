@@ -170,6 +170,21 @@ def load_state():
     return load, dstate, max(0.0, load - dstate)
 
 
+def case_timeout_seconds(args, pattern, env):
+    if args.timeout is not None:
+        return args.timeout
+    if args.suite == 'single':
+        return 120
+    if pattern != 'PUBSUB':
+        return 300
+    try:
+        latency_seconds = max(1, int(env.get('PERF_MULTI_LATENCY_DURATION_SECONDS', args.duration)))
+    except ValueError:
+        latency_seconds = args.duration
+    # PERF_MULTI_TEST_POLICY.md §5.1: reserve 120s for both drains and 60s for runner overhead.
+    return max(300, args.duration + 2 * latency_seconds + 180)
+
+
 def gated_run(cmd, cwd, env, timeout, output):
     excluded = descendants(os.getpid()) | {os.getpid()}
     while True:
@@ -226,7 +241,10 @@ def parse(log):
             runtime = line.split('Rust perf runtime:', 1)[1].strip()
     start = re.search(r'GATE attempt=1 start_load1=([0-9.]+)', content)
     end = re.search(r'GATE attempt=1 end_load1=([0-9.]+).*exit=([0-9-]+)', content)
-    unsupported = bool(re.search(r'(^|[, :])UNSUPPORTED[, :]|unsupported_transport|unsupported pattern|not supported|protocol not supported', content, re.I))
+    # Runner summaries always print "- unsupported: <n>"; only a nonzero count,
+    # an UNSUPPORTED result line, an explicit reason or a PUBSUB latency that
+    # PERF_POLICY.md marks invalid (throughput kept) makes the cell 미지원.
+    unsupported = bool(re.search(r'^UNSUPPORTED,|^- unsupported: [1-9]|unsupported_transport|unsupported pattern|not supported|invalid:receiver_not_caught_up_by_deadline', content, re.I | re.M))
     status = 'complete' if values.get('throughput') is not None and values.get('latency') is not None else ('미지원' if unsupported else 'failed')
     return {'throughput': values.get('throughput'), 'latency': values.get('latency'),
             'start_load': float(start.group(1)) if start else None,
@@ -248,7 +266,8 @@ def execute(args, runtime, lang, role, pattern, transport, size):
     with log.open('w') as output:
         output.write('COMMAND ' + json.dumps(cmd) + '\n')
         output.flush()
-        rc = gated_run(cmd, args.worktree, env_for(args, lang, runtime), args.timeout, output)
+        env = env_for(args, lang, runtime)
+        rc = gated_run(cmd, args.worktree, env, case_timeout_seconds(args, pattern, env), output)
     info = parse(log)
     if rc == 124:
         info['status'] = 'hang'
@@ -441,7 +460,6 @@ def main():
     args.patterns = csv_values(args.patterns) if args.patterns else (MULTI_PATTERNS if args.suite == 'multi' else DEFAULT_PATTERNS)
     args.transports = csv_values(args.transports) if args.transports else (MULTI_TRANSPORTS if args.suite == 'multi' else DEFAULT_TRANSPORTS)
     args.sizes = csv_values(args.sizes, int) if args.sizes else (MULTI_SIZES if args.suite == 'multi' else DEFAULT_SIZES)
-    args.timeout = args.timeout if args.timeout is not None else (300 if args.suite == 'multi' else 120)
     runtime = runtime_path(args)
     if args.dry_run:
         for lang, pat, tr, size in selected_cells(args):

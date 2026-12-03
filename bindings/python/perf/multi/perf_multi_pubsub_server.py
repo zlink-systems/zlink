@@ -3,7 +3,6 @@ import sys
 import time
 
 import zlink
-
 from perf_multi_common import (
     HEADER_SIZE,
     TOPIC,
@@ -18,10 +17,16 @@ from perf_multi_common import (
     publish_sync,
     stamp_payload,
 )
-
 from perf_multi_measurement import (
-    PHASE_ACTIVE, PHASE_LATENCY, PHASE_WARMUP,
-    Schedule, latency_duration, phase_commands, read_phase_count, wait_ms,
+    PHASE_ACTIVE,
+    PHASE_LATENCY,
+    PHASE_WARMUP,
+    PUBSUB_DRAIN_LIMIT_SECONDS,
+    Schedule,
+    latency_duration,
+    phase_commands,
+    read_phase_count,
+    wait_ms,
 )
 
 
@@ -88,7 +93,7 @@ def main(argv=None):
 
             done(PHASE_LATENCY)
             prefix = f"PHASE_COMPLETE,{args.msg_size},"
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + PUBSUB_DRAIN_LIMIT_SECONDS + duration
             while time.monotonic() < deadline:
                 command, _ = commands.get(timeout=max(0, deadline - time.monotonic()))
                 if command.startswith(prefix):

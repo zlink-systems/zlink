@@ -390,6 +390,11 @@ def resolve_multi_timeout_seconds(duration_seconds, latency_seconds, pattern, tr
     size = max(int(msg_size), 64)
     duration = max(float(duration_seconds), 1.0)
     paced = 2 * int(latency_seconds)
+    if pattern == "PUBSUB":
+        # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
+        from perf_multi_measurement import PUBSUB_DRAIN_LIMIT_SECONDS
+
+        paced += 2 * PUBSUB_DRAIN_LIMIT_SECONDS
     if transport in {"tls", "wss"} and size >= 131072 and pattern != "STREAM":
         return max(90, int(duration * 6.0 + paced) + 30)
     return max(45, int(duration * 3.0 + paced) + 20)

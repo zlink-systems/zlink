@@ -29,6 +29,7 @@ public final class PerfUtil {
     public static final int PHASE_WARMUP = 0;
     public static final int PHASE_ACTIVE = 1;
     public static final int PHASE_COOLDOWN = 2;
+    public static final int PHASE_LATENCY = 3;
     public static final int HEADER_SIZE = PerfMetricHeader.HEADER_SIZE;
     private static final int MEASUREMENT_PART_COUNT =
         "1".equals(System.getenv("PERF_PART_COUNT")) ? 1 : 2;
@@ -120,6 +121,11 @@ public final class PerfUtil {
             return status;
         }
 
+        public Result withInvalidLatency(String reason) {
+            return new Result(status, reason, pattern, transport, size, throughput,
+                bandwidth, Double.NaN, Double.NaN, Double.NaN);
+        }
+
         public String toLine(String libTag) {
             return PerfReport.format(this, libTag);
         }
@@ -142,6 +148,10 @@ public final class PerfUtil {
 
         public void recordLatencySampleNanos(long value) {
             delegate.recordLatencySampleNanos(value);
+        }
+
+        public double[] latencyPercentilesNanos(double... percentiles) {
+            return delegate.latencyPercentilesNanos(percentiles);
         }
 
         public Result finishSingle(Config config) {
