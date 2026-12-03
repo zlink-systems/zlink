@@ -145,10 +145,18 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
             "${CMAKE_CURRENT_BINARY_DIR}/cross/sodium/udp_yjmb_client")
     # Measured at 172.7s; 180s left only 7s of headroom.
     set_tests_properties(udp_low_bandwidth_liveness_window1_sequential PROPERTIES TIMEOUT 300 FIXTURES_REQUIRED udp_cross_binaries)
+    add_test(NAME udp_send_round_fairness COMMAND udp_yjmb_server --send-fairness)
+    set_tests_properties(udp_send_round_fairness PROPERTIES TIMEOUT 10)
     add_test(NAME udp_low_bandwidth_block_packetization
         COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
             "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --block-packetization)
     set_tests_properties(udp_low_bandwidth_block_packetization PROPERTIES TIMEOUT 30)
+    add_test(NAME udp_low_bandwidth_block_throughput
+        COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
+            "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --throughput)
+    set_tests_properties(udp_low_bandwidth_block_throughput PROPERTIES TIMEOUT 180
+        FIXTURES_REQUIRED udp_cross_binaries)
+    # 손실 1%·5% 측정: python3 tests/test_low_bandwidth.py <server> <client> --throughput-loss <permille> <seed>
     add_test(NAME udp_low_bandwidth_reliable_send_budget
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
             "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --send-budget)

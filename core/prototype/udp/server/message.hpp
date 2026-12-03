@@ -14,6 +14,16 @@
 namespace zlink_udp {
 static const uint32_t MaxPayloadBytes = 65536;
 static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
+static constexpr int BlockFragmentBytes = 1024;
+
+// Two send rounds let reliable blocks use a 1 Mbps link at a 16 ms tick.
+inline constexpr int MaxSendRoundsPerTick = 2;
+
+template <typename Peer>
+void SendPacketsForTick(Peer &peer) {
+    for (int round = 0; round < MaxSendRoundsPerTick; ++round)
+        peer.SendPackets();
+}
 
 class PendingReliableBytes;
 class ReliableSendBudget {
@@ -192,7 +202,7 @@ inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     c.fragmentPacketsAbove = NETCODE_MAX_PACKET_SIZE - RELIABLE_MAX_PACKET_HEADER_BYTES;
     c.maxPacketFragments = 2;
     c.channel[0].maxBlockSize = MaxPayloadBytes;
-    c.channel[0].blockFragmentSize = 1024;
+    c.channel[0].blockFragmentSize = BlockFragmentBytes;
     c.networkSimulator = false; return c;
 }
 inline double Now() { using C=std::chrono::steady_clock; static auto start=C::now(); return 100.0+std::chrono::duration<double>(C::now()-start).count(); }

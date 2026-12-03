@@ -199,7 +199,7 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             c->client->ReleaseMessage(base);
         }
         c->send_failed = false;
-        c->client->SendPackets();
+        zlink_udp::SendPacketsForTick(*c->client);
         return c->send_failed ? -1 : 0;
     } catch (...) { return -1; }
 }
