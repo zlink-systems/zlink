@@ -281,11 +281,9 @@ actor_transfer_coordinator_t::seal_failed_join_completion (std::string actor_key
     });
 }
 
-void actor_transfer_coordinator_t::retire_remote_join_seal (const std::string &actor_key)
+task_t<void> actor_transfer_coordinator_t::retire_remote_join_seal_async (std::string actor_key)
 {
-    // Called under the Spot state lane (erase_actor_route_unlocked). Coordinator lane work never
-    // waits on the state lane, so this synchronous wait cannot deadlock.
-    _lane.run_sync ([&] {
+    return _lane.run_task ([this, actor_key = std::move (actor_key)] {
         const auto moving = _moves.find (actor_key);
         if (moving != _moves.end ()
             && moving->second.phase == actor_move_phase_t::remote_join_completion_sealed)
@@ -316,16 +314,22 @@ result_t<void> actor_transfer_coordinator_t::try_begin_source_remote (const std:
 
 std::vector<handoff_packet_t>
 actor_transfer_coordinator_t::cancel_move (const std::string &actor_key,
-                                           std::string expected_source_transfer)
+                                           std::string expected_source_transfer,
+                                           const lane_completion_waiter_t *source_cleanup)
 {
     return _lane
       .run ([&, this] {
-          if (_activity_handler)
+          if (_activity_handler && !source_cleanup)
               _activity_handler ();
           if (!expected_source_transfer.empty ()
               && !matches_source_reservation_on_lane (actor_key, expected_source_transfer))
               return std::vector<handoff_packet_t>{};
-          erase_move_on_lane (actor_key);
+          if (source_cleanup) {
+              const auto found = _moves.find (actor_key);
+              if (found == _moves.end () || found->second.close_completion.get () != source_cleanup)
+                  return std::vector<handoff_packet_t>{};
+          }
+          erase_move_on_lane (actor_key, source_cleanup);
           auto discarded = _backlogs.extract (actor_key);
           return discarded ? std::move (discarded.mapped ()) : std::vector<handoff_packet_t>{};
       })
@@ -1087,6 +1091,18 @@ bool actor_transfer_coordinator_t::matches_source_remote_transfer (
     return _lane
       .run ([&] { return matches_source_remote_transfer_on_lane (actor_key, transfer_id); })
       .get ();
+}
+
+task_t<std::optional<std::string>>
+actor_transfer_coordinator_t::source_remote_transfer_async (std::string actor_key) const
+{
+    return _lane.run_task ([this, actor_key = std::move (actor_key)] {
+        const auto found = _moves.find (actor_key);
+        return found != _moves.end () && is_source_remote (found->second)
+                   && !found->second.transfer_id.empty ()
+                 ? std::make_optional (found->second.transfer_id)
+                 : std::nullopt;
+    });
 }
 
 task_t<bool>

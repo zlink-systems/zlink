@@ -4,12 +4,16 @@
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/actor_gateway_task_result.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/scope_exit.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_internal_dispatcher.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <algorithm>
@@ -30,92 +34,251 @@
 
 namespace zlink::framework::test::actor_gateway
 {
-int source_cleanup_waits_for_leave_completion_before_erasing_actor ()
+int source_cleanup_releases_actor_with_leave_still_pending ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
     namespace runtime = zlink::framework::runtime;
 
-    // Regression pin (ST-B1): cleanup_expired_actor_admissions_at must not
-    // erase the source Actor instance (spec 15 source membership cleanup)
-    // until the OnLeave callback submit_remote_actor_leave queued has
-    // actually finished (leave_completed), not merely been queued
-    // (leave_submitted). submit_remote_actor_leave only enqueues OnLeave
-    // onto the source Spot's serial executor and returns immediately, so on
-    // some environments/timings the sweep raced ahead of that queued task
-    // and erased the instance first; OnLeave's own dispatch then found it
-    // gone and silently no-op'd -- relocation still completed end to end,
-    // but the "leave" evidence never fired.
     auto node = zlink::framework::test::runtime_failure_fixture<
       zlink::framework::detail::spot_node_builder_state_t> ("actor-a");
-
+    node->message_follow_duration = std::chrono::milliseconds (0);
+    const auto unmatched = std::make_shared<std::atomic_int> (0);
+    dispatch_options_access_t::set_observer_for_tests (
+      node->dispatch, [unmatched] (const message_flow_event_t &event) {
+          if (event.result == message_flow_result_t::failed
+              && event.detail_result == "source_leave_unmatched")
+              ++*unmatched;
+      });
     const auto actor = test_actor_ref ("actor-a", "player", "leave-race-actor", 1);
     const auto key = std::string ("player:leave-race-actor");
-    node->actor_instances.emplace (key, std::make_shared<int> (7));
-
-    const auto now = std::chrono::steady_clock::now ();
-    node->pending_remote_source_cleanups.push_back (
-      spot_node_builder_state_t::pending_remote_source_cleanup_t{
-        .source_actor = actor,
-        .source_fence = runtime::protocol::actor_route_fence_t{},
-        .transfer_id = "transfer-leave-race",
-        .target_spot_id = spot_id_t ("target-spot"),
-        .not_before = now - std::chrono::seconds (1),
-        .leave_submitted = true,
-        .leave_completed = false,
-        .leave_deadline = now + std::chrono::seconds (30)});
+    const auto target_id = spot_id_t ("target-spot");
+    const auto target = test_actor_ref ("actor-b", "player", "leave-race-actor", 1);
+    const auto source_fence = runtime::protocol::actor_route_fence_t{
+      "leave-race-actor", 1, zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 1, 1};
+    const auto target_rid = zlink::routing_id_t::from ("actor-b").to_bytes ();
+    auto instance = std::make_shared<int> (7);
+    node->actor_instances.emplace (key, instance);
+    node->actor_authority_fences.emplace (key, source_fence);
+    detail::record_actor_route_unlocked (
+      *node, key, {node_rid_t::from_string ("actor-a"), spot_id_t ("old-source-spot"), {}}, 1);
 
     spot_node_runtime_t spots (node);
-    if (spots.next_management_activity_async ().result ().value ())
-        return 12;
-    // A submitted OnLeave retains the source past the lost-notification deadline.
-    const auto swept_while_pending =
-      spots.cleanup_expired_actor_admissions_at (now + std::chrono::seconds (30));
-    if (swept_while_pending != 0)
+    const auto settled = finite_task_result (spots.complete_remote_actor_transfer (
+      actor, target, {node_rid_t::from_string ("actor-b"), target_id, {}}, source_fence,
+      {target_rid, 1, "owner-b", 1}, 2, "transfer-leave-race"));
+    if (!settled || !*settled || node->actor_instances.contains (key))
         return 1;
-    if (!node->actor_instances.contains (key))
-        return 2;
-    if (node->pending_remote_source_cleanups.size () != 1)
-        return 3;
-
-    // OnLeave's queued task finishes and marks completion, mirroring the
-    // completion continuation submit_remote_actor_leave installs.
-    node->pending_remote_source_cleanups.front ().leave_completed = true;
-    const auto swept_after_completion = spots.cleanup_expired_actor_admissions_at (now);
-    if (swept_after_completion == 0)
+    if (node->actor_authority_fences.contains (key) || node->actor_spot_ids.at (key) != target_id
+        || node->actor_routes.at (key).node_rid.value () != target.node_rid ().value ())
         return 4;
-    if (node->actor_instances.contains (key))
+    if (node->pending_remote_source_cleanups.size () != 1
+        || node->pending_remote_source_cleanups.front ().source_instance != instance
+        || node->pending_remote_source_cleanups.front ().close_completion)
+        return 2;
+    const auto deadline = node->pending_remote_source_cleanups.front ().leave_deadline;
+    spots.cleanup_expired_actor_admissions_at (deadline);
+    if (!node->pending_remote_source_cleanups.empty () || instance.use_count () != 1)
+        return 3;
+    if (node->actor_spot_ids.contains (key) || node->actor_routes.contains (key))
         return 5;
-    if (!node->pending_remote_source_cleanups.empty ())
-        return 6;
+    spots.receive_actor_left ({"leave-race-actor", 1, "old-source-spot", 1, 2}, target_rid, 1)
+      .result ()
+      .value ();
+    acknowledge_delivery ();
+    return unmatched->load () == 1 ? 0 : 6;
+}
 
-    // A return admission can begin after OnLeave completed but before this
-    // sweep. The retained cleanup fence is the proof materialization needs to
-    // distinguish the old A->B source instance from a live conflict. Preserve
-    // both while dispatch is blocked by that in-flight move, then clean them
-    // normally once the move closes.
-    node->actor_instances.emplace (key, std::make_shared<int> (8));
-    node->pending_remote_source_cleanups.push_back (
-      spot_node_builder_state_t::pending_remote_source_cleanup_t{
-        .source_actor = actor,
-        .source_fence = runtime::protocol::actor_route_fence_t{},
-        .transfer_id = "transfer-return-race",
-        .target_spot_id = spot_id_t ("target-spot"),
-        .not_before = now - std::chrono::seconds (1),
-        .leave_submitted = true,
-        .leave_completed = true,
-        .leave_deadline = now - std::chrono::seconds (1)});
-    if (!node->actor_transfer_coordinator->try_reserve_source (key, "return-admission"))
+int malformed_actor_left_does_not_abort_its_infrastructure_batch ()
+{
+    using namespace zlink::framework;
+    namespace host = runtime::host;
+    namespace mesh = runtime::mesh;
+    namespace protocol = runtime::protocol;
+    const auto rid = zlink::routing_id_t::from ("actor-left-batch").to_bytes ();
+    auto options = runtime_failure_options (mesh::raw_mesh_node_options_t{
+      mesh::service_node_descriptor_t{"actor-left-mesh",
+                                      rid,
+                                      1,
+                                      1,
+                                      "tcp://127.0.0.1:0",
+                                      {},
+                                      mesh::service_node_state_t::preparing}});
+    auto receiver =
+      std::make_shared<host::public_host_runtime_t> (host::host_options_t{std::move (options)});
+    const protocol::actor_left_command_t leave{"actor", 7, "previous-spot", 11, 3};
+    std::size_t accepted = 0;
+    receiver->configure_actor_left ([&] (protocol::actor_left_command_t command,
+                                         std::vector<std::uint8_t> sender,
+                                         std::uint64_t sender_generation) -> task_t<void> {
+        if (command.actor_id == leave.actor_id && command.previous_spot_id == leave.previous_spot_id
+            && sender == rid && sender_generation == 1)
+            ++accepted;
+        co_return;
+    });
+    receiver->start ();
+    scope_exit_t stop ([&] { receiver->close (); });
+    auto frame = protocol::encode_actor_left (leave);
+    auto truncated = frame;
+    truncated.pop_back ();
+    auto &transport = receiver->transport ();
+    if (!transport.send_actor_left (rid, std::move (truncated)).result ().value ()
+        || !transport.send_actor_left (rid, std::move (frame)).result ().value ())
+        return 1;
+    const auto domain = mesh::service_mailbox_domain_t::infrastructure;
+    if (transport.mailbox ().pending_messages (domain) != 2)
+        return 2;
+    bool application_dispatched = false;
+    const auto dispatched = receiver
+                              ->dispatch_ready ([&] (const auto &, const auto &, auto, auto) {
+                                  application_dispatched = true;
+                              })
+                              .result ()
+                              .value ();
+    if (dispatched != 2 || accepted != 1 || application_dispatched)
+        return 3;
+    return transport.mailbox ().pending_messages (domain) == 0
+               && transport.mailbox ().pending_bytes (domain) == 0
+             ? 0
+             : 4;
+}
+
+int failed_source_retirement_does_not_publish_a_successful_restore_barrier ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    namespace runtime = zlink::framework::runtime;
+
+    auto node = runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
+    const auto actor = test_actor_ref ("actor-a", "player", "failed-retire", 1);
+    const auto target = test_actor_ref ("actor-b", "player", "failed-retire", 1);
+    const std::string key = "player:failed-retire";
+    const std::string transfer = "failed-retire-transfer";
+    const auto target_rid = zlink::routing_id_t::from ("actor-b").to_bytes ();
+    const auto source_fence = runtime::protocol::actor_route_fence_t{
+      "failed-retire", 1, zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 1, 1};
+    node->actor_instances.emplace (key, std::make_shared<int> (7));
+    node->actor_authority_fences.emplace (key, source_fence);
+    auto &moves = *node->actor_transfer_coordinator;
+    if (!moves.try_begin_source_remote (key, transfer))
+        return 1;
+    auto returning = moves.wait_for_source_completion (key, {});
+    moves.set_activity_handler ([] { throw std::runtime_error ("Message Follow setup failed"); });
+    spot_node_runtime_t spots (node);
+    const auto cleanup = finite_task_result (spots.complete_remote_actor_transfer (
+      actor, target, {target.node_rid (), spot_id_t ("target-spot"), {}}, source_fence,
+      {target_rid, 2, "owner-b", 1}, 2, transfer));
+    if (!cleanup)
+        return 2;
+    const auto restore = finite_task_result (std::move (returning));
+    if (!restore)
+        return 3;
+    if (node->actor_instances.contains (key) || node->actor_authority_fences.contains (key))
+        return 4;
+    if (!*cleanup || !*restore)
+        return 5;
+    return 0;
+}
+
+int interrupted_source_cleanup_unblocks_return_restore ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    namespace runtime = zlink::framework::runtime;
+
+    auto node =
+      zlink::framework::test::runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
+    const auto actor = test_actor_ref ("actor-a", "player", "interrupted-source", 1);
+    const auto target = test_actor_ref ("actor-b", "player", "interrupted-source", 1);
+    const std::string key = "player:interrupted-source";
+    const std::string transfer_id = "interrupted-source-transfer";
+    const auto source_rid = zlink::routing_id_t::from ("actor-a").to_bytes ();
+    const auto target_rid = zlink::routing_id_t::from ("actor-b").to_bytes ();
+    const auto fence =
+      runtime::protocol::actor_route_fence_t{"interrupted-source", 1, source_rid, 1, 1, 1};
+    node->actor_instances.emplace (key, std::make_shared<int> (7));
+    node->actor_authority_fences.emplace (key, fence);
+    detail::record_actor_route_unlocked (*node, key,
+                                         {actor.node_rid (), spot_id_t ("old-source-spot"), {}}, 1);
+
+    auto &moves = *node->actor_transfer_coordinator;
+    if (!moves.try_begin_source_remote (key, transfer_id)
+        || moves.try_reserve_source (key, "return-admission"))
+        return 1;
+    const auto close = moves.source_cleanup_completion (key, transfer_id);
+    bool interrupted = false;
+    std::vector<std::exception_ptr> failures;
+    node->runtime_failures ()->bind_runtime_reporter (
+      [&] (std::exception_ptr failure) { failures.push_back (std::move (failure)); });
+    const auto interruption =
+      std::make_exception_ptr (std::runtime_error ("interrupted source cleanup"));
+    moves.set_activity_handler ([&] {
+        if (!std::exchange (interrupted, true))
+            std::rethrow_exception (interruption);
+    });
+    spot_node_runtime_t spots (node);
+    const auto terminal = finite_task_result (spots.complete_remote_actor_transfer (
+      actor, target, {target.node_rid (), spot_id_t ("target-spot"), {}}, fence,
+      {target_rid, 2, "owner-b", 1}, std::nullopt, transfer_id));
+    if (!terminal || !interrupted)
+        return 2;
+
+    const auto pending_close = [node] {
+        return node->lane.run_task ([node] {
+            return node->pending_remote_source_cleanups.empty ()
+                     ? std::shared_ptr<lane_completion_waiter_t>{}
+                     : node->pending_remote_source_cleanups.front ().close_completion;
+        });
+    };
+    const auto ready = finite_task_result (moves.wait_for_source_completion (key, pending_close));
+    if (!ready || !*ready)
+        return 3;
+    if (failures != std::vector{interruption})
         return 7;
-    if (spots.cleanup_expired_actor_admissions_at (now) != 0)
-        return 8;
-    if (!node->actor_instances.contains (key) || node->pending_remote_source_cleanups.size () != 1)
-        return 9;
+    if (!close || !finite_task_result (close->task ()) || node->actor_instances.contains (key)
+        || node->actor_authority_fences.contains (key) || node->actor_spot_ids.contains (key)
+        || node->actor_routes.contains (key))
+        return 4;
+    if (!moves.try_reserve_source (key, "return-admission")
+        || moves.try_reserve_source (key, "second-return-admission"))
+        return 5;
+    moves.cancel_move (key, "return-admission");
+    const auto deadline = node->pending_remote_source_cleanups.front ().leave_deadline;
+    spots.cleanup_expired_actor_admissions_at (deadline);
+    return node->pending_remote_source_cleanups.empty () ? 0 : 6;
+}
+
+int cancelled_source_transfer_sweeps_early_actor_left ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto node =
+      zlink::framework::test::runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
+    const std::string key = "player:early-actor";
+    const std::string transfer = "early-transfer";
+    const auto spot = spot_id_t ("source-spot");
+    node->actor_types_by_id.emplace ("early-actor", "player");
+    node->actor_spot_ids.emplace (key, spot);
+    if (!node->actor_transfer_coordinator->try_begin_source_remote (key, transfer))
+        return 1;
+    spot_node_runtime_t spots (node);
+    const auto deliver = [&] (const char *sender) {
+        spots
+          .receive_actor_left ({"early-actor", 1, "source-spot", 1, 2},
+                               zlink::routing_id_t::from (sender).to_bytes (), 1)
+          .result ()
+          .value ();
+    };
+    deliver ("different-peer");
+    deliver ("actor-b");
+    deliver ("actor-b");
+    if (node->pending_remote_actor_leaves.size () != 2)
+        return 2;
     node->actor_transfer_coordinator->cancel_move (key);
-    if (spots.cleanup_expired_actor_admissions_at (now) == 0)
-        return 10;
-    if (node->actor_instances.contains (key) || !node->pending_remote_source_cleanups.empty ())
-        return 11;
+    if (spots.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ()) != 2
+        || !node->pending_remote_actor_leaves.empty ())
+        return 3;
     return 0;
 }
 
@@ -163,19 +326,9 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     namespace runtime = zlink::framework::runtime;
     namespace stateful = zlink::framework::runtime::stateful;
 
-    // Regression pin: the OnLeave notification travels node-level (not
-    // spot-addressed -- the source's Entry Spot is fixed to node lifecycle
-    // and is never published into mesh spot routing, so a spot-addressed
-    // send can never resolve it; that was ST-B1's "leave" marker never
-    // firing). This drives the actual production sender
-    // (spot_node_runtime_t::send_actor_leave_notification, reached via the
-    // same on_actor_leave_notification hook app_framework_assembly.cpp wires to
-    // application_mesh->send_to_node) and the actual production receiver
-    // (spot_route_internal_dispatcher_t::dispatch_send ->
-    // submit_remote_actor_leave), connected by a stand-in for the wire hop.
-    // Asserts OnLeave reaches the source Entry Spot exactly once and that
-    // the just-landed completion-ordering gate (leave_completed) becomes
-    // reachable and true afterward.
+    // The source Entry Spot uses the node-level command 29 route. The wire fixture
+    // connects the target sender to the source receiver and checks that delivery
+    // invokes the previous Entry Spot callback exactly once.
     serializer_registry_t serializers;
 
     // SOURCE node ("actor-a"): the Entry Spot the Actor left from.
@@ -197,6 +350,10 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
       zlink::framework::test::runtime_failure_fixture<channel_runtime_state_t> ();
     entry_spot->channel_runtime->serializers = &serializers;
     entry_spot->serial_executor = source_node->worker_executor;
+    entry_spot->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+      *entry_spot->serial_executor, runtime::serial_execution_queue_options_t{},
+      runtime::serial_execution_queue_t::error_handler_t{},
+      runtime::serial_lane_policy_t::spot_wide ());
     // spot_handle_t::status() only reads the object_ref_t it was
     // constructed with, never the host, so a null host is a faithful stand
     // -in here for the lifecycle_generation() check
@@ -209,10 +366,13 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
                                               spot_context_access_t::create (entry_spot));
 
     std::atomic_int leave_calls{0};
+    const auto release_leave = std::make_shared<task_completion_source_t<void>> ();
+    scope_exit_t finish_leave ([&] { release_leave->complete (result_t<void>::success ()); });
     spot_actor_admission_callbacks_t admission_callbacks;
-    admission_callbacks.on_leave_actor = [&leave_calls] (void *, void *) -> task_t<void> {
+    admission_callbacks.on_leave_actor = [&leave_calls, release_leave] (void *,
+                                                                        void *) -> task_t<void> {
         leave_calls.fetch_add (1, std::memory_order_release);
-        co_return;
+        co_await release_leave->task ();
     };
     entry_spot->actor_admissions.emplace (std::type_index (typeid (int)),
                                           std::move (admission_callbacks));
@@ -293,13 +453,12 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
       .application_payload = {}};
     source_node->relocation_authority = authority;
 
-    // A pending source cleanup for this transfer, exactly as
-    // complete_remote_actor_transfer would have pushed at commit -- gated
-    // on leave_completed (this session's completion-ordering fix).
+    // The Store-committed attempt retains its membership callback separately.
     const auto source_fence = runtime::protocol::actor_route_fence_t{
-      "leave-notify-actor", 7, zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 1, 1};
+      "leave-notify-actor", 7, zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 4, 1};
     const auto target_fence = runtime::protocol::actor_route_fence_t{
       "leave-notify-actor", 7, zlink::routing_id_t::from ("actor-b").to_bytes (), 1, 5, 9};
+    const auto notice_expiry = std::chrono::steady_clock::now () + std::chrono::seconds (30);
     source_node->pending_remote_source_cleanups.push_back (
       spot_node_builder_state_t::pending_remote_source_cleanup_t{
         .source_actor = actor,
@@ -315,12 +474,13 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
         .not_before = std::chrono::steady_clock::now (),
         .leave_submitted = false,
         .leave_completed = false,
-        .leave_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (30)});
+        .leave_deadline = notice_expiry,
+        .source_instance = source_node->actor_instances.at (key),
+        .source_context = entry_spot});
     source_node->actor_transfer_coordinator->activate_message_follow (
       key, source_fence, test_actor_ref ("actor-b", "player", "leave-notify-actor", 7),
       spot_route_t{node_rid_t::from_string ("actor-b"), spot_id_t ("spot-b-target"), "game"},
-      target_fence, std::chrono::steady_clock::now () + std::chrono::seconds (30),
-      "transfer-leave-notify");
+      target_fence, notice_expiry, "transfer-leave-notify");
 
     // TARGET node ("actor-b"): only needs enough to hold the
     // on_actor_leave_notification sender under test.
@@ -330,10 +490,6 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     spot_node_runtime_t source_spots (source_node);
     spot_node_runtime_t target_spots (target_node);
 
-    service_collection_t services;
-    auto provider = services.build_provider ();
-    actor_gateway_runtime_t source_gateway;
-
     std::atomic_int notification_sends{0};
     target_spots.on_actor_leave_notification (
       [&] (const zlink::routing_id_t &target_node_rid,
@@ -341,47 +497,48 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
           notification_sends.fetch_add (1, std::memory_order_release);
           if (target_node_rid.to_string () != "actor-a")
               co_return zlink::submit_result_t::not_found;
-          // Stand-in for the wire hop: RouteMesh delivers a node-level send
-          // to the receiving node's own dispatch_send exactly like this.
-          spot_route_internal_dispatcher_t dispatcher (source_spots, source_gateway,
-                                                       route_client_t{}, serializers);
-          runtime::messaging::message_parts_t encoded (std::move (parts));
-          route_received_packet_t received{zlink::routing_id_t::from ("actor-b"), std::nullopt,
-                                           std::move (encoded), std::nullopt};
-          auto header =
-            runtime::messaging::envelope_codec_t{}.decode_header (received.parts, false);
-          if (!header)
-              co_return zlink::submit_result_t::internal_error;
-          const auto dispatched =
-            co_await dispatcher.dispatch_send (received, header.value (), provider);
-          co_return dispatched ? zlink::submit_result_t::ok
-                               : zlink::submit_result_t::internal_error;
+          if (parts.size () != 1)
+              co_return zlink::submit_result_t::invalid_argument;
+          auto leave = runtime::protocol::decode_actor_left (
+            runtime::protocol::message_bytes (parts.front ()));
+          co_await source_spots.receive_actor_left (
+            std::move (leave), zlink::routing_id_t::from ("actor-b").to_bytes (), 1);
+          co_return zlink::submit_result_t::ok;
       });
-
-    // Build the leave command exactly as dispatch_actor_commit_request's
-    // finalize branch does, and submit it through the production sender.
-    const auto leave_command =
-      spot_actor_leave_route_command_t{.transfer_id = "transfer-leave-notify",
-                                       .actor_node_rid = "actor-a",
-                                       .actor_type = "player",
-                                       .actor_id = "leave-notify-actor",
-                                       .actor_generation = 7,
-                                       .source_spot_id = "actor-a-entry",
-                                       .source_spot_generation = 7,
-                                       .target_spot_id = "spot-b-target",
-                                       .target_node_rid = "actor-b",
-                                       .target_node_generation = 1,
-                                       .target_authority_owner_generation = 5,
-                                       .target_owner_lease_generation = 9};
-    runtime::messaging::envelope_header_t leave_header;
-    leave_header.kind = runtime::messaging::message_kind_t::command;
-    leave_header.channel_name = "node";
-    leave_header.message_name = spot_actor_leave_route_command_t::packet_name;
-    auto leave_parts = runtime::messaging::envelope_codec_t{}.encode_parts (
-      leave_header, leave_command, serializers);
+    const runtime::protocol::actor_left_command_t leave_command{"leave-notify-actor", 7,
+                                                                "actor-a-entry", 7, 5};
+    const auto unmatched = std::make_shared<std::atomic_int> (0);
+    dispatch_options_access_t::set_observer_for_tests (
+      source_node->dispatch, [unmatched] (const message_flow_event_t &event) {
+          if (event.result == message_flow_result_t::failed
+              && event.detail_result == "source_leave_unmatched")
+              ++*unmatched;
+      });
+    const auto sender = zlink::routing_id_t::from ("actor-b").to_bytes ();
+    const auto deliver = [&] (runtime::protocol::actor_left_command_t value,
+                              std::uint64_t generation) {
+        source_spots.receive_actor_left (std::move (value), sender, generation).result ().value ();
+    };
+    auto stale = leave_command;
+    stale.previous_spot_generation = 6;
+    deliver (stale, 1);
+    stale.previous_spot_generation = 0;
+    deliver (stale, 1);
+    stale = leave_command;
+    stale.current_authority_owner_generation = 6;
+    deliver (stale, 1);
+    deliver (leave_command, 0);
+    deliver (leave_command, 2);
+    acknowledge_delivery ();
+    if (leave_calls.load (std::memory_order_acquire) != 0 || unmatched->load () != 5)
+        return 7;
+    const auto leave_parts = [&] {
+        return runtime::messaging::message_parts_t (std::vector<zlink::message_t>{
+          zlink::message_t::from (runtime::protocol::encode_actor_left (leave_command))});
+    };
 
     auto sent = target_spots.send_actor_leave_notification (zlink::routing_id_t::from ("actor-a"),
-                                                            std::move (leave_parts));
+                                                            leave_parts ());
     const auto sent_result = finite_task_result (std::move (sent));
     if (!sent_result || !*sent_result || sent_result->value () != zlink::submit_result_t::ok)
         return 1;
@@ -395,30 +552,51 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     }
     if (leave_calls.load (std::memory_order_acquire) != 1)
         return 3;
+    auto draining = entry_spot->admitted_callbacks_terminal ();
+    if (draining.await_ready ())
+        return 10;
+
+    const auto expiry =
+      source_node->lane
+        .run ([&] { return source_node->pending_remote_source_cleanups.front ().leave_deadline; })
+        .get ();
+    source_spots.cleanup_expired_actor_admissions_at (expiry + std::chrono::milliseconds (1));
+    if (source_spots.next_management_activity_async ().result ().value ())
+        return 9;
+    const auto retained = source_node->lane
+                            .run ([&] {
+                                const auto &pending = source_node->pending_remote_source_cleanups;
+                                return pending.size () == 1 && pending.front ().leave_submitted
+                                       && !pending.front ().leave_completed;
+                            })
+                            .get ();
+    finish_leave.run ();
+    if (const auto drained = finite_task_result (std::move (draining)); !drained || !*drained)
+        return 11;
+    if (!retained)
+        return 8;
 
     // leave_completed is set from the queued callback's own completion
     // continuation, asynchronously; poll for it the same way.
     const auto completion_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
     bool completed = false;
     while (std::chrono::steady_clock::now () < completion_deadline) {
-        const auto found = std::find_if (
-          source_node->pending_remote_source_cleanups.begin (),
-          source_node->pending_remote_source_cleanups.end (),
-          [] (const auto &candidate) { return candidate.transfer_id == "transfer-leave-notify"; });
-        if (found != source_node->pending_remote_source_cleanups.end () && found->leave_completed) {
-            completed = true;
+        completed = source_node->lane
+                      .run ([&] {
+                          const auto &pending = source_node->pending_remote_source_cleanups;
+                          return pending.size () == 1 && pending.front ().leave_completed;
+                      })
+                      .get ();
+        if (completed)
             break;
-        }
         std::this_thread::yield ();
     }
     if (!completed)
         return 4;
 
     // A duplicate delivery of the same command must not re-invoke OnLeave.
-    auto duplicate_parts = runtime::messaging::envelope_codec_t{}.encode_parts (
-      leave_header, leave_command, serializers);
     auto duplicate_sent = target_spots.send_actor_leave_notification (
-      zlink::routing_id_t::from ("actor-a"), std::move (duplicate_parts));
+      zlink::routing_id_t::from ("actor-a"), leave_parts ());
     const auto duplicate_result = finite_task_result (std::move (duplicate_sent));
     if (!duplicate_result || !*duplicate_result)
         return 5;

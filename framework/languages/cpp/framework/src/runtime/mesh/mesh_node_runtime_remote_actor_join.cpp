@@ -925,7 +925,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   const actor_join_failed_t completion{source->completion_operation_id_high,
                                                        source->completion_operation_id_low,
                                                        unsettled_error};
-                  co_await spot.release_source_actor_leave_reservations (source->actor);
+                  co_await spot.discard_source_actor_leaves (source->actor);
                   auto delivery = spot.deliver_actor_join_completion (
                     source->actor, completion, source->source_spot, unsettled_message);
                   detail::observe_task_terminal (

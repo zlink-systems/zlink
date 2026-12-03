@@ -371,7 +371,17 @@ void erase_actor_route_unlocked (detail::spot_node_builder_state_t &state, const
     state.actor_generations.erase (key);
     state.actor_authority_fences.erase (key);
     state.native_actors.erase (key);
-    state.actor_transfer_coordinator->retire_remote_join_seal (key);
+    auto coordinator = state.actor_transfer_coordinator;
+    auto retirement = coordinator->retire_remote_join_seal_async (key);
+    // The coordinator's FIFO owns seal retirement. Keep that owner alive
+    // while unrelated work on this Spot lane continues.
+    detail::observe_task_terminal (
+      retirement, [coordinator = std::move (coordinator),
+                   monitoring = state.monitoring] (const result_t<void> &terminal) {
+          (void) coordinator;
+          if (!terminal && monitoring && monitoring->runtime_failures)
+              monitoring->runtime_failures->report_diagnostic (terminal.exception ());
+      });
 }
 
 void deactivate_actor_location (std::weak_ptr<detail::spot_node_builder_state_t> weak_state,
@@ -1091,7 +1101,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
                 return state->lane.run_task ([state, key, owner] {
                     const auto cleanup = std::ranges::find_if (
                       state->pending_remote_source_cleanups, [&] (const auto &entry) {
-                          return actor_key (entry.source_actor) == key
+                          return entry.close_completion && actor_key (entry.source_actor) == key
                                  && entry.source_fence.object_generation == owner.object_generation
                                  && entry.source_fence.authority_owner_generation
                                       < owner.authority_owner_generation;
@@ -1119,6 +1129,13 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         };
         co_await state->lane.run_task (verify_target);
 
+        const auto prior_spot_generation = co_await self.resolve_spot_generation (
+          zlink::routing_id_t::from (recovery->source_node_routing_id),
+          spot_id_t (recovery->source_spot_id));
+        if (!prior_spot_generation || *prior_spot_generation == 0)
+            throw framework_exception_t (
+              framework_error_kind_t::unavailable,
+              "Actor Join recovery could not resolve the previous Spot generation");
         spot_node_builder_state_t::actor_join_relocation_recovery_t prepared{
           handoff,
           spot_id_t (recovery->source_spot_id),
@@ -1128,7 +1145,9 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
           admission->source_actor,
           recovery->operation.high,
           recovery->operation.low,
-          std::move (recovery->reply)};
+          std::move (recovery->reply),
+          *prior_spot_generation,
+          deadline};
         frozen.pending_application.erase (recovery_record);
         if (!co_await coordinator->begin_commit_async (
               handoff, admission->source_actor, admission->target_spot_id, deadline, cancellation))
@@ -1543,6 +1562,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         actor_ref_t source_actor;
         actor_ref_t actor;
         spot_id_t source_spot_id;
+        std::uint64_t source_spot_generation;
         spot_id_t target_spot_id;
         std::uint64_t target_node_generation = 0;
         std::uint64_t target_authority_owner_generation = 0;
@@ -1550,6 +1570,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         std::uint64_t operation_high = 0;
         std::uint64_t operation_low = 0;
         std::vector<std::uint8_t> reply;
+        std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<spot_context_state_t> target_context;
         std::shared_ptr<void> actor_instance;
         detail::spot_actor_admission_callbacks_t admission;
@@ -1589,13 +1610,13 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                            ::zlink::framework::detail::actor_ref_access_t::make (
                              node_rid_t::from_string (target.node_id), type->second, target.key,
                              target.object_generation),
-                           recovery->second.source_spot_id, recovery->second.target_spot_id,
-                           recovery->second.target_node_generation,
+                           recovery->second.source_spot_id, recovery->second.source_spot_generation,
+                           recovery->second.target_spot_id, recovery->second.target_node_generation,
                            target.authority_owner_generation, 0,
                            recovery->second.completion_operation_id_high,
                            recovery->second.completion_operation_id_low,
-                           recovery->second.admission_reply, context->second._state,
-                           instance->second, admission->second});
+                           recovery->second.admission_reply, recovery->second.deadline,
+                           context->second._state, instance->second, admission->second});
                     }
                     continue;
                 }
@@ -1752,105 +1773,10 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 delivery_scope->settle (std::move (failed), fail_commit);
             };
             auto finish_join = [node, completion_record, delivery_scope, fail_join, fail_commit,
-                                actor_join_dispatch_open] (result_t<void> joined) mutable {
+                                actor_join_dispatch_open] (result_t<void> joined,
+                                                           std::optional<message_t> reply) mutable {
                 auto &completion = *completion_record;
                 auto runtime = spot_node_runtime_t (node);
-                std::optional<message_t> reply;
-                auto report_source_leave_failure = [node, completion_record] (auto &&build_error) {
-                    detail::message_flow_tracer_t (node->dispatch)
-                      .trace (
-                        message_flow_outcome_t::completed, message_flow_result_t::failed, [&] {
-                            return message_flow_event_t{
-                              .outcome = message_flow_outcome_t::completed,
-                              .surface = dispatch_error_surface_t::spot_actor,
-                              .message_kind = dispatch_message_kind_t::control,
-                              .packet_name = detail::spot_actor_leave_route_command_t::packet_name,
-                              .correlation_id = completion_record->handoff_id,
-                              .spot_id = std::string (completion_record->source_spot_id),
-                              .actor_id =
-                                std::string (completion_record->source_actor.actor_id ().value ()),
-                              .exception = build_error (),
-                              .result = message_flow_result_t::failed};
-                        });
-                };
-                if (joined) {
-                    try {
-                        auto *serializers = node->lane
-                                              .run ([&] {
-                                                  return node->channel_runtime
-                                                           ? node->channel_runtime->serializers
-                                                           : nullptr;
-                                              })
-                                              .get ();
-                        if (serializers == nullptr) {
-                            throw framework_exception_t (
-                              framework_error_kind_t::protocol_error,
-                              "Actor Join completion serializer registry is unavailable");
-                        }
-                        try {
-                            runtime::messaging::envelope_header_t leave_header;
-                            leave_header.kind = runtime::messaging::message_kind_t::command;
-                            leave_header.channel_name =
-                              detail::spot_actor_leave_route_command_t::channel_name;
-                            leave_header.message_name =
-                              detail::spot_actor_leave_route_command_t::packet_name;
-                            auto leave_parts = runtime::messaging::envelope_codec_t{}.encode_parts (
-                              leave_header,
-                              detail::spot_actor_leave_route_command_t{
-                                .transfer_id = completion.handoff_id,
-                                .actor_node_rid =
-                                  std::string (completion.source_actor.node_rid ().value ()),
-                                .actor_type = std::string (
-                                  ::zlink::framework::detail::actor_ref_access_t::actor_type (
-                                    completion.source_actor)),
-                                .actor_id =
-                                  std::string (completion.source_actor.actor_id ().value ()),
-                                .actor_generation = completion.source_actor.object_generation (),
-                                .source_spot_id = std::string (completion.source_spot_id),
-                                .source_spot_generation = 0,
-                                .target_spot_id = std::string (completion.target_spot_id),
-                                .target_node_rid =
-                                  std::string (completion.actor.node_rid ().value ()),
-                                .target_node_generation = completion.target_node_generation,
-                                .target_authority_owner_generation =
-                                  completion.target_authority_owner_generation,
-                                .target_owner_lease_generation =
-                                  completion.target_owner_lease_generation},
-                              *serializers);
-                            auto notification = std::make_shared<task_t<zlink::submit_result_t>> (
-                              runtime.send_actor_leave_notification (
-                                zlink::routing_id_t::from (
-                                  std::string (completion.source_actor.node_rid ().value ())),
-                                std::move (leave_parts)));
-                            detail::observe_task_completion (
-                              *notification, [notification, report_source_leave_failure] (
-                                               const result_t<zlink::submit_result_t> &submitted) {
-                                  if (submitted && submitted.value () == zlink::submit_result_t::ok)
-                                      return;
-                                  report_source_leave_failure ([&] {
-                                      if (!submitted && submitted.error ())
-                                          return std::make_exception_ptr (*submitted.error ());
-                                      return std::make_exception_ptr (framework_exception_t (
-                                        submitted
-                                          ? runtime::messaging::map_submit_result_error_kind (
-                                              submitted.value ())
-                                          : submitted.error_kind (),
-                                        "source Actor leave submission failed"));
-                                  });
-                              });
-                        }
-                        catch (...) {
-                            report_source_leave_failure ([] { return std::current_exception (); });
-                        }
-                        if (!completion.reply.empty ()) {
-                            reply = message_t::from_raw (
-                              zlink::message_t::from (std::move (completion.reply)), serializers);
-                        }
-                    }
-                    catch (...) {
-                        joined = detail::current_exception_result<void> ();
-                    }
-                }
                 const auto actor = completion.actor;
                 actor_join_completion_t outcome =
                   joined
@@ -1969,16 +1895,87 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 }
             };
             // The location is committed: a callback failure is only reported.
-            auto finish_join_callback = [finish_join, fail_join, report_join_failure] (
+            auto finish_join_callback = [node, completion_record, finish_join, fail_join,
+                                         report_join_failure] (
                                           result_t<void> callback_result) mutable {
                 if (!callback_result)
                     report_join_failure (callback_result);
-                try {
-                    finish_join (result_t<void>::success ());
-                }
-                catch (...) {
-                    fail_join (detail::current_exception_result<void> ());
-                }
+                auto pending = [] (auto node, auto completion_record, auto finish_join,
+                                   auto fail_join) -> task_t<void> {
+                    const auto &completion = *completion_record;
+                    std::optional<message_t> reply;
+                    auto joined = result_t<void>::success ();
+                    try {
+                        auto *serializers = co_await node->lane.run_task ([&] {
+                            return node->channel_runtime ? node->channel_runtime->serializers
+                                                         : nullptr;
+                        });
+                        if (!serializers)
+                            throw framework_exception_t (
+                              framework_error_kind_t::protocol_error,
+                              "Actor Join completion serializer registry is unavailable");
+                        if (!completion.reply.empty ())
+                            reply = message_t::from_raw (zlink::message_t::from (completion.reply),
+                                                         serializers);
+                    }
+                    catch (...) {
+                        joined = detail::current_exception_result<void> ();
+                    }
+                    auto report_source_leave_failure = [node,
+                                                        completion_record] (auto &&build_error) {
+                        detail::message_flow_tracer_t (node->dispatch)
+                          .trace (message_flow_outcome_t::completed, message_flow_result_t::failed,
+                                  [&] {
+                                      return message_flow_event_t{
+                                        .outcome = message_flow_outcome_t::completed,
+                                        .surface = dispatch_error_surface_t::spot_actor,
+                                        .message_kind = dispatch_message_kind_t::control,
+                                        .packet_name = "__zlink.spot.actor.leave",
+                                        .correlation_id = completion_record->handoff_id,
+                                        .spot_id = std::string (completion_record->source_spot_id),
+                                        .actor_id = std::string (
+                                          completion_record->source_actor.actor_id ().value ()),
+                                        .exception = build_error (),
+                                        .result = message_flow_result_t::failed};
+                                  });
+                    };
+                    if (joined) {
+                        try {
+                            auto leave_parts = std::vector<zlink::message_t>{
+                              zlink::message_t::from (runtime::protocol::encode_actor_left (
+                                {std::string (completion.source_actor.actor_id ().value ()),
+                                 completion.source_actor.object_generation (),
+                                 std::string (completion.source_spot_id),
+                                 completion.source_spot_generation,
+                                 completion.target_authority_owner_generation}))};
+                            const auto submitted = co_await runtime::observe_until (
+                              spot_node_runtime_t (node).send_actor_leave_notification (
+                                zlink::routing_id_t::from (
+                                  std::string (completion.source_actor.node_rid ().value ())),
+                                runtime::messaging::message_parts_t (std::move (leave_parts))),
+                              completion.deadline);
+                            const auto status = submitted.value ();
+                            if (status != zlink::submit_result_t::ok)
+                                throw framework_exception_t (
+                                  runtime::messaging::map_submit_result_error_kind (status),
+                                  "source Actor leave submission failed");
+                        }
+                        catch (...) {
+                            report_source_leave_failure ([] { return std::current_exception (); });
+                        }
+                    }
+                    try {
+                        finish_join (std::move (joined), std::move (reply));
+                    }
+                    catch (...) {
+                        fail_join (detail::current_exception_result<void> ());
+                    }
+                }(node, completion_record, finish_join, fail_join);
+                detail::observe_task_completion (
+                  pending, [fail_join] (const result_t<void> &result) mutable {
+                      if (!result)
+                          fail_join (result);
+                  });
             };
             if (completion.admission.on_actor_joined) {
                 auto context = completion.target_context;
@@ -1999,7 +1996,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                 }
                 return;
             }
-            finish_join (result_t<void>::success ());
+            finish_join_callback (result_t<void>::success ());
         };
         try {
             complete_join ();

@@ -469,31 +469,40 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
             authority->publish (source_ref, target_ref, {"entry-return-next-owner", 1}, {},
                                 transfer_id, 0, {});
             node->relocation_authority = authority;
-            const auto cleanup_boundary = std::chrono::steady_clock::now ();
-            node->pending_remote_source_cleanups.push_back (
-              detail::spot_node_builder_state_t::pending_remote_source_cleanup_t{
-                .source_actor = actor_ref,
-                .transfer_id = transfer_id,
-                .source_spot_id = source_id,
-                .source_spot_generation = source->object_generation,
-                .target_spot_id = target_id,
-                .target_identity = {target_fence.target_node_routing_id,
-                                    target_fence.target_node_generation,
-                                    {},
-                                    target_fence.owner_lease_generation},
-                .not_before = cleanup_boundary,
-                .leave_deadline = cleanup_boundary + node->message_follow_duration});
-            if (mode == leave_mode_t::notification_missing) {
-                // One other membership remains on the source Spot.
+            const auto source_fence = runtime::protocol::actor_route_fence_t{
+              source_ref.key,
+              source_ref.object_generation,
+              zlink::routing_id_t::from (local_node_name).to_bytes (),
+              source->object_generation,
+              source_ref.authority_owner_generation,
+              1};
+            const auto target_actor = detail::actor_ref_access_t::make (
+              node_rid_t::from_string (target_ref.node_id), "returning-actor", source_ref.key,
+              target_ref.object_generation);
+            if (mode == leave_mode_t::notification_missing)
                 source->actor_count = 2;
+            spot_runtime
+              .complete_remote_actor_transfer (
+                actor_ref, target_actor,
+                {node_rid_t::from_string (target_ref.node_id), target_id, {}}, source_fence,
+                {target_fence.target_node_routing_id,
+                 target_fence.target_node_generation,
+                 {},
+                 target_fence.owner_lease_generation},
+                target_fence.authority_owner_generation, transfer_id)
+              .result ()
+              .value ();
+            test.require (!node->actor_instances.contains (key),
+                          "target commit must retire the local Actor before leave delivery");
+            if (mode == leave_mode_t::notification_missing) {
                 const auto deadline = node->pending_remote_source_cleanups.front ().leave_deadline;
                 spot_runtime.cleanup_expired_actor_admissions_at (deadline);
                 spot_runtime.cleanup_expired_actor_admissions_at (deadline);
                 test.require (!node->actor_instances.contains (key)
                                 && node->pending_remote_source_cleanups.empty (),
-                              "expired source cleanup must retire the local Actor");
+                              "expired leave notification must release its retained callback");
                 test.require (source->actor_count == 1,
-                              "expired source cleanup must release one source Spot membership");
+                              "target commit must release one source Spot membership");
                 test.require (leave_callbacks.load (std::memory_order_acquire) == 0,
                               "missing leave notification must not invoke OnLeave");
                 spot_runtime.request_stop ();
@@ -526,20 +535,22 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
                 if (sweep_before_cancel) {
                     spot_runtime.cleanup_expired_actor_admissions_at (
                       node->pending_remote_source_cleanups.front ().leave_deadline);
-                    test.require (node->actor_instances.contains (key)
+                    test.require (!node->actor_instances.contains (key)
                                     && node->pending_remote_source_cleanups.size () == 1,
-                                  "sweep removed the source before the submitted leave settled");
+                                  "submitted leave must retain its callback independently of "
+                                  "source registration");
                 }
                 source->serial_queue->cancel_pending ();
                 (*blocker) ([] {});
                 source->serial_queue->drain ();
             }
-            test.require (submitted && !node->pending_remote_source_cleanups.empty ()
-                            && node->pending_remote_source_cleanups.front ().leave_completed,
-                          cancel_source
-                            ? "source leave canceled before activation must finish retirement"
-                            : "source leave declined before activation must finish retirement");
-            spot_runtime.cleanup_expired_actor_admissions_at (cleanup_boundary);
+            test.require (
+              submitted && !node->pending_remote_source_cleanups.empty ()
+                && node->pending_remote_source_cleanups.front ().leave_completed,
+              cancel_source
+                ? "source leave canceled before activation must settle the notification"
+                : "source leave declined before activation must settle the notification");
+            spot_runtime.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ());
             zlink::framework::test::acknowledge_delivery ();
             const auto leave_records = leave_logs->snapshot ();
             test.require (
@@ -568,17 +579,17 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
                           "source leave failure must retain its transfer correlation");
             test.require (diagnostics->borrowed_context == 0,
                           "source leave failure retained an invalid diagnostic context");
-            test.require (!node->actor_instances.contains (key)
-                            && node->pending_remote_source_cleanups.empty ()
-                            && leave_callbacks.load (std::memory_order_acquire) == 0
-                            && diagnostics->failed == 1,
-                          "terminal source leave failure must remove registry and diagnose once");
+            test.require (
+              !node->actor_instances.contains (key) && node->pending_remote_source_cleanups.empty ()
+                && leave_callbacks.load (std::memory_order_acquire) == 0
+                && diagnostics->failed == 1,
+              "terminal source leave failure must release the notification and diagnose once");
             spot_runtime
               .submit_remote_actor_leave_async (transfer_id, actor_ref, source_id,
                                                 source->object_generation, target_id, target_fence)
               .result ()
               .value ();
-            spot_runtime.cleanup_expired_actor_admissions_at (cleanup_boundary);
+            spot_runtime.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ());
             zlink::framework::test::acknowledge_delivery ();
             test.require (leave_callbacks.load (std::memory_order_acquire) == 0
                             && diagnostics->failed == 1,

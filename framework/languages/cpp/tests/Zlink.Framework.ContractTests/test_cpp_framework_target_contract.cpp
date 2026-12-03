@@ -743,7 +743,7 @@ int main ()
         && duplicate_target_finalize == std::string::npos
         && source_finalizer.find ("request_actor_join_spot_route") == std::string::npos
         && source_finalizer.find ("send_to_spot (") == std::string::npos
-        && spot_route_packets_hpp.find ("__zlink.spot.actor.leave") != std::string::npos
+        && spot_route_dispatcher.find ("protocol::encode_actor_left") != std::string::npos
         && spot_route_dispatcher.find ("send_actor_leave_notification (") != std::string::npos
         && mesh_node_runtime.find ("completion_request") == std::string::npos
         && spot_runtime.find ("poll_deferred_actor_join_completions") == std::string::npos
@@ -1135,6 +1135,11 @@ int main ()
         && public_host_runtime.find ("measured_at + *read->admission_lifetime") != std::string::npos
         && public_host_runtime.find ("_spot_route_fences") == std::string::npos,
       "CPP-ROUTE-002", "direct-store Spot route fence is cached outside the Location Store");
+
+    gate.require (spot_route_packets.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && spot_route_packets_hpp.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && spot_route_dispatcher.find ("__zlink.spot.actor.leave") == std::string::npos,
+                  "CPP-ROUTE-003", "ActorLeft must use infrastructure command 29 only");
 
     /* CPP-OBS-001 — Instance Spot activation must not allocate its trace DTO
      * or correlation strings while message-flow diagnostics are off. */

@@ -13,6 +13,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
+#include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -326,10 +327,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
 
     const auto join_timeout = 5s;
     actor_cutover_probe_t::reset ();
-    if (cancel_source_delay) {
-        actor_cutover_probe_t::source_leave_gate->complete (result_t<void>::success ());
+    if (cancel_source_delay)
         actor_cutover_probe_t::target_completion_gate->complete (result_t<void>::success ());
-    }
     serializer_registry_t serializers;
     const auto core_context = std::make_shared<zlink::context_t> ();
     const auto make_state = [&] (const std::string &rid, bool target) {
@@ -554,6 +553,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     auto location_provider = location_services.build_provider ();
     source_spots.bind_service_provider (location_provider);
     target_spots.bind_service_provider (location_provider);
+    target_spots.bind_spot_location_resolver (
+      std::make_shared<runtime::store_location_resolvers_t> (*locations));
     source_spots.bind_relocation_store (relocations);
     source_spots.bind_relocation_authority (source_authority);
     target_spots.bind_relocation_store (relocations);
@@ -790,25 +791,19 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     std::atomic_bool stop_dispatch{false};
     source_spots.set_route_client (route_client_t{});
     target_spots.set_route_client (route_client_t{});
-    // OnLeave travels node-level (the source Entry Spot is fixed to node
-    // lifecycle and is never published into mesh spot routing), mirroring
-    // how production (app_framework_assembly.cpp) wires actor_leave_notification_sender to
-    // application_mesh->send_to_node.
     target_spots.on_actor_leave_notification (
       [&target] (const zlink::routing_id_t &node_rid,
                  std::vector<zlink::message_t> parts) -> task_t<zlink::submit_result_t> {
-          co_return co_await target.send_to_node (node_rid, parts);
+          if (parts.size () != 1)
+              co_return zlink::submit_result_t::invalid_argument;
+          const auto submitted = co_await target.native_node ().transport ().send_actor_left (
+            node_rid.to_bytes (), parts.front ().to_bytes ());
+          co_return submitted ? zlink::submit_result_t::ok : zlink::submit_result_t::not_connected;
       });
     auto source_provider = location_provider;
     auto target_provider = location_provider;
-    auto source_shared = std::shared_ptr<mesh_node_runtime_t> (&source, [] (auto *) {});
-    struct early_leave_observation_t
-    {
-        std::uint64_t active_callbacks = 0;
-        bool retained_active = false;
-        std::shared_ptr<task_completion_source_t<void>> released;
-    };
-    task_completion_source_t<early_leave_observation_t> early_leave;
+    const auto previous_spot_id = spot_id_t (source_native_spot.spot_id ());
+    task_completion_source_t<bool> early_leave;
     auto early_leave_ready = early_leave.task ();
     const auto dispatch_source = [&] {
         while (!stop_dispatch.load (std::memory_order_acquire)) {
@@ -816,68 +811,41 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
               .dispatch_ready ([&] (const host::ready_record_t &owner,
                                     const host::receive_record_t &record,
                                     std::vector<zlink::message_t> parts, auto permit) {
-                  if (!cancel_source_delay) {
-                      (void) source_spots.dispatch_mesh_record (
-                        owner, record, parts,
-                        runtime::decode_mesh_record_header (record, parts, false).value (),
-                        source_provider, serializers, {}, nullptr,
-                        runtime::handler_entry_t (record.before_application_handler,
-                                                  std::move (permit)));
-                      return;
-                  }
-                  // Match the hosted dispatcher admission/terminal ownership. The
-                  // early Leave transfers this terminal into its actual reservation.
-                  source.application_work_enqueued ();
-                  source.application_work_started ();
-                  if (record.retain_mailbox_reservation)
-                      record.retain_mailbox_reservation ();
-                  auto terminal = std::make_shared<runtime::application_dispatch_terminal_owner_t> (
-                    source_shared, record.complete_stateful_dispatch,
-                    record.release_mailbox_reservation);
-                  auto released = make_task_completion_source<void> ();
-                  bool deferred = false;
                   (void) source_spots.dispatch_mesh_record (
                     owner, record, parts,
                     runtime::decode_mesh_record_header (record, parts, false).value (),
-                    source_provider, serializers,
-                    [terminal, released] {
-                        terminal->settle ();
-                        released->complete (result_t<void>::success ());
-                    },
-                    &deferred,
+                    source_provider, serializers, {}, nullptr,
                     runtime::handler_entry_t (record.before_application_handler,
                                               std::move (permit)));
-                  if (!deferred)
-                      terminal->settle ();
-                  const auto retained =
-                    source_state->spot_state->lane
-                      .run ([&] {
-                          const auto &pending =
-                            source_state->spot_state->pending_remote_actor_leaves;
-                          return pending.size () == 1 && pending.front ().transfer_owner_reservation
-                                 && source_transfers->phase (actor_key)
-                                      == actor_move_phase_t::source_remote;
-                      })
-                      .get ();
-                  if (retained) {
-                      // The Join cleanup also counts as active work. Observe
-                      // the transferred Leave's own terminal while it is held.
-                      const auto active_callbacks = source.active_application_callbacks ();
-                      const bool retained_active =
-                        deferred && active_callbacks > 0 && !released->task ().await_ready ();
-                      if (!source_settlement->leave_accepted.exchange (true,
-                                                                       std::memory_order_acq_rel)) {
-                          early_leave.complete (result_t<early_leave_observation_t>::success (
-                            {active_callbacks, retained_active, std::move (released)}));
-                      }
-                  }
               })
               .result ()
               .value ();
             if (cancel_source_delay) {
-                // The production receive loop advances this same management
-                // owner after a dispatch turn; it returns abandoned early Leave
-                // reservations only after their canonical source move closes.
+                // Command 29 reaches the infrastructure receiver and queues its
+                // membership record without acquiring an application reservation.
+                const auto deferred =
+                  source_state->spot_state->lane
+                    .run ([&] {
+                        const auto &pending = source_state->spot_state->pending_remote_actor_leaves;
+                        return pending.size () == 1
+                               && pending.front ().target_fence.owner_lease_generation == 0
+                               && pending.front ().source_actor.actor_id () == actor.actor_id ()
+                               && pending.front ().source_actor.object_generation ()
+                                    == actor.object_generation ()
+                               && pending.front ().source_spot_id == previous_spot_id
+                               && source_transfers->phase (actor_key)
+                                    == actor_move_phase_t::source_remote;
+                    })
+                    .get ();
+                if (deferred) {
+                    // dispatch_ready returned the infrastructure claim before publishing the
+                    // source settlement that can make this membership callback runnable.
+                    const auto callback_started =
+                      actor_cutover_probe_t::source_leave_started->task ().await_ready ();
+                    if (!source_settlement->leave_accepted.exchange (true,
+                                                                     std::memory_order_acq_rel))
+                        early_leave.complete (result_t<bool>::success (!callback_started));
+                }
                 source_spots.advance_management_async (false).result ().value ();
                 if (!stop_dispatch.load (std::memory_order_acquire))
                     (void) source.native_node ().wait_for_dispatch_activity (
@@ -976,12 +944,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             result = result_t<actor_join_reply_t>::success (std::move (reply));
         }
         if (cancel_source_delay)
-            early_leave.complete (result_t<early_leave_observation_t>::success ({}));
+            early_leave.complete (result_t<bool>::success (false));
         return result;
     });
     if (cancel_source_delay) {
-        const auto leave = early_leave_ready.result ().value ();
-        const bool retained_active = leave.retained_active;
+        const bool leave_deferred = early_leave_ready.result ().value ();
         if (stopped_management) {
             // The source decision is held while its real management producers
             // stop. Only the canonical source terminal can return this Leave.
@@ -993,16 +960,24 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
           unknown_at_teardown
             ? !joined_result && joined_result.error_kind () == framework_error_kind_t::unavailable
             : static_cast<bool> (joined_result);
-        if (expected_terminal && !unknown_at_teardown && leave.released) {
-            // The lifecycle queue can take ownership of the Leave before its
-            // callback starts. Observe both events before sampling their state.
-            const auto observation_deadline = std::chrono::steady_clock::now () + join_timeout;
-            (void) leave.released->task ().result_for (join_timeout);
-            (void) actor_cutover_probe_t::source_leave_started->task ().result_for (
-              std::max (0ms, std::chrono::ceil<std::chrono::milliseconds> (
-                              observation_deadline - std::chrono::steady_clock::now ())));
+        const auto retained_leave = [&] {
+            return source_state->spot_state->lane
+              .run ([&] {
+                  return std::ranges::any_of (
+                    source_state->spot_state->pending_remote_source_cleanups,
+                    [&] (const auto &entry) {
+                        return entry.source_actor.actor_id () == actor.actor_id ()
+                               && entry.leave_submitted && !entry.leave_completed;
+                    });
+              })
+              .get ();
+        };
+        bool leave_held = false;
+        if (expected_terminal && !unknown_at_teardown) {
+            const auto started =
+              actor_cutover_probe_t::source_leave_started->task ().result_for (join_timeout);
+            leave_held = started && *started && retained_leave ();
         }
-        const bool leave_released = leave.released && leave.released->task ().await_ready ();
         const auto active = source.active_application_callbacks ();
         const auto queued = source.pending_application_callbacks ();
         const auto pending =
@@ -1034,8 +1009,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
                   return packet.is_request && packet.packet_name == backlog_probe_name;
               });
         }
-        const bool dispatch_drained = active == 0 && queued == 0 && pending == 0 && leave_released
-                                      && !transfer_reserved && dispatch_closed;
+        const bool dispatch_drained =
+          active == 0 && queued == 0 && pending == 0 && !transfer_reserved && dispatch_closed;
         if (!dispatch_drained) {
             // Release the failed fixture's reservation so teardown can finish.
             source_transfers->cancel_move (actor_key);
@@ -1044,6 +1019,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         }
         bound_delivery_gate->complete (result_t<void>::success ());
         actor_cutover_probe_t::source_leave_gate->complete (result_t<void>::success ());
+        const auto leave_release_deadline = std::chrono::steady_clock::now () + join_timeout;
+        while (leave_held && retained_leave ()
+               && std::chrono::steady_clock::now () < leave_release_deadline)
+            std::this_thread::yield ();
+        const auto leave_released = !retained_leave ();
         actor_cutover_probe_t::target_completion_gate->complete (result_t<void>::success ());
         source.stop ();
         // Read the fixture repository directly so its assertion does not count as runtime work.
@@ -1051,13 +1031,10 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
           authority_at_deadline && read_actor_store_version () == authority_at_deadline;
         target.stop ();
         const auto store_calls = source_settlement->store_calls.load ();
-        const bool retained_active_required = !unknown_at_teardown;
         std::cerr << "Source mesh cancellation joined=" << static_cast<bool> (joined_result)
-                  << " retained-active=" << retained_active
-                  << " retained-active-required=" << retained_active_required
-                  << " active-at-early-leave=" << leave.active_callbacks << " active=" << active
+                  << " early-leave-deferred=" << leave_deferred << " leave-held=" << leave_held
+                  << " leave-released=" << leave_released << " active=" << active
                   << " queued=" << queued << " pending-leaves=" << pending
-                  << " leave-reservation-released=" << leave_released
                   << " transfer-reserved=" << transfer_reserved
                   << " unknown=" << unknown_at_teardown
                   << " stopped-management=" << stopped_management
@@ -1070,8 +1047,9 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
                   << " store-calls-at-stop-deadline=" << store_calls_at_deadline
                   << " store-calls-at-end=" << store_calls << " error="
                   << (joined_result.error () ? joined_result.error ()->what () : "none") << '\n';
-        return expected_terminal && (!retained_active_required || retained_active)
-               && dispatch_drained && leave_calls == (unknown_at_teardown ? 0 : 1)
+        return expected_terminal && leave_deferred && dispatch_drained && leave_released
+               && (unknown_at_teardown || leave_held)
+               && leave_calls == (unknown_at_teardown ? 0 : 1)
                && (!unknown_at_teardown
                    || (backlog_retained && authority_unchanged && relocation_failure_recorded
                        && store_calls == store_calls_at_deadline));

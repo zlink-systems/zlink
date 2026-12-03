@@ -320,6 +320,10 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
     const auto returned_source = zlink::framework::detail::actor_ref_access_t::make (
       zlink::framework::node_rid_t::from_string ("node-b"), "entry-relocation-test-actor",
       "returning-entry-actor", 1);
+    state->lane.run ([&] { state->actor_authority_fences.at (key).target_node_generation = 1; })
+      .get ();
+    test.require (runtime.adopt_committed_actor_relocation_authority (first_target, 1, 1),
+                  "fixture must publish the source node generation");
     const auto source_fence =
       state->lane.run ([&] { return state->actor_authority_fences.at (key); }).get ();
     const auto target_fence = zlink::framework::runtime::protocol::actor_route_fence_t{
@@ -372,36 +376,25 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
     auto prepared = runtime.consume_actor_join_recovery_async (
       returning_frozen, returning_target, prepare,
       std::chrono::steady_clock::now () + std::chrono::seconds (5), {});
-    test.require (!prepared.await_ready () && state->actor_instances.at (key) == old_instance
-                    && entry_relocation_test_actor_t::create_count == 1,
-                  "the Restore boundary must retain the source before its terminal");
-    if (delayed_source_completion)
+    test.require (entry_relocation_test_actor_t::create_count == 1,
+                  "both timing cases must start Restore with one prior Actor instance");
+    if (delayed_source_completion) {
+        runtime.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ());
+        test.require (!prepared.await_ready () && state->actor_instances.at (key) == old_instance
+                        && entry_relocation_test_actor_t::create_count == 1,
+                      "Restore must wait until the source observes the target commit");
         publish_source ();
-    const auto submit_leave = [&] {
-        return runtime
-          .submit_remote_actor_leave_async ("return-a-b", source_actor, entry_id, 1,
-                                            zlink::framework::spot_id_t ("spot-b"), target_fence)
-          .result ()
-          .value ();
-    };
-    test.require (static_cast<bool> (submit_leave ()), "source leave must be submitted");
-    entry_state
-      ->run_serial_task ("after-source-leave",
-                         [] () -> zlink::framework::task_t<void> { co_return; })
-      .result ()
-      .value ();
+    }
 
-    const auto cleanup = std::find_if (
-      state->pending_remote_source_cleanups.begin (), state->pending_remote_source_cleanups.end (),
-      [] (const auto &candidate) { return candidate.transfer_id == "return-a-b"; });
-    test.require (cleanup != state->pending_remote_source_cleanups.end ()
-                    && cleanup->leave_submitted && cleanup->leave_completed
-                    && !prepared.await_ready (),
-                  "Restore must still wait after OnLeave until the source sweep ends");
-    if (cleanup == state->pending_remote_source_cleanups.end ())
-        return;
-    const auto cleanup_at = cleanup->not_before;
-    runtime.cleanup_expired_actor_admissions_at (cleanup_at);
+    test.require (
+      !state->actor_instances.contains (key)
+        && std::ranges::any_of (state->pending_remote_source_cleanups,
+                                [&] (const auto &cleanup) {
+                                    return cleanup.transfer_id == "return-a-b"
+                                           && cleanup.source_instance == old_instance
+                                           && !cleanup.close_completion && !cleanup.leave_submitted;
+                                }),
+      "the confirmed target commit must retire the old Actor and retain its leave callback");
     const auto ready = !prepared.result ().value ();
     const auto returned =
       ready
@@ -411,9 +404,27 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
     test.require (returned && state->actor_instances.at (key) != old_instance
                     && entry_relocation_test_actor_t::create_count == 2
                     && entry_relocation_test_entry_spot_t::joined_count == 0
-                    && entry_relocation_test_entry_spot_t::leave_count == 1
+                    && entry_relocation_test_entry_spot_t::leave_count == 0,
+                  "Restore must install a fresh Actor before the old membership notification");
+
+    const auto submit_leave = [&] {
+        return runtime
+          .receive_actor_left ({"returning-entry-actor", 1, entry_id, 1, 3},
+                               target_fence.target_node_routing_id,
+                               target_fence.target_node_generation)
+          .result ();
+    };
+    test.require (static_cast<bool> (submit_leave ()), "source leave must be submitted");
+    entry_state
+      ->run_serial_task ("after-source-leave",
+                         [] () -> zlink::framework::task_t<void> { co_return; })
+      .result ()
+      .value ();
+    const auto cleanup_at = std::chrono::steady_clock::now ();
+    runtime.cleanup_expired_actor_admissions_at (cleanup_at);
+    test.require (entry_relocation_test_entry_spot_t::leave_count == 1
                     && state->pending_remote_source_cleanups.empty (),
-                  "Restore must install a fresh Actor once the source membership has retired");
+                  "the source must handle the old membership notification once");
     test.require (static_cast<bool> (submit_leave ()), "a late leave must settle once");
     zlink::framework::test::acknowledge_delivery ();
     const auto leave_records = leave_logs->snapshot ();

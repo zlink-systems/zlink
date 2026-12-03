@@ -1124,8 +1124,13 @@ void app_t::_apply_zlink_framework ()
                 const zlink::routing_id_t &target_node,
                 std::vector<zlink::message_t> parts) -> task_t<zlink::submit_result_t> {
                   const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
-                  co_return co_await application_mesh->native_node ().send_to_node (
-                    target_node, std::move (parts));
+                  if (parts.size () != 1)
+                      co_return zlink::submit_result_t::invalid_argument;
+                  const auto submitted =
+                    co_await application_mesh->native_node ().transport ().send_actor_left (
+                      target_node.to_bytes (), parts.front ().to_bytes ());
+                  co_return submitted ? zlink::submit_result_t::ok
+                                      : zlink::submit_result_t::not_connected;
               });
         }
     }

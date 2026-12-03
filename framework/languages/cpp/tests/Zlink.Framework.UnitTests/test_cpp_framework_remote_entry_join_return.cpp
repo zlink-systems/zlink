@@ -137,8 +137,15 @@ void verify_entry_return (previous_source_t previous_source)
                         co_await permit;
                         co_return co_await sender (rid, std::move (parts));
                     };
+                    auto notification = std::make_shared<fw::task_t<zlink::submit_result_t>> (
+                      submit (sender, rid, std::move (parts), resume_leave->task ()));
+                    fw::detail::observe_task_completion (
+                      *notification, [notification] (const auto &result) {
+                          EXPECT_TRUE (result && result.value () == zlink::submit_result_t::ok);
+                      });
                     leave_pending->complete (fw::result_t<void>::success ());
-                    return submit (sender, rid, std::move (parts), resume_leave->task ());
+                    return fw::task_t<zlink::submit_result_t> (
+                      fw::result_t<zlink::submit_result_t>::success (zlink::submit_result_t::ok));
                 };
           })
           .get ();
@@ -150,6 +157,7 @@ void verify_entry_return (previous_source_t previous_source)
     {
         std::lock_guard lock (evidence->mutex);
         ASSERT_EQ (evidence->completions.size (), 1u);
+        EXPECT_EQ (std::ranges::count (evidence->factory_nodes, first_rid), 1);
         const auto *outbound = std::get_if<fw::actor_join_accepted_t> (&evidence->completions[0]);
         ASSERT_NE (outbound, nullptr);
         ASSERT_EQ (outbound->actor.node_rid ().value (), second_rid);
@@ -170,21 +178,35 @@ void verify_entry_return (previous_source_t previous_source)
     } else {
         const auto sent = leave_pending->task ().result_for (wait_budget);
         ASSERT_TRUE (sent && *sent);
-        const auto source_cleanup_pending = [&] {
-            return state->lane
-              .run ([&] {
-                  return std::ranges::any_of (
-                    state->pending_remote_source_cleanups, [] (const auto &cleanup) {
-                        return cleanup.source_actor.actor_id ().value () == actor_id
-                               && !cleanup.leave_completed;
-                    });
+        const auto source_retired =
+          coordinator
+            ->wait_for_source_completion (
+              key,
+              [state] {
+                  return state->lane.run_task ([state] {
+                      const auto found = std::ranges::find_if (
+                        state->pending_remote_source_cleanups, [&] (const auto &entry) {
+                            return entry.source_actor.actor_id ().value () == actor_id;
+                        });
+                      return found == state->pending_remote_source_cleanups.end ()
+                               ? std::shared_ptr<fw::detail::lane_completion_waiter_t>{}
+                               : found->close_completion;
+                  });
               })
-              .get ();
-        };
-        const auto deadline = std::chrono::steady_clock::now () + wait_budget;
-        while (!source_cleanup_pending () && std::chrono::steady_clock::now () < deadline)
-            std::this_thread::sleep_for (std::chrono::milliseconds (1));
-        ASSERT_TRUE (source_cleanup_pending ());
+            .result_for (wait_budget);
+        ASSERT_TRUE (source_retired && *source_retired);
+        const auto previous_membership_retained =
+          state->lane
+            .run ([&] {
+                return !state->actor_instances.contains (key)
+                       && std::ranges::any_of (
+                         state->pending_remote_source_cleanups, [&] (const auto &entry) {
+                             return entry.source_actor.actor_id ().value () == actor_id
+                                    && !entry.leave_submitted && !entry.leave_completed;
+                         });
+            })
+            .get ();
+        ASSERT_TRUE (previous_membership_retained);
     }
 
     const auto requested =
@@ -221,8 +243,9 @@ void verify_entry_return (previous_source_t previous_source)
         std::lock_guard lock (evidence->mutex);
         if (!hold_source_slot)
             EXPECT_EQ (evidence->entry_left, 0);
-        EXPECT_EQ (std::ranges::count (evidence->factory_nodes, first_rid), 1)
-          << "target Actor was materialized during previous source cleanup";
+        if (hold_source_slot)
+            EXPECT_EQ (std::ranges::count (evidence->factory_nodes, first_rid), 1)
+              << "target Actor was materialized during previous source cleanup";
     }
 
     if (closing_target) {
@@ -234,7 +257,8 @@ void verify_entry_return (previous_source_t previous_source)
         ASSERT_TRUE (closed && *closed && closed->value ());
         EXPECT_EQ (coordinator->phase (key), fw::detail::actor_move_phase_t::source_remote);
     }
-    finish_previous.run ();
+    if (hold_source_slot)
+        finish_previous.run ();
     if (close_during_restore) {
         const auto slot = wire->slot_acquired.task ().result_for (wait_budget);
         ASSERT_TRUE (slot && *slot);
@@ -272,7 +296,13 @@ void verify_entry_return (previous_source_t previous_source)
     }
     if (!hold_source_slot) {
         std::lock_guard lock (evidence->mutex);
-        EXPECT_EQ (evidence->entry_left, 1);
+        EXPECT_EQ (evidence->entry_left, 0);
+    }
+    if (!hold_source_slot) {
+        finish_previous.run ();
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                 [&] { return evidence->entry_left == 1; }));
     }
     EXPECT_EQ (wire->replies.load (), 1);
     EXPECT_EQ (wire->approvals.load (), 1);
@@ -290,7 +320,7 @@ TEST (RemoteEntryJoinReturn, ApprovesBeforePreviousSourceCleanupAndRestoresAfter
     verify_entry_return (previous_source_t::held_slot);
 }
 
-TEST (RemoteEntryJoinReturn, WaitsForActualOutboundLeaveAndTeardown)
+TEST (RemoteEntryJoinReturn, RestoresBeforePriorMembershipLeaveDelivery)
 {
     verify_entry_return (previous_source_t::outbound_leave);
 }

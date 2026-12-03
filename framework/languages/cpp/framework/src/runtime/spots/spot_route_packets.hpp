@@ -88,25 +88,6 @@ struct spot_actor_commit_route_request_t
     bool finalize = false;
 };
 
-struct spot_actor_leave_route_command_t
-{
-    static constexpr const char *channel_name = "node";
-    static constexpr const char *packet_name = "__zlink.spot.actor.leave";
-
-    std::string transfer_id;
-    std::string actor_node_rid;
-    std::string actor_type;
-    std::string actor_id;
-    std::uint64_t actor_generation = 0;
-    std::string source_spot_id;
-    std::uint64_t source_spot_generation = 0;
-    std::string target_spot_id;
-    std::string target_node_rid;
-    std::uint64_t target_node_generation = 0;
-    std::uint64_t target_authority_owner_generation = 0;
-    std::uint64_t target_owner_lease_generation = 0;
-};
-
 /* Advertised inbound chunk-size cap (bytes) this node offers for
  * direct-transfer relocation payloads bound for actors admitted through
  * spot_actor_join_route_reply_t. */
@@ -195,8 +176,6 @@ void to_json (nlohmann::json &json, const spot_actor_handoff_packet_t &value);
 void from_json (const nlohmann::json &json, spot_actor_handoff_packet_t &value);
 void to_json (nlohmann::json &json, const spot_actor_commit_route_request_t &value);
 void from_json (const nlohmann::json &json, spot_actor_commit_route_request_t &value);
-void to_json (nlohmann::json &json, const spot_actor_leave_route_command_t &value);
-void from_json (const nlohmann::json &json, spot_actor_leave_route_command_t &value);
 void to_json (nlohmann::json &json, const spot_actor_join_route_reply_t &value);
 void from_json (const nlohmann::json &json, spot_actor_join_route_reply_t &value);
 void to_json (nlohmann::json &json, const spot_actor_packet_route_request_t &value);
@@ -282,11 +261,6 @@ struct service_packet_codec_t<spot_actor_handoff_packet_t>
 template <>
 struct service_packet_codec_t<spot_actor_commit_route_request_t>
     : spot_service_packet_codec_t<spot_actor_commit_route_request_t>
-{
-};
-template <>
-struct service_packet_codec_t<spot_actor_leave_route_command_t>
-    : spot_service_packet_codec_t<spot_actor_leave_route_command_t>
 {
 };
 template <>

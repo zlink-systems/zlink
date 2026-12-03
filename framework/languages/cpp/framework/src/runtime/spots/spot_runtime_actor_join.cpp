@@ -466,6 +466,9 @@ void erase_retired_actor_route_on_lane (detail::spot_node_builder_state_t &state
     if (!state.actor_authority_fences.contains (key) && !retained_follow_route && same_route
         && (current_generation == state.actor_generations.end ()
             || current_generation->second == entry.target_generation)) {
+        if (const auto spot = state.actor_spot_ids.find (key);
+            spot != state.actor_spot_ids.end () && spot->second == entry.target_route.spot_id)
+            state.actor_spot_ids.erase (spot);
         state.actor_routes.erase (key);
         state.native_actors.erase (key);
     }
@@ -1227,7 +1230,7 @@ spot_node_runtime_t::replay_actor_handoff_until_move_closed_async (actor_ref_t a
     co_await replay_actor_handoff_core (actor_ref);
 }
 
-task_t<std::size_t> spot_node_runtime_t::settle_abandoned_actor_leave_reservations_async (
+task_t<std::size_t> spot_node_runtime_t::sweep_abandoned_actor_leaves_async (
   std::function<void ()> after_coordinator_snapshot)
 {
     struct pending_leave_identity_t
@@ -1259,64 +1262,30 @@ task_t<std::size_t> spot_node_runtime_t::settle_abandoned_actor_leave_reservatio
     std::ranges::sort (identities, {}, identity_key);
     if (after_coordinator_snapshot)
         after_coordinator_snapshot ();
-    auto sweep = co_await state->lane.run_task ([state, &identities, identity_key] {
-        std::pair<std::size_t, std::vector<std::function<void ()>>> result;
-        result.second.reserve (identities.size ());
-        for (auto found = state->pending_remote_actor_leaves.begin ();
-             found != state->pending_remote_actor_leaves.end ();) {
-            const auto key = actor_key (found->source_actor);
+    co_return co_await state->lane.run_task ([state, &identities, identity_key] {
+        return std::erase_if (state->pending_remote_actor_leaves, [&] (const auto &entry) {
+            const auto key = actor_key (entry.source_actor);
             const auto candidates = std::ranges::equal_range (
-              identities, std::pair<std::string_view, std::string_view>{key, found->transfer_id},
-              {}, identity_key);
-            const bool in_snapshot = std::ranges::any_of (candidates, [&] (const auto &identity) {
-                return identity.key == key && identity.transfer_id == found->transfer_id
-                       && identity.source_generation == found->source_actor.object_generation ()
-                       && identity.source_spot_id == found->source_spot_id
-                       && identity.target_spot_id == found->target_spot_id
-                       && identity.target_fence == found->target_fence;
+              identities, std::pair<std::string_view, std::string_view>{key, entry.transfer_id}, {},
+              identity_key);
+            return std::ranges::any_of (candidates, [&] (const auto &identity) {
+                return identity.source_generation == entry.source_actor.object_generation ()
+                       && identity.source_spot_id == entry.source_spot_id
+                       && identity.target_spot_id == entry.target_spot_id
+                       && identity.target_fence == entry.target_fence;
             });
-            if (!in_snapshot) {
-                ++found;
-                continue;
-            }
-            if (found->transfer_owner_reservation) {
-                result.second.push_back (std::move (found->transfer_owner_reservation));
-                found->transferred_owner_byte_cost = 0;
-            }
-            found = state->pending_remote_actor_leaves.erase (found);
-            ++result.first;
-        }
-        return result;
+        });
     });
-    for (auto &reservation : sweep.second) {
-        transferred_owner_reservation_guard_t abandoned (std::move (reservation));
-        abandoned.settle ();
-    }
-    co_return sweep.first;
 }
 
-task_t<void> spot_node_runtime_t::release_source_actor_leave_reservations (actor_ref_t actor_ref)
+task_t<void> spot_node_runtime_t::discard_source_actor_leaves (actor_ref_t actor_ref)
 {
     const auto state = _state;
     const auto key = actor_key (actor_ref);
-    auto reservations = co_await state->lane.run_task ([state, &key] {
-        std::vector<std::function<void ()>> released;
-        for (auto found = state->pending_remote_actor_leaves.begin ();
-             found != state->pending_remote_actor_leaves.end ();) {
-            if (actor_key (found->source_actor) != key) {
-                ++found;
-                continue;
-            }
-            if (found->transfer_owner_reservation)
-                released.push_back (std::move (found->transfer_owner_reservation));
-            found = state->pending_remote_actor_leaves.erase (found);
-        }
-        return released;
+    co_await state->lane.run_task ([state, &key] {
+        std::erase_if (state->pending_remote_actor_leaves,
+                       [&] (const auto &entry) { return actor_key (entry.source_actor) == key; });
     });
-    for (auto &reservation : reservations) {
-        transferred_owner_reservation_guard_t abandoned (std::move (reservation));
-        abandoned.settle ();
-    }
 }
 
 task_t<void> spot_node_runtime_t::replay_actor_handoff_core (const actor_ref_t &actor_ref)
@@ -1631,23 +1600,11 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_remote_actor_to_spot_erased
       actor_join_reply_t{0, committed, framework_reply_or_empty (response.reply, serializers)});
 }
 
-static bool
-claim_remote_source_leave (spot_node_builder_state_t::pending_remote_source_cleanup_t &cleanup,
-                           spot_context_state_t *source,
-                           bool completed)
-{
-    if (cleanup.leave_submitted)
-        return false;
-    cleanup.leave_submitted = true;
-    cleanup.leave_completed = completed;
-    if (source)
-        decrement_actor_count_unlocked (*source);
-    return true;
-}
-
 static std::chrono::steady_clock::time_point
 source_cleanup_due_at (const spot_node_builder_state_t::pending_remote_source_cleanup_t &cleanup)
 {
+    if (cleanup.close_completion && !cleanup.close_completion->task ().await_ready ())
+        return std::chrono::steady_clock::time_point::max ();
     if (cleanup.leave_completed)
         return cleanup.not_before;
     if (cleanup.leave_submitted)
@@ -1660,27 +1617,19 @@ spot_node_runtime_t::next_management_activity_on_lane_async (
   std::shared_ptr<spot_node_builder_state_t> state,
   std::optional<std::chrono::steady_clock::time_point> next)
 {
-    const auto pending = co_await state->lane.run_task ([state, next] () mutable {
-        std::vector<std::pair<std::string, std::chrono::steady_clock::time_point>> cleanups;
+    co_return co_await state->lane.run_task ([state, next] () mutable {
         for (const auto &entry : state->pending_handoff_requests) {
             if (!next || entry.second.deadline < *next)
                 next = entry.second.deadline;
         }
         for (const auto &cleanup : state->pending_remote_source_cleanups) {
             const auto deadline = source_cleanup_due_at (cleanup);
-            if (deadline != std::chrono::steady_clock::time_point::max ())
-                cleanups.emplace_back (actor_key (cleanup.source_actor), deadline);
+            if (deadline != std::chrono::steady_clock::time_point::max ()
+                && (!next || deadline < *next))
+                next = deadline;
         }
-        return std::pair{next, std::move (cleanups)};
+        return next;
     });
-    next = pending.first;
-    for (const auto &[key, deadline] : pending.second) {
-        if (co_await state->actor_transfer_coordinator->blocks_dispatch_async (key))
-            continue;
-        if (!next || deadline < *next)
-            next = deadline;
-    }
-    co_return next;
 }
 
 task_t<std::optional<std::chrono::steady_clock::time_point>>
@@ -1793,40 +1742,10 @@ task_t<void> spot_node_runtime_t::discard_unclaimed_actor_admissions_async ()
 task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_async (
   std::chrono::steady_clock::time_point now, std::function<void ()> after_coordinator_snapshot)
 {
-    struct source_cleanup_identity_t
-    {
-        std::string key;
-        std::string transfer_id;
-        runtime::protocol::actor_route_fence_t source_fence;
-    };
-    struct node_snapshot_t
-    {
-        std::vector<source_cleanup_identity_t> source_cleanups;
-        std::vector<std::string> blocked_candidates;
-    };
-    struct sweep_result_t
-    {
-        std::size_t removed = 0;
-        std::vector<spot_node_builder_state_t::pending_handoff_request_t> expired_requests;
-        std::vector<spot_node_builder_state_t::pending_remote_source_cleanup_t> cleaned_sources;
-        std::vector<actor_ref_t> released_sources;
-    };
     const auto state = _state;
-    auto identities = co_await state->lane.run_task ([state] {
-        node_snapshot_t result;
-        result.source_cleanups.reserve (state->pending_remote_source_cleanups.size ());
-        result.blocked_candidates.reserve (state->pending_remote_source_cleanups.size ());
-        for (const auto &cleanup : state->pending_remote_source_cleanups) {
-            const auto key = actor_key (cleanup.source_actor);
-            result.source_cleanups.push_back ({key, cleanup.transfer_id, cleanup.source_fence});
-            result.blocked_candidates.push_back (key);
-        }
-        return result;
-    });
-    auto snapshot = co_await state->actor_transfer_coordinator->cleanup_expired_async (
-      now, std::move (identities.blocked_candidates));
-    const auto abandoned_leaves = co_await settle_abandoned_actor_leave_reservations_async (
-      std::move (after_coordinator_snapshot));
+    auto snapshot = co_await state->actor_transfer_coordinator->cleanup_expired_async (now, {});
+    const auto abandoned_leaves =
+      co_await sweep_abandoned_actor_leaves_async (std::move (after_coordinator_snapshot));
     for (auto &entry : snapshot.expired_admissions) {
         if (actor_transfer_marker_enabled ())
             emit_actor_transfer_marker ("pending_admission_expired", entry.admission.source_actor,
@@ -1835,95 +1754,28 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
         detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
     }
     std::size_t removed = snapshot.expired_admissions.size () + abandoned_leaves;
-    auto sweep = co_await state->lane.run_task ([state, now, &identities, &snapshot] {
-        sweep_result_t result;
+    auto expired_requests = co_await state->lane.run_task ([&] {
+        std::vector<spot_node_builder_state_t::pending_handoff_request_t> expired;
         for (auto pending = state->pending_handoff_requests.begin ();
              pending != state->pending_handoff_requests.end ();) {
             if (pending->second.deadline <= now) {
-                result.expired_requests.push_back (std::move (pending->second));
+                expired.push_back (std::move (pending->second));
                 pending = state->pending_handoff_requests.erase (pending);
             } else {
                 ++pending;
             }
         }
-        result.removed += result.expired_requests.size ();
-        for (auto found = state->pending_remote_source_cleanups.begin ();
-             found != state->pending_remote_source_cleanups.end ();) {
-            const auto key = actor_key (found->source_actor);
-            const bool in_snapshot =
-              std::ranges::any_of (identities.source_cleanups, [&] (const auto &identity) {
-                  return identity.key == key && identity.transfer_id == found->transfer_id
-                         && identity.source_fence == found->source_fence;
-              });
-            if (!in_snapshot || source_cleanup_due_at (*found) > now
-                || std::binary_search (snapshot.blocked_dispatch_keys.begin (),
-                                       snapshot.blocked_dispatch_keys.end (), key)) {
-                ++found;
-                continue;
-            }
-            const auto current_fence = state->actor_authority_fences.find (key);
-            const bool actor_has_newer_local_authority =
-              current_fence != state->actor_authority_fences.end ()
-              && current_fence->second != found->source_fence;
-            if (!found->leave_submitted) {
-                const auto context =
-                  state->spot_contexts_by_id.find (std::string (found->source_spot_id));
-                const auto source = context != state->spot_contexts_by_id.end ()
-                                      ? spot_context_access_t::state (context->second)
-                                      : nullptr;
-                const auto native = source ? source->native_spot.lock () : nullptr;
-                auto *owner =
-                  native
-                      && native->status ().lifecycle_generation () == found->source_spot_generation
-                    ? source.get ()
-                    : nullptr;
-                claim_remote_source_leave (*found, owner, true);
-            }
-            if (!actor_has_newer_local_authority) {
-                state->actor_instances.erase (key);
-                detail::erase_actor_instance_index_unlocked (
-                  *state,
-                  ::zlink::framework::detail::actor_ref_access_t::actor_type (found->source_actor),
-                  found->source_actor.actor_id ().value ());
-                result.released_sources.push_back (found->source_actor);
-                if (current_fence != state->actor_authority_fences.end ()
-                    && current_fence->second == found->source_fence)
-                    state->actor_authority_fences.erase (current_fence);
-            }
-            result.cleaned_sources.push_back (*found);
-            ++found;
-        }
+        removed += std::erase_if (state->pending_remote_source_cleanups, [&] (const auto &entry) {
+            return source_cleanup_due_at (entry) <= now;
+        });
         publish_management_next_due_on_lane (*state);
-        return result;
+        return expired;
     });
-    removed += sweep.removed;
-    for (auto &pending : sweep.expired_requests)
+    removed += expired_requests.size ();
+    for (auto &pending : expired_requests)
         settle_pending_handoff_request (std::move (pending), result_t<zlink::message_t>::failure (
                                                                framework_error_kind_t::unavailable,
                                                                "Actor handoff request expired"));
-    for (const auto &actor : sweep.released_sources)
-        co_await release_actor_location_async (state, actor);
-    if (!sweep.cleaned_sources.empty ()) {
-        removed += co_await state->lane.run_task ([&] {
-            const auto count =
-              std::erase_if (state->pending_remote_source_cleanups, [&] (const auto &pending) {
-                  return std::ranges::any_of (sweep.cleaned_sources, [&] (const auto &cleaned) {
-                      return pending.transfer_id == cleaned.transfer_id
-                             && pending.source_fence == cleaned.source_fence;
-                  });
-              });
-            publish_management_next_due_on_lane (*state);
-            return count;
-        });
-        for (const auto &cleanup : sweep.cleaned_sources)
-            if (cleanup.close_completion)
-                cleanup.close_completion->complete ();
-    }
-    if (actor_transfer_marker_enabled ()) {
-        for (const auto &cleanup : sweep.cleaned_sources)
-            emit_actor_transfer_marker ("source_cleanup", cleanup.source_actor, cleanup.transfer_id,
-                                        cleanup.target_spot_id);
-    }
     const auto removed_message_follow_routes =
       _state->actor_transfer_coordinator->remove_expired_message_follow (now);
     std::vector<std::pair<actor_ref_t, std::string>> removed_route_markers;
@@ -2073,14 +1925,10 @@ bool spot_node_runtime_t::actor_transfer_in_progress (const actor_ref_t &actor_r
 
 std::optional<spot_id_t> spot_node_runtime_t::resolve_entry_spot_id () const
 {
-    return _state->lane
-      .run ([&] () -> std::optional<spot_id_t> {
-          const auto node = _state->native_node.lock ();
-          if (!node)
-              return std::nullopt;
-          return spot_id_t (node->entry_spot ().spot_id ());
-      })
-      .get ();
+    const auto node = native_node ();
+    if (!node)
+        return std::nullopt;
+    return spot_id_t (node->entry_spot ().spot_id ());
 }
 
 task_t<bool> spot_node_runtime_t::entry_accepts_actor (std::string stable_type) const
@@ -3126,23 +2974,154 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
     }
 }
 
+static bool matches_committed_actor_left (
+  const spot_node_builder_state_t::pending_remote_source_cleanup_t &entry,
+  const runtime::protocol::actor_left_command_t &command,
+  const std::vector<std::uint8_t> &sender,
+  std::uint64_t sender_generation)
+{
+    return entry.source_actor.actor_id ().value () == command.actor_id
+           && entry.source_actor.object_generation () == command.object_generation
+           && entry.source_spot_id == command.previous_spot_id
+           && entry.source_spot_generation == command.previous_spot_generation
+           && entry.target_identity.target_node_routing_id == sender
+           && entry.target_identity.target_node_generation == sender_generation
+           && entry.source_fence.authority_owner_generation + 1
+                == command.current_authority_owner_generation;
+}
+
+task_t<void>
+spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t command,
+                                         std::vector<std::uint8_t> sender,
+                                         std::uint64_t sender_generation)
+{
+    return [] (spot_node_runtime_t self, runtime::protocol::actor_left_command_t command,
+               std::vector<std::uint8_t> sender, std::uint64_t sender_generation) -> task_t<void> {
+        auto state = self._state;
+        using pending_t = spot_node_builder_state_t::pending_remote_actor_leave_t;
+        const auto lookup = [&] {
+            return std::ranges::find_if (
+              state->pending_remote_source_cleanups, [&] (const auto &entry) {
+                  return matches_committed_actor_left (entry, command, sender, sender_generation);
+              });
+        };
+        const auto committed_leave = [&] (const auto &entry) {
+            return pending_t{.transfer_id = entry.transfer_id,
+                             .source_actor = entry.source_actor,
+                             .source_spot_id = entry.source_spot_id,
+                             .target_spot_id = entry.target_spot_id,
+                             .target_fence = {command.actor_id, command.object_generation, sender,
+                                              sender_generation,
+                                              command.current_authority_owner_generation,
+                                              entry.target_identity.target_owner_lease_generation}};
+        };
+        const auto report_unmatched = [&] {
+            report_spot_dispatch_trace (
+              state, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
+              dispatch_message_kind_t::control, "spot_actor_leave", {}, command.previous_spot_id,
+              command.actor_id, {}, message_flow_result_t::failed, std::nullopt,
+              "source_leave_unmatched");
+        };
+        if (sender_generation == 0 || command.previous_spot_generation == 0
+            || command.current_authority_owner_generation == 0) {
+            report_unmatched ();
+            co_return;
+        }
+        auto pending = co_await state->lane.run_task ([&] () -> std::optional<pending_t> {
+            if (const auto found = lookup (); found != state->pending_remote_source_cleanups.end ())
+                return committed_leave (*found);
+            return std::nullopt;
+        });
+        if (!pending) {
+            const auto actor = co_await state->lane.run_task ([&] () -> std::optional<actor_ref_t> {
+                const auto type = state->actor_types_by_id.find (command.actor_id);
+                if (type == state->actor_types_by_id.end ())
+                    return std::nullopt;
+                return detail::actor_ref_access_t::make (
+                  node_rid_t::from_string (detail::effective_spot_node_rid (state->snapshot)),
+                  type->second, command.actor_id, command.object_generation);
+            });
+            if (!actor) {
+                report_unmatched ();
+                co_return;
+            }
+            const auto key = actor_key (*actor);
+            const auto transfer =
+              co_await state->actor_transfer_coordinator->source_remote_transfer_async (key);
+            const auto fence =
+              runtime::protocol::actor_route_fence_t{command.actor_id,
+                                                     command.object_generation,
+                                                     sender,
+                                                     sender_generation,
+                                                     command.current_authority_owner_generation,
+                                                     0};
+            const auto same_leave = [&] (const auto &entry) {
+                return transfer && entry.transfer_id == *transfer && entry.target_spot_id.empty ()
+                       && entry.source_spot_id == command.previous_spot_id
+                       && entry.source_spot_generation == command.previous_spot_generation
+                       && entry.target_fence == fence;
+            };
+            bool parked = false;
+            pending = co_await state->lane.run_task ([&] () -> std::optional<pending_t> {
+                if (const auto found = lookup ();
+                    found != state->pending_remote_source_cleanups.end ())
+                    return committed_leave (*found);
+                if (!transfer)
+                    return std::nullopt;
+                const auto spot = state->actor_spot_ids.find (key);
+                if (spot == state->actor_spot_ids.end ()
+                    || spot->second != command.previous_spot_id)
+                    return std::nullopt;
+                if (std::ranges::none_of (state->pending_remote_actor_leaves, same_leave)) {
+                    state->pending_remote_actor_leaves.push_back (
+                      {.transfer_id = *transfer,
+                       .source_actor = *actor,
+                       .source_spot_id = spot->second,
+                       .source_spot_generation = command.previous_spot_generation,
+                       .target_fence = fence});
+                    state->management_next_due.store (spot_node_builder_state_t::management_due_now,
+                                                      std::memory_order_release);
+                }
+                parked = true;
+                return std::nullopt;
+            });
+            if (parked) {
+                if (co_await state->actor_transfer_coordinator
+                      ->matches_source_remote_transfer_async (key, *transfer))
+                    co_return;
+                // The move closed during publication. A commit may now be visible on this lane.
+                pending = co_await state->lane.run_task ([&] () -> std::optional<pending_t> {
+                    std::erase_if (state->pending_remote_actor_leaves, same_leave);
+                    if (const auto found = lookup ();
+                        found != state->pending_remote_source_cleanups.end ())
+                        return committed_leave (*found);
+                    return std::nullopt;
+                });
+            }
+        }
+        if (!pending) {
+            report_unmatched ();
+            co_return;
+        }
+        (co_await self.submit_remote_actor_leave_async (
+           pending->transfer_id, pending->source_actor, pending->source_spot_id,
+           command.previous_spot_generation, pending->target_spot_id, pending->target_fence))
+          .value ();
+    }(*this, std::move (command), std::move (sender), sender_generation);
+}
+
 task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
   std::string transfer_id,
   actor_ref_t source_actor,
   spot_id_t source_spot_id,
   std::uint64_t source_spot_generation,
   spot_id_t target_spot_id,
-  runtime::protocol::actor_route_fence_t target_fence,
-  std::function<void ()> transfer_owner_reservation,
-  std::size_t transferred_owner_byte_cost)
+  runtime::protocol::actor_route_fence_t target_fence)
 {
     return [] (spot_node_runtime_t self, std::string transfer_id, actor_ref_t source_actor,
                spot_id_t source_spot_id, std::uint64_t source_spot_generation,
-               spot_id_t target_spot_id, runtime::protocol::actor_route_fence_t target_fence,
-               std::function<void ()> transfer_owner_reservation,
-               std::size_t transferred_owner_byte_cost) -> task_t<result_t<void>> {
-        transferred_owner_reservation_guard_t inbound_owner_reservation (
-          std::move (transfer_owner_reservation));
+               spot_id_t target_spot_id,
+               runtime::protocol::actor_route_fence_t target_fence) -> task_t<result_t<void>> {
         if (transfer_id.empty () || source_spot_id.empty () || target_spot_id.empty ()
             || target_fence.actor_id != source_actor.actor_id ().value ()
             || target_fence.object_generation != source_actor.object_generation ()
@@ -3155,6 +3134,7 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
         }
         std::shared_ptr<spot_context_state_t> source_state;
         std::shared_ptr<void> actor_instance;
+        std::shared_ptr<void> source_spot_instance;
         std::function<task_t<void> (void *, void *)> leave_callback;
         const auto key = actor_key (source_actor);
         const auto requested_source_spot_generation = source_spot_generation;
@@ -3201,6 +3181,7 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
             std::shared_ptr<spot_context_state_t> state;
             std::shared_ptr<service::spot_t> native_spot;
             std::uint64_t source_spot_generation = 0;
+            std::shared_ptr<lane_completion_waiter_t> source_cleanup;
         };
         struct source_leave_projection_result_t
         {
@@ -3241,9 +3222,6 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
                         .source_spot_id = source_spot_id,
                         .target_spot_id = target_spot_id,
                         .target_fence = target_fence});
-                    auto &inserted = self._state->pending_remote_actor_leaves.back ();
-                    inserted.transfer_owner_reservation = inbound_owner_reservation.release ();
-                    inserted.transferred_owner_byte_cost = transferred_owner_byte_cost;
                 } else if (!matches_pending_leave (*pending)) {
                     // The exact source_remote move owns one deferred lifecycle
                     // command. A conflicting command cannot allocate another slot
@@ -3252,29 +3230,16 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
                 }
                 return source_leave_projection_result_t{.deferred = true};
             }
-            if (const auto current = self._state->actor_authority_fences.find (key);
-                current != self._state->actor_authority_fences.end ()
-                && (cleanup == self._state->pending_remote_source_cleanups.end ()
-                    || current->second != cleanup->source_fence))
+            auto state = cleanup->source_context;
+            if (!state || !cleanup->source_instance || cleanup->leave_submitted)
                 return source_leave_projection_result_t{};
-            const auto context =
-              self._state->spot_contexts_by_id.find (std::string (source_spot_id));
-            const auto actor = self._state->actor_instances.find (key);
-            const auto factory = self._state->actor_factories.find (std::string (
-              ::zlink::framework::detail::actor_ref_access_t::actor_type (source_actor)));
-            if (context == self._state->spot_contexts_by_id.end () || !context->second._state
-                || !context->second._state->spot_instance
-                || actor == self._state->actor_instances.end () || !actor->second
-                || factory == self._state->actor_factories.end ()) {
-                return source_leave_projection_result_t{};
-            }
-            auto state = context->second._state;
             auto native_spot = state->native_spot.lock ();
             if (!native_spot)
                 return source_leave_projection_result_t{};
             return source_leave_projection_result_t{
-              .projection = source_leave_projection_t{std::move (state), std::move (native_spot),
-                                                      resolved_generation}};
+              .projection =
+                source_leave_projection_t{std::move (state), std::move (native_spot),
+                                          resolved_generation, cleanup->close_completion}};
         };
         auto projection_result =
           co_await self._state->lane.run_task ([&] { return project (std::nullopt); });
@@ -3289,18 +3254,13 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
             co_return result_t<void>::success ();
         }
         const auto &projection = projection_result->projection;
-        if (!projection
-            || projection->native_spot->status ().lifecycle_generation ()
-                 != projection->source_spot_generation) {
+        if (!projection) {
             co_return result_t<void>::success ();
         }
+        if (projection->source_cleanup)
+            co_await projection->source_cleanup->task ();
 
-        std::function<void ()> pending_owner_reservation;
-        std::size_t pending_owner_byte_cost = 0;
-        std::vector<std::function<void ()>> superseded_owner_reservations;
         const auto committed_leave = co_await self._state->lane.run_task ([&] {
-            superseded_owner_reservations.reserve (
-              self._state->pending_remote_actor_leaves.size ());
             auto cleanup =
               std::find_if (self._state->pending_remote_source_cleanups.begin (),
                             self._state->pending_remote_source_cleanups.end (), matches_cleanup);
@@ -3316,84 +3276,43 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
             } else {
                 return false;
             }
-            if (const auto current = self._state->actor_authority_fences.find (key);
-                current != self._state->actor_authority_fences.end ()
-                && (cleanup == self._state->pending_remote_source_cleanups.end ()
-                    || current->second != cleanup->source_fence))
-                return false;
-            const auto context =
-              self._state->spot_contexts_by_id.find (std::string (source_spot_id));
-            const auto actor = self._state->actor_instances.find (key);
             const auto factory = self._state->actor_factories.find (std::string (
               ::zlink::framework::detail::actor_ref_access_t::actor_type (source_actor)));
-            if (resolved_generation != projection->source_spot_generation
-                || context == self._state->spot_contexts_by_id.end ()
-                || context->second._state != projection->state
-                || !context->second._state->spot_instance
-                || context->second._state->native_spot.lock () != projection->native_spot
-                || actor == self._state->actor_instances.end () || !actor->second
-                || factory == self._state->actor_factories.end ()) {
+            if (cleanup->leave_submitted
+                || resolved_generation != projection->source_spot_generation
+                || cleanup->source_context != projection->state
+                || !cleanup->source_context->spot_instance
+                || cleanup->source_context->native_spot.lock () != projection->native_spot
+                || !cleanup->source_instance || factory == self._state->actor_factories.end ()) {
                 return false;
             }
-            source_state = context->second._state;
+            source_state = std::move (cleanup->source_context);
+            source_spot_instance = source_state->spot_instance;
+            actor_instance = std::move (cleanup->source_instance);
             const auto admission = source_state->actor_admissions.find (factory->second.actor_type);
             if (admission != source_state->actor_admissions.end ())
                 leave_callback = admission->second.on_leave_actor;
 
-            if (!claim_remote_source_leave (*cleanup, source_state.get (), !leave_callback))
-                return false;
+            cleanup->leave_submitted = true;
+            cleanup->leave_completed = !leave_callback;
             if (const auto host = self._state->native_node.lock ())
                 host->signal_dispatch_activity ();
 
-            const auto exact_pending =
-              std::find_if (self._state->pending_remote_actor_leaves.begin (),
-                            self._state->pending_remote_actor_leaves.end (), matches_pending_leave);
-            if (exact_pending != self._state->pending_remote_actor_leaves.end ()) {
-                pending_owner_reservation = std::move (exact_pending->transfer_owner_reservation);
-                pending_owner_byte_cost = exact_pending->transferred_owner_byte_cost;
-                exact_pending->transferred_owner_byte_cost = 0;
-            }
-            for (auto &pending : self._state->pending_remote_actor_leaves) {
-                if (matches_pending_owner (pending) && pending.transfer_owner_reservation) {
-                    superseded_owner_reservations.push_back (
-                      std::move (pending.transfer_owner_reservation));
-                    pending.transferred_owner_byte_cost = 0;
-                }
-            }
-
-            const auto local = self._state->actor_spot_ids.find (key);
-            if (local != self._state->actor_spot_ids.end () && local->second == source_spot_id) {
-                erase_actor_route_unlocked (*self._state, key);
-            }
-            actor_instance = actor->second;
             std::erase_if (self._state->pending_remote_actor_leaves, matches_pending_owner);
             return true;
         });
-        for (auto &reservation : superseded_owner_reservations) {
-            transferred_owner_reservation_guard_t abandoned (std::move (reservation));
-            abandoned.settle ();
-        }
-        if (!committed_leave) {
+        if (!committed_leave)
             co_return result_t<void>::success ();
-        }
 
-        const bool use_pending_owner_reservation = static_cast<bool> (pending_owner_reservation);
-        transferred_owner_reservation_guard_t selected_owner_reservation (
-          use_pending_owner_reservation ? std::move (pending_owner_reservation)
-                                        : inbound_owner_reservation.release ());
-        const auto selected_owner_byte_cost =
-          use_pending_owner_reservation ? pending_owner_byte_cost : transferred_owner_byte_cost;
         if (leave_callback) {
             auto state = self._state;
             source_state->run_serial_task_async (
               "spot-actor-remote-leave",
-              [source_state, actor_instance,
+              [source_spot_instance, actor_instance,
                leave_callback = std::move (leave_callback)] () mutable {
-                  return leave_callback (source_state->spot_instance.get (), actor_instance.get ());
+                  return leave_callback (source_spot_instance.get (), actor_instance.get ());
               },
               [state = std::move (state), transfer_id] (result_t<void> left) {
-                  // 실행 전 거부·취소 또는 실행한 callback의 실제 종료가 이 단계의 terminal이다.
-                  // Source 정리는 이 완료를 따르며 이미 commit된 target Join 결과를 바꾸지 않는다.
                   state->lane
                     .run ([&] {
                         const auto found =
@@ -3414,16 +3333,13 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
                         }
                     })
                     .get ();
-              },
-              {}, {}, {}, selected_owner_reservation.release (), selected_owner_byte_cost);
+              });
         }
         co_return result_t<void>::success ();
     }(*this, std::move (transfer_id), std::move (source_actor), std::move (source_spot_id),
-                                                        source_spot_generation,
-                                                        std::move (target_spot_id),
-                                                        std::move (target_fence),
-                                                        std::move (transfer_owner_reservation),
-                                                        transferred_owner_byte_cost);
+                                                                    source_spot_generation,
+                                                                    std::move (target_spot_id),
+                                                                    std::move (target_fence));
 }
 
 void spot_node_runtime_t::fail_remote_actor_transfer (
@@ -3511,7 +3427,7 @@ task_t<void> spot_node_runtime_t::fast_fail_reconcile_backlog_core (
         if (completion.completed)
             break;
     }
-    (void) co_await owner.settle_abandoned_actor_leave_reservations_async ();
+    (void) co_await owner.sweep_abandoned_actor_leaves_async ();
 }
 
 task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
@@ -3538,11 +3454,22 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
       _state->actor_transfer_coordinator->source_cleanup_completion (key, late_transfer_id);
     if (!close_completion)
         close_completion = std::make_shared<lane_completion_waiter_t> ();
+    struct source_cleanup_terminal_t
+    {
+        std::shared_ptr<lane_completion_waiter_t> waiter;
+        ~source_cleanup_terminal_t ()
+        {
+            if (waiter)
+                waiter->complete (result_t<void>::failure (
+                  framework_error_kind_t::unavailable, "previous Actor source retirement failed"));
+        }
+        void complete () { std::exchange (waiter, {})->complete (); }
+    } cleanup_terminal{close_completion};
     const auto target_spot_id = target_route.spot_id;
     struct source_spot_projection_t
     {
         spot_id_t spot_id;
-        std::shared_ptr<service::spot_t> native;
+        std::shared_ptr<spot_context_state_t> context;
     };
     auto source =
       _state->lane
@@ -3553,199 +3480,267 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                 result.spot_id = spot->second;
                 const auto context =
                   _state->spot_contexts_by_id.find (std::string (result.spot_id));
-                if (context != _state->spot_contexts_by_id.end () && context->second._state)
-                    result.native = context->second._state->native_spot.lock ();
+                if (context != _state->spot_contexts_by_id.end () && context->second._state) {
+                    result.context = context->second._state;
+                }
             }
             return result;
         })
         .get ();
-    const auto source_spot_generation =
-      source.native ? source.native->status ().lifecycle_generation () : 0;
+    const auto source_spot_generation = !source.context ? 0
+                                        : source.context->is_entry_spot ()
+                                          ? source_fence.target_node_generation
+                                          : source.context->object_generation;
     const auto source_spot_id = source.spot_id;
     const auto now = std::chrono::steady_clock::now ();
-    // Keep the old-generation Message Follow route independent from the actor's
-    // newer local target. The coordinator owns this route; source cleanup owns the leave claim;
-    // complete its turns before entering the node lane.
-    if (follow_authority_generation) {
-        const runtime::protocol::actor_route_fence_t target_fence{
-          std::string (source_actor.actor_id ().value ()),
-          source_actor.object_generation (),
-          target_identity.target_node_routing_id,
-          target_identity.target_node_generation,
-          *follow_authority_generation,
-          target_identity.target_owner_lease_generation};
-        _state->actor_transfer_coordinator->activate_message_follow (
-          key, source_fence, target_actor, target_route, target_fence,
-          now + _state->message_follow_duration, transfer_id);
-    }
     std::optional<runtime::protocol::actor_route_fence_t> pending_leave_fence;
     bool replay_pending_leave = false;
-    _state
-      ->lane
-
-      .run_checked ([&] {
-          if (const auto current = _state->actor_authority_fences.find (key);
-              current != _state->actor_authority_fences.end () && current->second == source_fence) {
-              _state->actor_authority_fences.erase (current);
-          }
-          if (follow_authority_generation)
-              detail::record_actor_route_unlocked (*_state, key, std::move (target_route),
-                                                   target_actor.object_generation ());
-          else if (!_state->actor_authority_fences.contains (key))
-              erase_actor_route_unlocked (*_state, key);
-          // Commit acknowledgement fixes the new owner and Message Follow route first.
-          // Releasing stale source ownership is post-commit housekeeping: losing the
-          // source process now cannot roll back the accepted target generation.
-          _state->management_next_due.store (spot_node_builder_state_t::management_due_now,
-                                             std::memory_order_release);
-          _state->pending_remote_source_cleanups.push_back (
-            spot_node_builder_state_t::pending_remote_source_cleanup_t{
-              .source_actor = source_actor,
-              .source_fence = source_fence,
-              .transfer_id = std::move (transfer_id),
-              .source_spot_id = std::move (source.spot_id),
-              .source_spot_generation = source_spot_generation,
-              .target_spot_id = target_spot_id,
-              .target_identity = target_identity,
-              .not_before = now + std::chrono::seconds (1),
-              .leave_submitted = false,
-              .leave_completed = false,
-              .leave_deadline = now + _state->message_follow_duration,
-              .close_completion = close_completion});
-          if (const auto host = _state->native_node.lock ())
-              host->signal_dispatch_activity ();
-          const auto pending_leave = std::find_if (
-            _state->pending_remote_actor_leaves.begin (),
-            _state->pending_remote_actor_leaves.end (), [&] (const auto &candidate) {
-                return candidate.transfer_id == late_transfer_id
-                       && candidate.source_actor.actor_id () == source_actor.actor_id ()
-                       && ::zlink::framework::detail::actor_ref_access_t::actor_type (
-                            candidate.source_actor)
-                            == ::zlink::framework::detail::actor_ref_access_t::actor_type (
-                              source_actor)
-                       && candidate.source_actor.object_generation ()
-                            == source_actor.object_generation ()
-                       && candidate.source_actor.node_rid ().value ()
-                            == source_actor.node_rid ().value ()
-                       && candidate.source_spot_id == source_spot_id
-                       && candidate.target_spot_id == target_spot_id
-                       && candidate.target_fence.target_node_routing_id
-                            == target_identity.target_node_routing_id
-                       && candidate.target_fence.target_node_generation
-                            == target_identity.target_node_generation
-                       && candidate.target_fence.owner_lease_generation
-                            == target_identity.target_owner_lease_generation
-                       && candidate.target_fence.authority_owner_generation
-                            > source_fence.authority_owner_generation;
-            });
-          if (pending_leave != _state->pending_remote_actor_leaves.end ()) {
-              replay_pending_leave = true;
-              pending_leave_fence = pending_leave->target_fence;
-          }
-          // Publish the Message Follow route before removing the moving state. A
-          // packet that already selected the source route can still reach the
-          // coordinator while this transition runs; finish_move_replay() removes the
-          // moving state only after an atomic empty-backlog observation.
-          if (follow_authority_generation)
-              late_handoff_relay = _state->actor_message_follow_relay;
-      })
-      .get ();
-    if (replay_pending_leave) {
-        try {
-            (void) co_await submit_remote_actor_leave_async (late_transfer_id, source_actor,
-                                                             source_spot_id, source_spot_generation,
-                                                             target_spot_id, *pending_leave_fence);
+    std::exception_ptr replay_failure;
+    try {
+        // Keep the old-generation Message Follow route independent from the actor's
+        // newer local target. The coordinator owns this route; source cleanup owns the leave claim;
+        // complete its turns before entering the node lane.
+        if (follow_authority_generation) {
+            const runtime::protocol::actor_route_fence_t target_fence{
+              std::string (source_actor.actor_id ().value ()),
+              source_actor.object_generation (),
+              target_identity.target_node_routing_id,
+              target_identity.target_node_generation,
+              *follow_authority_generation,
+              target_identity.target_owner_lease_generation};
+            _state->actor_transfer_coordinator->activate_message_follow (
+              key, source_fence, target_actor, target_route, target_fence,
+              now + _state->message_follow_duration, transfer_id);
         }
-        catch (...) {
-            // The target notification remains one-way post-commit housekeeping.
+        _state
+          ->lane
+
+          .run_checked ([&] {
+              if (const auto current = _state->actor_authority_fences.find (key);
+                  current != _state->actor_authority_fences.end ()
+                  && current->second == source_fence) {
+                  _state->actor_authority_fences.erase (current);
+              }
+              if (follow_authority_generation)
+                  detail::record_actor_route_unlocked (*_state, key, std::move (target_route),
+                                                       target_actor.object_generation ());
+              else if (!_state->actor_authority_fences.contains (key))
+                  erase_actor_route_unlocked (*_state, key);
+              // Commit acknowledgement fixes the new owner and Message Follow route first.
+              // Releasing stale source ownership is post-commit housekeeping: losing the
+              // source process now cannot roll back the accepted target generation.
+              _state->management_next_due.store (spot_node_builder_state_t::management_due_now,
+                                                 std::memory_order_release);
+              const auto source_instance = _state->actor_instances.find (key);
+              if (source.context)
+                  decrement_actor_count_unlocked (*source.context);
+              _state->pending_remote_source_cleanups.push_back (
+                spot_node_builder_state_t::pending_remote_source_cleanup_t{
+                  .source_actor = source_actor,
+                  .source_fence = source_fence,
+                  .transfer_id = std::move (transfer_id),
+                  .source_spot_id = std::move (source.spot_id),
+                  .source_spot_generation = source_spot_generation,
+                  .target_spot_id = target_spot_id,
+                  .target_identity = target_identity,
+                  .not_before = now,
+                  .leave_submitted = false,
+                  .leave_completed = false,
+                  .leave_deadline = now + _state->message_follow_duration,
+                  .close_completion = close_completion,
+                  .source_instance = source_instance == _state->actor_instances.end ()
+                                       ? nullptr
+                                       : source_instance->second,
+                  .source_context = std::move (source.context)});
+              if (const auto host = _state->native_node.lock ())
+                  host->signal_dispatch_activity ();
+              const auto &cleanup = _state->pending_remote_source_cleanups.back ();
+              const auto pending_leave = std::ranges::find_if (
+                _state->pending_remote_actor_leaves, [&] (const auto &candidate) {
+                    if (candidate.transfer_id != late_transfer_id
+                        || actor_key (candidate.source_actor) != key)
+                        return false;
+                    const auto &fence = candidate.target_fence;
+                    if (candidate.target_spot_id.empty ()) {
+                        return matches_committed_actor_left (
+                          cleanup,
+                          {fence.actor_id, fence.object_generation,
+                           std::string (candidate.source_spot_id), candidate.source_spot_generation,
+                           fence.authority_owner_generation},
+                          fence.target_node_routing_id, fence.target_node_generation);
+                    }
+                    return candidate.source_actor.object_generation ()
+                             == source_actor.object_generation ()
+                           && candidate.source_actor.node_rid ().value ()
+                                == source_actor.node_rid ().value ()
+                           && candidate.source_spot_id == source_spot_id
+                           && candidate.target_spot_id == target_spot_id
+                           && fence.target_node_routing_id == target_identity.target_node_routing_id
+                           && fence.target_node_generation == target_identity.target_node_generation
+                           && fence.owner_lease_generation
+                                == target_identity.target_owner_lease_generation
+                           && fence.authority_owner_generation
+                                > source_fence.authority_owner_generation;
+                });
+              if (pending_leave != _state->pending_remote_actor_leaves.end ()) {
+                  replay_pending_leave = true;
+                  pending_leave_fence = pending_leave->target_fence;
+                  pending_leave_fence->owner_lease_generation =
+                    target_identity.target_owner_lease_generation;
+              }
+              // Publish the Message Follow route before removing the moving state. A
+              // packet that already selected the source route can still reach the
+              // coordinator while this transition runs; finish_move_replay() removes the
+              // moving state only after an atomic empty-backlog observation.
+              if (follow_authority_generation)
+                  late_handoff_relay = _state->actor_message_follow_relay;
+          })
+          .get ();
+        for (;;) {
+            auto replay = _state->actor_transfer_coordinator->finish_move_replay (
+              key, {}, {}, close_completion.get ());
+            order_bound_session_handoff (replay.backlog);
+            for (auto &packet : replay.backlog) {
+                if (!late_handoff_relay) {
+                    if (actor_transfer_marker_enabled (message_flow_result_t::failed)) {
+                        emit_actor_transfer_marker (
+                          "handoff_late_relay_unavailable", source_actor, late_transfer_id,
+                          std::nullopt, std::nullopt,
+                          std::make_exception_ptr (
+                            framework_exception_t (framework_error_kind_t::unavailable,
+                                                   "Actor handoff replay owner is unavailable")));
+                    }
+                    std::vector<handoff_packet_t> discarded;
+                    discarded.push_back (std::move (packet));
+                    fail_handoff_backlog (_state, std::move (discarded));
+                    continue;
+                }
+                const auto handoff_source =
+                  handoff_routing_id (packet.metadata, actor_handoff_source_node_key);
+                const auto handoff_route = handoff_actor_route (packet.metadata);
+                const auto handoff_hop = handoff_u64 (packet.metadata, actor_handoff_hop_count_key);
+                const auto handoff_operation_high =
+                  handoff_u64 (packet.metadata, actor_handoff_operation_high_key);
+                const auto handoff_operation_low =
+                  handoff_u64 (packet.metadata, actor_handoff_operation_low_key);
+                const auto handoff_reply_route =
+                  handoff_u64 (packet.metadata, actor_handoff_reply_route_key);
+                const bool preserves_terminal_route = handoff_source && handoff_operation_high
+                                                      && handoff_operation_low
+                                                      && handoff_reply_route;
+                const bool preserves_stale_route =
+                  handoff_route && handoff_hop && *handoff_hop <= 8;
+                runtime::messaging::envelope_header_t header;
+                header.kind = packet.is_request ? runtime::messaging::message_kind_t::request
+                                                : runtime::messaging::message_kind_t::command;
+                header.channel_name = "actor";
+                header.message_name = std::move (packet.packet_name);
+                header.content_type = std::move (packet.content_type);
+                header.metadata = std::move (packet.metadata);
+                if (const auto deadline =
+                      header.metadata.find (std::string (actor_handoff_deadline_key));
+                    deadline != header.metadata.end ())
+                    header.deadline = deadline->second;
+                header.metadata.insert_or_assign ("__zlink.actorHandoffLateReplay", "1");
+                // Route through the just-published Message Follow target. The
+                // target Actor owner does not admit application records until its
+                // completion opens, while that completion waits for this source
+                // backlog to drain. The exact target Spot route can stage the
+                // packet and acknowledge admission without creating that cycle.
+                bool relayed = false;
+                std::optional<result_t<zlink::message_t>> terminal;
+                try {
+                    const auto reply = co_await late_handoff_relay (
+                      source_actor, header, zlink::message_t::from (std::move (packet.payload)),
+                      std::chrono::seconds (30),
+                      preserves_terminal_route ? *handoff_source
+                                               : zlink::routing_id_t::from (std::uint32_t{0}),
+                      preserves_stale_route ? *handoff_route
+                                            : runtime::protocol::actor_route_fence_t{},
+                      preserves_stale_route ? static_cast<std::uint8_t> (*handoff_hop) : 0,
+                      preserves_terminal_route
+                        ? runtime::protocol::wire_operation_id_t{*handoff_operation_high,
+                                                                 *handoff_operation_low}
+                        : runtime::protocol::wire_operation_id_t{},
+                      preserves_terminal_route ? *handoff_reply_route : 0);
+                    relayed = true;
+                    if (packet.is_request && reply)
+                        terminal = result_t<zlink::message_t>::success (*reply);
+                }
+                catch (const framework_exception_t &error) {
+                    terminal = result_t<zlink::message_t>::failure (error.kind (), error.what ());
+                }
+                catch (const std::exception &error) {
+                    terminal = result_t<zlink::message_t>::failure (
+                      framework_error_kind_t::internal_failure, error.what ());
+                }
+                if (!relayed && actor_transfer_marker_enabled (message_flow_result_t::failed)) {
+                    emit_actor_transfer_marker ("handoff_late_relay_failed", source_actor, key,
+                                                std::nullopt, std::nullopt, terminal->exception ());
+                }
+                if (packet.is_request && terminal) {
+                    (void) co_await send_handoff_terminal (
+                      _state, handoff_terminal_route (header.metadata.values ()), *terminal);
+                }
+            }
+            if (replay.completed) {
+                break;
+            }
         }
     }
-
-    for (;;) {
-        auto replay = _state->actor_transfer_coordinator->finish_move_replay (
-          key, {}, {}, close_completion.get ());
-        order_bound_session_handoff (replay.backlog);
-        for (auto &packet : replay.backlog) {
-            if (!late_handoff_relay) {
-                if (actor_transfer_marker_enabled (message_flow_result_t::failed)) {
-                    emit_actor_transfer_marker ("handoff_late_relay_unavailable", source_actor,
-                                                late_transfer_id, std::nullopt, std::nullopt,
-                                                std::make_exception_ptr (framework_exception_t (
-                                                  framework_error_kind_t::unavailable,
-                                                  "Actor handoff replay owner is unavailable")));
-                }
-                std::vector<handoff_packet_t> discarded;
-                discarded.push_back (std::move (packet));
-                fail_handoff_backlog (_state, std::move (discarded));
-                continue;
-            }
-            const auto handoff_source =
-              handoff_routing_id (packet.metadata, actor_handoff_source_node_key);
-            const auto handoff_route = handoff_actor_route (packet.metadata);
-            const auto handoff_hop = handoff_u64 (packet.metadata, actor_handoff_hop_count_key);
-            const auto handoff_operation_high =
-              handoff_u64 (packet.metadata, actor_handoff_operation_high_key);
-            const auto handoff_operation_low =
-              handoff_u64 (packet.metadata, actor_handoff_operation_low_key);
-            const auto handoff_reply_route =
-              handoff_u64 (packet.metadata, actor_handoff_reply_route_key);
-            const bool preserves_terminal_route = handoff_source && handoff_operation_high
-                                                  && handoff_operation_low && handoff_reply_route;
-            const bool preserves_stale_route = handoff_route && handoff_hop && *handoff_hop <= 8;
-            runtime::messaging::envelope_header_t header;
-            header.kind = packet.is_request ? runtime::messaging::message_kind_t::request
-                                            : runtime::messaging::message_kind_t::command;
-            header.channel_name = "actor";
-            header.message_name = std::move (packet.packet_name);
-            header.content_type = std::move (packet.content_type);
-            header.metadata = std::move (packet.metadata);
-            if (const auto deadline =
-                  header.metadata.find (std::string (actor_handoff_deadline_key));
-                deadline != header.metadata.end ())
-                header.deadline = deadline->second;
-            header.metadata.insert_or_assign ("__zlink.actorHandoffLateReplay", "1");
-            // Route through the just-published Message Follow target. The
-            // target Actor owner does not admit application records until its
-            // completion opens, while that completion waits for this source
-            // backlog to drain. The exact target Spot route can stage the
-            // packet and acknowledge admission without creating that cycle.
-            bool relayed = false;
-            std::optional<result_t<zlink::message_t>> terminal;
-            try {
-                const auto reply = co_await late_handoff_relay (
-                  source_actor, header, zlink::message_t::from (std::move (packet.payload)),
-                  std::chrono::seconds (30),
-                  preserves_terminal_route ? *handoff_source
-                                           : zlink::routing_id_t::from (std::uint32_t{0}),
-                  preserves_stale_route ? *handoff_route : runtime::protocol::actor_route_fence_t{},
-                  preserves_stale_route ? static_cast<std::uint8_t> (*handoff_hop) : 0,
-                  preserves_terminal_route
-                    ? runtime::protocol::wire_operation_id_t{*handoff_operation_high,
-                                                             *handoff_operation_low}
-                    : runtime::protocol::wire_operation_id_t{},
-                  preserves_terminal_route ? *handoff_reply_route : 0);
-                relayed = true;
-                if (packet.is_request && reply)
-                    terminal = result_t<zlink::message_t>::success (*reply);
-            }
-            catch (const framework_exception_t &error) {
-                terminal = result_t<zlink::message_t>::failure (error.kind (), error.what ());
-            }
-            catch (const std::exception &error) {
-                terminal = result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, error.what ());
-            }
-            if (!relayed && actor_transfer_marker_enabled (message_flow_result_t::failed)) {
-                emit_actor_transfer_marker ("handoff_late_relay_failed", source_actor, key,
-                                            std::nullopt, std::nullopt, terminal->exception ());
-            }
-            if (packet.is_request && terminal) {
-                (void) co_await send_handoff_terminal (
-                  _state, handoff_terminal_route (header.metadata.values ()), *terminal);
-            }
+    catch (...) {
+        replay_failure = std::current_exception ();
+    }
+    if (replay_failure) {
+        auto abandoned =
+          _state->actor_transfer_coordinator->cancel_move (key, {}, close_completion.get ());
+        fail_handoff_backlog (_state, std::move (abandoned));
+        _state->runtime_failures ()->report_diagnostic (std::move (replay_failure));
+    }
+    const auto released = co_await _state->lane.run_task ([&] {
+        const auto current = _state->actor_authority_fences.find (key);
+        if (current != _state->actor_authority_fences.end ()) {
+            if (current->second != source_fence)
+                return false;
+            // Setup may have failed before publishing the committed route.
+            _state->actor_authority_fences.erase (current);
+            erase_actor_route_unlocked (*_state, key);
         }
-        if (replay.completed) {
-            break;
+        _state->actor_instances.erase (key);
+        detail::erase_actor_instance_index_unlocked (
+          *_state, ::zlink::framework::detail::actor_ref_access_t::actor_type (source_actor),
+          source_actor.actor_id ().value ());
+        return true;
+    });
+    if (released) {
+        const auto location =
+          co_await runtime::await_result (release_actor_location_async (_state, source_actor));
+        if (!location)
+            _state->runtime_failures ()->report_diagnostic (location.exception ());
+    }
+    cleanup_terminal.complete ();
+    co_await _state->lane.run_task ([&] {
+        const auto pending = std::ranges::find (
+          _state->pending_remote_source_cleanups, close_completion,
+          &spot_node_builder_state_t::pending_remote_source_cleanup_t::close_completion);
+        if (pending != _state->pending_remote_source_cleanups.end ())
+            pending->close_completion.reset ();
+        if (const auto host = _state->native_node.lock ())
+            host->signal_dispatch_activity ();
+    });
+    if (actor_transfer_marker_enabled ())
+        emit_actor_transfer_marker ("source_cleanup", source_actor, late_transfer_id,
+                                    target_spot_id);
+    if (replay_pending_leave) {
+        try {
+            const auto submitted = co_await submit_remote_actor_leave_async (
+              late_transfer_id, source_actor, source_spot_id, source_spot_generation,
+              target_spot_id, *pending_leave_fence);
+            if (!submitted)
+                _state->runtime_failures ()->report_diagnostic (submitted.exception ());
+        }
+        catch (...) {
+            _state->runtime_failures ()->report_diagnostic (std::current_exception ());
         }
     }
     co_return;
@@ -4961,42 +4956,48 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                     std::nullopt, "leave_submit_failed",
                     submitted.error () ? std::make_exception_ptr (*submitted.error ()) : nullptr);
               };
-              auto finish_join_callback =
-                [node, committed, target_spot_id, transfer_id,
-                 submit_source_leave = std::move (submit_source_leave), report_source_leave_failure,
-                 continue_after_joined =
-                   std::move (continue_after_joined)] (result_t<void> result) mutable {
-                    // Target placement is committed. Callback failure is reported
-                    // before source leave and Accepted completion continue.
-                    if (!result)
-                        report_actor_join_failure (node, committed, target_spot_id, transfer_id,
-                                                   result);
-                    if (submit_source_leave) {
-                        try {
-                            auto submitted_leave =
-                              std::make_shared<task_t<void>> (submit_source_leave ());
-                            detail::observe_task_terminal (
-                              *submitted_leave, [submitted_leave, report_source_leave_failure] (
-                                                  const result_t<void> &submitted) {
-                                  report_source_leave_failure (submitted);
-                              });
-                        }
-                        catch (const framework_exception_t &error) {
-                            report_source_leave_failure (
-                              detail::result_access_t::failure<void> (error));
-                        }
-                        catch (const std::exception &error) {
-                            report_source_leave_failure (result_t<void>::failure (
-                              framework_error_kind_t::internal_failure, error.what ()));
-                        }
-                        catch (...) {
-                            report_source_leave_failure (
-                              result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                       "source Actor leave submission failed"));
-                        }
-                    }
-                    continue_after_joined ();
-                };
+              auto finish_join_callback = [node, committed, target_spot_id, transfer_id, deadline,
+                                           submit_source_leave = std::move (submit_source_leave),
+                                           report_source_leave_failure,
+                                           continue_after_joined =
+                                             std::move (continue_after_joined)] (
+                                            result_t<void> result) mutable {
+                  // Target placement is committed. Callback failure is reported
+                  // before source leave and Accepted completion continue.
+                  if (!result)
+                      report_actor_join_failure (node, committed, target_spot_id, transfer_id,
+                                                 result);
+                  if (submit_source_leave) {
+                      try {
+                          auto submitted_leave =
+                            runtime::observe_until (submit_source_leave (), *deadline);
+                          detail::observe_task_terminal (
+                            submitted_leave, [report_source_leave_failure, continue_after_joined] (
+                                               const result_t<result_t<void>> &terminal) mutable {
+                                report_source_leave_failure (
+                                  terminal ? terminal.value ()
+                                           : detail::result_access_t::failure<void> (
+                                               terminal.exception ()));
+                                continue_after_joined ();
+                            });
+                          return;
+                      }
+                      catch (const framework_exception_t &error) {
+                          report_source_leave_failure (
+                            detail::result_access_t::failure<void> (error));
+                      }
+                      catch (const std::exception &error) {
+                          report_source_leave_failure (result_t<void>::failure (
+                            framework_error_kind_t::internal_failure, error.what ()));
+                      }
+                      catch (...) {
+                          report_source_leave_failure (
+                            result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                     "source Actor leave submission failed"));
+                      }
+                  }
+                  continue_after_joined ();
+              };
               if (joined_callback) {
                   target_state->run_serial_task_async (
                     "spot-actor-transfer-joined",
@@ -5131,10 +5132,12 @@ void spot_node_runtime_t::record_core_actor_transfer_activation (std::string act
 }
 
 task_t<zlink::submit_result_t>
-spot_node_runtime_t::send_actor_leave_notification (const zlink::routing_id_t &target_node_rid,
+spot_node_runtime_t::send_actor_leave_notification (zlink::routing_id_t target_node_rid,
                                                     runtime::messaging::message_parts_t parts) const
 {
-    auto sender = _state->lane.run ([&] { return _state->actor_leave_notification_sender; }).get ();
+    const auto state = _state;
+    auto sender =
+      co_await state->lane.run_task ([state] { return state->actor_leave_notification_sender; });
     if (!sender) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "Actor OnLeave node notification transport is not configured");

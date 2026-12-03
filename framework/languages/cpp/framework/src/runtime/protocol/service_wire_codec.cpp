@@ -1072,6 +1072,32 @@ message_follow_route_t decode_message_follow_route (std::span<const std::uint8_t
 
 } // namespace
 
+std::vector<std::uint8_t> encode_actor_left (const actor_left_command_t &command)
+{
+    namespace codec = generated::detail;
+    auto encoded = codec::encode_actorLeft_29_frames (
+      {0,
+       {command.actor_id, command.object_generation},
+       {{command.previous_spot_id, command.previous_spot_generation}},
+       command.current_authority_owner_generation});
+    if (encoded.error != codec::error_code::ok)
+        throw service_wire_error_t ("invalid Actor left command");
+    return std::move (encoded.value.front ());
+}
+
+actor_left_command_t decode_actor_left (std::span<const std::uint8_t> bytes)
+{
+    namespace codec = generated::detail;
+    auto decoded = codec::decode_actorLeft_29_frames ({{bytes.begin (), bytes.end ()}});
+    if (decoded.error != codec::error_code::ok)
+        throw service_wire_error_t ("invalid Actor left command");
+    auto &command = decoded.value;
+    return {std::move (command.actor.actorId.value), command.actor.objectGeneration.value,
+            std::move (command.previousMembership.spot.spotId.value),
+            command.previousMembership.spot.objectGeneration.value,
+            command.currentAuthorityOwnerGeneration.value};
+}
+
 std::vector<std::uint8_t> encode_actor_destroy (const actor_destroy_command_t &command)
 {
     const auto &actor = command.actor;

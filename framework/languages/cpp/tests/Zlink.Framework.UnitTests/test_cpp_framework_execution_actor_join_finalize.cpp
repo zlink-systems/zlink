@@ -125,7 +125,8 @@ class actor_cutover_authority_t final
 };
 
 bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failure,
-                                                           bool completion_failure)
+                                                           bool completion_failure,
+                                                           bool preparation_failure)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -145,6 +146,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     auto errors = std::make_shared<join_error_observations_t> ();
     // Declared before the node so work queued on its Spot never outlives them.
     std::atomic_int completions{0};
+    std::atomic_int source_leave_submissions{0};
     std::atomic_bool completion_identity{false};
     std::promise<void> joined_started;
     auto started = joined_started.get_future ();
@@ -161,7 +163,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     dispatch_options_access_t::set_observer_for_tests (
       node->dispatch, [source_leave_failures_owner, source_leave_identity_owner,
                        transfer_id] (const message_flow_event_t &event) {
-          if (event.packet_name != spot_actor_leave_route_command_t::packet_name)
+          if (event.packet_name != "__zlink.spot.actor.leave")
               return;
           ++*source_leave_failures_owner;
           if (!event.exception)
@@ -234,12 +236,15 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     spot_node_builder_state_t::actor_factory_registration_t factory;
     factory.actor_type = std::type_index (typeid (int));
     factory.on_join_completed =
-      [&completions, &completion_identity, completion_failure,
+      [&completions, &completion_identity, completion_failure, preparation_failure,
        completion_error] (void *, actor_join_completion_outcome_t outcome, std::uint64_t high,
                           std::uint64_t low, const actor_ref_t *, const std::optional<message_t> &,
-                          framework_error_kind_t, bool) -> task_t<void> {
-        completion_identity.store (high == operation_high && low == operation_low
-                                   && outcome == actor_join_completion_outcome_t::accepted);
+                          framework_error_kind_t kind, bool) -> task_t<void> {
+        const bool expected = preparation_failure
+                                ? outcome == actor_join_completion_outcome_t::failed
+                                    && kind == framework_error_kind_t::protocol_error
+                                : outcome == actor_join_completion_outcome_t::accepted;
+        completion_identity.store (high == operation_high && low == operation_low && expected);
         ++completions;
         if (completion_failure)
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
@@ -284,6 +289,14 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     auto provider = services.build_provider ();
     spot_node_runtime_t owner (node);
     owner.bind_service_provider (provider);
+    if (preparation_failure) {
+        owner.on_actor_leave_notification (
+          [&] (const zlink::routing_id_t &,
+               std::vector<zlink::message_t>) -> task_t<zlink::submit_result_t> {
+              ++source_leave_submissions;
+              co_return zlink::submit_result_t::ok;
+          });
+    }
     auto authority = std::make_shared<actor_cutover_authority_t> ();
     const stateful::object_ref_t target{.kind = stateful::object_kind_t::actor,
                                         .key = "joined-actor",
@@ -324,7 +337,9 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
              .target_node_generation = 1,
              .source_actor = source_actor,
              .completion_operation_id_high = operation_high,
-             .completion_operation_id_low = operation_low});
+             .completion_operation_id_low = operation_low,
+             .source_spot_generation = 1,
+             .deadline = pending->deadline});
     std::promise<void> following_frame;
     auto following = following_frame.get_future ();
     std::atomic<bool> committed{false};
@@ -337,6 +352,8 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     const bool entered = started.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
     const bool progressed =
       entered && following.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
+    if (preparation_failure)
+        node->lane.run_sync ([&] { node->channel_runtime->serializers = nullptr; });
     release_joined->complete (lifecycle_failure
                                 ? result_t<void>::failure (framework_error_kind_t::unavailable,
                                                            std::string (lifecycle_error))
@@ -353,7 +370,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
                 record.fields.begin (), record.fields.end (),
                 [&] (const auto &field) { return field.key == key && field.value == value; });
           };
-          return has (dispatch_event_field::packet, spot_actor_leave_route_command_t::packet_name)
+          return has (dispatch_event_field::packet, "__zlink.spot.actor.leave")
                  && has (dispatch_event_field::corr, transfer_id)
                  && has (dispatch_event_field::error_type, typeid (framework_exception_t).name ())
                  && has (dispatch_event_field::error_message,
@@ -388,6 +405,16 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     const bool target_preserved = published && published->target == target;
     const bool source_leave_observed =
       source_leave_failures.load () == 1 && source_leave_identity.load () && source_cause;
+    if (preparation_failure) {
+        const bool passed = progressed && committed.load () && completions.load () == 1
+                            && completion_identity.load () && target_preserved
+                            && source_leave_submissions.load () == 0;
+        std::cerr << "failed Join preparation submitted ActorLeft "
+                  << source_leave_submissions.load ()
+                  << " time(s), failure completion=" << completion_identity.load () << '\n';
+        spot_node_runtime_t (node).release_native_handles ();
+        return passed;
+    }
     const bool passed = progressed && committed.load () && completions.load () == 1
                         && completion_identity.load () && errors_preserved && target_preserved
                         && lifecycle_logs == static_cast<int> (lifecycle_failure)
@@ -1523,89 +1550,116 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         return false;
     }
 
-    // The target completes Join after OnJoined even while the one-way source
-    // leave submission has no transport terminal.
-    std::atomic_int cutover_order{0};
-    std::atomic_int target_joined_order{0};
-    std::atomic_int source_leave_submit_order{0};
-    std::atomic_int target_accepted_order{0};
-    node->actor_factories.at ("player").on_join_completed =
-      [&cutover_order, &target_accepted_order] (
-        void *, actor_join_completion_outcome_t outcome, std::uint64_t operation_high,
-        std::uint64_t operation_low, const actor_ref_t *, const std::optional<message_t> &,
-        framework_error_kind_t, bool) -> task_t<void> {
-        if (outcome != actor_join_completion_outcome_t::accepted || operation_high != 83
-            || operation_low != 89) {
-            throw std::runtime_error ("source leave ordering lost the target OperationId");
+    // Join observes the one-way submission after OnJoined within the existing deadline.
+    for (const bool observe_deadline : {false, true}) {
+        const std::uint64_t operation_high = observe_deadline ? 91 : 83;
+        const std::string suffix = observe_deadline ? "-timeout" : "";
+        std::atomic_int cutover_order{0};
+        std::atomic_int target_joined_order{0};
+        std::atomic_int source_leave_submit_order{0};
+        std::atomic_int target_accepted_order{0};
+        node->actor_factories.at ("player").on_join_completed =
+          [&cutover_order, &target_accepted_order, operation_high] (
+            void *, actor_join_completion_outcome_t outcome, std::uint64_t completed_operation_high,
+            std::uint64_t operation_low, const actor_ref_t *, const std::optional<message_t> &,
+            framework_error_kind_t, bool) -> task_t<void> {
+            if (outcome != actor_join_completion_outcome_t::accepted
+                || completed_operation_high != operation_high || operation_low != 89) {
+                throw std::runtime_error ("source leave ordering lost the target OperationId");
+            }
+            target_accepted_order.store (++cutover_order, std::memory_order_release);
+            co_return;
+        };
+        target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
+          [&cutover_order, &target_joined_order] (void *, void *) -> task_t<void> {
+            target_joined_order.store (++cutover_order, std::memory_order_release);
+            co_return;
+        };
+        const auto leave_order_actor = actor_ref_access_t::make (
+          node_rid_t::from_string ("source-node"), "player", "actor-c6" + suffix, 7);
+        const std::string leave_order_transfer_id = "transfer-c6" + suffix;
+        set_source_authority (leave_order_actor, 97);
+        const auto leave_order_admitted =
+          owner
+            .admit_remote_actor_to_spot (leave_order_transfer_id, leave_order_actor,
+                                         spot_id_t ("source-spot"), target->spot_id,
+                                         zlink::message_t::from (std::string ("prepare")),
+                                         operation_high, 89, 97, 1, 29)
+            .result ();
+        const auto leave_order_prepared = owner.prepare_remote_actor_to_spot (
+          leave_order_transfer_id, leave_order_actor, target->spot_id, zlink::message_t{},
+          gateway.actor_context (leave_order_actor), true);
+        if (!leave_order_admitted || !leave_order_admitted.value ().accepted
+            || !leave_order_prepared) {
+            return false;
         }
-        target_accepted_order.store (++cutover_order, std::memory_order_release);
-        co_return;
-    };
-    target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
-      [&cutover_order, &target_joined_order] (void *, void *) -> task_t<void> {
-        target_joined_order.store (++cutover_order, std::memory_order_release);
-        co_return;
-    };
-    const auto leave_order_actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c6", 7);
-    const std::string leave_order_transfer_id = "transfer-c6";
-    set_source_authority (leave_order_actor, 97);
-    const auto leave_order_admitted =
-      owner
-        .admit_remote_actor_to_spot (
-          leave_order_transfer_id, leave_order_actor, spot_id_t ("source-spot"), target->spot_id,
-          zlink::message_t::from (std::string ("prepare")), 83, 89, 97, 1, 29)
-        .result ();
-    const auto leave_order_prepared = owner.prepare_remote_actor_to_spot (
-      leave_order_transfer_id, leave_order_actor, target->spot_id, zlink::message_t{},
-      gateway.actor_context (leave_order_actor), true);
-    if (!leave_order_admitted || !leave_order_admitted.value ().accepted || !leave_order_prepared) {
-        return false;
-    }
-    std::mutex leave_order_mutex;
-    std::condition_variable leave_order_changed;
-    std::optional<result_t<actor_join_reply_t>> leave_order_result;
-    task_completion_source_t<void> leave_submit_terminal;
-    owner.finalize_remote_actor_to_spot_async (
-      leave_order_transfer_id, leave_order_actor, target->spot_id, provider, &gateway,
-      std::chrono::steady_clock::now () + std::chrono::seconds (1),
-      [&] (result_t<actor_join_reply_t> result) {
-          {
-              std::lock_guard lock (leave_order_mutex);
-              leave_order_result.emplace (std::move (result));
-          }
-          leave_order_changed.notify_all ();
-      },
-      [&cutover_order, &source_leave_submit_order, &leave_submit_terminal] {
-          source_leave_submit_order.store (++cutover_order, std::memory_order_release);
-          return leave_submit_terminal.task ();
-      });
-    // Settles the source leave submission, waits for the finalize callback and drains before the
-    // locals above are destroyed.
-    scope_exit_t drain_leave_order ([&] {
-        (void) leave_submit_terminal.complete (result_t<void>::failure (
-          framework_error_kind_t::internal_failure, "deterministic source leave submit failure"));
+        std::mutex leave_order_mutex;
+        std::condition_variable leave_order_changed;
+        std::optional<result_t<actor_join_reply_t>> leave_order_result;
+        task_completion_source_t<void> leave_submit_started;
+        task_completion_source_t<void> leave_submit_terminal;
+        owner.finalize_remote_actor_to_spot_async (
+          leave_order_transfer_id, leave_order_actor, target->spot_id, provider, &gateway,
+          std::chrono::steady_clock::now () + std::chrono::seconds (1),
+          [&] (result_t<actor_join_reply_t> result) {
+              {
+                  std::lock_guard lock (leave_order_mutex);
+                  leave_order_result.emplace (std::move (result));
+              }
+              leave_order_changed.notify_all ();
+          },
+          [&cutover_order, &source_leave_submit_order, &leave_submit_started,
+           &leave_submit_terminal] {
+              source_leave_submit_order.store (++cutover_order, std::memory_order_release);
+              leave_submit_started.complete (result_t<void>::success ());
+              return leave_submit_terminal.task ();
+          });
+        // Settles the source leave submission, waits for the finalize callback and drains before the
+        // locals above are destroyed.
+        scope_exit_t drain_leave_order ([&] {
+            (void) leave_submit_terminal.complete (
+              result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                       "deterministic source leave submit failure"));
+            {
+                std::unique_lock lock (leave_order_mutex);
+                leave_order_changed.wait (lock, [&] { return leave_order_result.has_value (); });
+            }
+            target->serial_queue->drain ();
+        });
+        const auto submission_started =
+          leave_submit_started.task ().result_for (std::chrono::seconds (1));
+        if (!submission_started || !*submission_started
+            || target_joined_order.load (std::memory_order_acquire) != 1
+            || source_leave_submit_order.load (std::memory_order_acquire) != 2
+            || target_accepted_order.load (std::memory_order_acquire) != 0) {
+            return false;
+        }
+        {
+            std::lock_guard lock (leave_order_mutex);
+            if (leave_order_result)
+                return false;
+        }
+        if (!observe_deadline)
+            leave_submit_terminal.complete (
+              result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                       "deterministic source leave submit failure"));
         {
             std::unique_lock lock (leave_order_mutex);
-            leave_order_changed.wait (lock, [&] { return leave_order_result.has_value (); });
+            if (!leave_order_changed.wait_for (lock, std::chrono::seconds (2),
+                                               [&] { return leave_order_result.has_value (); })) {
+                std::cerr
+                  << "Actor Join did not settle at its deadline while ActorLeft was pending\n";
+                return false;
+            }
         }
-        target->serial_queue->drain ();
-    });
-    {
-        std::unique_lock lock (leave_order_mutex);
-        if (!leave_order_changed.wait_for (lock, std::chrono::seconds (1),
-                                           [&] { return leave_order_result.has_value (); })) {
+        if (observe_deadline && leave_submit_terminal.task ().await_ready ())
+            return false;
+        if (!*leave_order_result || target_joined_order.load (std::memory_order_acquire) != 1
+            || source_leave_submit_order.load (std::memory_order_acquire) != 2
+            || target_accepted_order.load (std::memory_order_acquire) != 3) {
             return false;
         }
     }
-    if (!*leave_order_result || target_joined_order.load (std::memory_order_acquire) != 1
-        || source_leave_submit_order.load (std::memory_order_acquire) != 2
-        || target_accepted_order.load (std::memory_order_acquire) != 3) {
-        return false;
-    }
-    leave_submit_terminal.complete (result_t<void>::failure (
-      framework_error_kind_t::internal_failure, "deterministic source leave submit failure"));
-
     // The actual Actor FIFO owns an accepted Join's terminal. Unrelated
     // target Spot lifecycle and application work progress before it settles.
     const auto held_actor =

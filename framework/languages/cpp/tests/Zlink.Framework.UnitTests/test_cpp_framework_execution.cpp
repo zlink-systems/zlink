@@ -351,7 +351,10 @@ int main (int argc, char **argv)
           verify_join_commit_does_not_wait_for_joined_callback (false, true);
         const bool both_failures =
           verify_join_commit_does_not_wait_for_joined_callback (true, true);
-        const bool passed = accepted && joined_failure && completion_failure && both_failures;
+        const bool preparation_failure =
+          verify_join_commit_does_not_wait_for_joined_callback (false, false, true);
+        const bool passed =
+          accepted && joined_failure && completion_failure && both_failures && preparation_failure;
         std::cerr << "materialized Join: accepted=" << accepted
                   << " joined-failure=" << joined_failure
                   << " completion-failure=" << completion_failure
@@ -642,7 +645,8 @@ int main (int argc, char **argv)
     }
     if (!verify_join_commit_does_not_wait_for_joined_callback (true)
         || !verify_join_commit_does_not_wait_for_joined_callback (false, true)
-        || !verify_join_commit_does_not_wait_for_joined_callback (true, true)) {
+        || !verify_join_commit_does_not_wait_for_joined_callback (true, true)
+        || !verify_join_commit_does_not_wait_for_joined_callback (false, false, true)) {
         std::cerr << "materialized Actor Join callback failure breached its commit contract\n";
         return 141;
     }

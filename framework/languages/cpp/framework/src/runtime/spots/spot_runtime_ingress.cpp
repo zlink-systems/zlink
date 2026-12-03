@@ -2067,9 +2067,6 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         spot_route_internal_dispatcher_t dispatcher (*this, actor_gateway, *route_client,
                                                      serializers);
         if (route_send && dispatcher.can_handle_send (header.message_name)) {
-            const bool transfer_actor_leave_owner_reservation =
-              node_record && header.message_name == spot_actor_leave_route_command_t::packet_name
-              && (deferred_terminal || local_terminal);
             route_received_packet_t received{record.source_node_rid,
                                              record.operation_id.low == 0
                                                ? std::nullopt
@@ -2093,19 +2090,13 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                          : std::make_optional (std::to_string (operation_low)));
                 }
             };
-            auto dispatched =
-              transfer_actor_leave_owner_reservation
-                ? dispatcher.dispatch_actor_leave_async (std::move (received), defer_terminal (),
-                                                         record.transferred_owner_byte_cost)
-                : dispatcher.dispatch_send (received, header, services);
+            auto dispatched = dispatcher.dispatch_send (received, header, services);
             detail::observe_task_completion (
               dispatched, [report] (const result_t<result_t<void>> &terminal) {
                   report (terminal ? terminal.value ()
                                    : detail::propagate_failure<void> (
                                        terminal, "SPOT route send dispatch failed"));
               });
-            if (transfer_actor_leave_owner_reservation && terminal_deferred)
-                *terminal_deferred = true;
             return true;
         }
         if (route_request && dispatcher.can_handle_request (header.message_name)) {

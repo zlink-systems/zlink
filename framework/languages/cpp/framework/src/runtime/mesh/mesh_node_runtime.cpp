@@ -581,6 +581,12 @@ task_t<void> mesh_node_runtime_t::start (
                   rejected.error () ? detail::failure_code (*rejected.error ()) : 0));
             });
       });
+    node->configure_actor_left ([spot_state] (runtime::protocol::actor_left_command_t command,
+                                              std::vector<std::uint8_t> sender,
+                                              std::uint64_t sender_generation) {
+        return spot_node_runtime_t (spot_state)
+          .receive_actor_left (std::move (command), std::move (sender), sender_generation);
+    });
     node->configure_actor_join_relocation (
       [spot_state] (const runtime::protocol::relocation_prepare_t &prepare) {
           return spot_node_runtime_t (spot_state).validate_actor_join_relocation_prepare (prepare);
