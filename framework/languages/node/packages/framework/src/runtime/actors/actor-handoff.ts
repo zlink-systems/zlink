@@ -2063,7 +2063,7 @@ function encodePacket(
   return packet;
 }
 
-function originalHandoffRequestSource(
+export function originalHandoffRequestSource(
   origin: ZLinkMessageFollowOrigin | undefined
 ): ZLinkActorHandoffRequestSource | undefined {
   const source = origin?.requestSource;

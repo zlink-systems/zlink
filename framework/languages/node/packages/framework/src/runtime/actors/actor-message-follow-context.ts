@@ -45,8 +45,13 @@ export function createMessageFollowId(): string {
   return messageFollowIdPrefix + (nextMessageFollowSequence++).toString(16).padStart(16, '0');
 }
 
-export function createInitialActorMessageFollowContext(
-  route: ZLinkResolvedActorRoute,
+export function createInitialActorMessageFollowContext<
+  Route extends Pick<
+    ZLinkResolvedActorRoute,
+    'ownerId' | 'ownerLeaseGeneration' | 'ownerNodeGeneration' | 'authorityOwnerGeneration'
+  > & { readonly actorRef: Pick<ActorRef, 'nodeRid' | 'objectGeneration'> }
+>(
+  route: Route,
   parts: readonly Message[],
   request: boolean,
   deadlineUnixMs?: number,
