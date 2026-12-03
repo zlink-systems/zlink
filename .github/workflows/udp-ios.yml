@@ -5,6 +5,8 @@ name: UDP iOS (simulator and static library)
 # NOT covered: Unity IL2CPP `__Internal` linking, real devices (connect, long run, suspend/resume).
 
 on:
+  push:  # TEMP: branch-only trigger until the workflow exists on main (workflow_dispatch needs it)
+    branches: ['ci/3816-udp-ios']
   pull_request:
     paths:
       - 'core/prototype/udp/**'
