@@ -92,9 +92,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkListenerRecords _listenerRecords = new();
     private readonly ZLinkStreamRuntimeManager _streams;
     private ZLinkMessageFlowTracer? _flow;
-    private ILogger? _actorHandoffLogger;
-    private ILogger? _spotCloseLogger;
-    private ILogger? _timerLogger;
+    private readonly ILogger? _actorHandoffLogger;
+    private readonly ILogger? _timerLogger;
     private ZLinkRuntimeErrorSink? _generationErrorSink = new();
     private int _lifecyclePhase;
     private ZLinkFrameworkComponentState? _state;
@@ -124,6 +123,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             services.GetService<ZLinkTelemetrySubmission>() ?? new ZLinkTelemetrySubmission();
         handlerRegistry.PrepareInstances(services, registration);
         ZLinkScopedHandlerInstanceOwner.Validate(services, registration.Filters);
+        var loggerFactory = services.GetService<ILoggerFactory>();
+        _actorHandoffLogger = loggerFactory?.CreateLogger("Zlink.Framework.ActorHandoff");
+        _timerLogger = loggerFactory?.CreateLogger("Zlink.Framework.SpotTimer");
         _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(diagnostic: LogActorHandoff);
         _backendAdapterFactory = backendAdapterFactory;
         _autoConnect = services.GetService<ZLinkLocationAutoConnectHost>();
@@ -134,7 +136,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _locationRuntime = services.GetService<ZLinkLocationRuntime>();
         _topologyQuery = services.GetService<IZLinkAutoConnectTopologyQuery>();
         _relocationInterruption = new ZLinkRelocationInterruptionObserver(
-            services.GetService<ILoggerFactory>()
+            loggerFactory,
+            telemetrySubmission: TelemetrySubmission
         );
         var components = ZLinkFrameworkRuntimeComponentFactory.Create(
             this,
@@ -169,7 +172,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             meshName => GetMeshNodeRuntime(meshName).Node,
             registration,
             () => ShutdownToken,
-            loggerFactory: services.GetService<ILoggerFactory>()
+            loggerFactory: loggerFactory,
+            telemetrySubmission: TelemetrySubmission
         )
         {
             RemotePushRelay = RelayRemoteSessionPush,
@@ -243,32 +247,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void LogActorHandoff(string marker)
     {
-        _actorHandoffLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.ActorHandoff");
-        _actorHandoffLogger?.LogInformation("{ActorHandoffMarker}", marker);
-    }
-
-    // Spot context Close returns nothing, so its false, failed, merged and
-    // not-executed outcomes are recorded here (spec 06-spot-address-messaging §7).
-    internal void LogSpotContextClose(
-        string spotId,
-        ulong objectGeneration,
-        string outcome,
-        Exception? failure
-    )
-    {
-        _spotCloseLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.SpotClose");
-        _spotCloseLogger?.Log(
-            failure is null ? LogLevel.Information : LogLevel.Warning,
-            failure,
-            "spot_context_close spot={SpotId} generation={ObjectGeneration} outcome={Outcome}",
-            spotId,
-            objectGeneration,
-            outcome
-        );
+        if (_actorHandoffLogger is not null)
+            TelemetrySubmission.LogDiagnostic(
+                _actorHandoffLogger,
+                LogLevel.Information,
+                null,
+                "{ActorHandoffMarker}",
+                marker
+            );
     }
 
     internal ZLinkRuntimeErrorSink ErrorSink =>
@@ -302,10 +288,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         TryReportUnhandledCallbackException(exception);
-        _timerLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.SpotTimer");
-        _timerLogger?.LogError(
+        if (_timerLogger is null)
+            return;
+
+        TelemetrySubmission.LogDiagnostic(
+            _timerLogger,
+            LogLevel.Error,
             exception,
             "Spot timer handler failed. source={SourceName} spot={SpotId} entry={IsEntrySpot} timer={TimerName} handler={HandlerType} delivery={DeliveryIndex} scheduled={ScheduledIndex} stopped={Stopped}",
             sourceName,
@@ -1461,7 +1449,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             : ZLinkSpotNodeInitializer.PrepareNodeRoutingId(registration);
     }
 
-    public async ValueTask StartAsync(CancellationToken cancellationToken)
+    public async ValueTask StartAsync(
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    )
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -1490,7 +1481,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             catch (Exception startFailure)
             {
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
-                TelemetrySubmission.Dispose();
+                using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 await operationsDrained.ConfigureAwait(false);
                 var failures = await CleanupRuntimeGenerationAsync(
@@ -1510,15 +1501,23 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
     }
 
-    public ValueTask StopAsync(CancellationToken cancellationToken) =>
+    public ValueTask StopAsync(
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    ) =>
         StopAsync(
             DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
-            cancellationToken
+            cancellationToken,
+            deferTelemetryRetirement
         );
 
     // The deadline bounds the replies the ClientServer listeners still send after they
     // close (client-server channel section 6, step 4).
-    internal async ValueTask StopAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
+    internal async ValueTask StopAsync(
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    )
     {
         ThrowIfStopRequestedFromOwnedWork();
         if (Services.GetService<ZLinkClientServerRuntimeService>() is { } clientServerRuntime)
@@ -1527,7 +1526,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         try
         {
             ThrowIfStopRequestedFromOwnedWork();
-            TelemetrySubmission.Dispose();
+            using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
             if (
                 (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase)
                 == ZLinkRuntimeLifecyclePhase.Stopped
@@ -1566,7 +1565,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// disposing their owners: stream-session and worker disposal cancel the
     /// corresponding execution tokens and bound their cleanup.
     /// </summary>
-    internal async ValueTask ForceStopAsync(CancellationToken cancellationToken)
+    internal async ValueTask ForceStopAsync(
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    )
     {
         ThrowIfStopRequestedFromOwnedWork();
         if (Services.GetService<ZLinkClientServerRuntimeService>() is { } clientServerRuntime)
@@ -1575,6 +1577,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         try
         {
             ThrowIfStopRequestedFromOwnedWork();
+            using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
             if (
                 (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase)
                 == ZLinkRuntimeLifecyclePhase.Stopped
@@ -1617,7 +1620,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             finally
             {
-                TelemetrySubmission.Dispose();
                 _state = null;
                 Interlocked.Exchange(ref _executionScope, null);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopped);

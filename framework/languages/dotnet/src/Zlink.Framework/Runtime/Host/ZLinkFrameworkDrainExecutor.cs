@@ -9,6 +9,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly ZLinkDrainExecutionOperations _operations;
     private readonly ZLinkLocationOptions _locationOptions;
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
     private readonly CancellationTokenSource _shutdownDeadline = new();
     private int _shutdownRequested;
@@ -26,7 +27,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             ZLinkDrainExecutionOperations.Create(runtime, autoConnect, locationRuntime),
             locationOptions,
             logger,
-            routeMeshRuntime.StopAsync
+            routeMeshRuntime.StopAsync,
+            runtime.TelemetrySubmission
         ) { }
 
     internal ZLinkFrameworkDrainExecutor(
@@ -34,13 +36,15 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         ZLinkDrainExecutionOperations operations,
         ZLinkLocationOptions locationOptions,
         ILogger<ZLinkFrameworkDrainExecutor>? logger = null,
-        Func<Task>? stopMeshMonitoring = null
+        Func<Task>? stopMeshMonitoring = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _failureReporter = failureReporter;
         _operations = operations;
         _locationOptions = locationOptions;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _stopMeshMonitoring = stopMeshMonitoring ?? Noop;
     }
 
@@ -311,11 +315,14 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         }
         catch (ZLinkDrainForceException failure)
         {
-            _logger?.LogError(
-                failure,
-                "ZLink drain operation failed with '{Reason}'.",
-                failure.Reason
-            );
+            if (_logger is not null)
+                _telemetrySubmission.LogDiagnostic(
+                    _logger,
+                    LogLevel.Error,
+                    failure,
+                    "ZLink drain operation failed with '{Reason}'.",
+                    failure.Reason
+                );
             return Result(failure.Reason);
         }
         catch (OperationCanceledException)
@@ -701,8 +708,8 @@ internal sealed record ZLinkDrainExecutionOperations(
                 ? static _ => ValueTask.CompletedTask
                 : locationRuntime.CleanupOwnerForDrainAsync,
             runtime.GetDrainRemainderCounts,
-            runtime.StopAsync,
-            runtime.ForceStopAsync,
+            (deadline, token) => runtime.StopAsync(deadline, token, deferTelemetryRetirement: true),
+            token => runtime.ForceStopAsync(token, deferTelemetryRetirement: true),
             autoConnect is null
                 ? static _ => ValueTask.CompletedTask
                 : runtime

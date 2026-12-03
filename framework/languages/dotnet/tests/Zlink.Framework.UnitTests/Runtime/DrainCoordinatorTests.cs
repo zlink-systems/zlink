@@ -20,6 +20,75 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 {
+    [Theory]
+    [InlineData("ZLink host lifecycle changed. state=Draining", false)]
+    [InlineData("ZLink host lifecycle changed. state=Drained", false)]
+    [InlineData("ZLink host lifecycle changed. state=ForceStopping", true)]
+    [InlineData("ZLink drain execution failed before terminal teardown.", true)]
+    [InlineData("ZLink drain owner snapshot failed.", true)]
+    [InlineData("ZLink drain unfinished operation record failed.", true)]
+    [InlineData("ZLink forced drain teardown failed.", true)]
+    [InlineData("runtime drain deadline exceeded; unfinished:", true)]
+    public async Task FrameworkDiagnosticLogTests_Drain_completes_while_the_provider_is_blocked(
+        string message,
+        bool force
+    )
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkDrainCoordinator>(message);
+        var failure = new InvalidOperationException("test failure");
+        var executor = new FakeDrainExecutor
+        {
+            ForceCompletion = message.Contains("forced drain teardown", StringComparison.Ordinal)
+                ? Task.FromException(failure)
+                : null,
+        };
+        if (message.Contains("execution failed", StringComparison.Ordinal))
+            executor.Complete.SetException(failure);
+        else
+            executor.Complete.SetResult(force ? ZLinkDrainForceReason.DeadlineExceeded : null);
+        using var coordinator = new ZLinkDrainCoordinator(
+            new ZLinkDrainAdmissionGate(),
+            executor,
+            flowCaptureEnabled: () => true,
+            logger: logger,
+            snapshotUnfinished: () => throw failure,
+            traceUnfinished: _ => throw failure
+        );
+        var operation = Task.Run(async () => await coordinator.DrainAsync(TimeSpan.FromMinutes(1)));
+        var log = await logger.AssertDeliveredWhileCompletingAsync(operation);
+        Assert.Equal(force, await operation is ForceStopped);
+        if (message.Contains("failed", StringComparison.Ordinal))
+            Assert.Same(failure, log.Error);
+    }
+
+    [Fact]
+    public async Task FrameworkDiagnosticLogTests_Drain_executor_completes_while_the_provider_is_blocked()
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkFrameworkDrainExecutor>(
+            "ZLink drain operation failed"
+        );
+        var failure = new ZLinkDrainForceException(
+            ZLinkDrainForceReason.OwnerCleanupFailed,
+            [new InvalidOperationException("cleanup failure")]
+        );
+        var probe = new DrainExecutionProbe();
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            probe.Operations with
+            {
+                CleanupOwner = _ => ValueTask.FromException(failure),
+            },
+            new ZLinkLocationOptions(),
+            logger
+        );
+        var operation = Task.Run(async () =>
+            await executor.ExecuteAsync(TimeSpan.FromMinutes(1), default)
+        );
+        var log = await logger.AssertDeliveredWhileCompletingAsync(operation);
+        Assert.IsType<ZLinkDrainForceException>(log.Error);
+        Assert.Equal(ZLinkDrainForceReason.OwnerCleanupFailed, await operation);
+    }
+
     [Fact]
     public async Task ForceStop2646_Fallback_Uses_The_Expired_Drain_Token()
     {
@@ -1716,6 +1785,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.DoesNotContain("drain-spots", probe.Events);
         Assert.Equal(1, probe.Events.Count(static item => item == "cleanup-owner"));
         Assert.Equal("stop-location", probe.Events[^1]);
+        MessageFlowDeliveryTests.WaitForDelivery();
         var failure = Assert.IsType<ZLinkDrainForceException>(Assert.Single(logger.Failures));
         Assert.Equal(ZLinkDrainForceReason.DrainingStatePublishFailed, failure.Reason);
         if (throws)
@@ -1823,6 +1893,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.True(probe.Events.IndexOf("drain-spots") < probe.Events.IndexOf("cleanup-owner"));
         Assert.Equal(1, probe.Events.Count(static item => item == "stop-runtime"));
         Assert.Equal("stop-location", probe.Events[^1]);
+        MessageFlowDeliveryTests.WaitForDelivery();
         var failure = Assert.IsType<ZLinkDrainForceException>(Assert.Single(logger.Failures));
         Assert.Equal(ZLinkDrainForceReason.OwnerCleanupFailed, failure.Reason);
         Assert.Same(storeFailure, failure.InnerException);

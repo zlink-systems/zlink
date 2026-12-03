@@ -53,13 +53,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private const nuint NativeMonitorPollerSlot = 3;
     private const int ReceivePollSourceCount = 2;
 
-
     private readonly IContext _context;
     private readonly string _meshName;
     private readonly TimeSpan _remoteUserSpotTerminalRetention;
     private readonly TimeSpan _inboundOperationShutdownTimeout;
     private readonly ZLinkDeadlineClock _deadlineClock;
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly TimeProvider _deadlineTimeProvider;
     private readonly ZLinkApplicationJobQueue? _applicationJobQueue;
     internal Func<
@@ -249,7 +249,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<IPoller>? receivePollerFactory = null,
         IRouterSocket? directRequestSocket = null,
         ZLinkStateLane? operationLane = null,
-        Dictionary<RoutingId, Peer>? peersByRid = null
+        Dictionary<RoutingId, Peer>? peersByRid = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -281,6 +282,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         _decorateSocketMonitor = decorateSocketMonitor;
         _receivePollerFactory = receivePollerFactory ?? Systems.Zlink.Zlink.CreatePoller;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _operationLane = operationLane ?? new();
         _socket = directRequestSocket;
         _activeSocketGeneration = directRequestSocket is null ? 0 : _lifecycleGeneration;
@@ -2151,7 +2153,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             deadline.CancelAfter(timeout > TimeSpan.Zero ? timeout : DefaultServiceRequestTimeout);
             await SendCanonicalRelocationRecordAsync(peer, encoded, deadline.Token)
                 .ConfigureAwait(false);
-            var response = await pending.Completion.Task.WaitAsync(deadline.Token)
+            var response = await pending
+                .Completion.Task.WaitAsync(deadline.Token)
                 .ConfigureAwait(false);
             _sessionRelocationSealReplyTerminals.TryAdd(key, pending);
             return response;
@@ -10445,18 +10448,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
             {
                 RejectPeerAdmissionUnderLock(peer);
-                _logger?.LogWarning(
-                    "Mesh peer admission rejected: reason={Reason} local={LocalRid} peer={PeerRid} intent_endpoint={IntentEndpoint} advertised_endpoint={AdvertisedEndpoint}",
-                    "route_mismatch",
-                    _routingId,
-                    sourceRid,
-                    hasExpectedRoute
-                        ? expectedRoute.Endpoint
-                        : matchedIntent?.Endpoint
-                            ?? peer.Admission?.AdvertisedEndpoint
-                            ?? admission.AdvertisedEndpoint,
-                    admission.AdvertisedEndpoint
-                );
+                if (_logger is not null)
+                    _telemetrySubmission.LogDiagnostic(
+                        _logger,
+                        LogLevel.Warning,
+                        null,
+                        "Mesh peer admission rejected: reason={Reason} local={LocalRid} peer={PeerRid} intent_endpoint={IntentEndpoint} advertised_endpoint={AdvertisedEndpoint}",
+                        "route_mismatch",
+                        _routingId,
+                        sourceRid,
+                        hasExpectedRoute
+                            ? expectedRoute.Endpoint
+                            : matchedIntent?.Endpoint
+                                ?? peer.Admission?.AdvertisedEndpoint
+                                ?? admission.AdvertisedEndpoint,
+                        admission.AdvertisedEndpoint
+                    );
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=route_mismatch expected_endpoint={(hasExpectedRoute ? expectedRoute.Endpoint : matchedIntent?.Endpoint ?? peer.Admission?.AdvertisedEndpoint ?? admission.AdvertisedEndpoint)} actual_endpoint={admission.AdvertisedEndpoint} expected_lifecycle={(hasExpectedRoute ? expectedRoute.LifecycleGeneration : 0)} actual_lifecycle={admission.LifecycleGeneration}"
                 );

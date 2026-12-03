@@ -180,7 +180,8 @@ internal static class ZLinkFrameworkServiceRegistrar
                     .SnapshotUnfinishedOperationsAsync,
                 traceUnfinished: provider
                     .GetRequiredService<ZLinkFrameworkRuntime>()
-                    .TraceUnfinishedDrain
+                    .TraceUnfinishedDrain,
+                telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
             )
         );
         services.TryAddSingleton<ZLinkFrameworkMaintenanceRuntime>(
@@ -208,7 +209,8 @@ internal static class ZLinkFrameworkServiceRegistrar
                     provider.GetRequiredService<ZLinkFrameworkRuntime>().SafeToShutdownChanged +=
                         handler,
                 flowCaptureEnabled: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().Flow.CaptureEnabled
+                    provider.GetRequiredService<ZLinkFrameworkRuntime>().Flow.CaptureEnabled,
+                telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
             )
         );
         services.TryAddSingleton<IZLinkFrameworkRuntime>(static provider =>

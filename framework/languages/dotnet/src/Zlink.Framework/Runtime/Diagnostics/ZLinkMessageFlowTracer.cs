@@ -224,21 +224,7 @@ internal sealed class ZLinkMessageFlowTracer
         Exception? failure,
         string message,
         params object?[] arguments
-    )
-    {
-        if (_logger is NullLogger)
-            return;
-        ZLinkMessageFlowDelivery.Shared.Submit(
-            new ZLinkDiagnosticLogRecord(
-                _submission.Current,
-                _logger,
-                level,
-                failure,
-                message,
-                arguments
-            )
-        );
-    }
+    ) => _submission.LogDiagnostic(_logger, level, failure, message, arguments);
 
     internal bool ShouldLog(ZLinkMessageFlowOutcome outcome) => ShouldLog(outcome, null);
 
