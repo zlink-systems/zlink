@@ -250,7 +250,7 @@ def gated_run(cmd, cwd, env, timeout, output):
     return rc
 
 
-def parse(log):
+def parse(log, rc=0):
     content = Path(log).read_text(errors='replace') if Path(log).exists() else ''
     values = {}
     invalid_latency = None
@@ -278,7 +278,10 @@ def parse(log):
     start = re.search(r'GATE attempt=1 start_load1=([0-9.]+)', content)
     end = re.search(r'GATE attempt=1 end_load1=([0-9.]+)', content)
     status = '미지원' if UNSUPPORTED_RESULT.search(content) else 'failed'
-    if values.get('throughput') is not None:
+    if rc != 0:
+        status = 'hang' if rc == 124 else 'failed'
+        values.clear()
+    elif values.get('throughput') is not None:
         if invalid_latency:
             status = 'latency_invalid'
         elif values.get('latency') is not None:
@@ -293,8 +296,9 @@ def parse(log):
 def read_result(path):
     info = json.loads(path.read_text())
     log = path.with_suffix('.log')
-    if info.get('status') in ('미지원', 'failed') and log.exists():
-        parsed = parse(log)
+    rc = info.get('returncode', 0)
+    if log.exists() and (rc != 0 or info.get('status') in ('미지원', 'failed')):
+        parsed = parse(log, rc)
         info.update(status=parsed['status'], throughput=parsed['throughput'],
                     latency=parsed['latency'])
     return info
@@ -318,9 +322,7 @@ def execute(args, runtime, lang, role, pattern, transport, size):
         env = env_for(args, lang, runtime)
         timeout = case_timeout_seconds(args, pattern, transport, size, env)
         rc = gated_run(cmd, args.worktree, env, timeout, output)
-    info = parse(log)
-    if rc == 124:
-        info['status'] = 'hang'
+    info = parse(log, rc)
     info.update({'returncode': rc, 'runtime_expected': str(runtime), 'role': role})
     done.write_text(json.dumps(info, indent=2) + '\n')
     return info
@@ -430,7 +432,7 @@ def write_report(args):
             lines.append(f'| {cat} | {band_vals[0]} | {band_vals[1]} |')
         lines.append('')
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text('\n'.join(lines) + '\n')
+    report_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def selected_cells(args, langs=None):

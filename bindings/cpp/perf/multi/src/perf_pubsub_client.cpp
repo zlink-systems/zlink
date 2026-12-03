@@ -14,6 +14,7 @@
 #include <any>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <limits>
@@ -262,17 +263,19 @@ class pubsub_client_bench_t
                 }
             }
             const auto now = steady_clock::now ();
+            if (done_at != steady_clock::time_point () && done_at < drain_deadline
+                && (std::all_of (stop_seen.begin (), stop_seen.end (),
+                                 [] (bool stopped) { return stopped; })
+                    || (now >= active_deadline
+                        && std::min (now, drain_deadline) - std::max (last_payload, done_at)
+                             >= k_drain_quiet)))
+                return true;
+
             if (now >= drain_deadline) {
                 _failure_stage = "active_drain";
                 errno = ETIMEDOUT;
                 return false;
             }
-            if (done_at != steady_clock::time_point ()
-                && (std::all_of (stop_seen.begin (), stop_seen.end (),
-                                 [] (bool stopped) { return stopped; })
-                    || (now >= active_deadline
-                        && now - std::max (last_payload, done_at) >= k_drain_quiet)))
-                return true;
 
             const auto deadline = now < active_deadline ? active_deadline : drain_deadline;
             const auto poll_wait =
@@ -284,8 +287,6 @@ class pubsub_client_bench_t
                 if (slot >= _sockets.size () || stop_seen[slot])
                     continue;
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
-                    if (steady_clock::now () >= drain_deadline)
-                        break;
                     perf_metric::header_t header = {};
                     const pubsub_recv_result_t rc =
                       recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
@@ -293,7 +294,10 @@ class pubsub_client_bench_t
                         return false;
                     if (rc == pubsub_recv_empty)
                         break;
-                    last_payload = steady_clock::now ();
+                    const auto received_at = steady_clock::now ();
+                    if (received_at >= drain_deadline)
+                        break;
+                    last_payload = received_at;
                     if (rc == pubsub_recv_stop) {
                         stop_seen[slot] = true;
                         break;
@@ -331,21 +335,22 @@ class pubsub_client_bench_t
         *invalid_reason_out = "paced_drain_timeout";
         while (true) {
             const uint64_t poll_start = static_cast<uint64_t> (perf_metric::now_ns ());
-            if (poll_start >= drain_deadline)
-                break;
             const uint64_t sample_end =
               catch_up_at != 0 ? catch_up_at + duration_ns : outer_deadline;
             if (poll_start >= sample_end
                 && (std::all_of (stop_seen.begin (), stop_seen.end (),
                                  [] (bool stopped) { return stopped; })
-                    || poll_start - last_payload_ns >= static_cast<uint64_t> (
-                         std::chrono::duration_cast<std::chrono::nanoseconds> (k_drain_quiet)
-                           .count ()))) {
+                    || std::min (poll_start, drain_deadline) - last_payload_ns
+                         >= static_cast<uint64_t> (
+                           std::chrono::duration_cast<std::chrono::nanoseconds> (k_drain_quiet)
+                             .count ()))) {
                 *invalid_reason_out = catch_up_at != 0 && latency.count () > 0
                                         ? nullptr
                                         : "receiver_not_caught_up_by_deadline";
                 break;
             }
+            if (poll_start >= drain_deadline)
+                break;
             const size_t ready =
               _poller.wait (_poll_events.data (), _poll_events.size (), k_receive_poll);
             for (size_t i = 0; i < ready; ++i) {
@@ -353,8 +358,6 @@ class pubsub_client_bench_t
                 if (slot >= _sockets.size ())
                     continue;
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
-                    if (static_cast<uint64_t> (perf_metric::now_ns ()) >= drain_deadline)
-                        break;
                     perf_metric::header_t header = {};
                     const pubsub_recv_result_t rc =
                       recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
@@ -362,7 +365,10 @@ class pubsub_client_bench_t
                         return false;
                     if (rc == pubsub_recv_empty)
                         break;
-                    last_payload_ns = static_cast<uint64_t> (perf_metric::now_ns ());
+                    const auto received_at = static_cast<uint64_t> (perf_metric::now_ns ());
+                    if (received_at >= drain_deadline)
+                        break;
+                    last_payload_ns = received_at;
                     if (rc == pubsub_recv_stop) {
                         stop_seen[slot] = true;
                         break;
@@ -520,5 +526,12 @@ int main (int argc, char **argv)
         return 1;
     }
 
-    return perf_pubsub_client (lib_name, transport, size, endpoint) ? 0 : 1;
+    if (perf_pubsub_client (lib_name, transport, size, endpoint))
+        return 0;
+
+    // The benchmark has released its sockets. The runner can still hold stdin
+    // open, so terminate the blocked reader with the process before C++ teardown.
+    std::cout.flush ();
+    std::cerr.flush ();
+    std::_Exit (1);
 }

@@ -124,17 +124,17 @@ async function main() {
           await yieldToEventLoop();
           if (inputClosed) return;
           const nowNs = monotonicNs();
+          if (activeDoneAtNs !== 0n && activeDoneAtNs < drainDeadlineNs
+              && (stopped.size === subs.length
+                || (nowNs >= activeStopNs
+                  && (lastPayloadNs > activeDoneAtNs ? lastPayloadNs : activeDoneAtNs)
+                    + 50_000_000n <= (nowNs < drainDeadlineNs ? nowNs : drainDeadlineNs)))) break;
           if (nowNs >= drainDeadlineNs) {
             if (activeDoneAtNs === 0n) {
               throw new Error('PUBSUB active producer completion signal missing');
             }
             throw new Error('PUBSUB active drain timed out');
           }
-          if (activeDoneAtNs !== 0n
-              && (stopped.size === subs.length
-                || (nowNs >= activeStopNs
-                  && nowNs - (lastPayloadNs > activeDoneAtNs ? lastPayloadNs : activeDoneAtNs)
-                    >= 50_000_000n))) break;
           const remainingNs = nowNs < activeStopNs ? activeStopNs - nowNs : drainDeadlineNs - nowNs;
           const waitMs = Number((remainingNs + 999_999n) / 1_000_000n);
           const readyCount = poller.wait(pollBuffer, Math.min(10, Math.max(1, waitMs)));
@@ -185,16 +185,20 @@ async function main() {
         const pacedDrainDeadlineNs = phaseDeadlineNs + DRAIN_LIMIT_NS;
         let catchUpNs = 0n;
         const pacedStopped = new Set();
+        let invalidReason = null;
         lastPayloadNs = pacedStartNs;
         while (true) {
           await yieldToEventLoop();
           if (inputClosed) return;
           const nowNs = monotonicNs();
-          if (nowNs >= pacedDrainDeadlineNs) throw new Error('PUBSUB paced drain timed out');
-          if (latencyDoneAtNs !== 0n
+          if (latencyDoneAtNs !== 0n && latencyDoneAtNs < pacedDrainDeadlineNs
               && (pacedStopped.size === subs.length
-                || nowNs - (lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
-                  >= 50_000_000n)) break;
+                || (lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
+                  + 50_000_000n <= (nowNs < pacedDrainDeadlineNs ? nowNs : pacedDrainDeadlineNs))) break;
+          if (nowNs >= pacedDrainDeadlineNs) {
+            invalidReason = 'paced_drain_timeout';
+            break;
+          }
           const waitNs = nowNs < phaseDeadlineNs ? phaseDeadlineNs - nowNs : pacedDrainDeadlineNs - nowNs;
           const readyCount = poller.wait(pollBuffer,
             Math.min(10, Math.max(1, Number((waitNs + 999_999n) / 1_000_000n))));
@@ -243,18 +247,19 @@ async function main() {
         const activeTotal = activeCounts.reduce((sum, count) => sum + count, 0);
         const latencyResult = await latency.finish();
         if (inputClosed) return;
-        if (tracker.caughtUp && latencyResult.accepted > 0) {
+        if (invalidReason === null && tracker.caughtUp && latencyResult.accepted > 0) {
           for (const resultLine of summarizeMetrics(
             'PUBSUB', options.transport, options.msgSize, latencyResult.latenciesNs, options.duration,
             'current', activeTotal, latencyResult.latencyMeanNs, 'multi'
           )) console.log(resultLine);
         } else {
+          invalidReason ??= 'receiver_not_caught_up_by_deadline';
           const throughput = activeTotal / options.duration;
           const bandwidth = throughput * options.msgSize / 1_000_000;
           console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},throughput,${throughput.toFixed(3)}`);
           console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},bandwidth,${bandwidth.toFixed(3)}`);
           for (const metric of ['latency', 'latency_p95', 'latency_p99']) {
-            console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},${metric},invalid:receiver_not_caught_up_by_deadline`);
+            console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},${metric},invalid:${invalidReason}`);
           }
         }
         break;

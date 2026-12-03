@@ -9,6 +9,7 @@ const { runInNewContext } = require('node:vm');
 const {
   createPayload,
   createRunId,
+  decodeMetricHeader,
   stampPayload
 } = require('../../../dist-tools/perf/common/perf_metrics');
 const measurement = require('../../../dist-tools/perf/multi/perf_multi_pubsub_measurement');
@@ -87,7 +88,6 @@ async function runPubsubClient(scenario) {
   const activeDeadline = 1_010_000_000n;
   const drainDeadline = activeDeadline + 1_000_000_000n;
   let time = 10_000_000n;
-  let nextDeadline;
   let polls = 0;
   let frames = [];
   let pacedStart;
@@ -112,6 +112,13 @@ async function runPubsubClient(scenario) {
         return false;
       }
       message.parts = frames.shift();
+      const { seq } = decodeMetricHeader(message.parts[0].data());
+      if (polls === 2 && (scenario === 'timeout' || (scenario === 'active-boundary' && seq === 0n))) {
+        time = drainDeadline - 1n;
+      }
+      if (polls === 3 && scenario === 'paced-boundary' && seq === 0n) {
+        time = pacedStart + 3_000_000_000n - 1n;
+      }
       return true;
     }
   };
@@ -133,7 +140,9 @@ async function runPubsubClient(scenario) {
           frames.push(payload(measurement.PHASE_ACTIVE));
           if (scenario !== 'timeout') frames.push(payload(measurement.PHASE_ACTIVE, true));
         }
-        if (polls === 3) frames.push(payload(measurement.PHASE_LATENCY, true));
+        if (polls === 3 && scenario !== 'paced-timeout') {
+          frames.push(payload(measurement.PHASE_LATENCY, true));
+        }
         assert.ok(polls <= 3, 'phase continued polling after its expected end');
         return 1;
       }
@@ -151,21 +160,12 @@ async function runPubsubClient(scenario) {
   const fakeProcess = {
     argv: ['node', clientPath, '--msg-size', '64', '--duration', '1'],
     env: {},
-    hrtime: {
-      bigint() {
-        const now = time;
-        if (nextDeadline !== undefined) {
-          time = nextDeadline;
-          nextDeadline = undefined;
-        }
-        return now;
-      }
-    }
+    hrtime: { bigint: () => time }
   };
   const phaseDone = (phase, deadline) => {
     if (deadline !== undefined) time = deadline - 1n;
     control.emit('line', `PHASE_DONE,64,${phase}`);
-    nextDeadline = deadline;
+    if (deadline !== undefined) time = deadline;
   };
   const overrides = {
     'node:readline': {
@@ -203,10 +203,14 @@ async function runPubsubClient(scenario) {
             if (scenario === 'quit') control.emit('line', 'QUIT');
           }
           if (polls === 3) {
-            phaseDone(
-              measurement.PHASE_LATENCY,
-              scenario === 'paced-boundary' ? pacedStart + 3_000_000_000n : undefined
-            );
+            if (scenario === 'paced-timeout') {
+              time = pacedStart + 3_000_000_000n;
+            } else {
+              phaseDone(
+                measurement.PHASE_LATENCY,
+                scenario === 'paced-boundary' ? pacedStart + 3_000_000_000n : undefined
+              );
+            }
             if (scenario === 'paced-stop') control.emit('line', 'STOP');
           }
           callback();
@@ -230,6 +234,20 @@ test('PUBSUB active drain at its cap fails the case without recording results', 
   assert.equal(exitCode, 1);
   assert.deepEqual(errors, ['PUBSUB active drain timed out']);
   assert.ok(!output.some((line) => /^PHASE_DRAINED,|^RESULT,/.test(line)));
+});
+
+test('PUBSUB paced drain cap keeps throughput and invalidates all latency metrics', async () => {
+  const { output, errors, exitCode } = await runPubsubClient('paced-timeout');
+  assert.equal(exitCode, 0, errors.join('\n'));
+  assert.ok(output.includes('PHASE_COMPLETE,64,0'));
+  assert.ok(output.includes('CLIENT_DONE,64'));
+  assert.deepEqual(output.filter((line) => line.startsWith('RESULT,')), [
+    'RESULT,current,PUBSUB,tcp,64,throughput,1.000',
+    'RESULT,current,PUBSUB,tcp,64,bandwidth,0.000',
+    ...['latency', 'latency_p95', 'latency_p99'].map(
+      (metric) => `RESULT,current,PUBSUB,tcp,64,${metric},invalid:paced_drain_timeout`
+    )
+  ]);
 });
 
 for (const phase of ['active', 'paced']) {
@@ -264,11 +282,13 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
     const output = [];
     const errors = [];
     const deadlines = [];
+    const published = [];
+    let pacedSignalAt;
     let now = 0n;
     const fakeProcess = {
       argv: ['node', serverPath, '--msg-size', '64', '--duration', '1'],
       env: {},
-      hrtime: { bigint: () => (now += 2_000_000_000n) }
+      hrtime: { bigint: () => (now += 100_000_000n) }
     };
     const overrides = {
       'node:readline': {
@@ -287,7 +307,11 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
         measurementParts: (data) => data,
-        trySocketPublish: () => true
+        trySocketPublish(_socket, _topic, data) {
+          const { phase, seq } = decodeMetricHeader(data);
+          published.push({ phase, seq, at: now });
+          return true;
+        }
       }
     };
     await runInNewContext(
@@ -300,13 +324,16 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
           log(line) {
             output.push(line);
             if (line === 'PHASE_DONE,64,1' && replyToActive) {
-              queueMicrotask(() => control.emit('line', 'PHASE_PACED,64,10'));
+              queueMicrotask(() => {
+                pacedSignalAt = now;
+                control.emit('line', 'PHASE_PACED,64,10');
+              });
             }
           },
           error: (error) => errors.push(error.message)
         },
         setTimeout(callback, delay) {
-          deadlines.push(delay);
+          if (delay > 50) deadlines.push(delay);
           return setImmediate(callback);
         },
         clearTimeout: clearImmediate
@@ -318,6 +345,9 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
     assert.deepEqual(errors, [
       `PUBSUB timed out waiting for ${replyToActive ? 'PHASE_COMPLETE' : 'PHASE_PACED'}`
     ]);
+    const paced = published.filter(({ phase }) => phase !== measurement.PHASE_ACTIVE);
+    assert.ok(paced.every(({ at }) => pacedSignalAt !== undefined && at > pacedSignalAt));
+    assert.equal(paced.some(({ seq }) => seq > 0n), replyToActive);
     assert.equal(output.includes('PHASE_DONE,64,3'), replyToActive);
   }
 });

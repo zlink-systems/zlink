@@ -3,12 +3,11 @@ mod common;
 
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
-use std::time::{Duration, Instant};
 use zlink::{
     POLLIN, PollEvent, Poller, RecvFlags, RecvResult, SocketMonitor, SubSocket, TopicMessage,
 };
 
-const DRAIN_QUIET: Duration = Duration::from_millis(50);
+const DRAIN_QUIET_NS: u64 = 50_000_000;
 const RECEIVE_POLL_MS: i64 = 10;
 fn main() {
     let args = common::MultiArgs::parse();
@@ -55,7 +54,7 @@ fn main() {
             let line = line.expect("phase control read");
             for phase in [common::PHASE_ACTIVE, common::PHASE_LATENCY] {
                 if line == format!("PHASE_DONE,{msg_size},{phase}") {
-                    if done_tx.send((phase, Instant::now())).is_err() {
+                    if done_tx.send((phase, common::now_ns())).is_err() {
                         return;
                     }
                 }
@@ -89,25 +88,31 @@ fn main() {
                              seconds,
                              schedule: Option<&common::Schedule>,
                              active_counts: &mut [u64]| {
-        let mut last_payload = Instant::now();
-        let deadline = common::now_ns() + seconds * common::SECOND_NS;
+        let mut last_payload = common::now_ns();
+        let deadline = last_payload + seconds * common::SECOND_NS;
         let drain_deadline = deadline + common::PUBSUB_DRAIN_LIMIT.as_nanos() as u64;
         let mut stopped = HashSet::with_capacity(sockets.len());
         let mut done = None;
         loop {
             let now = common::now_ns();
-            assert!(now < drain_deadline, "pubsub receive drain timed out");
             if let Ok((finished, when)) = done_rx.try_recv() {
                 assert_eq!(finished, phase);
-                done = Some(when);
+                if when < drain_deadline {
+                    done = Some(when);
+                }
             }
             if let Some(done_at) = done {
                 if stopped.len() == sockets.len()
-                    || Instant::now().saturating_duration_since(last_payload.max(done_at))
-                        >= DRAIN_QUIET
+                    || now
+                        .min(drain_deadline)
+                        .saturating_sub(last_payload.max(done_at))
+                        >= DRAIN_QUIET_NS
                 {
-                    break;
+                    return true;
                 }
+            }
+            if now >= drain_deadline {
+                return false;
             }
             let n = poller
                 .wait(&mut events, RECEIVE_POLL_MS)
@@ -125,7 +130,10 @@ fn main() {
                         Err(err) => panic!("recv failed: {err}"),
                     }
                     let now = common::now_ns();
-                    last_payload = Instant::now();
+                    if now >= drain_deadline {
+                        break;
+                    }
+                    last_payload = now;
                     let data = common::message_payload(topic_msg.parts());
                     if common::is_phase_marker(data, msg_size, phase) {
                         stopped.insert(slot);
@@ -195,11 +203,14 @@ fn main() {
             }
         }
     };
-    receive_phase(
-        common::PHASE_ACTIVE,
-        active_seconds,
-        None,
-        &mut active_counts,
+    assert!(
+        receive_phase(
+            common::PHASE_ACTIVE,
+            active_seconds,
+            None,
+            &mut active_counts
+        ),
+        "pubsub receive drain timed out"
     );
     // The active rates are per subscriber. The publisher paces at the smallest.
     // Finish the active callback before borrowing its counts.
@@ -207,7 +218,7 @@ fn main() {
     assert!(min_received > 0, "subscriber received no active messages");
     println!("PHASE_DRAINED,{msg_size},{min_received}");
     let schedule = common::Schedule::new(0, min_received, active_seconds);
-    receive_phase(
+    let paced_drained = receive_phase(
         common::PHASE_LATENCY,
         2 * latency_seconds,
         Some(&schedule),
@@ -228,7 +239,7 @@ fn main() {
             "sub",
         );
     }
-    if final_stats.latency_count > 0 {
+    if paced_drained && final_stats.latency_count > 0 {
         println!(
             "PUBSUB_LATENCY_DIAG,{msg_size},latency_p50_ms,{:.6}",
             final_stats.p50_ns / 1e6
@@ -245,8 +256,13 @@ fn main() {
         let phase = common::build_phase_result("PUBSUB", msg_size, active_seconds, &final_stats);
         println!("{key},throughput,{:.3}", phase.throughput);
         println!("{key},bandwidth,{:.3}", phase.bandwidth);
+        let reason = if paced_drained {
+            "receiver_not_caught_up_by_deadline"
+        } else {
+            "paced_drain_timeout"
+        };
         for metric in ["latency", "latency_p95", "latency_p99"] {
-            println!("{key},{metric},invalid:receiver_not_caught_up_by_deadline");
+            println!("{key},{metric},invalid:{reason}");
         }
         let key = format!("REFERENCE,current,PUBSUB,{},{msg_size}", args.transport);
         let reference = reference.finish();

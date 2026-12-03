@@ -248,14 +248,14 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 	var nextProgress time.Duration
 	var epochNs int64
 	caughtUp := false
-	receivePhase := func(phase uint8, duration time.Duration, schedule *multiSchedule) {
+	receivePhase := func(phase uint8, duration time.Duration, schedule *multiSchedule) bool {
 		window := activeDeadline(duration)
 		limit := window.StopAt.Add(pubSubDrainLimit)
 		lastPayload := window.ActiveAt
 		done := time.Time{}
 		stopped := make([]bool, len(subs))
 		stopCount := 0
-		for time.Now().Before(limit) {
+		for {
 			select {
 			case command := <-commands:
 				if command.line == fmt.Sprintf("PHASE_DONE,%d,%d", cfg.msgSize, phase) {
@@ -263,8 +263,17 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 				}
 			default:
 			}
-			if !done.IsZero() && (stopCount == len(subs) || (time.Since(done) >= 50*time.Millisecond && time.Since(lastPayload) >= 50*time.Millisecond)) {
-				return
+			now := time.Now()
+			drainedBy := now
+			if limit.Before(now) {
+				drainedBy = limit
+			}
+			if !done.IsZero() && done.Before(limit) &&
+				(stopCount == len(subs) || (drainedBy.Sub(done) >= 50*time.Millisecond && drainedBy.Sub(lastPayload) >= 50*time.Millisecond)) {
+				return true
+			}
+			if !now.Before(limit) {
+				return false
 			}
 			n, err := poller.Wait(events, 10*time.Millisecond)
 			if err != nil && !perfcommon.IsTransient(err) {
@@ -283,7 +292,11 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 					if !ok || err != nil {
 						break
 					}
-					lastPayload = time.Now()
+					receivedAt := time.Now()
+					if !receivedAt.Before(limit) {
+						break
+					}
+					lastPayload = receivedAt
 					nowNs := perfcommon.MonotonicNowNs()
 					parts := received[index].Parts()
 					part, err := perfcommon.MeasurementPayload(parts)
@@ -346,16 +359,17 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 				}
 			}
 		}
+	}
+	if !receivePhase(perfcommon.PhaseActive, cfg.duration, nil) {
 		perfcommon.Must(fmt.Errorf("multi pubsub receive drain timed out"))
 	}
-	receivePhase(perfcommon.PhaseActive, cfg.duration, nil)
 	minimum := minReceived(activeCounts)
 	if minimum == 0 {
 		return stats.Snapshot(cfg.duration, cfg.msgSize)
 	}
 	flushControlLine("PHASE_DRAINED,%d,%d", cfg.msgSize, minimum)
 	schedule := newMultiSchedule(time.Time{}, minimum, cfg.duration)
-	receivePhase(perfcommon.PhaseLatency, 2*latencyDuration, schedule)
+	pacedDrained := receivePhase(perfcommon.PhaseLatency, 2*latencyDuration, schedule)
 	flushControlLine("PHASE_COMPLETE,%d,%d", cfg.msgSize, minReceived(sampleCounts))
 	result := stats.Snapshot(cfg.duration, cfg.msgSize)
 	var activeTotal uint64
@@ -364,10 +378,13 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 	}
 	result.Throughput = float64(activeTotal) / cfg.duration.Seconds()
 	result.Bandwidth = result.Throughput * float64(cfg.msgSize) / 1e6
-	if result.Valid {
+	if pacedDrained && result.Valid {
 		flushControlLine("PUBSUB_LATENCY_DIAG,%d,latency_p50_ms,%.6f", cfg.msgSize, result.LatencyP50Ns/1e6)
 	} else {
-		result.LatencyInvalid = "receiver_not_caught_up_by_deadline"
+		result.LatencyInvalid = "paced_drain_timeout"
+		if pacedDrained {
+			result.LatencyInvalid = "receiver_not_caught_up_by_deadline"
+		}
 		ref := reference.Snapshot(cfg.duration, cfg.msgSize)
 		if inflightFloor == ^uint64(0) {
 			inflightFloor = 0

@@ -75,7 +75,7 @@ internal static class PerfMultiPubSubClient
             if (result.measureCount <= 0)
                 return 2;
 
-            if (result.caughtUp && result.latencyCount > 0)
+            if (result.invalidReason is null)
             {
                 PrintResult(options.Pattern, options.Transport, size,
                     result.throughput, result.latencyNs,
@@ -88,7 +88,7 @@ internal static class PerfMultiPubSubClient
                 WriteStdoutLine(FormattableString.Invariant($"RESULT,{prefix},throughput,{result.throughput:F3}"));
                 WriteStdoutLine(FormattableString.Invariant($"RESULT,{prefix},bandwidth,{result.throughput * size / 1_000_000.0:F3}"));
                 foreach (string metric in new[] { "latency", "latency_p95", "latency_p99" })
-                    WriteStdoutLine($"RESULT,{prefix},{metric},invalid:receiver_not_caught_up_by_deadline");
+                    WriteStdoutLine($"RESULT,{prefix},{metric},invalid:{result.invalidReason}");
                 WriteStdoutLine(FormattableString.Invariant($"REFERENCE,{prefix},latency_ref_p50,{result.referenceP50 / 1_000_000.0:F6}"));
                 WriteStdoutLine(FormattableString.Invariant($"REFERENCE,{prefix},latency_ref_p99,{result.referenceP99 / 1_000_000.0:F6}"));
                 WriteStdoutLine($"REFERENCE,{prefix},inflight_floor,{result.inflightFloor}");
@@ -106,8 +106,8 @@ internal static class PerfMultiPubSubClient
     }
 
     private static (double throughput, double latencyNs, double latencyP95Ns,
-        double latencyP99Ns, long measureCount, long latencyCount,
-        long pacedReceived, bool caughtUp, double latencyP50Ns, double referenceP50,
+        double latencyP99Ns, long measureCount,
+        long pacedReceived, string? invalidReason, double latencyP50Ns, double referenceP50,
         double referenceP99, long inflightFloor, double targetRate)
         RunMultiPubSubClientLoop(PollManager pollManager,
             List<ISocket> activeClients, int msgSize,
@@ -133,6 +133,7 @@ internal static class PerfMultiPubSubClient
         long inflightFloor = long.MaxValue;
         ulong nextProgressNs = 0;
         bool phaseSucceeded = true;
+        string? invalidReason = null;
         var receiveMasks = new PollEventFlags[activeClients.Count];
         Array.Fill(receiveMasks, PollEventFlags.PollIn);
 
@@ -154,20 +155,23 @@ internal static class PerfMultiPubSubClient
                 long lastPayloadTicks = startTicks;
                 string donePhase = paced ? "PHASE_DONE,3" : "PHASE_DONE,1";
                 bool drained = false;
-                while (!controlState.StopRequested
-                       && Stopwatch.GetTimestamp() < drainDeadlineTicks)
+                while (!controlState.StopRequested)
                 {
                     long nowTicks = Stopwatch.GetTimestamp();
                     if (controlState.TryGetPhase(donePhase, out ulong doneNs)
+                        && doneNs < EpochNsFromTimestamp(drainDeadlineTicks)
                         && (stopped.Count == activeClients.Count
                             || (nowTicks >= deadlineTicks
-                                && EpochNsFromTimestamp(nowTicks)
+                                && EpochNsFromTimestamp(Math.Min(nowTicks, drainDeadlineTicks))
                                     >= Math.Max(doneNs, EpochNsFromTimestamp(lastPayloadTicks))
                                         + DrainQuietNs)))
                     {
                         drained = true;
                         break;
                     }
+                    if (nowTicks >= drainDeadlineTicks)
+                        break;
+
                     int ready = PollSocketEvents(pollManager, activeClients,
                         receiveMasks, 10);
                     for (int offset = 0; offset < ready; offset++)
@@ -178,9 +182,10 @@ internal static class PerfMultiPubSubClient
                                  (ISubSocket)activeClients[i], subscribed,
                                  RecvFlags.DontWait); turn++)
                         {
-                            lastPayloadTicks = Stopwatch.GetTimestamp();
-                            if (lastPayloadTicks >= drainDeadlineTicks)
+                            long receivedAtTicks = Stopwatch.GetTimestamp();
+                            if (receivedAtTicks >= drainDeadlineTicks)
                                 break;
+                            lastPayloadTicks = receivedAtTicks;
                             if (!paced && lastPayloadTicks >= deadlineTicks
                                 && subscribed.FirstPart().Size != PerfMetricHeaderSize)
                                 continue;
@@ -253,6 +258,11 @@ internal static class PerfMultiPubSubClient
                 }
                 if (!drained)
                 {
+                    if (paced && !controlState.StopRequested)
+                    {
+                        invalidReason = "paced_drain_timeout";
+                        break;
+                    }
                     if (!controlState.StopRequested)
                         Console.Error.WriteLine($"multi_client_error:pubsub_drain_timeout:{donePhase},stopped,{stopped.Count}/{activeClients.Count}");
                     phaseSucceeded = false;
@@ -277,6 +287,9 @@ internal static class PerfMultiPubSubClient
                 message.Dispose();
         }
 
+        if (!catchUp.CaughtUp || sampleSeen == 0)
+            invalidReason ??= "receiver_not_caught_up_by_deadline";
+
         var latency = ComputeMultiLatencyStats(samples,
             sampleSeen, sampleSum);
         referenceSamples.Sort();
@@ -284,8 +297,8 @@ internal static class PerfMultiPubSubClient
         double referenceP99 = Percentile(referenceSamples, 0.99);
         return (measureCount / (double)durationSeconds, latency.mean,
             latency.p95, latency.p99,
-            phaseSucceeded ? measureCount : 0, sampleSeen,
-            Smallest(latencyReceived), catchUp.CaughtUp, Percentile(samples, 0.50),
+            phaseSucceeded ? measureCount : 0,
+            Smallest(latencyReceived), invalidReason, Percentile(samples, 0.50),
             referenceP50,
             referenceP99, inflightFloor == long.MaxValue ? 0 : inflightFloor,
             targetRate);

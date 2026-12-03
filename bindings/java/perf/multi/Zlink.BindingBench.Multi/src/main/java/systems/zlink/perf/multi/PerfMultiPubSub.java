@@ -165,17 +165,20 @@ final class PerfMultiPubSub {
             try (PerfSocketPollSet pollSet =
                     PerfSocketPollSet.fromSockets(pollSockets, PollEventFlags.POLLIN)) {
                 long activeEnd = PerfUtil.nowNs() + activeNs;
-                long[] activeReceived =
-                        receivePhase(
-                                subscribers,
-                                receivedSlots,
-                                pollSet,
-                                config.size(),
-                                PHASE_ACTIVE,
-                                activeEnd,
-                                control,
-                                metrics,
-                                null);
+                long[] activeReceived = new long[subscribers.size()];
+                if (!receivePhase(
+                        subscribers,
+                        receivedSlots,
+                        pollSet,
+                        config.size(),
+                        PHASE_ACTIVE,
+                        activeEnd,
+                        control,
+                        metrics,
+                        null,
+                        activeReceived)) {
+                    throw new IllegalStateException("pubsub_active_drain_timeout");
+                }
                 long minActive = minCount(activeReceived);
                 System.out.printf(
                         Locale.ROOT,
@@ -189,7 +192,8 @@ final class PerfMultiPubSub {
                 PacedReceive paced =
                         new PacedReceive(config, latencyNs, targetRate(minActive, config));
                 System.out.println("PHASE_DRAINED," + config.size() + "," + minActive);
-                long[] latencyReceived =
+                long[] latencyReceived = new long[subscribers.size()];
+                boolean pacedDrained =
                         receivePhase(
                                 subscribers,
                                 receivedSlots,
@@ -199,14 +203,16 @@ final class PerfMultiPubSub {
                                 PerfUtil.nowNs() + 2 * latencyNs,
                                 control,
                                 metrics,
-                                paced);
+                                paced,
+                                latencyReceived);
                 System.out.println(
                         "PHASE_COMPLETE," + config.size() + "," + minCount(latencyReceived));
 
                 PerfUtil.Result result = metrics.finishMulti(config);
-                if (paced.sampleCount == 0) {
+                if (!pacedDrained || paced.sampleCount == 0) {
                     paced.printReference(config);
-                    return result.withInvalidLatency("receiver_not_caught_up_by_deadline");
+                    return result.withInvalidLatency(
+                            pacedDrained ? "receiver_not_caught_up_by_deadline" : "paced_drain_timeout");
                 }
                 return result;
             }
@@ -317,7 +323,7 @@ final class PerfMultiPubSub {
         }
     }
 
-    private static long[] receivePhase(
+    private static boolean receivePhase(
             List<SubSocket> subscribers,
             List<TopicMessage> slots,
             PerfSocketPollSet pollSet,
@@ -326,41 +332,43 @@ final class PerfMultiPubSub {
             long deadline,
             PhaseControl control,
             PerfUtil.Metrics metrics,
-            PacedReceive paced) {
+            PacedReceive paced,
+            long[] measured) {
         long drainDeadline = deadline + DRAIN_TIMEOUT_NS;
-        long[] measured = new long[subscribers.size()];
         boolean[] stopped = new boolean[subscribers.size()];
         int stoppedCount = 0;
         long doneAt = 0;
         long lastPayloadAt = PerfUtil.nowNs();
-        String timeout =
-                phase == PHASE_ACTIVE
-                        ? "pubsub_active_drain_timeout"
-                        : "pubsub_paced_drain_timeout";
         while (true) {
             long now = PerfUtil.nowNs();
-            if (now >= drainDeadline) {
-                throw new IllegalStateException(timeout);
-            }
             Signal signal = control.poll();
             if (signal != null) {
                 signal.require("PHASE_DONE");
                 if (signal.value() != phase) {
                     throw new IllegalStateException("pubsub_unexpected_done_phase");
                 }
-                doneAt = signal.atNs();
+                if (signal.atNs() < drainDeadline) {
+                    doneAt = signal.atNs();
+                }
             }
             if (doneAt != 0 && stoppedCount == subscribers.size()) {
-                return measured;
+                return true;
             }
             // PUB may drop the marker. Confirm the poller is empty after the quiet interval.
             boolean quiet =
                     doneAt != 0
                             && now >= deadline
-                            && now - Math.max(lastPayloadAt, doneAt) >= DRAIN_QUIET_NS;
-            int readyCount = pollSet.poll(quiet ? 0 : RECEIVE_POLL_MS);
+                            && Math.min(now, drainDeadline) - Math.max(lastPayloadAt, doneAt)
+                                    >= DRAIN_QUIET_NS;
+            int readyCount = quiet ? pollSet.poll(0) : 0;
             if (quiet && readyCount == 0) {
-                return measured;
+                return true;
+            }
+            if (now >= drainDeadline) {
+                return false;
+            }
+            if (!quiet) {
+                readyCount = pollSet.poll(RECEIVE_POLL_MS);
             }
             for (int offset = 0; offset < readyCount; offset++) {
                 if (!pollSet.readyHasEventAt(offset, PollEventFlags.POLLIN)) {
@@ -375,7 +383,7 @@ final class PerfMultiPubSub {
                         received++) {
                     long receivedAt = PerfUtil.nowNs();
                     if (receivedAt >= drainDeadline) {
-                        throw new IllegalStateException(timeout);
+                        break;
                     }
                     lastPayloadAt = receivedAt;
                     Message payload = PerfUtil.measurementPayload(message.parts());

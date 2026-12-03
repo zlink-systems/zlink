@@ -105,18 +105,21 @@ def main(argv=None):
                     done_at = None
                     done_line = f"PHASE_DONE,{args.msg_size},{phase}"
                     stopped = set()
-                    while time.monotonic_ns() < drain_end:
+                    while True:
                         try:
                             command, when = commands.get_nowait()
                             if command == done_line:
                                 done_at = when
                         except queue.Empty:
                             pass
-                        if done_at is not None and (
+                        now = time.monotonic_ns()
+                        if done_at is not None and done_at < drain_end / NS_PER_SECOND and (
                             len(stopped) == len(sockets)
-                            or time.monotonic() - max(last_payload, done_at) >= 0.05
+                            or min(now, drain_end) / NS_PER_SECOND - max(last_payload, done_at) >= 0.05
                         ):
-                            return
+                            return True
+                        if now >= drain_end:
+                            return False
                         ready = safe_poll(poller, events, 10)
                         for offset in range(ready):
                             index = events.slot(offset)
@@ -129,8 +132,10 @@ def main(argv=None):
                                 if received is None:
                                     break
                                 observed = time.monotonic_ns()
-                                last_payload = observed / NS_PER_SECOND
                                 with received:
+                                    if observed >= drain_end:
+                                        break
+                                    last_payload = observed / NS_PER_SECOND
                                     parts = received.parts
                                     if len(parts) != measurement_part_count() or (
                                         len(parts) == 2 and len(parts[1]) != 0
@@ -192,27 +197,30 @@ def main(argv=None):
                                     f"PUBSUB_CATCHUP_DIAG,{args.msg_size},{elapsed:.6g},{tracker.in_flight}"
                                     f",window_start_in_flight,{tracker.start_in_flight}", flush=True,
                                 )
-                    raise TimeoutError("multi pubsub receive drain timed out")
 
-                receive_phase(PHASE_ACTIVE, args.duration)
+                if not receive_phase(PHASE_ACTIVE, args.duration):
+                    raise TimeoutError("multi pubsub receive drain timed out")
                 minimum = min(active)
                 if minimum == 0:
                     raise RuntimeError("multi pubsub subscriber received no active messages")
                 print(f"PHASE_DRAINED,{args.msg_size},{minimum}", flush=True)
                 schedule = Schedule(0, minimum, args.duration)
-                receive_phase(PHASE_LATENCY, 2 * duration, schedule)
+                paced_drained = receive_phase(PHASE_LATENCY, 2 * duration, schedule)
 
             print(f"PHASE_COMPLETE,{args.msg_size},{min(samples)}", flush=True)
             metrics = result_metrics(
                 count=sum(active), msg_size=args.msg_size, elapsed_s=args.duration,
                 latency_sampler=latency_sampler,
             )
-            if latency_sampler.count:
+            if paced_drained and latency_sampler.count:
                 p50 = interpolated_percentile(latency_sampler.samples, 0.5) / 1e6
                 print(f"PUBSUB_LATENCY_DIAG,{args.msg_size},latency_p50_ms,{p50:.6f}", flush=True)
             else:
+                reason = (
+                    "receiver_not_caught_up_by_deadline" if paced_drained else "paced_drain_timeout"
+                )
                 for name in ("latency", "latency_p95", "latency_p99"):
-                    metrics[name] = "invalid:receiver_not_caught_up_by_deadline"
+                    metrics[name] = f"invalid:{reason}"
                 key = f"REFERENCE,current,PUBSUB,{args.transport},{args.msg_size}"
                 floor = inflight_floor or 0
                 print(f"{key},inflight_floor,{floor}", flush=True)
