@@ -90,6 +90,7 @@ def main(argv=None):
             duration = latency_duration(args.duration)
             inflight_floor = None
             next_progress = 0
+            catch_up_diagnostics = []
             recv_storage = [zlink.create_topic_message() for _ in sockets]
 
             with zlink.create_poller() as poller:
@@ -188,14 +189,19 @@ def main(argv=None):
                             )
                             if elapsed >= next_progress:
                                 floor = max(0, scheduled - min(paced))
-                                inflight_floor = floor if inflight_floor is None else min(inflight_floor, floor)
-                                print(f"PUBSUB_CATCHUP_PROGRESS,{args.msg_size},{elapsed:.6g},{floor},{min(paced)},{scheduled},{schedule.rate:.6g}", flush=True)
+                                inflight_floor = (
+                                    floor if inflight_floor is None else min(inflight_floor, floor)
+                                )
+                                catch_up_diagnostics.append(
+                                    f"PUBSUB_CATCHUP_PROGRESS,{args.msg_size},{elapsed:.6g},"
+                                    f"{floor},{min(paced)},{scheduled},{schedule.rate:.6g}"
+                                )
                                 next_progress = elapsed + 1
                             if caught_up:
                                 print(f"PHASE_CATCHUP,{args.msg_size}", flush=True)
-                                print(
+                                catch_up_diagnostics.append(
                                     f"PUBSUB_CATCHUP_DIAG,{args.msg_size},{elapsed:.6g},{tracker.in_flight}"
-                                    f",window_start_in_flight,{tracker.start_in_flight}", flush=True,
+                                    f",window_start_in_flight,{tracker.start_in_flight}"
                                 )
 
                 if not receive_phase(PHASE_ACTIVE, args.duration):
@@ -205,7 +211,11 @@ def main(argv=None):
                     raise RuntimeError("multi pubsub subscriber received no active messages")
                 print(f"PHASE_DRAINED,{args.msg_size},{minimum}", flush=True)
                 schedule = Schedule(0, minimum, args.duration)
-                paced_drained = receive_phase(PHASE_LATENCY, 2 * duration, schedule)
+                try:
+                    paced_drained = receive_phase(PHASE_LATENCY, 2 * duration, schedule)
+                finally:
+                    if catch_up_diagnostics:
+                        print("\n".join(catch_up_diagnostics), flush=True)
 
             print(f"PHASE_COMPLETE,{args.msg_size},{min(samples)}", flush=True)
             metrics = result_metrics(

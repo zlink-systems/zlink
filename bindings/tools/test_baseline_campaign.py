@@ -110,15 +110,23 @@ class BaselineCampaignTest(unittest.TestCase):
                 self.assertEqual(campaign.read_result(self.directory / f'{role}.json')['status'], expected)
 
     def test_active_drain_cap_produces_no_throughput(self):
-        def run_case(_cmd, _cwd, _env, _timeout, output):
-            output.write('Error: PUBSUB active drain timed out\n')
-            return 1
+        for result_lines in ('', THROUGHPUT + INVALID_LATENCY):
+            with self.subTest(result_lines=result_lines):
+                for suffix in ('json', 'attempted'):
+                    (self.directory / f'lang.{suffix}').unlink(missing_ok=True)
 
-        with patch.object(campaign, 'gated_run', side_effect=run_case):
-            result = campaign.execute(self.args, Path('/core'), 'java', 'lang', 'PUBSUB', 'tcp', 64)
-        self.assertEqual(result['status'], 'failed')
-        self.assertIsNone(result['throughput'])
-        self.assertIsNone(result['latency'])
+                def run_case(_cmd, _cwd, _env, _timeout, output):
+                    output.write(result_lines + 'Error: PUBSUB active drain timed out\n')
+                    return 1
+
+                with patch.object(campaign, 'gated_run', side_effect=run_case):
+                    result = campaign.execute(
+                        self.args, Path('/core'), 'java', 'lang', 'PUBSUB', 'tcp', 64
+                    )
+                self.assertEqual(result['returncode'], 1)
+                self.assertEqual(result['status'], 'failed')
+                self.assertIsNone(result['throughput'])
+                self.assertIsNone(result['latency'])
 
     def test_pubsub_timeout_covers_sequential_dotnet_waits(self):
         runner = (BINDINGS / 'dotnet/perf/multi/run_benchmarks.sh').read_text(encoding='utf-8')
