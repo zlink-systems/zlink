@@ -318,6 +318,8 @@ class provider_location_repository_t final : public location_repository_t
                                           json_t entry);
 
     static object_creation_target_t decode_aggregate_target (const json_t &record);
+    task_t<std::optional<store_version_condition_t>> aggregate_attempt_condition (
+      const aggregate_fence_t &fence, const object_creation_target_t &target, bool committed);
 
     task_t<bool> put_inventory_record (store_key_t key, std::vector<std::byte> bytes);
 

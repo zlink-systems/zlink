@@ -79,7 +79,7 @@ class SingletonSpotInventory : public ::testing::Test
         store.snapshot = std::move (snapshot);
 
         prepare = {relocation,
-                   3,
+                   1,
                    {source_owner.owner_id, 1, {'s', 'o', 'u', 'r', 'c', 'e'}, 1, "1"},
                    {{'t', 'a', 'r', 'g', 'e', 't'}, 3, target_owner.owner_id, 2},
                    protocol::relocation_role_t::source,
@@ -116,8 +116,7 @@ class SingletonSpotInventory : public ::testing::Test
 
     bool capture ()
     {
-        const auto version =
-          authority.begin_source_capture ({source}, fence, "target", 3, 1).result ().value ();
+        const auto version = authority.begin_source_capture ({source}, fence, 1).result ().value ();
         return version && authority.capture_source (source, *version).result ().value ();
     }
 

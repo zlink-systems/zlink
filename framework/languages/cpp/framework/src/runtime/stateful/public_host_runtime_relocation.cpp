@@ -2063,18 +2063,52 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
     bool restored = false;
     std::optional<framework_exception_t> failure;
     try {
-        std::optional<stateful::actor_relocation_spot_t> spot;
-        if (staging->sources.size () == 1
-            && staging->sources.front ().kind == stateful::object_kind_t::actor) {
+        const auto &primary = stateful::relocation_primary (staging->sources);
+        const bool replacing =
+          pending->prepare.target_attempt_generation != stateful::first_target_attempt_generation;
+        const bool actor =
+          staging->sources.size () == 1 && primary.kind == stateful::object_kind_t::actor;
+        if (replacing || actor) {
             if (!_relocation_authority)
                 throw framework_exception_t (
                   framework_error_kind_t::unavailable,
                   "Relocation target preparation has no source authority");
-            const auto &target = staging->targets.front ();
-            spot = actor_relocation_target_spot (target, pending->prepare);
-            co_await _relocation_authority->verify_actor_target_inventory (
-              staging->sources.front (), pending->prepare);
+            co_await _relocation_authority->verify_target_restore_source (primary,
+                                                                          pending->prepare);
         }
+        if (replacing) {
+            std::vector<relocation_target_attempt_t> discarded;
+            const auto can_stage = co_await _relocation_session_terminal_lane.run_task ([&] {
+                const auto previous = _relocation_target_attempts.find (
+                  {std::get<0> (key), std::get<1> (key),
+                   pending->prepare.target_attempt_generation - 1});
+                if (previous == _relocation_target_attempts.end ()
+                    || relocation_target_terminal (previous->second))
+                    return true;
+                if (previous->second.phase != relocation_target_phase_t::waiting_cutover)
+                    return false;
+                if (auto attempt = take_relocation_target_discard (previous->second)) {
+                    discarded.push_back (std::move (*attempt));
+                    return true;
+                }
+                return false;
+            });
+            if (!can_stage)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Previous relocation attempt is settling");
+            co_await discard_relocation_target_attempts (std::move (discarded));
+        }
+        for (std::size_t index = 0; index != staging->targets.size (); ++index) {
+            if (register_relocation_target_queue (pending->prepare, staging->targets[index],
+                                                  staging->wire_objects[index], index + 1))
+                continue;
+            staging->wire_objects.resize (index);
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Relocation target queue is already registered");
+        }
+        std::optional<stateful::actor_relocation_spot_t> spot;
+        if (actor)
+            spot = actor_relocation_target_spot (staging->targets.front (), pending->prepare);
         if (_actor_join_recovery_consumer) {
             const auto deadline =
               messaging::request_deadline_from_unix_ms (pending->prepare.deadline_unix_ms);
@@ -2488,28 +2522,6 @@ void public_host_runtime_t::complete_relocation_assembly (
             pending.prepare.relocation.high, pending.prepare.relocation.low,
             pending.prepare.target_attempt_generation),
           pending.prepare.payload_checksum_crc32c};
-        std::size_t registered_count = 0;
-        for (; registered_count != targets.size (); ++registered_count) {
-            if (register_relocation_target_queue (pending.prepare, targets[registered_count],
-                                                  wire_objects[registered_count],
-                                                  registered_count + 1))
-                continue;
-            for (std::size_t index = 0; index != registered_count; ++index) {
-                try {
-                    (void) _relocation_wire->unregister_target (
-                      pending.prepare.relocation, pending.prepare.target_attempt_generation,
-                      wire_objects[index]);
-                }
-                catch (...) {
-                    _options.mesh.runtime_failures->report (std::current_exception ());
-                }
-            }
-            // Target relocation-wire registration failed (e.g. an existing
-            // registration for this object) — a staging conflict, not a
-            // payload integrity failure.
-            reply_failure (protocol::framework_error_code::requestFailed);
-            return;
-        }
         auto held_staging = std::make_shared<relocation_assembly_staging_t> (std::move (staging));
         auto preparing = std::make_shared<task_t<void>> (
           finish_relocation_assembly (key, held_pending, held_staging));

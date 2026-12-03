@@ -642,7 +642,13 @@ provider_location_repository_t::compare_exchange_authority_core (
                                      : std::nullopt;
         if (snapshot.store_version != expected_store_version)
             co_return co_await authority_conflict (row_key, std::move (current), conflict_kind);
-        if (observed.participation
+        const bool replaces_attempt =
+          observed.participation && snapshot.aggregate->relocation
+          && snapshot.aggregate->relocation->relocation_id
+               == authority_aggregate_codec::text (observed.participation->record,
+                                                   location_record_fields::aggregateId)
+          && authority_aggregate_codec::replaces_prepared_attempt (snapshot, put);
+        if (observed.participation && !replaces_attempt
             && !matches_aggregate_source_preserve (snapshot, *observed.participation, put))
             co_return authority_compare_exchange_result_t{
               authority_conflict_t{std::move (snapshot), conflict_kind}};
@@ -756,10 +762,17 @@ provider_location_repository_t::compare_exchange_authority_core (
                 if (replacement.replace_aggregate)
                     snapshot.aggregate = *replacement.replace_aggregate;
             }
+            const std::string_view visible_version =
+              replaces_attempt ? std::string_view (snapshot.store_version) : std::string_view{};
             write_request.mutations.push_back (
-              store_put_t{row_key, encode_authority (snapshot), std::nullopt});
-            if (observed.participation)
+              store_put_t{row_key, encode_authority (snapshot, visible_version), std::nullopt});
+            if (replaces_attempt) {
+                const auto &aggregate = *observed.participation;
+                write_request.conditions.push_back (
+                  version_condition (aggregate.key, aggregate.version));
+            } else if (observed.participation) {
                 append_aggregate_abort (write_request, std::move (*observed.participation));
+            }
         }
         if (!observed.participation
             && snapshot.allocation.object_kind == placement_object_kind_t::actor) {
@@ -796,7 +809,8 @@ provider_location_repository_t::compare_exchange_authority_core (
               authority_deleted_t{snapshot.store_version, applied->store_now}};
         }
         snapshot.store_now = applied->store_now;
-        snapshot.store_version = version_of (*applied, row_key);
+        if (!replaces_attempt)
+            snapshot.store_version = version_of (*applied, row_key);
         co_return authority_compare_exchange_result_t{authority_stored_t{std::move (snapshot)}};
     }
 }
@@ -1645,11 +1659,20 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
 
     const auto inventory = aggregate_inventory::build_tree (request.participants);
     const aggregate_fence_t fence{
-      request.aggregate_id, request.aggregate_generation,
+      request.aggregate_id,
+      request.aggregate_generation,
       inventory_digest_t{unhex_array<32> (
-        inventory.root.at (location_record_fields::digestSha256).get<std::string> ())}};
+        inventory.root.at (location_record_fields::digestSha256).get<std::string> ())},
+      {},
+      request.relocation_attempt};
     const auto key = key_aggregate (fence);
     const auto prepared = encode_aggregate (request, aggregate_status::prepared, inventory);
+    const auto target = decode_aggregate_target (prepared);
+    if (fence.relocation_attempt) {
+        const auto attempt = co_await aggregate_attempt_condition (fence, target, false);
+        if (!attempt)
+            co_return aggregate_prepare_conflict_t{};
+    }
     auto preparing = prepared;
     preparing[location_record_fields::state] = aggregate_status::preparing;
     auto current = co_await _store.read (key);
@@ -1674,7 +1697,6 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     if (state != aggregate_status::preparing)
         co_return aggregate_prepare_stale_t{};
 
-    const auto target = decode_aggregate_target (record);
     const auto descriptor = co_await read_target_descriptor_async (target);
     bool target_live = false;
     if (descriptor)
@@ -1777,6 +1799,12 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
            version_condition (qualified->key, qualified->provider_version),
            owner_condition (target.owner)},
           {store_put_t{key, to_bytes (prepared.dump ()), std::nullopt}}};
+        if (fence.relocation_attempt) {
+            const auto attempt = co_await aggregate_attempt_condition (fence, target, false);
+            if (!attempt)
+                co_return aggregate_prepare_conflict_t{};
+            publish.conditions.push_back (*attempt);
+        }
         capacity.append_to (publish);
         if (std::holds_alternative<store_write_applied_t> (
               co_await write_async (std::move (publish))))
@@ -1805,6 +1833,26 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     co_return aggregate_prepare_conflict_t{};
 }
 
+task_t<std::optional<store_version_condition_t>>
+provider_location_repository_t::aggregate_attempt_condition (const aggregate_fence_t &fence,
+                                                             const object_creation_target_t &target,
+                                                             bool committed)
+{
+    const auto &attempt = *fence.relocation_attempt;
+    auto key = key_authority (attempt.representative.value);
+    const auto read = co_await _store.read (key);
+    const auto *row = std::get_if<store_found_t> (&read);
+    if (!row)
+        co_return std::nullopt;
+    const auto snapshot =
+      decode_authority (row->value.bytes, row->value.version, row->value.store_now);
+    if (!authority_aggregate_codec::holds_aggregate_attempt (
+          snapshot, aggregate_inventory::uuid (fence.aggregate_id), attempt.generation, target,
+          committed))
+        co_return std::nullopt;
+    co_return store_version_condition_t{std::move (key), row->value.version};
+}
+
 task_t<aggregate_commit_result_t>
 provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                                   std::stop_token cancellation)
@@ -1821,17 +1869,24 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
         if (!matches_aggregate_fence (record, fence))
             co_return aggregate_commit_result_t::stale;
         const auto state = record.at (location_record_fields::state).get<std::string> ();
+        if (state != aggregate_status::prepared && state != aggregate_status::committed)
+            co_return aggregate_commit_result_t::stale;
+        const auto target = decode_aggregate_target (record);
+        std::optional<store_version_condition_t> attempt;
+        if (fence.relocation_attempt) {
+            attempt = co_await aggregate_attempt_condition (fence, target,
+                                                            state == aggregate_status::committed);
+            if (!attempt)
+                co_return aggregate_commit_result_t::stale;
+        }
         if (state == aggregate_status::committed)
             co_return aggregate_commit_result_t::already_committed;
-        if (state != aggregate_status::prepared)
-            co_return aggregate_commit_result_t::stale;
         const auto participants = co_await read_inventory (
           fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> ());
         if (!participants
             || participants->size ()
                  != record.at (location_record_fields::participantCount).get<std::size_t> ())
             co_return aggregate_commit_result_t::stale;
-        const auto target = decode_aggregate_target (record);
         if (!(co_await owner_is_live_async (target.owner)))
             co_return aggregate_commit_result_t::stale;
         std::map<std::string, stored_target_t> descriptors;
@@ -1843,6 +1898,8 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
         store_write_request_t commit{
           {version_condition (key, found->value.version), owner_condition (target.owner)},
           {store_put_t{key, to_bytes (record.dump ()), std::nullopt}}};
+        if (attempt)
+            commit.conditions.push_back (*attempt);
         for (std::size_t index = 0; index != participants->size (); ++index) {
             const auto &participant = (*participants)[index];
             const auto authority_key = key_authority (participant.key.value);
@@ -1858,7 +1915,8 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                 || !matches_aggregate_marker (snapshot.aggregate->encoded, fence,
                                               aggregate_inventory::entry (participant, index)))
                 co_return aggregate_commit_result_t::stale;
-            require_aggregate_commit_payload (participant, snapshot.allocation.object_kind, target);
+            (void) aggregate_commit_payload (participant, snapshot.allocation.object_kind, target,
+                                             fence.relocation_attempt.has_value ());
             if (participant.owner_transition != authority_generation_transition_t::new_owner)
                 continue;
             const auto &source_target = snapshot.allocation.target;
@@ -1902,6 +1960,13 @@ provider_location_repository_t::abort_aggregate (aggregate_fence_t fence,
     if (state != aggregate_status::preparing && state != aggregate_status::prepared)
         co_return aggregate_abort_result_t::stale;
     store_write_request_t abort;
+    if (fence.relocation_attempt) {
+        const auto attempt =
+          co_await aggregate_attempt_condition (fence, decode_aggregate_target (record), false);
+        if (!attempt)
+            co_return aggregate_abort_result_t::stale;
+        abort.conditions.push_back (*attempt);
+    }
     append_aggregate_abort (abort,
                             stored_aggregate_t{key, found->value.version, std::move (record)});
     co_return std::holds_alternative<store_write_applied_t> (
@@ -2357,15 +2422,21 @@ provider_location_repository_t::project_authority_async (const store_found_t &ro
             != authority_aggregate_codec::text (aggregate,
                                                 location_record_fields::authorityPayloadSha256))
             authority_aggregate_codec::invalid_record ();
-        snapshot.payload = stored->value.bytes;
         const auto &transition =
           authority_aggregate_codec::text (aggregate, location_record_fields::ownerTransition);
         if (transition == "newOwner") {
+            // Relocation commit validates projection before publishing the root.
+            // The same durable format also stores opaque application aggregates.
+            snapshot.payload = project_aggregate_authority_payload (
+              stored->value.bytes, snapshot.allocation.object_kind, target,
+              /*require_projection=*/false);
             snapshot.owner = target.owner;
             snapshot.allocation.target = target;
             snapshot.authority_owner_generation = authority_aggregate_codec::number (
               aggregate, location_record_fields::targetAuthorityOwnerGeneration);
-        } else if (transition != "preserve") {
+        } else if (transition == "preserve") {
+            snapshot.payload = stored->value.bytes;
+        } else {
             authority_aggregate_codec::invalid_record ();
         }
         // A participant read may precede the atomic commit observed in the root read.

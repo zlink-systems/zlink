@@ -505,7 +505,7 @@ in_memory_location_repository_t::compare_exchange_authority_core (
               authority_compare_exchange_result_t{authority_conflict_t{std::move (current)}});
         }
 
-        if (authority_mutation_locked_on_lane (key.value))
+        if (authority_mutation_locked_on_lane (key.value, std::get_if<authority_put_t> (&mutation)))
             return completed (
               authority_compare_exchange_result_t{authority_conflict_t{found->second}});
 
@@ -1051,13 +1051,19 @@ in_memory_location_repository_t::prepare_aggregate_core (aggregate_prepare_reque
                               }))
               return completed (aggregate_prepare_result_t{aggregate_prepare_conflict_t{}});
 
+          const aggregate_fence_t fence{request.aggregate_id,
+                                        request.aggregate_generation,
+                                        request.inventory_digest,
+                                        {},
+                                        request.relocation_attempt};
+          if (!holds_aggregate_attempt_on_lane (fence, request, false))
+              return completed (aggregate_prepare_result_t{aggregate_prepare_conflict_t{}});
           const auto aggregate_key = aggregate_id_key (request.aggregate_id);
           const auto existing = _aggregates.find (aggregate_key);
           if (existing != _aggregates.end ()) {
               if (same_aggregate_request (existing->second.request, request))
-                  return completed (aggregate_prepare_result_t{aggregate_already_prepared_t{
-                    {request.aggregate_id, request.aggregate_generation,
-                     request.inventory_digest}}});
+                  return completed (
+                    aggregate_prepare_result_t{aggregate_already_prepared_t{fence}});
               return completed (aggregate_prepare_result_t{aggregate_prepare_stale_t{}});
           }
 
@@ -1116,10 +1122,30 @@ in_memory_location_repository_t::prepare_aggregate_core (aggregate_prepare_reque
           _aggregates.emplace (aggregate_key, std::move (state));
           const auto &stored = _aggregates.at (aggregate_key).request;
           apply_capacity_bundle (_pending_by_placement, target, stored.capacity_bundle, true);
-          return completed (aggregate_prepare_result_t{aggregate_prepared_t{
-            {stored.aggregate_id, stored.aggregate_generation, stored.inventory_digest}}});
+          return completed (aggregate_prepare_result_t{aggregate_prepared_t{fence}});
       })
       .get ();
+}
+
+bool in_memory_location_repository_t::holds_aggregate_attempt_on_lane (
+  const aggregate_fence_t &fence, const aggregate_prepare_request_t &request, bool committed) const
+{
+    if (!fence.relocation_attempt)
+        return !request.relocation_attempt;
+    const auto &attempt = *fence.relocation_attempt;
+    if (!request.relocation_attempt
+        || attempt.representative.value != request.relocation_attempt->representative.value)
+        return false;
+    const auto row = _authorities.find (attempt.representative.value);
+    if (row == _authorities.end ())
+        return false;
+    const object_creation_target_t target{
+      request.target_descriptor.mesh_name,
+      node_rid_t::from_string (request.target_descriptor.rid.to_string ()),
+      request.target_descriptor_lifecycle_generation, request.target_owner};
+    return authority_aggregate_codec::holds_aggregate_attempt (
+      row->second, aggregate_inventory::uuid (fence.aggregate_id), attempt.generation, target,
+      committed);
 }
 
 task_t<aggregate_commit_result_t>
@@ -1134,7 +1160,10 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
           if (aggregate == _aggregates.end ()
               || aggregate->second.request.aggregate_generation != fence.aggregate_generation)
               return completed (aggregate_commit_result_t::stale);
-          if (aggregate->second.status == aggregate_status_t::committed)
+          const bool committed = aggregate->second.status == aggregate_status_t::committed;
+          if (!holds_aggregate_attempt_on_lane (fence, aggregate->second.request, committed))
+              return completed (aggregate_commit_result_t::stale);
+          if (committed)
               return completed (aggregate_commit_result_t::already_committed);
           if (aggregate->second.status == aggregate_status_t::aborted)
               return completed (aggregate_commit_result_t::stale);
@@ -1154,7 +1183,10 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
           for (const auto &participant : aggregate->second.request.participants) {
               const auto authority = _authorities.find (participant.key.value);
               if (authority == _authorities.end ()
-                  || authority->second.store_version != participant.qualification_store_version ())
+                  || ((!fence.relocation_attempt
+                       || fence.relocation_attempt->representative.value != participant.key.value)
+                      && authority->second.store_version
+                           != participant.qualification_store_version ()))
                   return completed (aggregate_commit_result_t::stale);
           }
           const object_creation_target_t target{
@@ -1166,6 +1198,8 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               || !capacity_bundle_present (_pending_by_placement, target,
                                            aggregate->second.request.capacity_bundle))
               return completed (aggregate_commit_result_t::stale);
+          std::vector<std::vector<std::byte>> payloads;
+          payloads.reserve (aggregate->second.request.participants.size ());
           for (const auto &participant : aggregate->second.request.participants) {
               const auto authority = _authorities.find (participant.key.value);
               if (authority == _authorities.end ()
@@ -1174,8 +1208,9 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                                authority->second.allocation.target,
                                                authority->second.allocation.capacity_bundle))
                   return completed (aggregate_commit_result_t::stale);
-              require_aggregate_commit_payload (participant,
-                                                authority->second.allocation.object_kind, target);
+              payloads.push_back (
+                aggregate_commit_payload (participant, authority->second.allocation.object_kind,
+                                          target, fence.relocation_attempt.has_value ()));
           }
           auto next_owner_generation = _authority_owner_generation;
           if (!issue_generations ({{&_authority_owner_generation, participant_count}}))
@@ -1185,10 +1220,10 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               const auto &participant = aggregate->second.request.participants[index];
               auto &snapshot = _authorities.at (participant.key.value);
               snapshot.store_version = next_store_version ();
-              snapshot.payload = participant.authority_payload;
               snapshot.store_now = now;
               snapshot.aggregate =
                 authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
+              snapshot.payload = std::move (payloads[index]);
               if (participant.owner_transition == authority_generation_transition_t::new_owner) {
                   snapshot.authority_owner_generation = ++next_owner_generation;
                   snapshot.owner = aggregate->second.request.target_owner;
@@ -1222,7 +1257,8 @@ in_memory_location_repository_t::abort_aggregate (aggregate_fence_t fence,
               return completed (aggregate_abort_result_t::stale);
           if (aggregate->second.status == aggregate_status_t::aborted)
               return completed (aggregate_abort_result_t::already_aborted);
-          if (aggregate->second.status == aggregate_status_t::committed)
+          if (aggregate->second.status == aggregate_status_t::committed
+              || !holds_aggregate_attempt_on_lane (fence, aggregate->second.request, false))
               return completed (aggregate_abort_result_t::stale);
           const object_creation_target_t target{
             aggregate->second.request.target_descriptor.mesh_name,
@@ -1373,14 +1409,22 @@ in_memory_location_repository_t::user_membership_commit_failure (
 }
 
 bool in_memory_location_repository_t::authority_mutation_locked_on_lane (
-  const std::string &key) const
+  const std::string &key, const authority_put_t *replacement) const
 {
     return std::any_of (_aggregates.begin (), _aggregates.end (), [&] (const auto &entry) {
-        return entry.second.status == aggregate_status_t::prepared
-               && std::any_of (
-                 entry.second.request.participants.begin (),
-                 entry.second.request.participants.end (),
-                 [&] (const auto &participant) { return participant.key.value == key; });
+        const auto &request = entry.second.request;
+        if (entry.second.status != aggregate_status_t::prepared
+            || std::ranges::none_of (request.participants, [&] (const auto &participant) {
+                   return participant.key.value == key;
+               }))
+            return false;
+        if (!replacement || !request.relocation_attempt
+            || request.relocation_attempt->representative.value != key)
+            return true;
+        const auto &snapshot = _authorities.at (key);
+        return !authority_aggregate_codec::replaces_prepared_attempt (snapshot, replacement)
+               || snapshot.aggregate->relocation->relocation_id
+                    != aggregate_inventory::uuid (request.aggregate_id);
     });
 }
 
@@ -1883,8 +1927,12 @@ bool in_memory_location_repository_t::same_aggregate_request (
     for (std::size_t index = 0; index < left.participants.size (); ++index) {
         const auto &l = left.participants[index];
         const auto &r = right.participants[index];
+        const bool representative =
+          left.relocation_attempt && right.relocation_attempt
+          && left.relocation_attempt->representative.value == l.key.value
+          && right.relocation_attempt->representative.value == r.key.value;
         if (l.key.value != r.key.value || l.expected_store_version != r.expected_store_version
-            || l.prepared_store_version != r.prepared_store_version
+            || (!representative && l.prepared_store_version != r.prepared_store_version)
             || l.authority_payload != r.authority_payload
             || l.membership_mutation != r.membership_mutation
             || l.owner_transition != r.owner_transition)
