@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 import re
 import socket
+import statistics
 import subprocess
 import sys
 import time
@@ -14,12 +15,17 @@ def free_port():
 
 
 def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False, outage_ms=0,
-             send_budget=False):
+             send_budget=False, throughput_window=0, receipt_only=False):
     port = free_port()
     args = ["--bandwidth", str(bandwidth), "--count", "4", "--timeout", str(timeout)]
-    args.extend(("--reliable-window", "256" if send_budget else "1"))
+    window = 256 if send_budget else throughput_window or 1
+    args.extend(("--reliable-window", str(window)))
     if send_budget:
         args.append("--send-budget")
+    if throughput_window:
+        args.append("--throughput")
+    if receipt_only:
+        args.append("--receipt-only")
     if unlimited:
         args.append("--unlimited")
     if outage_ms:
@@ -53,6 +59,9 @@ def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False
                         peer_output, re.MULTILINE)
                     if not match or min(map(int, match.groups())) < 1:
                         raise RuntimeError(f"{name}: missing busy, successful retry or complete transfer\n{output}")
+                print(output, end="")
+                return output
+            if throughput_window:
                 print(output, end="")
                 return output
             for peer_output in (client_out, server_out):
@@ -116,8 +125,60 @@ def legacy_mutation(server, client):
                 proc.wait()
 
 
+ThroughputBandwidth = 1_000_000
+IdealCompletionSeconds = 4 * 65536 * 8 / ThroughputBandwidth
+
+
+def verified_transfer(server, client, window, receipt_only):
+    output = scenario(server, client, ThroughputBandwidth, 8, True,
+                      throughput_window=window, receipt_only=receipt_only)
+    completion = re.search(r"client verified reliable=4 .*max_frame=65536 "
+                           r".*reliable_completion_s=([0-9.]+)", output)
+    submitted = re.search(r"client throughput submitted=4 busy=(\d+) retried=(\d+) "
+                          r"fragment_datagrams=(\d+)", output)
+    if not completion or not submitted or "server verified reliable=4 " not in output:
+        raise RuntimeError(f"window={window}: four verified frames required")
+    busy, retried, fragment_datagrams = map(int, submitted.groups())
+    if window == 4 and min(busy, retried) < 1:
+        raise RuntimeError("window=4: expected budget backpressure and successful retry")
+    return float(completion.group(1)), fragment_datagrams
+
+
+def block_packetization(server, client):
+    _, fragment_datagrams = verified_transfer(server, client, 4, True)
+    if fragment_datagrams:
+        raise RuntimeError(f"block fragments required {fragment_datagrams} extra-layer datagrams")
+    print("PASS four verified 64 KiB blocks with window=4 and no outer fragmentation")
+
+
+def throughput(server, client):
+    limit = 1.5
+    failures = []
+    for receipt_only in (False, True):
+        mode = "receipt" if receipt_only else "echo"
+        for window in (1, 4):
+            samples = [verified_transfer(server, client, window, receipt_only) for _ in range(3)]
+            times, fragments = zip(*samples)
+            median = statistics.median(times)
+            ratio = median / IdealCompletionSeconds
+            print(f"throughput mode={mode} window={window} times_s={times} "
+                  f"median_s={median:.3f} ideal_s={IdealCompletionSeconds:.6f} ratio={ratio:.3f} "
+                  f"fragment_datagrams={fragments}")
+            # A full echo transfers the same-sized frames in both directions.
+            if receipt_only and ratio > limit:
+                failures.append(f"{mode} window={window} ratio={ratio:.3f}")
+    if failures:
+        raise RuntimeError(f"throughput limit={limit:.1f}x exceeded: {', '.join(failures)}")
+
+
 def main():
     server, client = sys.argv[1:3]
+    if sys.argv[3:] == ["--block-packetization"]:
+        block_packetization(server, client)
+        return
+    if sys.argv[3:] == ["--throughput"]:
+        throughput(server, client)
+        return
     if sys.argv[3:] == ["--send-budget"]:
         scenario(server, client, 256_000, 8, True, send_budget=True)
         return

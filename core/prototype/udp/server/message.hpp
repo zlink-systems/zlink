@@ -1,6 +1,8 @@
 #pragma once
 #include "../channel/channel.hpp"
 #include "yojimbo.h"
+#include "netcode.h"
+#include "reliable.h"
 #include <algorithm>
 #include <vector>
 #include <deque>
@@ -186,6 +188,8 @@ inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     c.channel[0].type = yojimbo::CHANNEL_TYPE_RELIABLE_ORDERED;
     c.channel[1].type = yojimbo::CHANNEL_TYPE_UNRELIABLE_UNORDERED;
     c.maxPacketSize = 1200;
+    // Keep block fragments in one datagram when their reliable header fits in netcode.
+    c.fragmentPacketsAbove = NETCODE_MAX_PACKET_SIZE - RELIABLE_MAX_PACKET_HEADER_BYTES;
     c.maxPacketFragments = 2;
     c.channel[0].maxBlockSize = MaxPayloadBytes;
     c.channel[0].blockFragmentSize = 1024;
