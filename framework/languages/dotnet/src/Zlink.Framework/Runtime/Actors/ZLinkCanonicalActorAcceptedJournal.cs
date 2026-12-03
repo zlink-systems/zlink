@@ -79,7 +79,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         );
         using (var identity = new MemoryStream())
         {
-            Text8(identity, source.NodeRid.ToHex());
+            Bytes8(identity, source.NodeRid.ToBytes());
             U64(identity, source.NodeGeneration);
             Text8(identity, source.OwnerId);
             U64(identity, source.LeaseGeneration);
@@ -99,7 +99,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
                     );
                 Text8(identity, bound.ActorId);
                 U64(identity, bound.ActorGeneration);
-                Text8(identity, bound.SessionRid.ToHex());
+                Bytes8(identity, bound.SessionRid.ToBytes());
                 U64(identity, bound.BindingGeneration);
                 U64(identity, bound.SessionSequence);
             }
@@ -144,7 +144,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
 
         Text8(stream, targetActor.ActorId);
         U64(stream, targetActor.Generation);
-        Text8(stream, targetActor.NodeRid.ToHex());
+        Bytes8(stream, targetActor.NodeRid.ToBytes());
         U64(stream, frame.RouteContext.TargetNodeGeneration);
         U64(stream, frame.RouteContext.AuthorityOwnerGeneration);
         U64(stream, frame.RouteContext.OwnerLeaseGeneration);
@@ -189,7 +189,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         )
             throw new InvalidDataException("The accepted Actor source kind is invalid.");
         var sourceReader = new Reader(reader.Bytes(reader.U16()));
-        var sourceNodeRid = TextRid(sourceReader.Text8());
+        var sourceNodeRid = sourceReader.Rid8();
         var sourceNodeGeneration = sourceReader.U64();
         var sourceOwnerId = sourceReader.Text8();
         var sourceOwnerLease = sourceReader.U64();
@@ -204,7 +204,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         {
             var sourceActorId = sourceReader.Text8();
             var sourceActorGeneration = sourceReader.U64();
-            var sourceSessionRid = TextRid(sourceReader.Text8());
+            var sourceSessionRid = sourceReader.Rid8();
             var bindingGeneration = sourceReader.U64();
             var sessionSequence = sourceReader.U64();
             boundSession = new ZLinkActorBoundSessionHandoffFence(
@@ -235,11 +235,10 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         )
             throw new InvalidDataException("The accepted Actor operation kind is invalid.");
         var actor = new ZLinkBackendActorRef(default, reader.Text8(), reader.U64());
-        var targetNodeRid = TextRid(reader.Text8());
+        var targetNodeRid = reader.Rid8();
         var targetNodeGeneration = reader.U64();
         var authorityOwnerGeneration = reader.U64();
         var ownerLeaseGeneration = reader.U64();
-        actor = actor with { NodeRid = targetNodeRid };
         if (reader.Byte() != 1)
             throw new InvalidDataException("The accepted Actor payload version is invalid.");
         var application = new Reader(reader.Bytes(checked((int)reader.U32())));
@@ -249,7 +248,17 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         application.End();
         reader.End();
         byte[][]? streamParts = null;
-        if (contentType != LegacyFrameContentType)
+        if (contentType == LegacyFrameContentType)
+        {
+            source = source with { NodeRid = LegacyRid(sourceNodeRid) };
+            targetNodeRid = LegacyRid(targetNodeRid);
+            if (boundSession is not null)
+                boundSession = boundSession with
+                {
+                    SessionRid = LegacyRid(boundSession.SessionRid),
+                };
+        }
+        else
         {
             if (
                 packetName != ServiceWireConstants.FrameworkMultipartPacketName
@@ -270,6 +279,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
                 ZLinkMessageParts.DisposeAll(parts);
             }
         }
+        actor = actor with { NodeRid = targetNodeRid };
         var frame = DecodeFramePayload(
             streamParts is null ? payload : ReadReplayFrameMetadata(metadata),
             streamParts,
@@ -448,11 +458,11 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         }
     }
 
-    private static RoutingId TextRid(string value)
+    private static RoutingId LegacyRid(RoutingId value)
     {
         try
         {
-            return RoutingId.FromHex(value);
+            return RoutingId.FromHex(StrictUtf8.GetString(value.ToBytes()));
         }
         catch (Exception error) when (error is ArgumentException or FormatException)
         {
@@ -517,6 +527,8 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         internal uint U32() => BinaryPrimitives.ReadUInt32BigEndian(Bytes(4));
 
         internal ulong U64() => BinaryPrimitives.ReadUInt64BigEndian(Bytes(8));
+
+        internal RoutingId Rid8() => RoutingId.From(Bytes(Byte()));
 
         internal ZLinkMessageMetadata ReadMetadata()
         {

@@ -97,6 +97,7 @@ public sealed class CanonicalActorAcceptedJournalTests
             new ZLinkActorAcceptedRecord(frame, source),
             target
         );
+        Assert.Equal(ReadSavedWorkFixture("actor-saved-work-dotnet.hex"), encoded);
         var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(encoded, frame.ArrivalIndex);
 
         Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
@@ -294,6 +295,64 @@ public sealed class CanonicalActorAcceptedJournalTests
         Assert.Throws<InvalidDataException>(() =>
             ZLinkCanonicalActorAcceptedJournal.Decode([9, 1, 0], 1)
         );
+    }
+
+    [Fact]
+    public void Saved_work_preserves_opaque_routing_ids_through_the_relocation_reader()
+    {
+        var source = SourceFence("source-owner", 41) with { NodeRid = RoutingId.From([0xff, 0]) };
+        var target = new ZLinkBackendActorRef(RoutingId.From([0x80, 0]), "actor-1", 17);
+        var encoded = ZLinkCanonicalActorAcceptedJournal.Encode(
+            new ZLinkActorAcceptedRecord(Frame(source), source),
+            target
+        );
+        Assert.Equal(new byte[] { 2, 0xff, 0 }, encoded.AsSpan(4, 3).ToArray());
+        var job = ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
+            1,
+            encoded,
+            new(1, "ActorType", target.ActorId, target.Generation, 4)
+        );
+        var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(job.Payload.Span, 1);
+
+        Assert.Equal(source, decoded.Source);
+        Assert.Equal(target, decoded.TargetActor);
+        Assert.Equal(source.NodeRid.ToHex(), job.RequestSource!.NodeRid);
+        Assert.Equal(target.NodeRid.ToHex(), job.CanonicalRequest!.TargetNodeRid);
+    }
+
+    [Fact]
+    public void Saved_work_reads_the_cpp_writer_vector()
+    {
+        var encoded = ReadSavedWorkFixture("actor-saved-work-cpp.hex");
+        var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 3);
+
+        Assert.Equal(SourceFence("cpp-source", 7, "cpp", 9), decoded.Source);
+        Assert.Equal(
+            new ZLinkBackendActorRef(RoutingId.From("tgt"), "target-actor", 4),
+            decoded.TargetActor
+        );
+        Assert.Equal(new MeshOperationId(11, 12), decoded.Frame.RouteContext.OperationId);
+        Assert.Equal(45UL, decoded.Frame.RelocationReplyRouteId);
+        Assert.Equal(5UL, decoded.Frame.RouteContext.TargetNodeGeneration);
+        Assert.Equal(6UL, decoded.Frame.RouteContext.AuthorityOwnerGeneration);
+        Assert.Equal(7UL, decoded.Frame.RouteContext.OwnerLeaseGeneration);
+        Assert.Equal(
+            Convert.FromHexString("F2020101000000000000000303637070"),
+            decoded.Frame.Header
+        );
+        Assert.Equal("{}"u8.ToArray(), decoded.Frame.Body);
+        Assert.Equal(0, decoded.Frame.RouteContext.MessageFollowHopCount);
+        Assert.Equal(3L, decoded.Frame.ArrivalIndex);
+    }
+
+    private static byte[] ReadSavedWorkFixture(string fileName)
+    {
+        using var resource =
+            typeof(CanonicalActorAcceptedJournalTests).Assembly.GetManifestResourceStream(
+                fileName
+            )!;
+        using var reader = new StreamReader(resource);
+        return Convert.FromHexString(reader.ReadToEnd().Trim());
     }
 
     private static ZLinkActorHandoffFrame Frame(ZLinkServiceWireCodec.RequestSourceFence source)

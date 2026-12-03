@@ -9,6 +9,7 @@ import {
 } from '../../contracts';
 
 import type { Message } from '../../contracts/Common/Message';
+import { ZLINK_MESSAGE_FOLLOW_MAX_HOPS } from '../../contracts/Configuration/InternalDefaults';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import { zlinkDefaultLocationOptions } from '../../contracts/Locations/Options';
 import { releaseApplicationJobPermitForDurableHandoff } from '../application-jobs/application-job-queue-scope';
@@ -47,7 +48,6 @@ import {
   messageFollowOwnerNodeRid,
   ownerFence,
   verifyActorMessageFollowPayload,
-  ZLINK_MESSAGE_FOLLOW_MAX_HOPS,
   type ZLinkActorMessageFollowContext,
   type ZLinkActorMessageFollowOwnerFence
 } from './actor-message-follow-context';

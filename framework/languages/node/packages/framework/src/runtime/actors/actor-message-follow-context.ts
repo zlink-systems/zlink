@@ -2,10 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { UINT64_BYTES, UINT64_MAX } from '@zlink-systems/stream-wire';
 import type { ActorRef } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
+import { ZLINK_MESSAGE_FOLLOW_MAX_HOPS } from '../../contracts/Configuration/InternalDefaults';
 import type { ZLinkResolvedActorRoute } from '../locations';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-
-export const ZLINK_MESSAGE_FOLLOW_MAX_HOPS = 8;
 
 export interface ZLinkActorMessageFollowOwnerFence {
   readonly ownerId: string;
@@ -57,7 +56,8 @@ export function createInitialActorMessageFollowContext<
   deadlineUnixMs?: number,
   correlationId?: string,
   operationId = createMessageFollowId(),
-  replyRouteId = request ? createMessageFollowId() : undefined
+  replyRouteId = request ? createMessageFollowId() : undefined,
+  hopCount = 0
 ): ZLinkActorMessageFollowContext {
   const owner = ownerFence({
     ownerId: route.ownerId,
@@ -76,7 +76,7 @@ export function createInitialActorMessageFollowContext<
     correlationId,
     replyRouteId,
     request,
-    hopCount: 0,
+    hopCount,
     visitedOwners: [messageFollowOwnerFenceKey(owner)],
     payloadChecksumSha256: actorMessageFollowPayloadChecksum(parts)
   });

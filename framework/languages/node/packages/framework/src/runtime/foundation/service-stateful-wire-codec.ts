@@ -1,7 +1,10 @@
 import { decodeRoutingId } from '../routing-id';
 import { decodeBoundSessionCloseCommand } from '../protocol/service_wire_codec.generated';
 import { UINT64_MAX, ZlinkStreamContentType } from '@zlink-systems/stream-wire';
-import { RELOCATION_STATE_CHUNK_DATA_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
+import {
+  RELOCATION_STATE_CHUNK_DATA_MAX_BYTES,
+  ZLINK_MESSAGE_FOLLOW_MAX_HOPS
+} from '../../contracts/Configuration/InternalDefaults';
 import { isCanonicalWireReplyTerminal } from '../framework-errors-internal';
 import { RequestResult } from '../backend/runtime-values';
 import {
@@ -99,6 +102,7 @@ import {
 import { APPLICATION_PAYLOAD_VERSION, ServiceWireProtocolError } from './service-wire-m6a-codec';
 const MESSAGE_FOLLOW_MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MESSAGE_FOLLOW_VERSION = 1;
+const MESSAGE_FOLLOW_HOP_METADATA_KEY = '__zlink.messageFollowHopCount';
 
 const PREFIX_SIZE = SERVICE_WIRE_PREFIX_SIZE;
 const MAGIC_0 = SERVICE_WIRE_MAGIC[0];
@@ -234,6 +238,7 @@ export interface ServiceWireFrozenRecord {
   readonly sourceBindingGeneration?: bigint;
   readonly sourceSessionSequence?: bigint;
   readonly hasMetadata: boolean;
+  readonly messageFollowHopCount?: number;
   readonly operationId: ServiceWireOperationId;
   readonly operationKind: number;
   readonly replyRouteId?: bigint;
@@ -2522,7 +2527,11 @@ function validateMessageFollowRecord(
           value.source.spot.generation === value.target.spot.generation
         : false;
   if (!sameObject) invalid('Message Follow source and target object identities differ.');
-  if (!Number.isInteger(value.hopCount) || value.hopCount < 1 || value.hopCount > 8) {
+  if (
+    !Number.isInteger(value.hopCount) ||
+    value.hopCount < 1 ||
+    value.hopCount > ZLINK_MESSAGE_FOLLOW_MAX_HOPS
+  ) {
     invalid('Message Follow hopCount must be in 1..8.');
   }
   if (
@@ -3012,11 +3021,12 @@ function decodeServiceWireFrozenRecordFrom(reader: FrozenReader): ServiceWireFro
     fail('Infrastructure frozen record requires a node source.');
   }
   const hasMetadata = reader.bool8('hasMetadata');
+  let messageFollowHopCount: number | undefined;
   if (hasMetadata) {
     if (!((recordKind >= 1 && recordKind <= 7) || recordKind === 9 || recordKind === 10)) {
       fail('Metadata is forbidden for this frozen record kind.');
     }
-    reader.metadata();
+    messageFollowHopCount = reader.metadata();
   }
   const operationId = {
     high: reader.u64('operationId.high'),
@@ -3040,6 +3050,7 @@ function decodeServiceWireFrozenRecordFrom(reader: FrozenReader): ServiceWireFro
     ...(sourceBindingGeneration === undefined ? {} : { sourceBindingGeneration }),
     ...(sourceSessionSequence === undefined ? {} : { sourceSessionSequence }),
     hasMetadata,
+    ...(messageFollowHopCount === undefined ? {} : { messageFollowHopCount }),
     operationId,
     operationKind,
     ...(replyRouteId === undefined ? {} : { replyRouteId }),
@@ -3123,6 +3134,7 @@ function sameFrozenRecordSummary(
     left.sourceBindingGeneration === right.sourceBindingGeneration &&
     left.sourceSessionSequence === right.sourceSessionSequence &&
     left.hasMetadata === right.hasMetadata &&
+    left.messageFollowHopCount === right.messageFollowHopCount &&
     left.operationId.high === right.operationId.high &&
     left.operationId.low === right.operationId.low &&
     left.operationKind === right.operationKind &&
@@ -3252,18 +3264,26 @@ class FrozenReader {
     return { packetName, contentType, bytes };
   }
 
-  metadata(): void {
+  metadata(): number | undefined {
     const start = this.offset;
     if (this.u8('metadata.version') !== 1) fail('Metadata frame version must be one.');
     const count = this.u8('metadata.count');
     const keys = new Set<string>();
+    let hopCount: number | undefined;
     for (let index = 0; index < count; index++) {
       const key = this.text8('metadata.key');
       if (keys.has(key)) fail('Metadata keys must be unique.');
       keys.add(key);
-      this.text16('metadata.value', true);
+      const value = this.text16('metadata.value', true);
+      if (key === MESSAGE_FOLLOW_HOP_METADATA_KEY) {
+        if (!/^[0-9]$/.test(value) || Number(value) > ZLINK_MESSAGE_FOLLOW_MAX_HOPS) {
+          fail('Invalid Message Follow hop metadata.');
+        }
+        hopCount = Number(value);
+      }
       if (this.offset - start > 1024) fail('Metadata frame exceeds 1024 encoded bytes.');
     }
+    return hopCount;
   }
 
   frozenBody(recordKind: number): {

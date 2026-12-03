@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
 const {
@@ -92,4 +94,87 @@ test('restores a C++ and Java multipart Actor request with its original reply fe
     assert.equal(restored.payload, packet.payload);
     assert.deepEqual(restored.messageFollowContext, packet.messageFollowContext);
   }
+});
+
+function readSavedWork(name, sequence) {
+  const hex = readFileSync(path.join(__dirname, 'fixtures', name), 'utf8').trim();
+  return decodeQueuedHandoffPacket(
+    { sequence, payload: Buffer.from(hex, 'hex') },
+    'previous-actor-owner'
+  );
+}
+
+test('replays the stream frame and reply route written by the .NET Actor journal', () => {
+  const packet = readSavedWork('actor-saved-work-dotnet.hex', 9n);
+  assert.equal(packet.index, 8);
+  assert.equal(packet.returnResponse, true);
+  assert.deepEqual(
+    Buffer.from(packet.header, 'base64'),
+    Buffer.from(
+      'f202010900000000000000470b67616d652e6c6f6f6b75700d636f7272656c6174696f6e2d31',
+      'hex'
+    )
+  );
+  assert.deepEqual(Buffer.from(packet.payload, 'base64'), Buffer.from([1, 2, 3, 4]));
+  assert.deepEqual(packet.messageFollowOrigin.originalOperation, {
+    high: 0x1122334455667788n,
+    low: 0x99aabbccddeeff00n
+  });
+  assert.equal(packet.source.replyRouteId, '73');
+  assert.equal(packet.messageFollowOrigin.originalReplyRouteId, 73n);
+  assert.equal(packet.messageFollowContext.operationId, '112233445566778899aabbccddeeff00');
+  assert.equal(
+    packet.messageFollowContext.payloadChecksumSha256,
+    'e8fd1e7fdfc1f1c0fca66df0a5908e3040e5b72ece6081cbc93f7f882c84d72d'
+  );
+});
+
+test('restores the original routing fences and follow hop from the .NET Actor journal', () => {
+  const packet = readSavedWork('actor-saved-work-dotnet.hex', 9n);
+  const origin = packet.messageFollowOrigin;
+  const context = packet.messageFollowContext;
+  assert.deepEqual(
+    { requester: origin.requestSource, target: origin.target, hopCount: context.hopCount },
+    {
+      requester: {
+        nodeRid: 'source-node',
+        nodeGeneration: 37n,
+        ownerId: 'source-owner',
+        leaseGeneration: 41n
+      },
+      target: {
+        actor: { actorId: 'actor-1', generation: 17n, nodeRid: 'target-node' },
+        targetNodeGeneration: 23n,
+        authorityOwnerGeneration: 29n,
+        ownerLeaseGeneration: 31n
+      },
+      hopCount: 2
+    }
+  );
+});
+
+test('restores the C++ writer Actor saved work with its original routing fences', () => {
+  const packet = readSavedWork('actor-saved-work-cpp.hex', 3n);
+  assert.equal(packet.index, 2);
+  assert.equal(packet.returnResponse, true);
+  assert.deepEqual(
+    Buffer.from(packet.header, 'base64'),
+    Buffer.from('f2020101000000000000000303637070', 'hex')
+  );
+  assert.deepEqual(Buffer.from(packet.payload, 'base64'), Buffer.from('{}'));
+  assert.deepEqual(packet.messageFollowOrigin.originalOperation, { high: 11n, low: 12n });
+  assert.equal(packet.messageFollowOrigin.originalReplyRouteId, 45n);
+  assert.deepEqual(packet.messageFollowOrigin.requestSource, {
+    nodeRid: 'cpp',
+    nodeGeneration: 9n,
+    ownerId: 'cpp-source',
+    leaseGeneration: 7n
+  });
+  assert.deepEqual(packet.messageFollowOrigin.target, {
+    actor: { actorId: 'target-actor', generation: 4n, nodeRid: 'tgt' },
+    targetNodeGeneration: 5n,
+    authorityOwnerGeneration: 6n,
+    ownerLeaseGeneration: 7n
+  });
+  assert.equal(packet.messageFollowContext.hopCount, 0);
 });

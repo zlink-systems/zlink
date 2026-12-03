@@ -6764,9 +6764,7 @@ export function decodeQueuedHandoffPacket(
   sourceOwnerId?: string
 ): ZLinkActorHandoffPacket {
   const payload = Buffer.from(message.payload);
-  const frozen = isCanonicalFrozenRecord(payload)
-    ? decodeServiceWireFrozenRecord(payload)
-    : undefined;
+  const frozen = tryDecodeFrozenHandoffRecord(payload);
   if (frozen?.applicationPayload?.packetName === SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME) {
     return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId);
   }
@@ -6866,7 +6864,8 @@ function decodeMultipartHandoffPacket(
       request ? decodeActorRequestDeadlineUnixMs(header!.data()) : undefined,
       request ? operation : undefined,
       operation,
-      request ? operation : undefined
+      request ? operation : undefined,
+      frozen.messageFollowHopCount
     )
   };
 }
@@ -6991,12 +6990,12 @@ function appendCanonicalActorJoinRecovery(
   return { ...envelope, participants };
 }
 
-function isCanonicalFrozenRecord(payload: Uint8Array): boolean {
+function tryDecodeFrozenHandoffRecord(payload: Uint8Array): ServiceWireFrozenRecord | undefined {
   try {
-    decodeServiceWireFrozenRecord(payload);
-    return true;
-  } catch {
-    return false;
+    return decodeServiceWireFrozenRecord(payload);
+  } catch (error) {
+    if (error instanceof ServiceWireProtocolError || error instanceof RangeError) return undefined;
+    throw error;
   }
 }
 

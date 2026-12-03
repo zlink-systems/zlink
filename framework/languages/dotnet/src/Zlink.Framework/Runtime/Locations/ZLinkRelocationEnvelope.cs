@@ -1042,7 +1042,7 @@ internal static class ZLinkRelocationEnvelopeCodec
                 "Infrastructure relocation records require a node source."
             );
         var source = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        _ = source.ReadText8();
+        _ = source.ReadRid8();
         if (source.ReadUInt64() == 0)
             throw new InvalidDataException(
                 "The relocation saved work source generation is invalid."
@@ -1065,7 +1065,7 @@ internal static class ZLinkRelocationEnvelopeCodec
                 );
             if (sourceKind == (byte)ServiceWireCodec.FrozenSourceKind.BoundSession)
             {
-                _ = source.ReadText8();
+                _ = source.ReadRid8();
                 if (source.ReadUInt64() == 0 || source.ReadUInt64() == 0)
                     throw new InvalidDataException("The relocation saved work binding is invalid.");
             }
@@ -1141,8 +1141,13 @@ internal static class ZLinkRelocationEnvelopeCodec
                 or > (byte)ServiceWireCodec.FrozenSourceKind.BoundSession
         )
             throw new InvalidDataException("The relocation saved work source kind is invalid.");
+        // Ordinary Spot saved work still carries the journal's hex text representation.
+        var actorRecord =
+            recordKind
+            is (byte)ServiceWireCodec.MeshRecordKind.ActorSend
+                or (byte)ServiceWireCodec.MeshRecordKind.ActorRequest;
         var source = new CanonicalReader(reader.ReadBytes(reader.ReadUInt16()));
-        var sourceNodeRid = source.ReadText8();
+        var sourceNodeRid = actorRecord ? source.ReadRid8Hex() : source.ReadText8();
         var sourceNodeGeneration = source.ReadUInt64();
         var sourceOwnerId = source.ReadText8();
         var sourceOwnerLease = source.ReadUInt64();
@@ -1162,7 +1167,7 @@ internal static class ZLinkRelocationEnvelopeCodec
                 );
             if (sourceKind == (byte)ServiceWireCodec.FrozenSourceKind.BoundSession)
             {
-                _ = source.ReadText8();
+                _ = source.ReadRid8();
                 if (source.ReadUInt64() == 0 || source.ReadUInt64() == 0)
                     throw new InvalidDataException("The relocation saved work binding is invalid.");
             }
@@ -1205,12 +1210,11 @@ internal static class ZLinkRelocationEnvelopeCodec
         replyRoute.RequireEnd("relocation reply route");
         if (
             recordKind
-            is not (
-                (byte)ServiceWireCodec.MeshRecordKind.SpotSend
-                or (byte)ServiceWireCodec.MeshRecordKind.SpotRequest
-                or (byte)ServiceWireCodec.MeshRecordKind.ActorSend
-                or (byte)ServiceWireCodec.MeshRecordKind.ActorRequest
-            )
+                is not (
+                    (byte)ServiceWireCodec.MeshRecordKind.SpotSend
+                    or (byte)ServiceWireCodec.MeshRecordKind.SpotRequest
+                )
+            && !actorRecord
         )
         {
             ReadCanonicalFrozenRecordBody(ref reader, recordKind);
@@ -1218,7 +1222,7 @@ internal static class ZLinkRelocationEnvelopeCodec
         }
         var targetSpotId = reader.ReadText8();
         var targetSpotGeneration = reader.ReadUInt64();
-        var targetNodeRid = reader.ReadText8();
+        var targetNodeRid = actorRecord ? reader.ReadRid8Hex() : reader.ReadText8();
         var targetNodeGeneration = reader.ReadUInt64();
         var targetAuthorityOwnerGeneration = reader.ReadUInt64();
         var targetOwnerLeaseGeneration = reader.ReadUInt64();
@@ -1424,7 +1428,7 @@ internal static class ZLinkRelocationEnvelopeCodec
     private static void ReadCanonicalActorFence(ref CanonicalReader reader)
     {
         ReadCanonicalActorRef(ref reader);
-        _ = reader.ReadText8();
+        _ = reader.ReadRid8();
         if (reader.ReadUInt64() == 0 || reader.ReadUInt64() == 0 || reader.ReadUInt64() == 0)
             throw new InvalidDataException("The Actor authority fence is invalid.");
     }
@@ -1716,6 +1720,16 @@ internal static class ZLinkRelocationEnvelopeCodec
 
         internal ulong ReadUInt64() =>
             BinaryPrimitives.ReadUInt64BigEndian(ReadBytes(sizeof(ulong)).Span);
+
+        internal ReadOnlyMemory<byte> ReadRid8()
+        {
+            var length = ReadByte();
+            if (length == 0)
+                throw new InvalidDataException("A relocation RoutingId is empty.");
+            return ReadBytes(length);
+        }
+
+        internal string ReadRid8Hex() => Convert.ToHexString(ReadRid8().Span).ToLowerInvariant();
 
         internal string ReadText8()
         {
