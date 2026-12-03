@@ -141,9 +141,7 @@ class _ManagedSendOp:
 
     def __init__(self, socket, routing_id=None):
         self._socket = socket
-        self._routing_id = (
-            None if routing_id is None else _validated_routing_id_bytes(routing_id)
-        )
+        self._routing_id = routing_id
         self._payload = _NO_PAYLOAD
         self._parts = None
         self._submitted = False
@@ -191,17 +189,14 @@ class _ManagedSendOp:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         payload = self._payload_or_raise()
         self._submitted = True
-        result, admitted = self._socket._completion_owner.submit_send(
-            self._routing_id, payload
-        )
-        return SendSubmission(result, admitted)
+        return self._socket._submit_send(self._routing_id, payload, False)
 
     def submit_sync(self) -> None:
         if self._submitted:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         payload = self._payload_or_raise()
         self._submitted = True
-        self._socket._completion_owner.submit_send_sync(self._routing_id, payload)
+        self._socket._submit_send(self._routing_id, payload, True)
 
 
 class _PublisherSendOp(_PublishOpBase):
@@ -396,11 +391,24 @@ class _ReplyOp:
         return self._op_callback(self._parts)
 
 
+_managed_send_op = getattr(_native_extension, "managed_send_op", _ManagedSendOp)
+
+
 class _CompletionSocket:
     """Lifecycle glue for one socket-local pull completion owner."""
 
     def _init_completion_socket(self):
         self._completion_owner = CompletionOwner(self)
+
+    def _send_to(self, routing_id):
+        target = None if routing_id is None else _validated_routing_id_bytes(routing_id)
+        return _managed_send_op(self, target)
+
+    def _submit_send(self, target, payload, synchronous):
+        if synchronous:
+            return self._completion_owner.submit_send_sync(target, payload)
+        result, admitted = self._completion_owner.submit_send(target, payload)
+        return SendSubmission(result, admitted)
 
     def close(self):
         owner = getattr(self, "_completion_owner", None)
@@ -411,9 +419,6 @@ class _CompletionSocket:
             owner.finish_shutdown()
 
 
-_pair_send_op = getattr(_native_extension, "managed_send_op", _ManagedSendOp)
-
-
 class PairSocket(_CompletionSocket, _EndpointSocket, _MessageSocket):
     _socket_type_value = SocketType.PAIR
 
@@ -422,13 +427,7 @@ class PairSocket(_CompletionSocket, _EndpointSocket, _MessageSocket):
         self._init_completion_socket()
 
     def send(self):
-        return _pair_send_op(self)
-
-    def _submit_send(self, payload, synchronous):
-        if synchronous:
-            return self._completion_owner.submit_send_sync(None, payload)
-        result, admitted = self._completion_owner.submit_send(None, payload)
-        return SendSubmission(result, admitted)
+        return _managed_send_op(self)
 
 
 class DealerSocket(
@@ -445,7 +444,7 @@ class DealerSocket(
         self._init_completion_socket()
 
     def send(self):
-        return _ManagedSendOp(self)
+        return _managed_send_op(self)
 
     def request(self):
         return _RequestOp(
@@ -476,7 +475,7 @@ class RouterSocket(
         return create_router_socket_options(self)
 
     def send(self, routing_id):
-        return _ManagedSendOp(self, routing_id)
+        return self._send_to(routing_id)
 
     def request(self, peer_rid):
         return _RequestOp(
@@ -638,7 +637,7 @@ class StreamSocket(
         self._init_completion_socket()
 
     def send(self, routing_id):
-        return _ManagedSendOp(self, routing_id)
+        return self._send_to(routing_id)
 
     def disconnect_rid(self, peer_rid):
         native = _copy_routing_id(peer_rid)

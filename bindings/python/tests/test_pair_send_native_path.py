@@ -48,9 +48,9 @@ def test_pair_send_native_terminal_selection(pair, monkeypatch, steps, terminal,
     bridge = sender._submit_send
     calls = []
 
-    def record(payload, synchronous):
+    def record(target, payload, synchronous):
         calls.append(synchronous)
-        return bridge(payload, synchronous)
+        return bridge(target, payload, synchronous)
 
     monkeypatch.setattr(sender, "_submit_send", record)
     op = sender.send()
