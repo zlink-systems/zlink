@@ -274,10 +274,11 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
 TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregatePrepare)
 {
     namespace stateful = fw::runtime::stateful;
-    for (const auto changed : {"none", "owner", "lease", "baseline"}) {
+    for (const auto changed : {"none", "owner", "lease", "baseline", "attempt"}) {
         SCOPED_TRACE (changed);
         joins_t joins;
-        auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+        fw::runtime::in_memory_location_store_t store;
+        auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
         auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
         const auto configure = [&] (host_t &host, const char *rid) {
             auto &options = host.app.add_zlink_framework ();
@@ -379,6 +380,86 @@ TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregat
         stateful::public_aggregate_authority_adapter_t adapter (repository);
         const auto prepared =
           adapter.prepare (participants, target_rid, target_owner, "fenced-unit", 1, {}, fence);
+        if (std::string_view (changed) == "attempt") {
+            ASSERT_EQ (prepared.status, stateful::aggregate_publish_status_t::prepared);
+            const auto spot_key = fw::runtime::spot_authority_key (room_id);
+            const auto representative = [&] {
+                return std::get<fw::authority_snapshot_t> (
+                  repository.read_authority (spot_key).result ().value ());
+            };
+            const auto inventory_prefix =
+              "zlink:v11:aggregate-inventory:"
+              + fw::runtime::aggregate_inventory::key_suffix (prepared.fence.durable_fence) + ":";
+            const auto inventory_rows = [&] {
+                auto page = store.scan ({inventory_prefix, {}, 50}).result ().value ();
+                return std::get<fw::store_scan_page_t> (std::move (page)).items;
+            };
+            const auto inventory = inventory_rows ();
+            ASSERT_FALSE (inventory.empty ());
+            auto stale_commit = repository.commit_aggregate (prepared.fence.durable_fence);
+            fw::test::scope_exit_t release_commit (
+              [&] { locations->release.complete (fw::result_t<void>::success ()); });
+            ASSERT_TRUE (
+              observe ([&] { return locations->commit_waiting.task ().await_ready (); }));
+            const auto commit_key = locations->commit_waiting.task ().result ().value ();
+            ASSERT_TRUE (commit_key);
+            const auto aggregate =
+              std::get<fw::store_found_t> (store.read (*commit_key).result ().value ()).value;
+            const auto original = representative ();
+            auto next = prepare;
+            ++next.target_attempt_generation;
+            auto other_target = next;
+            ++other_target.target.target_node_generation;
+            EXPECT_FALSE (authority.record_target_prepared (participants.front (), other_target)
+                            .result ()
+                            .value ());
+            auto skipped = next;
+            ++skipped.target_attempt_generation;
+            EXPECT_FALSE (
+              authority.record_target_prepared (participants.front (), skipped).result ().value ());
+            ASSERT_TRUE (
+              authority.record_target_prepared (participants.front (), next).result ().value ());
+            const auto replacement = representative ();
+            EXPECT_EQ (replacement.store_version, original.store_version);
+            ASSERT_TRUE (replacement.aggregate && replacement.aggregate->relocation);
+            EXPECT_EQ (replacement.aggregate->encoded.at ("relocation")
+                         .at ("target")
+                         .at ("attemptGeneration"),
+                       std::to_string (next.target_attempt_generation));
+            EXPECT_TRUE (
+              authority.record_target_prepared (participants.front (), next).result ().value ());
+            EXPECT_FALSE (
+              authority.record_target_prepared (participants.front (), prepare).result ().value ());
+            const auto next_fence =
+              stateful::relocation_authority_fence_t::from_prepare (participants.front (), next);
+            const auto retried = adapter.prepare (participants, target_rid, target_owner,
+                                                  "fenced-unit", 1, {}, next_fence);
+            ASSERT_EQ (retried.status, stateful::aggregate_publish_status_t::prepared);
+            EXPECT_EQ (retried.fence.durable_fence.aggregate_id.value,
+                       prepared.fence.durable_fence.aggregate_id.value);
+            release_commit.run ();
+            EXPECT_EQ (stale_commit.result ().value (), fw::aggregate_commit_result_t::stale);
+            EXPECT_FALSE (locations->commit_applied.task ().result ().value ());
+            EXPECT_EQ (adapter.commit (prepared.fence).status,
+                       stateful::aggregate_publish_status_t::conflict);
+            adapter.abort (prepared.fence);
+            const auto after =
+              std::get<fw::store_found_t> (store.read (*commit_key).result ().value ()).value;
+            EXPECT_EQ (after.version.value, aggregate.version.value);
+            EXPECT_EQ (after.bytes, aggregate.bytes);
+            const auto retained = inventory_rows ();
+            ASSERT_EQ (retained.size (), inventory.size ());
+            for (std::size_t i = 0; i < inventory.size (); ++i) {
+                EXPECT_EQ (retained[i].key.value, inventory[i].key.value);
+                EXPECT_EQ (retained[i].value.version.value, inventory[i].value.version.value);
+                EXPECT_EQ (retained[i].value.bytes, inventory[i].value.bytes);
+            }
+            EXPECT_EQ (representative ().owner.owner_id, spot.owner.owner_id);
+            EXPECT_EQ (adapter.commit (retried.fence).status,
+                       stateful::aggregate_publish_status_t::committed);
+            EXPECT_EQ (representative ().owner.owner_id, target_owner.owner_id);
+            continue;
+        }
         const bool accepted = std::string_view (changed) == "none";
         EXPECT_EQ (prepared.status, accepted ? stateful::aggregate_publish_status_t::prepared
                                              : stateful::aggregate_publish_status_t::conflict);

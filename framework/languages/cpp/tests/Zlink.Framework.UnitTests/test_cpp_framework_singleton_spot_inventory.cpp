@@ -79,7 +79,7 @@ class SingletonSpotInventory : public ::testing::Test
         store.snapshot = std::move (snapshot);
 
         prepare = {relocation,
-                   3,
+                   1,
                    {source_owner.owner_id, 1, {'s', 'o', 'u', 'r', 'c', 'e'}, 1, "1"},
                    {{'t', 'a', 'r', 'g', 'e', 't'}, 3, target_owner.owner_id, 2},
                    protocol::relocation_role_t::source,

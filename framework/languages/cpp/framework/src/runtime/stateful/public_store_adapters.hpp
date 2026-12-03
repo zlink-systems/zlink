@@ -352,8 +352,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     }
 
     task_t<void>
-    verify_actor_target_inventory (const object_ref_t &source,
-                                   const protocol::relocation_prepare_t &prepare) override
+    verify_target_restore_source (const object_ref_t &source,
+                                  const protocol::relocation_prepare_t &prepare) override
     {
         const auto key = relocation_authority_key (source);
         const auto read = co_await _store->read_authority (key);
@@ -362,9 +362,10 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         if (!snapshot || snapshot->object_generation != source.object_generation
             || snapshot->authority_owner_generation != source.authority_owner_generation
             || !snapshot->aggregate || !snapshot->aggregate->relocation
-            || !source_claim_matches (prepare) || !holds_target_precommit_fence (*snapshot, fence))
+            || !source_claim_matches (prepare)
+            || !holds_target_precommit_fence (*snapshot, fence, true))
             throw framework_exception_t (framework_error_kind_t::data_lost,
-                                         "Actor relocation source authority does not match");
+                                         "Relocation Restore source authority does not match");
         co_return;
     }
 
@@ -377,18 +378,31 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         const auto fence = relocation_authority_fence_t::from_prepare (source, prepare);
         if (!snapshot || snapshot->object_generation != source.object_generation
             || snapshot->authority_owner_generation != source.authority_owner_generation
-            || !source_claim_matches (prepare) || !holds_target_precommit_fence (*snapshot, fence))
+            || !source_claim_matches (prepare) || !snapshot->aggregate
+            || !snapshot->aggregate->relocation
+            || !holds_target_precommit_fence (*snapshot, fence, true))
             co_return false;
-        // Prepared follows the source's durable Captured (01-location-runtime §3.4 1466-1467, 1493).
-        if (!snapshot->aggregate || !snapshot->aggregate->relocation)
-            co_return false;
-        if (snapshot->aggregate->relocation->phase == "prepared")
+        auto record = snapshot->aggregate->encoded.at (location_record_fields::relocation);
+        if (snapshot->aggregate->relocation->phase == "prepared") {
+            if (prepared_target_matches (*snapshot, fence))
+                co_return true;
+            record["target"]["attemptGeneration"] =
+              std::to_string (prepare.target_attempt_generation);
+        } else {
+            record = target_record (*snapshot, prepare, "prepared");
+        }
+        const auto written =
+          co_await write_relocation (key, std::move (*snapshot), std::move (record));
+        if (std::holds_alternative<authority_stored_t> (written))
             co_return true;
-        if (snapshot->aggregate->relocation->phase != "captured")
-            co_return false;
-        auto record = target_record (*snapshot, prepare, "prepared");
-        co_return std::holds_alternative<authority_stored_t> (
-          co_await write_relocation (key, std::move (*snapshot), std::move (record)));
+        const auto *conflict = std::get_if<authority_conflict_t> (&written);
+        const auto *current =
+          conflict ? std::get_if<authority_snapshot_t> (&conflict->current) : nullptr;
+        co_return current && current->object_generation == source.object_generation
+          && current->authority_owner_generation == source.authority_owner_generation
+          && current->aggregate && current->aggregate->relocation
+          && current->aggregate->relocation->phase == "prepared"
+          && holds_target_precommit_fence (*current, fence);
     }
 
     task_t<bool> cancel_source_capture (const relocation_authority_fence_t &fence) override
@@ -837,18 +851,24 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     }
 
     static bool prepared_target_matches (const authority_snapshot_t &snapshot,
-                                         const relocation_authority_fence_t &fence)
+                                         const relocation_authority_fence_t &fence,
+                                         bool accept_next = false)
     {
         if (!snapshot.aggregate || !snapshot.aggregate->relocation
             || snapshot.aggregate->relocation->phase != "prepared")
-            return true;
+            return !accept_next
+                   || authority_aggregate_codec::next_target_attempt (
+                     0, fence.target_attempt_generation);
         const auto &target = snapshot.aggregate->encoded.at ("relocation").at ("target");
         const auto durable = authority_aggregate_codec::read_fence (target);
+        const auto current = authority_aggregate_codec::number (target, "attemptGeneration");
         return durable.owner_id == fence.target_owner.owner_id
                && durable.owner_lease_generation
                     == static_cast<std::uint64_t> (fence.target_owner.lease_generation)
-               && authority_aggregate_codec::number (target, "attemptGeneration")
-                    == fence.target_attempt_generation
+               && (current == fence.target_attempt_generation
+                   || (accept_next
+                       && authority_aggregate_codec::next_target_attempt (
+                         current, fence.target_attempt_generation)))
                && (fence.target_node_routing_id.empty ()
                    || durable.node_rid_hex
                         == zlink::routing_id_t::from (fence.target_node_routing_id).to_hex ())
@@ -858,14 +878,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
 
     static bool holds_target_precommit_fence (const authority_snapshot_t &snapshot,
                                               const relocation_authority_fence_t &fence,
-                                              bool require_steady_version = true)
+                                              bool accept_next = false)
     {
         return holds_source_fence (snapshot, fence.key, fence.relocation, fence.source_owner,
                                    fence.expected_store_version, fence.source_node_routing_id,
-                                   fence.source_node_generation, require_steady_version)
+                                   fence.source_node_generation, true)
                && (!snapshot.aggregate || !snapshot.aggregate->relocation
                    || snapshot.aggregate->relocation->phase != "preparing")
-               && prepared_target_matches (snapshot, fence)
+               && prepared_target_matches (snapshot, fence, accept_next)
                && holds_standalone_actor_inventory (snapshot, fence);
     }
 
@@ -1210,6 +1230,8 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
         request.target_descriptor_lifecycle_generation = target_node->lifecycle_generation;
         request.capacity_bundle = capacity;
         request.target_owner = target_owner;
+        request.relocation_attempt =
+          aggregate_relocation_attempt_t{primary_key, source_fence.target_attempt_generation};
         const auto prepared = infrastructure_result ([&] {
                                   return _store->prepare_aggregate (std::move (request));
                               }).value ();

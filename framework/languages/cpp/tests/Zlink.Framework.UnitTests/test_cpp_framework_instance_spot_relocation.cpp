@@ -436,7 +436,7 @@ void test_handoff_native_reply (test_context_t &test)
                   "preparing a dispatch invocation must preserve the accepted wire record");
 }
 
-void test_host_replay (test_context_t &test, bool use_spot_ingress)
+void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace_attempt = false)
 {
     using namespace std::chrono_literals;
     namespace host = fw::runtime::host;
@@ -795,6 +795,33 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
     if (!relay_ready)
         return;
 
+    if (replace_attempt) {
+        auto next = prepare;
+        ++next.target_attempt_generation;
+        auto next_ready =
+          source.request_relocation_prepare (to.node_routing_id, next, relocation_wait_budget);
+        for (std::uint32_t index = 0; index != manifest.chunk_count; ++index)
+            (void) await_task (source.send_relocation_control (
+              to.node_routing_id,
+              stateful::make_relocation_state_chunk (relocation, next.target_attempt_generation,
+                                                     coordinator, object, payload, index, 1024)));
+        const auto accepted = until ([&] { return next_ready.await_ready (); })
+                              && next_ready.result () && next_ready.result ().value ().ready;
+        test.require (accepted, "same target must restore the second attempt and send Ready");
+        if (!accepted)
+            return;
+        const auto snapshot = std::get<fw::authority_snapshot_t> (
+          await_task (locations.read_authority (runtime::spot_authority_key ("room"))));
+        test.require (
+          snapshot.aggregate && snapshot.aggregate->relocation
+            && snapshot.aggregate->relocation->phase == "prepared"
+            && runtime::authority_aggregate_codec::number (
+                 snapshot.aggregate->encoded.at ("relocation").at ("target"), "attemptGeneration")
+                 == next.target_attempt_generation,
+          "Ready must follow the representative authority CAS");
+        return;
+    }
+
     requester.set_operation_owner_resolver ([&] (auto operation, auto route) {
         test.require (operation == runtime::foundation::call_id_t{0x8000000000000000ULL, 37}
                         && route == 41,
@@ -966,6 +993,8 @@ int main (int argc, char **argv)
     const auto selection = argc == 2 ? std::string_view (argv[1]) : std::string_view{};
     if (selection == "--boundary-check") {
         check_boundary_values (test);
+    } else if (selection == "--replace-attempt") {
+        test_host_replay (test, true, true);
     } else {
         if (selection != "--spot-ingress" && selection != "--relay")
             test_handoff_native_reply (test);
@@ -975,6 +1004,8 @@ int main (int argc, char **argv)
         }
         if (selection != "--relay" && selection != "--handoff-terminal")
             test_host_replay (test, true);
+        if (selection.empty ())
+            test_host_replay (test, true, true);
     }
     std::cerr << "instance-spot-relocation failures=" << test.failures << '\n';
     return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

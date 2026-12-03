@@ -19,7 +19,7 @@ class StandaloneActorInventory : public ::testing::TestWithParam<bool>
         store.snapshot =
           m6c_test::source_relocation_authority (source, "play", std::chrono::system_clock::now ());
         prepare.relocation = {0x4718, 0x5728};
-        prepare.target_attempt_generation = 3;
+        prepare.target_attempt_generation = 1;
         prepare.coordinator = {"source-owner", 1, {'s'}, 1, store.snapshot->store_version};
         prepare.target = {{'t'}, 3, "target-owner", 2};
         prepare.source_node_routing_id = {'s'};
@@ -69,7 +69,7 @@ TEST_P (StandaloneActorInventory, SourceInventoryAllowsRestoreAndPreservesPublis
 
     const auto previous = decode_direct_actor_authority_payload (source_payload);
     ASSERT_TRUE (previous);
-    const auto verified = authority.verify_actor_target_inventory (source, prepare).result ();
+    const auto verified = authority.verify_target_restore_source (source, prepare).result ();
     ASSERT_TRUE (verified)
       << (verified.error_kind () == framework_error_kind_t::data_lost ? "data_lost: " : "")
       << (verified.error () ? verified.error ()->what () : "unexpected exception");
@@ -102,7 +102,7 @@ TEST_P (StandaloneActorInventory, ChangedAuthorityCannotProceedToRestore)
     auto payload = *decode_direct_actor_authority_payload (store.snapshot->payload);
     payload.stable_type = "changed";
     store.snapshot->payload = encode_actor_authority_payload (payload);
-    const auto result = authority.verify_actor_target_inventory (source, prepare).result ();
+    const auto result = authority.verify_target_restore_source (source, prepare).result ();
     ASSERT_FALSE (result);
     EXPECT_EQ (result.error_kind (), framework_error_kind_t::data_lost);
     EXPECT_EQ (store.snapshot->aggregate->relocation->phase, "captured");

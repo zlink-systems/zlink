@@ -187,6 +187,56 @@ replace (const std::shared_ptr<const authority_aggregate_t> &current, json_t rel
         value["relocation"] = std::move (relocation);
     return value.empty () ? nullptr : read (std::move (value));
 }
+inline bool next_target_attempt (std::uint64_t current, std::uint64_t requested)
+{
+    return requested != 0 && requested - 1 == current;
+}
+
+inline bool replaces_prepared_attempt (const authority_snapshot_t &snapshot,
+                                       const authority_put_t *put)
+{
+    if (!snapshot.aggregate || !snapshot.aggregate->relocation
+        || snapshot.aggregate->relocation->phase != "prepared" || !put || put->preservation
+        || put->payload != snapshot.payload || !put->replace_aggregate || !*put->replace_aggregate
+        || !(*put->replace_aggregate)->relocation
+        || (*put->replace_aggregate)->relocation->phase != "prepared")
+        return false;
+    auto expected = snapshot.aggregate->encoded;
+    auto &target = expected.at ("relocation").at ("target");
+    const auto requested = number (
+      (*put->replace_aggregate)->encoded.at ("relocation").at ("target"), "attemptGeneration");
+    if (!next_target_attempt (number (target, "attemptGeneration"), requested))
+        return false;
+    target["attemptGeneration"] = std::to_string (requested);
+    return expected == (*put->replace_aggregate)->encoded;
+}
+
+inline bool holds_aggregate_attempt (const authority_snapshot_t &snapshot,
+                                     std::string_view relocation_id,
+                                     std::uint64_t attempt,
+                                     const object_creation_target_t &target,
+                                     bool committed)
+{
+    if (!snapshot.aggregate || !snapshot.aggregate->relocation)
+        return false;
+    const auto &relocation = *snapshot.aggregate->relocation;
+    if (relocation.relocation_id != relocation_id
+        || (relocation.phase != "prepared"
+            && (!committed
+                || (relocation.phase != "committed" && relocation.phase != "activating"
+                    && relocation.phase != "activated" && relocation.phase != "cleaning"
+                    && relocation.phase != "completed"))))
+        return false;
+    const auto &stored = snapshot.aggregate->encoded.at ("relocation").at ("target");
+    const auto rid = target.node_rid.value ();
+    return number (stored, "attemptGeneration") == attempt
+           && read_fence (stored)
+                == authority_relocation_fence_t{
+                  detail::encode_hex (std::as_bytes (std::span{rid.data (), rid.size ()})),
+                  target.node_lifecycle_generation, target.owner.owner_id,
+                  static_cast<std::uint64_t> (target.owner.lease_generation)};
+}
+
 inline std::shared_ptr<const authority_aggregate_t>
 without_capture (const std::shared_ptr<const authority_aggregate_t> &current)
 {

@@ -258,10 +258,10 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     {
         return _inner.begin_source_capture (participants, value, application_version);
     }
-    fw::task_t<void> verify_actor_target_inventory (
+    fw::task_t<void> verify_target_restore_source (
       const object &source, const fw::runtime::protocol::relocation_prepare_t &prepare) override
     {
-        return _inner.verify_actor_target_inventory (source, prepare);
+        return _inner.verify_target_restore_source (source, prepare);
     }
     fw::task_t<bool> capture_source (const object &primary,
                                      const std::string &preparing_version) override

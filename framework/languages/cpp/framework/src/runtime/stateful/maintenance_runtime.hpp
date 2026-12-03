@@ -287,8 +287,8 @@ class authority_relocation_port_t
     {
         co_return true;
     }
-    virtual task_t<void> verify_actor_target_inventory (const object_ref_t &,
-                                                        const protocol::relocation_prepare_t &)
+    virtual task_t<void> verify_target_restore_source (const object_ref_t &,
+                                                       const protocol::relocation_prepare_t &)
     {
         co_return;
     }

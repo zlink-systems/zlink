@@ -439,6 +439,46 @@ TEST (ZLinkFrameworkInMemoryLocationStore, SpotWideSourceCaptureSealsInventoryAt
     EXPECT_FALSE (store.seal_relocation_inventory (sealed, std::string (64, '0'), *inventory)
                     .result ()
                     .value ());
+
+    const auto target_rid = zlink::routing_id_t::from ("node-b").to_bytes ();
+    protocol::relocation_prepare_t prepare{
+      .relocation = fence.relocation,
+      .target_attempt_generation = 1,
+      .coordinator = {owner_a.owner_id, static_cast<std::uint64_t> (owner_a.lease_generation),
+                      fence.source_node_routing_id, fence.source_node_generation,
+                      spot.store_version},
+      .target = {target_rid, 1, owner_b.owner_id,
+                 static_cast<std::uint64_t> (owner_b.lease_generation)},
+      .source_node_routing_id = fence.source_node_routing_id,
+      .source_node_generation = fence.source_node_generation};
+    ASSERT_TRUE (
+      relocation.capture_source (participants.front (), record.store_version).result ().value ());
+    ASSERT_TRUE (
+      relocation.record_target_prepared (participants.front (), prepare).result ().value ());
+    public_aggregate_authority_adapter_t aggregate (store);
+    const auto prepare_attempt = [&] {
+        return aggregate.prepare (
+          participants, "node-b", owner_b, {}, 0, {},
+          relocation_authority_fence_t::from_prepare (participants.front (), prepare));
+    };
+    const auto first = prepare_attempt ();
+    ASSERT_EQ (first.status, aggregate_publish_status_t::prepared);
+    ++prepare.target_attempt_generation;
+    ASSERT_TRUE (
+      relocation.record_target_prepared (participants.front (), prepare).result ().value ());
+    const auto next = prepare_attempt ();
+    ASSERT_EQ (next.status, aggregate_publish_status_t::prepared);
+    EXPECT_EQ (aggregate.commit (first.fence).status, aggregate_publish_status_t::conflict);
+    aggregate.abort (first.fence);
+    const auto committed = aggregate.commit (next.fence);
+    ASSERT_EQ (committed.status, aggregate_publish_status_t::committed);
+    const auto actor = std::get<authority_snapshot_t> (
+      store.read_authority (actor_authority_key ("member-1")).result ().value ());
+    const auto payload = decode_direct_actor_authority_payload (actor.payload);
+    ASSERT_TRUE (payload);
+    EXPECT_EQ (payload->owner_id, owner_b.owner_id);
+    EXPECT_EQ (payload->node_rid.value (), "node-b");
+    EXPECT_EQ (payload->current_spot_id, "room-1");
 }
 
 TEST (ZLinkFrameworkInMemoryLocationStore, DescriptorFencesCapabilityProfileAndPendingCapacity)

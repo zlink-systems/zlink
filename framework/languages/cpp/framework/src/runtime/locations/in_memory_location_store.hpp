@@ -197,7 +197,8 @@ class in_memory_location_repository_t : public location_repository_t
                                     const std::optional<actor_authority_payload_t> &member,
                                     clock_t::time_point now) const;
 
-    bool authority_mutation_locked_on_lane (const std::string &key) const;
+    bool authority_mutation_locked_on_lane (const std::string &key,
+                                            const authority_put_t *replacement = nullptr) const;
 
     bool release_ended_reservation_on_lane (const std::string &key,
                                             const authority_snapshot_t &snapshot,
@@ -285,6 +286,9 @@ class in_memory_location_repository_t : public location_repository_t
     static bool same_fence (const object_reservation_fence_t &left,
                             const object_reservation_fence_t &right);
 
+    bool holds_aggregate_attempt_on_lane (const aggregate_fence_t &fence,
+                                          const aggregate_prepare_request_t &request,
+                                          bool committed) const;
     static bool same_aggregate_request (const aggregate_prepare_request_t &left,
                                         const aggregate_prepare_request_t &right);
 
