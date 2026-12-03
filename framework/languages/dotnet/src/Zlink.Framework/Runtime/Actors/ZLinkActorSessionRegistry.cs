@@ -53,6 +53,14 @@ internal sealed class ZLinkActorSessionRegistry(
                 : null
         );
 
+    internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+        _lane.TryPost(() =>
+        {
+            foreach (var key in _sourceMembershipNotices.Keys)
+                if (key.Sender == sender && key.Generation == senderGeneration)
+                    _sourceMembershipNotices.Remove(key);
+        });
+
     public ZLinkActorRuntimeState GetOrCreate(ZLinkActorId actorId) =>
         AwaitStateLane(GetOrCreateAsync(actorId));
 

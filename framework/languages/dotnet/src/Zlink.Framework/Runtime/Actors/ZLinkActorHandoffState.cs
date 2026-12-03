@@ -43,7 +43,7 @@ internal sealed class ZLinkActorHandoffState(
     private bool _deferredJoinAwaitingTarget;
     private TaskCompletionSource<ZLinkRemoteActorJoinReply>? _preparation;
     private TaskCompletionSource? _sourceCompletion;
-    private SourceMembershipLeave? _sourceMembershipLeave;
+    private Action? _releaseSourceMembershipNotice;
     private DurablePrefix? _canonicalMaintenanceDrain;
 
     private sealed record DurablePrefix(
@@ -147,7 +147,7 @@ internal sealed class ZLinkActorHandoffState(
     /// <summary>
     /// The SafeToShutdown obligation token for the relocation unit currently
     /// sealed on this Actor (spec 30 §11). The owning source runtime sets
-    /// this atomically with <see cref="SealCapture(IDisposable, string)"/>; this class releases it
+    /// this atomically with <see cref="SealCapture(IDisposable, Action)"/>; this class releases it
     /// exactly once, in <see cref="ClearMessageFollowRouteLocked"/>, which
     /// every source exit path — commit-then-S4, abort and reset — already
     /// funnels through. A fresh <see cref="BeginCapture"/> can start before
@@ -418,8 +418,7 @@ internal sealed class ZLinkActorHandoffState(
                         $"Actor '{actorId}' does not have a source migration to complete."
                     );
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
-                _sourceMembershipLeave?.Completion.TrySetCanceled();
-                _sourceMembershipLeave = null;
+                _releaseSourceMembershipNotice = null;
                 completion = _sourceCompletion;
                 _sourceCompletion = null;
                 return completion;
@@ -497,35 +496,10 @@ internal sealed class ZLinkActorHandoffState(
         return completion.WaitAsync(cancellationToken);
     }
 
-    // A leave notification can precede local cutover completion (target fallback
-    // CAS). Track its lifecycle completion independently of the source relay lane.
-    internal Task? SourceMembershipLeaveCompletion =>
-        AwaitStateLane(_lane.RunAsync(() => _sourceMembershipLeave?.Completion.Task));
-
-    internal TaskCompletionSource? TryBeginSourceMembershipLeave(string handoffId)
+    private void ReleaseSourceMembershipNotice()
     {
-        return AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (
-                    _sourceMembershipLeave is { } pending
-                    && pending.HandoffId == handoffId
-                    && !pending.NotificationStarted
-                )
-                {
-                    pending.NotificationStarted = true;
-                    return pending.Completion;
-                }
-                return null;
-            })
-        );
-    }
-
-    private void ClearSourceMembershipLeave()
-    {
-        _sourceMembershipLeave?.Completion.TrySetCanceled();
-        _sourceMembershipLeave?.ReleaseNotice?.Invoke();
-        _sourceMembershipLeave = null;
+        _releaseSourceMembershipNotice?.Invoke();
+        _releaseSourceMembershipNotice = null;
     }
 
     internal sealed record SourceMembershipNotice(
@@ -536,15 +510,6 @@ internal sealed class ZLinkActorHandoffState(
         ZLinkSpotActivation? UserSpot,
         ZLinkEntrySpotActivation? EntrySpot
     );
-
-    private sealed class SourceMembershipLeave(string handoffId, Action? releaseNotice)
-    {
-        internal string HandoffId { get; } = handoffId;
-        internal Action? ReleaseNotice { get; } = releaseNotice;
-        internal bool NotificationStarted { get; set; }
-        internal TaskCompletionSource Completion { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
 
     public ZLinkActorHandoffCaptureResult TryCapture(ZLinkSpotActorFrame frame) =>
         TryCapture<object?>(frame, null, null);
@@ -1445,7 +1410,6 @@ internal sealed class ZLinkActorHandoffState(
     /// </summary>
     internal void SealCapture(
         IDisposable shutdownToken,
-        string? sourceMembershipLeaveHandoffId = null,
         Action? releaseSourceMembershipNotice = null
     )
     {
@@ -1461,11 +1425,7 @@ internal sealed class ZLinkActorHandoffState(
                     );
                 }
                 _sourceCaptureSealed = true;
-                if (sourceMembershipLeaveHandoffId is not null)
-                    _sourceMembershipLeave = new SourceMembershipLeave(
-                        sourceMembershipLeaveHandoffId,
-                        releaseSourceMembershipNotice
-                    );
+                _releaseSourceMembershipNotice = releaseSourceMembershipNotice;
                 SetPendingShutdownToken(shutdownToken);
             })
         );
@@ -2276,7 +2236,8 @@ internal sealed class ZLinkActorHandoffState(
     }
 
     internal IReadOnlyList<ZLinkActorHandoffFrame> ExpireSourceCapture(
-        ZLinkBackendActorRef sourceActor
+        ZLinkBackendActorRef sourceActor,
+        bool targetMayCommit = true
     )
     {
         TaskCompletionSource? completion = null;
@@ -2295,7 +2256,11 @@ internal sealed class ZLinkActorHandoffState(
                     .ToArray();
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
                 _staleSourceActor = sourceActor;
-                ClearSourceMembershipLeave();
+                // An expired source lease does not fence the target's original CAS.
+                if (targetMayCommit)
+                    _releaseSourceMembershipNotice = null;
+                else
+                    ReleaseSourceMembershipNotice();
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
                 _frames.Clear();
@@ -2322,7 +2287,7 @@ internal sealed class ZLinkActorHandoffState(
                 $"Actor '{actorId}' abort restore still has queued frames."
             );
         _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
-        ClearSourceMembershipLeave();
+        ReleaseSourceMembershipNotice();
         _sourceIngressAdmission.ReleaseAll();
         _sourceHoldAdmission.ReleaseAll();
         _sourceHoldFrames.Clear();
@@ -2405,7 +2370,7 @@ internal sealed class ZLinkActorHandoffState(
             _lane.RunAsync(() =>
             {
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
-                ClearSourceMembershipLeave();
+                ReleaseSourceMembershipNotice();
                 _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
@@ -2447,7 +2412,7 @@ internal sealed class ZLinkActorHandoffState(
             {
                 preparation = _preparation;
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
-                ClearSourceMembershipLeave();
+                ReleaseSourceMembershipNotice();
                 _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();

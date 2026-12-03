@@ -484,7 +484,11 @@ internal sealed class ZLinkActorRemoteJoiner(
             )
             {
                 await runtime
-                    .FailStandaloneActorRelocationSourceAsync(actorState, sourceActorRef)
+                    .FailStandaloneActorRelocationSourceAsync(
+                        actorState,
+                        sourceActorRef,
+                        targetMayCommit: false
+                    )
                     .ConfigureAwait(false);
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
@@ -866,7 +870,6 @@ internal sealed class ZLinkActorRemoteJoiner(
             {
                 actorState.Handoff.SealCapture(
                     runtime.BeginPendingRelocationUnit(),
-                    handoffId,
                     releaseMembershipNotice
                 );
             }

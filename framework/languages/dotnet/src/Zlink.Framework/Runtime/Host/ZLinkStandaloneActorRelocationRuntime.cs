@@ -3413,6 +3413,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal void ObserveTerminal(Task cleanup) => _terminal.TrySetResult(cleanup);
     }
 
+    internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+        actorSessions.RetireSourceMembershipNotices(sender, senderGeneration);
+
     internal void SubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,
@@ -3837,10 +3840,11 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal async ValueTask FailStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
-        ZLinkBackendActorRef sourceActorRef
+        ZLinkBackendActorRef sourceActorRef,
+        bool targetMayCommit = true
     )
     {
-        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef);
+        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef, targetMayCommit);
         var unavailable = new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.Unavailable,
             $"Actor '{actorState.ActorId}' source owner lease expired during relocation."

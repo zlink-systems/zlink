@@ -3580,7 +3580,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Null(retiredSource.Actor);
             Assert.Null(retiredSource.Context);
             Assert.Null(retiredSource.Activation);
-            Assert.Null(retiredSource.Handoff.SourceMembershipLeaveCompletion);
             Assert.False(retiredSource.Handoff.IsSourceMigrationInProgress);
         }
         finally
@@ -3815,7 +3814,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Null(sourceState.Context);
             Assert.Null(sourceState.Activation);
             Assert.False(sourceState.IsConfigured);
-            Assert.Null(sourceState.Handoff.SourceMembershipLeaveCompletion);
             Assert.False(sourceState.Handoff.IsSourceMigrationInProgress);
             Assert.Equal(
                 iterations - iteration - 1,
@@ -5535,6 +5533,9 @@ internal sealed class CanonicalRelocationTransportProbe
         ZLinkManagedMeshNode node
     ) : ICanonicalRelocationTarget
     {
+        public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+            inner.RetireSourceMembershipNotices(sender, senderGeneration);
+
         public bool TrySubmitSourceMembershipLeave(
             RoutingId sender,
             ulong senderGeneration,

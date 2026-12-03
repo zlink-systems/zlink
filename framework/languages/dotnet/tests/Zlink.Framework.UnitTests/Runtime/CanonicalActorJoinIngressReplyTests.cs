@@ -491,6 +491,8 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
     {
         internal int PrepareCount;
 
+        public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) { }
+
         public bool TrySubmitSourceMembershipLeave(
             RoutingId sender,
             ulong senderGeneration,

@@ -501,6 +501,8 @@ internal sealed record SpotTargetAdmission(
 
 internal interface ICanonicalRelocationTarget
 {
+    void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration);
+
     bool TrySubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,

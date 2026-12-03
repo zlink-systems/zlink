@@ -324,6 +324,9 @@ internal sealed partial class ZLinkActorSessionManager(
         ZLinkActorHandoffState.SourceMembershipNotice notice
     ) => _actorSessions.RegisterSourceMembershipNoticeAsync(notice);
 
+    internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+        _actorSessions.RetireSourceMembershipNotices(sender, senderGeneration);
+
     internal void SubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,

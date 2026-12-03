@@ -672,7 +672,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && _endedAdmissions.TryGetValue(peerRid, out var ended)
             && ended.LifecycleGeneration != lifecycle
         )
+        {
             _endedAdmissions.Remove(peerRid);
+            RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
+        }
     }
 
     public void RemovePeerExpectation(RoutingId peerRid, string endpoint)
@@ -687,12 +690,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     : _endedAdmissions.GetValueOrDefault(peerRid).Endpoint;
                 if (!string.Equals(expectedEndpoint, endpoint, StringComparison.Ordinal))
                     return;
-                _endedAdmissions.Remove(peerRid);
                 if (_peerExpectations.Remove(peerRid))
                 {
                     SignalChannelSelectionChangedUnderLock();
                     RetirePeerConnectionIntent(peerRid, ref notify);
                 }
+                _endedAdmissions.Remove(peerRid);
             });
         }
         finally
@@ -777,8 +780,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void DisconnectAdmittedPeer(RoutingId target)
     {
-        _endedAdmissions.Remove(target);
-        if (!_peersByRid.TryGetValue(target, out var peer))
+        _endedAdmissions.Remove(target, out var ended);
+        _peersByRid.TryGetValue(target, out var peer);
+        RetireSourceMembershipNotices(
+            target,
+            peer?.LifecycleGeneration ?? ended.LifecycleGeneration
+        );
+        if (peer is null)
             return;
         if (_socket is not null)
             DisconnectTransport(peer, peer.PhysicalRoutingId);
@@ -10530,6 +10538,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
             {
                 _endedAdmissions.Remove(previousPeer.RoutingId);
+                RetireSourceMembershipNotices(
+                    previousPeer.RoutingId,
+                    previousPeer.LifecycleGeneration
+                );
                 RemovePeer(previousPeer);
             }
             peer.RouteGeneration = routeGeneration;
@@ -10612,6 +10624,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     // A new lifecycle restarts liveness when admission
                     // completes. The connection epoch stays the Core route
                     // generation; only a new selected route changes it.
+                    RetireSourceMembershipNotices(sourceRid, previousAdmission.LifecycleGeneration);
                     peer.Liveness = null;
                 }
                 // Descriptor updates preserve the current liveness epoch.
@@ -14334,6 +14347,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             DisposeParts(messages);
         }
+    }
+
+    private void RetireSourceMembershipNotices(RoutingId peerRid, ulong generation)
+    {
+        // Command 29 survives a Core route replacement within the same peer lifecycle.
+        if (generation != 0)
+            _canonicalRelocationTarget?.RetireSourceMembershipNotices(peerRid, generation);
     }
 
     private void RemovePeer(Peer peer)

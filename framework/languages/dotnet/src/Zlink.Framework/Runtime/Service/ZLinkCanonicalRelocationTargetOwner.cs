@@ -21,6 +21,9 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     private readonly Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask> _awaitTargetReady =
         awaitTargetReady ?? (static (_, _) => ValueTask.CompletedTask);
 
+    public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+        standaloneActorRuntime?.RetireSourceMembershipNotices(sender, senderGeneration);
+
     public bool TrySubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,
