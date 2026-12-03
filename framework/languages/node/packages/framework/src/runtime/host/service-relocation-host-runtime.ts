@@ -892,6 +892,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     // A pre-commit failure removed this attempt and restored the source.
     if (this.sourceActorJoinProfiles.get(relocationId) !== profile) return;
+    delete profile.sourceMembership;
     try {
       await this.options.actorTransfer.completeRelocationSourceLeave(
         profile.actor,
@@ -2283,8 +2284,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         this.options.diagnosticLease?.()
       );
       const profile = this.sourceActorJoinProfiles.get(aggregateId);
-      if (profile !== undefined) {
-        profile.sourceMembership = previousActorMembership(authority);
+      const sourceMembership =
+        profile === undefined ? undefined : previousActorMembership(authority);
+      if (profile !== undefined && sourceMembership !== undefined) {
+        const previous = this.findActorJoinSourceLeave(
+          meshName,
+          profile.targetNodeRid,
+          profile.targetNodeGeneration,
+          {
+            actorId: profile.sourceActorRef.actorId,
+            objectGeneration: profile.sourceActorRef.generation
+          },
+          sourceMembership
+        );
+        if (previous !== undefined) delete previous[1].sourceMembership;
+        profile.sourceMembership = sourceMembership;
         profile.sourceAuthorityOwnerGeneration = authority.authorityOwnerGeneration;
       }
       await this.runCoordinator(
@@ -4372,19 +4386,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     senderGeneration: bigint,
     leave: ActorLeftCommand
   ): boolean {
-    for (const [relocationId, profile] of this.sourceActorJoinProfiles) {
-      const previous = profile.sourceMembership?.spot;
+    const match = this.findActorJoinSourceLeave(
+      meshName,
+      sender,
+      senderGeneration,
+      leave.actor,
+      leave.previousMembership
+    );
+    if (match !== undefined) {
+      const [relocationId, profile] = match;
       if (
-        profile.state.meshName === meshName &&
-        profile.sourceActorRef.actorId === leave.actor.actorId &&
-        profile.sourceActorRef.generation === leave.actor.objectGeneration &&
-        routingIdsEqual(profile.targetNodeRid, sender) &&
-        profile.targetNodeGeneration === senderGeneration &&
-        previous?.spotId === leave.previousMembership.spot.spotId &&
-        previous.objectGeneration === leave.previousMembership.spot.objectGeneration &&
+        profile.retirement === undefined &&
         profile.sourceAuthorityOwnerGeneration !== undefined &&
-        profile.sourceAuthorityOwnerGeneration + 1n === leave.currentAuthorityOwnerGeneration
+        leave.currentAuthorityOwnerGeneration > profile.sourceAuthorityOwnerGeneration
       ) {
+        // Retirement retains this notice until this attempt's source settlement completes.
         void this.retireActorJoinSource(relocationId, profile);
         return true;
       }
@@ -4393,6 +4409,31 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       detail: { meshName, actorId: leave.actor.actorId, sender, senderGeneration }
     });
     return true;
+  }
+
+  private findActorJoinSourceLeave(
+    meshName: string,
+    sender: RoutingId,
+    senderGeneration: bigint,
+    actor: ActorLeftCommand['actor'],
+    membership: ActorLeftCommand['previousMembership']
+  ): [string, SourceActorJoinProfile] | undefined {
+    for (const entry of this.sourceActorJoinProfiles) {
+      const profile = entry[1];
+      const previous = profile.sourceMembership?.spot;
+      if (
+        profile.state.meshName === meshName &&
+        profile.sourceActorRef.actorId === actor.actorId &&
+        profile.sourceActorRef.generation === actor.objectGeneration &&
+        routingIdsEqual(profile.targetNodeRid, sender) &&
+        profile.targetNodeGeneration === senderGeneration &&
+        previous?.spotId === membership.spot.spotId &&
+        previous.objectGeneration === membership.spot.objectGeneration
+      ) {
+        return entry;
+      }
+    }
+    return undefined;
   }
 
   private async sendControlOneWay(

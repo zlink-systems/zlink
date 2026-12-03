@@ -1,3 +1,4 @@
+const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -26,7 +27,7 @@ const runner = new framework.ZLinkRuntimeTaskRunner(
   new AbortController().signal
 );
 
-for (const notification of ['delayed', 'lost']) {
+for (const notification of ['delayed', 'lost', 'early-v12']) {
   test(`committed remote Join retires source registration before ${notification} leave and same-ID return`, async (t) => {
     const {
       ServiceStatefulRegistry
@@ -35,6 +36,8 @@ for (const notification of ['delayed', 'lost']) {
     const {
       encodeAuthorityKey
     } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+    const early = notification === 'early-v12';
+    const previousOwnerGeneration = 4n;
     const registry = new ServiceStatefulRegistry('source', 1n);
     const sourceSpot = registry.restoreSpot(
       { spotId: 'matchmaking', generation: 1n },
@@ -53,9 +56,9 @@ for (const notification of ['delayed', 'lost']) {
     };
     const sourceAuthority = {
       kind: 'snapshot',
-      storeVersion: { value: 'source-v1' },
+      storeVersion: { value: 'actor-v11' },
       objectGeneration: sourceRef.generation,
-      authorityOwnerGeneration: 1n,
+      authorityOwnerGeneration: previousOwnerGeneration,
       ownerId: 'source-owner',
       ownerLeaseGeneration: 1n,
       payload: encodeActorAuthorityIdentity({
@@ -76,9 +79,65 @@ for (const notification of ['delayed', 'lost']) {
         descriptorLifecycleGeneration: 1n
       }
     };
+    const authorityKey = encodeAuthorityKey('actor', sourceRef.actorId);
+    let committedOwnerGeneration = previousOwnerGeneration + 1n;
+    if (early) {
+      const store = new framework.ZLinkInMemoryProviderLocationStore();
+      const repository = new framework.ZLinkLocationStoreRepository(store);
+      const seed = await store.write({
+        conditions: [],
+        mutations: [
+          {
+            kind: 'put',
+            key: { value: 'zlink:v11:authority-owner-counter' },
+            bytes: Buffer.from(String(previousOwnerGeneration + 2n))
+          }
+        ]
+      });
+      assert.equal(seed.kind, 'applied');
+      await repository.ensureStoreFormat();
+      const lease = await repository.claimOwnerLease('target-owner', 60_000);
+      assert.equal(lease.kind, 'claimed');
+      const placement = {
+        meshName: 'play',
+        nodeRid: target.targetNodeRid,
+        nodeLifecycleGeneration: target.targetNodeGeneration,
+        owner: lease.token
+      };
+      const descriptor = aggregateDescriptor(placement, 0);
+      descriptor.populationCapacity.actors.limit = 1;
+      descriptor.objectCapabilities.push({
+        objectKind: 'actor',
+        stableType: 'player',
+        policy: 'recreate',
+        hasSnapshotAdapter: false,
+        limit: 1
+      });
+      assert.equal(
+        (await repository.updateMeshNode(descriptor, framework.ZLinkLocationWriteIntent.NewClaim))
+          .status,
+        framework.ZLinkLocationWriteStatus.Stored
+      );
+      const reservation = await repository.reserve({
+        key: { kind: 'actor', globalId: sourceRef.actorId },
+        intent: {
+          stableType: 'player',
+          requestContentReference: 'returning-player',
+          requestSha256: Buffer.alloc(32, 1),
+          requestEncodedSize: 16n
+        },
+        target: placement,
+        creatingPayload: sourceAuthority.payload,
+        capacity: { actors: 1, spots: 0 }
+      });
+      assert.equal(reservation.kind, 'reserved');
+      assert.equal(reservation.creating.authorityOwnerGeneration, previousOwnerGeneration + 2n);
+      committedOwnerGeneration = reservation.creating.authorityOwnerGeneration;
+    }
     const committed = {
       ...sourceAuthority,
-      authorityOwnerGeneration: 2n,
+      storeVersion: { value: 'actor-v12' },
+      authorityOwnerGeneration: committedOwnerGeneration,
       ownerId: 'target-owner',
       allocation: {
         ...sourceAuthority.allocation,
@@ -155,16 +214,21 @@ for (const notification of ['delayed', 'lost']) {
       }
     }
     let source;
+    let earlierActor;
+    let earlierLeaveCalls = 0;
     let manager;
     let releaseLeave;
     let notifyLeave;
+    let leaveCalls = 0;
     const leaveStarted = new Promise((resolve) => {
       notifyLeave = resolve;
     });
     const leave = new Promise((resolve) => {
       releaseLeave = resolve;
     });
-    let storedAuthority = sourceAuthority;
+    let storedAuthority = early
+      ? { ...sourceAuthority, authorityOwnerGeneration: previousOwnerGeneration - 2n }
+      : sourceAuthority;
     const runtime = new ZLinkHostServiceRelocationRuntime({
       registration: {
         spotNodes: new Map([
@@ -198,8 +262,13 @@ for (const notification of ['delayed', 'lost']) {
           return { handoffBacklog: [], async commit() {} };
         },
         async completeRelocationSourceLeave(actor, spotId) {
-          assert.equal(actor, source);
           assert.equal(spotId, sourceSpot.ref.spotId);
+          if (actor === earlierActor) {
+            earlierLeaveCalls++;
+            return;
+          }
+          assert.equal(actor, source);
+          leaveCalls++;
           notifyLeave();
           await leave;
         }
@@ -211,82 +280,6 @@ for (const notification of ['delayed', 'lost']) {
     const previousMembership = {
       spot: { spotId: sourceSpot.ref.spotId, objectGeneration: sourceSpot.ref.generation }
     };
-    runtime.runCoordinator = async (_mesh, _descriptor, _authority, captured) => {
-      await captured.commitSource(
-        new Map([[encodeAuthorityKey('actor', sourceRef.actorId).value, committed]])
-      );
-    };
-    let relocationId;
-    manager = new framework.DefaultZLinkActorManager(
-      {
-        actorMeshNameProvider: () => 'play',
-        actorFactories: new Map([['player', PlayerFactory]]),
-        nativeActorNode: node,
-        joinCoordinator: new framework.ZLinkActorNativeJoinCoordinator({
-          node,
-          completionTableProvider: () => node.completionTable,
-          reportSourceLeaveError(error) {
-            throw error;
-          },
-          spotRouteResolver: { resolve: async () => target },
-          actorJoinRelocation: {
-            relocateActorJoin(input) {
-              relocationId = input.relocationId;
-              return runtime.relocateActorJoin(input);
-            }
-          }
-        })
-      },
-      runner
-    );
-    source = await manager.getOrCreateActor(sourceRef.actorId, 'player');
-    const sourceState = manager.getState(sourceRef.actorId);
-    sourceState.setJoinedSpot(sourceSpot.ref.spotId, undefined, 1n, 1n);
-    let sourceDisposed;
-    const disposed = new Promise((resolve) => {
-      sourceDisposed = resolve;
-    });
-    class SourceHandler {
-      dispose() {
-        sourceDisposed();
-      }
-    }
-    await resolveLifecycleHandler(source, SourceHandler, { create: (type) => new type() });
-    await runActorHandlerWithDeferredJoins(() => source.context.joinSpot(target.spotId).defer());
-    assert.equal(
-      manager.getState(sourceRef.actorId),
-      undefined,
-      'committed source must leave the current instance registry'
-    );
-    assert.equal(
-      registry.actor(sourceRef.actorId),
-      undefined,
-      'native source membership must retire at commit'
-    );
-    assert.equal(
-      registry.closeSpot(sourceSpot.ref),
-      true,
-      'Shutdown must be able to close the source Spot without a leave delivery'
-    );
-    assert.equal(nativeDiscards, 1);
-
-    const returnedSpot = registry.restoreSpot(
-      { spotId: 'returned-room', generation: 7n },
-      'user',
-      'Room',
-      3n
-    );
-    const returned = await manager.prepareRelocationActor(
-      sourceRef.actorId,
-      'player',
-      sourceRef.generation,
-      3n,
-      returnedSpot.ref.spotId,
-      7n,
-      3n
-    );
-    manager.publishRelocationActor(sourceRef.actorId);
-    assert.notEqual(returned, source);
     const command = {
       command: 'actorLeft',
       flags: 0,
@@ -316,6 +309,149 @@ for (const notification of ['delayed', 'lost']) {
       for (const record of records) assert.equal(record.level, 'info');
       return records.length;
     };
+    let confirmCommit;
+    let coordinatorPaused;
+    const waitingForCommit = new Promise((resolve) => {
+      coordinatorPaused = resolve;
+    });
+    const commit = new Promise((resolve) => {
+      confirmCommit = resolve;
+    });
+    runtime.runCoordinator = async (_mesh, _descriptor, authority, captured) => {
+      if (early && authority.authorityOwnerGeneration < previousOwnerGeneration) {
+        const earlierCommit = {
+          ...committed,
+          authorityOwnerGeneration: previousOwnerGeneration - 1n
+        };
+        await captured.commitSource(new Map([[authorityKey.value, earlierCommit]]));
+        return;
+      }
+      if (early) {
+        coordinatorPaused();
+        await commit;
+      }
+      await captured.commitSource(new Map([[authorityKey.value, committed]]));
+    };
+    manager = new framework.DefaultZLinkActorManager(
+      {
+        actorMeshNameProvider: () => 'play',
+        actorFactories: new Map([['player', PlayerFactory]]),
+        nativeActorNode: node,
+        joinCoordinator: new framework.ZLinkActorNativeJoinCoordinator({
+          node,
+          completionTableProvider: () => node.completionTable,
+          reportSourceLeaveError(error) {
+            throw error;
+          },
+          spotRouteResolver: { resolve: async () => target },
+          actorJoinRelocation: {
+            relocateActorJoin(input) {
+              return runtime.relocateActorJoin(input);
+            }
+          }
+        })
+      },
+      runner
+    );
+    source = await manager.getOrCreateActor(sourceRef.actorId, 'player');
+    manager.getState(sourceRef.actorId).setJoinedSpot(sourceSpot.ref.spotId, undefined, 1n, 1n);
+    if (early) {
+      earlierActor = source;
+      await runActorHandlerWithDeferredJoins(() =>
+        earlierActor.context.joinSpot(target.spotId).defer()
+      );
+      assert.equal(nativeDiscards, 1);
+      assert.equal(earlierLeaveCalls, 0);
+      // Restore the same Actor and Spot identities as if the Actor returned to the source.
+      storedAuthority = sourceAuthority;
+      source = await manager.prepareRelocationActor(
+        sourceRef.actorId,
+        'player',
+        sourceRef.generation,
+        previousOwnerGeneration,
+        sourceSpot.ref.spotId,
+        sourceSpot.ref.generation,
+        3n
+      );
+      manager.publishRelocationActor(sourceRef.actorId);
+      assert.notEqual(source, earlierActor);
+      nativeDiscards = 0;
+    }
+    const sourceState = manager.getState(sourceRef.actorId);
+    let sourceDisposed;
+    const disposed = new Promise((resolve) => {
+      sourceDisposed = resolve;
+    });
+    class SourceHandler {
+      dispose() {
+        sourceDisposed();
+      }
+    }
+    await resolveLifecycleHandler(source, SourceHandler, { create: (type) => new type() });
+    const join = runActorHandlerWithDeferredJoins(() =>
+      source.context.joinSpot(target.spotId).defer()
+    );
+    if (early) {
+      await waitingForCommit;
+      try {
+        for (const generation of [previousOwnerGeneration - 1n, previousOwnerGeneration]) {
+          assert.equal(deliver({ ...command, currentAuthorityOwnerGeneration: generation }), true);
+        }
+        assert.equal(unmatched(), 2, 'a prior move with the same identities must stay unmatched');
+        assert.equal(deliver(), true);
+        assert.equal(unmatched(), 2, 'the +2 notice must be retained before source confirmation');
+        assert.equal(deliver(), true);
+        assert.equal(unmatched(), 3, 'a second notice with the same key must stay unmatched');
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(leaveCalls, 0, 'a retained notice must wait for this Join to commit');
+        assert.equal(earlierLeaveCalls, 0);
+        assert.equal(manager.getState(sourceRef.actorId), sourceState);
+      } finally {
+        confirmCommit();
+      }
+    }
+    await join;
+    if (early) {
+      await leaveStarted;
+      assert.equal(leaveCalls, 1, 'commit must deliver the retained notice without another frame');
+      assert.equal(earlierLeaveCalls, 0);
+      assert.equal(deliver(), true);
+      assert.equal(unmatched(), 4, 'consumption must remove the key before the callback ends');
+    }
+    assert.equal(
+      manager.getState(sourceRef.actorId),
+      undefined,
+      'committed source must leave the current instance registry'
+    );
+    assert.equal(
+      registry.actor(sourceRef.actorId),
+      undefined,
+      'native source membership must retire at commit'
+    );
+    assert.equal(
+      registry.closeSpot(sourceSpot.ref),
+      true,
+      'Shutdown must be able to close the source Spot without a leave delivery'
+    );
+    assert.equal(nativeDiscards, 1);
+
+    const returnedSpot = registry.restoreSpot(
+      { spotId: 'returned-room', generation: 7n },
+      'user',
+      'Room',
+      3n
+    );
+    const returned = await manager.prepareRelocationActor(
+      sourceRef.actorId,
+      'player',
+      sourceRef.generation,
+      committed.authorityOwnerGeneration + 1n,
+      returnedSpot.ref.spotId,
+      7n,
+      3n
+    );
+    manager.publishRelocationActor(sourceRef.actorId);
+    assert.notEqual(returned, source);
     if (notification === 'delayed') {
       for (const [invalid, sender, senderGeneration] of [
         [command, 'different-target'],
@@ -333,7 +469,7 @@ for (const notification of ['delayed', 'lost']) {
             previousMembership: { spot: { ...previousMembership.spot, objectGeneration: 2n } }
           }
         ],
-        [{ ...command, currentAuthorityOwnerGeneration: 3n }]
+        [{ ...command, currentAuthorityOwnerGeneration: previousOwnerGeneration }]
       ]) {
         assert.equal(deliver(invalid, sender, senderGeneration), true);
       }
@@ -347,6 +483,7 @@ for (const notification of ['delayed', 'lost']) {
     releaseLeave();
     await draining;
     await disposed;
+    assert.equal(earlierLeaveCalls, early ? 1 : 0);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(
       await manager.findActor(sourceRef.actorId),
@@ -360,7 +497,8 @@ for (const notification of ['delayed', 'lost']) {
       'late source cleanup must not discard the returned native instance'
     );
     assert.equal(deliver(), true);
-    assert.equal(unmatched(), notification === 'delayed' ? 7 : 1);
+    assert.equal(unmatched(), early ? 5 : notification === 'delayed' ? 7 : 1);
+    assert.equal(leaveCalls, 1);
     assert.equal(await manager.findActor(sourceRef.actorId), returned);
     await manager.releaseSpotActorMembers('play', returnedSpot.ref.spotId);
     assert.equal(registry.closeSpot(returnedSpot.ref), true);
