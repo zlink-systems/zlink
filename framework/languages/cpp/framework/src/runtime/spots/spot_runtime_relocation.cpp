@@ -1451,19 +1451,17 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
             const auto existing_actor = _state->actor_instances.find (key);
             if (existing_actor != _state->actor_instances.end ()
                 || _state->actor_spot_ids.contains (key)) {
-                const auto route = _state->actor_routes.find (key);
                 const auto generation = _state->actor_generations.find (key);
-                const bool departed_cache =
-                  !_state->actor_authority_fences.contains (key)
-                  && generation != _state->actor_generations.end ()
-                  && generation->second == frozen.owner.object_generation
-                  && ((route != _state->actor_routes.end ()
-                       && route->second.node_rid.value () == frozen.owner.node_id)
-                      || (existing_actor == _state->actor_instances.end ()
-                          && route == _state->actor_routes.end ()));
-                if (!departed_cache)
+                if (_state->actor_authority_fences.contains (key)
+                    || generation == _state->actor_generations.end ()
+                    || generation->second != frozen.owner.object_generation)
                     return false;
+                // Message Follow caches the next hop, which can differ from the current source.
                 if (existing_actor != _state->actor_instances.end ()) {
+                    const auto route = _state->actor_routes.find (key);
+                    if (route == _state->actor_routes.end ()
+                        || route->second.node_rid.value () != frozen.owner.node_id)
+                        return false;
                     detail::erase_actor_instance_index_unlocked (*_state, frozen.stable_type,
                                                                  target.key);
                     _state->actor_instances.erase (existing_actor);
