@@ -3223,9 +3223,8 @@ task_t<result_t<void>> spot_node_runtime_t::submit_remote_actor_leave_async (
                         .target_spot_id = target_spot_id,
                         .target_fence = target_fence});
                 } else if (!matches_pending_leave (*pending)) {
-                    // The exact source_remote move owns one deferred lifecycle
-                    // command. A conflicting command cannot allocate another slot
-                    // or replace the already authority-validated identity.
+                    // The internal submission does not add another deferred candidate.
+                    // Wire ingress deduplicates by command and sender identity.
                     return source_leave_projection_result_t{};
                 }
                 return source_leave_projection_result_t{.deferred = true};
@@ -3494,8 +3493,7 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
     const auto source_spot_id = source.spot_id;
     const auto now = std::chrono::steady_clock::now ();
     std::optional<runtime::protocol::actor_route_fence_t> pending_leave_fence;
-    bool replay_pending_leave = false;
-    std::exception_ptr replay_failure;
+    std::vector<std::exception_ptr> cleanup_failures;
     try {
         // Keep the old-generation Message Follow route independent from the actor's
         // newer local target. The coordinator owns this route; source cleanup owns the leave claim;
@@ -3512,28 +3510,18 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
               key, source_fence, target_actor, target_route, target_fence,
               now + _state->message_follow_duration, transfer_id);
         }
-        _state
-          ->lane
-
+    }
+    catch (...) {
+        cleanup_failures.push_back (std::current_exception ());
+        follow_authority_generation.reset ();
+    }
+    try {
+        _state->lane
           .run_checked ([&] {
-              if (const auto current = _state->actor_authority_fences.find (key);
-                  current != _state->actor_authority_fences.end ()
-                  && current->second == source_fence) {
-                  _state->actor_authority_fences.erase (current);
-              }
-              if (follow_authority_generation)
-                  detail::record_actor_route_unlocked (*_state, key, std::move (target_route),
-                                                       target_actor.object_generation ());
-              else if (!_state->actor_authority_fences.contains (key))
-                  erase_actor_route_unlocked (*_state, key);
-              // Commit acknowledgement fixes the new owner and Message Follow route first.
-              // Releasing stale source ownership is post-commit housekeeping: losing the
-              // source process now cannot roll back the accepted target generation.
+              // Confirmed target ownership ends local membership even if Follow setup failed.
               _state->management_next_due.store (spot_node_builder_state_t::management_due_now,
                                                  std::memory_order_release);
               const auto source_instance = _state->actor_instances.find (key);
-              if (source.context)
-                  decrement_actor_count_unlocked (*source.context);
               _state->pending_remote_source_cleanups.push_back (
                 spot_node_builder_state_t::pending_remote_source_cleanup_t{
                   .source_actor = source_actor,
@@ -3555,6 +3543,18 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
               if (const auto host = _state->native_node.lock ())
                   host->signal_dispatch_activity ();
               const auto &cleanup = _state->pending_remote_source_cleanups.back ();
+              if (cleanup.source_context)
+                  decrement_actor_count_unlocked (*cleanup.source_context);
+              if (const auto current = _state->actor_authority_fences.find (key);
+                  current != _state->actor_authority_fences.end ()
+                  && current->second == source_fence) {
+                  _state->actor_authority_fences.erase (current);
+              }
+              if (follow_authority_generation)
+                  detail::record_actor_route_unlocked (*_state, key, std::move (target_route),
+                                                       target_actor.object_generation ());
+              else if (!_state->actor_authority_fences.contains (key))
+                  erase_actor_route_unlocked (*_state, key);
               const auto pending_leave = std::ranges::find_if (
                 _state->pending_remote_actor_leaves, [&] (const auto &candidate) {
                     if (candidate.transfer_id != late_transfer_id
@@ -3583,7 +3583,6 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                                 > source_fence.authority_owner_generation;
                 });
               if (pending_leave != _state->pending_remote_actor_leaves.end ()) {
-                  replay_pending_leave = true;
                   pending_leave_fence = pending_leave->target_fence;
                   pending_leave_fence->owner_lease_generation =
                     target_identity.target_owner_lease_generation;
@@ -3689,13 +3688,15 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
         }
     }
     catch (...) {
-        replay_failure = std::current_exception ();
-    }
-    if (replay_failure) {
-        auto abandoned =
-          _state->actor_transfer_coordinator->cancel_move (key, {}, close_completion.get ());
-        fail_handoff_backlog (_state, std::move (abandoned));
-        _state->runtime_failures ()->report_diagnostic (std::move (replay_failure));
+        cleanup_failures.push_back (std::current_exception ());
+        try {
+            auto abandoned =
+              _state->actor_transfer_coordinator->cancel_move (key, {}, close_completion.get ());
+            fail_handoff_backlog (_state, std::move (abandoned));
+        }
+        catch (...) {
+            cleanup_failures.push_back (std::current_exception ());
+        }
     }
     const auto released = co_await _state->lane.run_task ([&] {
         const auto current = _state->actor_authority_fences.find (key);
@@ -3713,11 +3714,15 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
         return true;
     });
     if (released) {
-        const auto location =
-          co_await runtime::await_result (release_actor_location_async (_state, source_actor));
-        if (!location)
-            _state->runtime_failures ()->report_diagnostic (location.exception ());
+        try {
+            co_await release_actor_location_async (_state, source_actor);
+        }
+        catch (...) {
+            cleanup_failures.push_back (std::current_exception ());
+        }
     }
+    if (!cleanup_failures.empty ())
+        _state->runtime_failures ()->report_diagnostics (std::move (cleanup_failures));
     cleanup_terminal.complete ();
     co_await _state->lane.run_task ([&] {
         const auto pending = std::ranges::find (
@@ -3731,7 +3736,7 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
     if (actor_transfer_marker_enabled ())
         emit_actor_transfer_marker ("source_cleanup", source_actor, late_transfer_id,
                                     target_spot_id);
-    if (replay_pending_leave) {
+    if (pending_leave_fence) {
         try {
             const auto submitted = co_await submit_remote_actor_leave_async (
               late_transfer_id, source_actor, source_spot_id, source_spot_generation,

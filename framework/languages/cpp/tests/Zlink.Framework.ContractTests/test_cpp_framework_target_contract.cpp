@@ -1136,7 +1136,12 @@ int main ()
         && public_host_runtime.find ("_spot_route_fences") == std::string::npos,
       "CPP-ROUTE-002", "direct-store Spot route fence is cached outside the Location Store");
 
-    gate.require (spot_route_packets.find ("__zlink.spot.actor.leave") == std::string::npos
+    const auto actor_join_finalize = read_text_file (
+      root
+      / "tests/Zlink.Framework.UnitTests/test_cpp_framework_execution_actor_join_finalize.cpp");
+    gate.require (spot_runtime.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && actor_join_finalize.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && spot_route_packets.find ("__zlink.spot.actor.leave") == std::string::npos
                     && spot_route_packets_hpp.find ("__zlink.spot.actor.leave") == std::string::npos
                     && spot_route_dispatcher.find ("__zlink.spot.actor.leave") == std::string::npos,
                   "CPP-ROUTE-003", "ActorLeft must use infrastructure command 29 only");

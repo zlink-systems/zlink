@@ -126,7 +126,8 @@ class actor_cutover_authority_t final
 
 bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failure,
                                                            bool completion_failure,
-                                                           bool preparation_failure)
+                                                           bool preparation_failure,
+                                                           bool expired_leave_deadline)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -163,7 +164,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     dispatch_options_access_t::set_observer_for_tests (
       node->dispatch, [source_leave_failures_owner, source_leave_identity_owner,
                        transfer_id] (const message_flow_event_t &event) {
-          if (event.packet_name != "__zlink.spot.actor.leave")
+          if (event.packet_name != "spot_actor_leave")
               return;
           ++*source_leave_failures_owner;
           if (!event.exception)
@@ -289,7 +290,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     auto provider = services.build_provider ();
     spot_node_runtime_t owner (node);
     owner.bind_service_provider (provider);
-    if (preparation_failure) {
+    if (preparation_failure || expired_leave_deadline) {
         owner.on_actor_leave_notification (
           [&] (const zlink::routing_id_t &,
                std::vector<zlink::message_t>) -> task_t<zlink::submit_result_t> {
@@ -339,7 +340,8 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
              .completion_operation_id_high = operation_high,
              .completion_operation_id_low = operation_low,
              .source_spot_generation = 1,
-             .deadline = pending->deadline});
+             .deadline = expired_leave_deadline ? std::chrono::steady_clock::time_point{}
+                                                : pending->deadline});
     std::promise<void> following_frame;
     auto following = following_frame.get_future ();
     std::atomic<bool> committed{false};
@@ -370,7 +372,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
                 record.fields.begin (), record.fields.end (),
                 [&] (const auto &field) { return field.key == key && field.value == value; });
           };
-          return has (dispatch_event_field::packet, "__zlink.spot.actor.leave")
+          return has (dispatch_event_field::packet, "spot_actor_leave")
                  && has (dispatch_event_field::corr, transfer_id)
                  && has (dispatch_event_field::error_type, typeid (framework_exception_t).name ())
                  && has (dispatch_event_field::error_message,
@@ -404,7 +406,9 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     const auto published = authority->read (target.kind, target.key);
     const bool target_preserved = published && published->target == target;
     const bool source_leave_observed =
-      source_leave_failures.load () == 1 && source_leave_identity.load () && source_cause;
+      expired_leave_deadline
+        ? source_leave_submissions.load () == 1 && source_leave_failures.load () == 0
+        : source_leave_failures.load () == 1 && source_leave_identity.load () && source_cause;
     if (preparation_failure) {
         const bool passed = progressed && committed.load () && completions.load () == 1
                             && completion_identity.load () && target_preserved

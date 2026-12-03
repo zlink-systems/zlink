@@ -35,13 +35,27 @@ class runtime_failure_collector_t
     }
     void report_diagnostic (std::exception_ptr diagnostic) noexcept
     {
-        std::function<void (std::exception_ptr)> reporter;
-        {
-            std::lock_guard lock (_mutex);
-            reporter = _diagnostic_reporter;
+        try {
+            std::function<void (std::exception_ptr)> reporter;
+            {
+                std::lock_guard lock (_mutex);
+                reporter = _diagnostic_reporter;
+            }
+            if (reporter)
+                reporter (diagnostic);
         }
-        if (reporter)
-            reporter (std::move (diagnostic));
+        catch (...) {
+            // Preserve the cleanup failure for shutdown if the diagnostic sink failed.
+            std::lock_guard lock (_mutex);
+            _failures.push_back (std::move (diagnostic));
+        }
+    }
+    void report_diagnostics (std::vector<std::exception_ptr> failures)
+    {
+        if (failures.size () == 1)
+            report_diagnostic (std::move (failures.front ()));
+        else if (!failures.empty ())
+            report_diagnostic (std::make_exception_ptr (cleanup_failure_t (std::move (failures))));
     }
     void release_runtime_diagnostic_reporter () noexcept
     {

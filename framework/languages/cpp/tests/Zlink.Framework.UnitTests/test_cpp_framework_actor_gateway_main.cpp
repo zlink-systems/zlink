@@ -17,21 +17,29 @@ int main (int argc, char **argv)
         std::cerr << "source cleanup route retirement result: " << result << '\n';
         return result;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-cleanup-diagnostic-failure") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto result = interrupted_source_cleanup_unblocks_return_restore (true);
+        std::cerr << "throwing source cleanup diagnostic result: " << result << '\n';
+        return result;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--actor-left-matching") {
         zlink::framework::completion_owner_t completion_owner;
         const auto retirement =
           failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
+        const auto interrupted = interrupted_source_cleanup_unblocks_return_restore ();
         const auto expired = source_cleanup_releases_actor_with_leave_still_pending ();
         const auto malformed = malformed_actor_left_does_not_abort_its_infrastructure_batch ();
         const auto early = cancelled_source_transfer_sweeps_early_actor_left ();
         const auto committed =
           leave_notification_travels_node_level_and_reaches_source_entry_spot_once ();
         std::cerr << "Restore barrier result: " << retirement
+                  << ", interrupted retirement result: " << interrupted
                   << ", expired ActorLeft result: " << expired
                   << ", malformed ActorLeft result: " << malformed
                   << ", early ActorLeft result: " << early
                   << ", committed ActorLeft result: " << committed << '\n';
-        return retirement || expired || malformed || early || committed ? 1 : 0;
+        return retirement || interrupted || expired || malformed || early || committed ? 1 : 0;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--relay-sequence") {
         zlink::framework::completion_owner_t completion_owner;
@@ -365,6 +373,12 @@ int main (int argc, char **argv)
         std::cerr << "interrupted source cleanup did not unblock Restore, assertion " << interrupted
                   << '\n';
         return 580 + interrupted;
+    }
+    if (const auto diagnostic_failure = interrupted_source_cleanup_unblocks_return_restore (true);
+        diagnostic_failure != 0) {
+        std::cerr << "throwing source cleanup diagnostic did not unblock Restore, assertion "
+                  << diagnostic_failure << '\n';
+        return 580 + diagnostic_failure;
     }
     if (const auto failed =
           failed_source_retirement_does_not_publish_a_successful_restore_barrier ();

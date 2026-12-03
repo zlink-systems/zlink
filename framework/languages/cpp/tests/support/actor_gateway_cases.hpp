@@ -70,7 +70,7 @@ int common_session_disconnect_uses_actor_packet_route ();
 int old_owner_forwards_cold_probe_via_active_message_follow_route (bool disconnect = false);
 int returned_owner_serves_locally_past_retained_message_follow_route ();
 int source_cleanup_releases_actor_with_leave_still_pending ();
-int interrupted_source_cleanup_unblocks_return_restore ();
+int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws = false);
 int failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
 int malformed_actor_left_does_not_abort_its_infrastructure_batch ();
 int cancelled_source_transfer_sweeps_early_actor_left ();

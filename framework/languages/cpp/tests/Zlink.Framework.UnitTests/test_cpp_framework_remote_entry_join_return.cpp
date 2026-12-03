@@ -4,6 +4,8 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/telemetry_observation.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -26,6 +28,7 @@ namespace
 enum class previous_source_t
 {
     held_slot,
+    unresolved_previous_spot,
     outbound_leave,
     close_during_restore
 };
@@ -34,6 +37,8 @@ void verify_entry_return (previous_source_t previous_source)
 {
     const auto hold_source_slot = previous_source != previous_source_t::outbound_leave;
     const auto close_during_restore = previous_source == previous_source_t::close_during_restore;
+    const auto unresolved_previous_spot =
+      previous_source == previous_source_t::unresolved_previous_spot;
     using join_result_t = fw::runtime::protocol::actor_join_result_t;
     struct wire_observation_t
     {
@@ -74,7 +79,7 @@ void verify_entry_return (previous_source_t previous_source)
       fw::detail::mesh_node_runtime_t::registrations (first.app.advanced ().zlink ())
         .front ()
         ->spot_state;
-    const fw::detail::spot_node_runtime_t first_spots (state);
+    fw::detail::spot_node_runtime_t first_spots (state);
     const auto native = first_spots.native_node ();
     ASSERT_TRUE (native);
     const auto coordinator = state->actor_transfer_coordinator;
@@ -209,6 +214,25 @@ void verify_entry_return (previous_source_t previous_source)
         ASSERT_TRUE (previous_membership_retained);
     }
 
+    auto unresolved_diagnostics = std::make_shared<std::atomic_int> (0);
+    auto unresolved_submissions = std::make_shared<std::atomic_int> (0);
+    if (unresolved_previous_spot) {
+        state->dispatch.message_flow (fw::message_flow_log_mode_t::errors);
+        fw::detail::dispatch_options_access_t::set_observer_for_tests (
+          state->dispatch, [unresolved_diagnostics] (const fw::message_flow_event_t &event) {
+              if (event.packet_name == "spot_actor_leave"
+                  && event.detail_result == "source_spot_generation_unavailable"
+                  && event.result == fw::message_flow_result_t::failed && event.exception)
+                  ++*unresolved_diagnostics;
+          });
+        first_spots.bind_spot_location_resolver ({});
+        first_spots.on_actor_leave_notification (
+          [unresolved_submissions] (const zlink::routing_id_t &, std::vector<zlink::message_t>)
+            -> fw::task_t<zlink::submit_result_t> {
+              ++*unresolved_submissions;
+              co_return zlink::submit_result_t::ok;
+          });
+    }
     const auto requested =
       second_client
         .send (fw::actor_id_t (actor_id), move_t{closing_target ? previous_spot : entry_target})
@@ -307,6 +331,11 @@ void verify_entry_return (previous_source_t previous_source)
     EXPECT_EQ (wire->replies.load (), 1);
     EXPECT_EQ (wire->approvals.load (), 1);
     EXPECT_TRUE (wire->prepare_seen.load ());
+    if (unresolved_previous_spot) {
+        acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
+        EXPECT_EQ (unresolved_diagnostics->load (), 1);
+        EXPECT_EQ (unresolved_submissions->load (), 0);
+    }
     const auto location = first_services.get_required<fw::location_runtime_query_t> ()
                             .find_actor_location (fw::actor_id_t (actor_id))
                             .result ();
@@ -323,6 +352,11 @@ TEST (RemoteEntryJoinReturn, ApprovesBeforePreviousSourceCleanupAndRestoresAfter
 TEST (RemoteEntryJoinReturn, RestoresBeforePriorMembershipLeaveDelivery)
 {
     verify_entry_return (previous_source_t::outbound_leave);
+}
+
+TEST (RemoteEntryJoinReturn, CompletesJoinWhenPreviousSpotGenerationIsUnavailable)
+{
+    verify_entry_return (previous_source_t::unresolved_previous_spot);
 }
 
 TEST (RemoteEntryJoinReturn, RejectsWhenTargetClosesDuringRestoreWait)

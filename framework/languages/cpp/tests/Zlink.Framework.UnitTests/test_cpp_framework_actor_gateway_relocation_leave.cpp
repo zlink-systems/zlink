@@ -76,7 +76,16 @@ int source_cleanup_releases_actor_with_leave_still_pending ()
         || node->pending_remote_source_cleanups.front ().source_instance != instance
         || node->pending_remote_source_cleanups.front ().close_completion)
         return 2;
+    auto close = std::make_shared<lane_completion_waiter_t> ();
+    node->pending_remote_source_cleanups.front ().close_completion = close;
     const auto deadline = node->pending_remote_source_cleanups.front ().leave_deadline;
+    spots.cleanup_expired_actor_admissions_at (deadline + std::chrono::milliseconds (1));
+    if (node->pending_remote_source_cleanups.size () != 1
+        || node->pending_remote_source_cleanups.front ().close_completion != close
+        || node->pending_remote_source_cleanups.front ().source_instance != instance
+        || spots.next_management_activity_async ().result ().value ())
+        return 7;
+    close->complete ();
     spots.cleanup_expired_actor_admissions_at (deadline);
     if (!node->pending_remote_source_cleanups.empty () || instance.use_count () != 1)
         return 3;
@@ -157,6 +166,14 @@ int failed_source_retirement_does_not_publish_a_successful_restore_barrier ()
     const auto target_rid = zlink::routing_id_t::from ("actor-b").to_bytes ();
     const auto source_fence = runtime::protocol::actor_route_fence_t{
       "failed-retire", 1, zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 1, 1};
+    auto source_spot = std::make_shared<spot_context_state_t> ();
+    source_spot->spot_id = spot_id_t ("source-spot");
+    source_spot->object_generation = 5;
+    source_spot->actor_count = 1;
+    node->spot_contexts_by_id.emplace (source_spot->spot_id,
+                                       spot_context_access_t::create (source_spot));
+    detail::record_actor_route_unlocked (*node, key, {actor.node_rid (), source_spot->spot_id, {}},
+                                         1);
     node->actor_instances.emplace (key, std::make_shared<int> (7));
     node->actor_authority_fences.emplace (key, source_fence);
     auto &moves = *node->actor_transfer_coordinator;
@@ -177,10 +194,15 @@ int failed_source_retirement_does_not_publish_a_successful_restore_barrier ()
         return 4;
     if (!*cleanup || !*restore)
         return 5;
+    if (source_spot->actor_count != 0)
+        return 6;
+    if (node->pending_remote_source_cleanups.size () != 1
+        || node->pending_remote_source_cleanups.front ().source_spot_generation != 5)
+        return 7;
     return 0;
 }
 
-int interrupted_source_cleanup_unblocks_return_restore ()
+int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -207,9 +229,17 @@ int interrupted_source_cleanup_unblocks_return_restore ()
         return 1;
     const auto close = moves.source_cleanup_completion (key, transfer_id);
     bool interrupted = false;
+    bool retired_at_diagnostic = false;
     std::vector<std::exception_ptr> failures;
-    node->runtime_failures ()->bind_runtime_reporter (
-      [&] (std::exception_ptr failure) { failures.push_back (std::move (failure)); });
+    node->runtime_failures ()->bind_runtime_reporter ([&] (std::exception_ptr failure) {
+        retired_at_diagnostic = node->lane.run_sync ([&] {
+            return !node->actor_instances.contains (key)
+                   && !node->actor_authority_fences.contains (key);
+        });
+        failures.push_back (std::move (failure));
+        if (diagnostic_throws)
+            throw std::runtime_error ("source cleanup diagnostic sink failed");
+    });
     const auto interruption =
       std::make_exception_ptr (std::runtime_error ("interrupted source cleanup"));
     moves.set_activity_handler ([&] {
@@ -233,8 +263,20 @@ int interrupted_source_cleanup_unblocks_return_restore ()
     const auto ready = finite_task_result (moves.wait_for_source_completion (key, pending_close));
     if (!ready || !*ready)
         return 3;
+    if (!retired_at_diagnostic)
+        return 8;
     if (failures != std::vector{interruption})
         return 7;
+    if (diagnostic_throws) {
+        try {
+            node->runtime_failures ()->rethrow_if_failed ();
+            return 9;
+        }
+        catch (...) {
+            if (std::current_exception () != interruption)
+                return 10;
+        }
+    }
     if (!close || !finite_task_result (close->task ()) || node->actor_instances.contains (key)
         || node->actor_authority_fences.contains (key) || node->actor_spot_ids.contains (key)
         || node->actor_routes.contains (key))
@@ -263,20 +305,34 @@ int cancelled_source_transfer_sweeps_early_actor_left ()
     if (!node->actor_transfer_coordinator->try_begin_source_remote (key, transfer))
         return 1;
     spot_node_runtime_t spots (node);
-    const auto deliver = [&] (const char *sender) {
+    const auto deliver = [&] (const char *sender, std::uint64_t generation,
+                              const char *previous_spot = "source-spot") {
         spots
-          .receive_actor_left ({"early-actor", 1, "source-spot", 1, 2},
-                               zlink::routing_id_t::from (sender).to_bytes (), 1)
+          .receive_actor_left ({"early-actor", 1, previous_spot, 1, 2},
+                               zlink::routing_id_t::from (sender).to_bytes (), generation)
           .result ()
           .value ();
     };
-    deliver ("different-peer");
-    deliver ("actor-b");
-    deliver ("actor-b");
+    deliver ("different-peer", 1);
+    deliver ("actor-b", 1);
+    deliver ("actor-b", 1);
     if (node->pending_remote_actor_leaves.size () != 2)
         return 2;
+    deliver ("actor-b", 1, "other-source-spot");
+    if (node->pending_remote_actor_leaves.size () != 2)
+        return 6;
+    deliver ("actor-b", 2);
+    if (node->pending_remote_actor_leaves.size () != 3)
+        return 4;
+    for (int duplicate = 0; duplicate != 4; ++duplicate) {
+        deliver ("different-peer", 1);
+        deliver ("actor-b", 1);
+        deliver ("actor-b", 2);
+    }
+    if (node->pending_remote_actor_leaves.size () != 3)
+        return 5;
     node->actor_transfer_coordinator->cancel_move (key);
-    if (spots.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ()) != 2
+    if (spots.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ()) != 3
         || !node->pending_remote_actor_leaves.empty ())
         return 3;
     return 0;
