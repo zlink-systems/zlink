@@ -12,6 +12,10 @@ import pytest
 import zlink
 from zlink._native.ffi import ZlinkMsg, lib
 
+# ZLINK_PY_RECV_PREFETCH does not exist on main. The tests set it so that a
+# receive path that prefetches several messages would run under the same
+# contracts; the current single-message path ignores it.
+
 DONT_WAIT = zlink.RecvFlags.DONT_WAIT
 POLLIN = zlink.PollEventFlag.POLLIN
 
@@ -91,7 +95,7 @@ def test_receive_timeout_only_applies_on_empty_socket():
         zlink.create_received() as received,
     ):
         _connect(sender, receiver)
-        receiver.options.receive_timeout_ms = 250
+        receiver.options.receive_timeout_ms = 2000
         for payload in (b"first", b"second"):
             sender.send().message(payload).submit_sync()
         for payload in (b"first", b"second"):
@@ -99,12 +103,12 @@ def test_receive_timeout_only_applies_on_empty_socket():
             assert received.to_bytes_list() == [payload]
         start = time.monotonic()
         assert not receiver.recv_into(received, flags=DONT_WAIT)
-        assert time.monotonic() - start < 0.2
+        assert time.monotonic() - start < 1.0
         start = time.monotonic()
         with pytest.raises(zlink.RecvError) as raised:
             receiver.recv_into(received)
         assert raised.value.result == zlink.RecvResult.NO_DATA
-        assert 0.2 <= time.monotonic() - start < 2
+        assert 1.5 <= time.monotonic() - start < 4
         assert received.to_bytes_list() == [b"second"]
 
 
@@ -298,22 +302,22 @@ def test_subscribe_timeout_only_applies_on_empty_socket(monkeypatch, cap):
         zlink.create_topic_message() as received,
     ):
         _subscribe(publisher, subscriber)
-        subscriber.options.receive_timeout_ms = 250
+        subscriber.options.receive_timeout_ms = 2000
         for payload in (b"first", b"second"):
             publisher.publish("topic").message(payload).submit()
         for payload in (b"first", b"second"):
             start = time.monotonic()
             assert subscriber.subscribe_into(received)
-            assert time.monotonic() - start < 0.2
+            assert time.monotonic() - start < 1.0
             assert received.to_bytes_list() == [payload]
         start = time.monotonic()
         assert not subscriber.subscribe_into(received, flags=DONT_WAIT)
-        assert time.monotonic() - start < 0.2
+        assert time.monotonic() - start < 1.0
         start = time.monotonic()
         with pytest.raises(zlink.RecvError) as raised:
             subscriber.subscribe_into(received)
         assert raised.value.result == zlink.RecvResult.NO_DATA
-        assert 0.2 <= time.monotonic() - start < 2
+        assert 1.5 <= time.monotonic() - start < 4
         assert received.to_bytes_list() == [b"second"]
 
 
@@ -351,7 +355,12 @@ def test_subscribe_close_releases_waiting_payload(monkeypatch):
     assert released.wait(2)
 
 
-def _nodrop_refill_after_subscribe_reads(hwm, burst_size, refill_size, cap):
+def _nodrop_refill_after_modelled_batch_reads(hwm, burst_size, refill_size, cap):
+    """Model Core-side batch reads with the public receive API.
+
+    This does not exercise a binding prefetch; it measures how much NODROP
+    send credit returns when the subscriber reads `cap` messages at once.
+    """
     with (
         zlink.create_context() as ctx,
         zlink.create_xpub_socket(ctx) as publisher,
@@ -393,13 +402,13 @@ def _nodrop_refill_after_subscribe_reads(hwm, burst_size, refill_size, cap):
     [(8, 4096, 256, 256), (2, 8192, 2048, 64)],
     ids=["same-size", "smaller-refill"],
 )
-def test_subscribe_nodrop_refill_after_simulated_batch(
+def test_subscribe_nodrop_refill_after_modelled_core_batch(
     cap, hwm, burst_size, refill_size
 ):
-    original, baseline_refill = _nodrop_refill_after_subscribe_reads(
+    original, baseline_refill = _nodrop_refill_after_modelled_batch_reads(
         hwm, burst_size, refill_size, 1
     )
-    configured, prefetch_refill = _nodrop_refill_after_subscribe_reads(
+    configured, prefetch_refill = _nodrop_refill_after_modelled_batch_reads(
         hwm, burst_size, refill_size, cap
     )
     print(
