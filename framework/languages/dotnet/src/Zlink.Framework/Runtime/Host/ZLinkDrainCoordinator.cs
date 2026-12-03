@@ -166,6 +166,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
     private readonly Func<ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>>> _snapshotUnfinished;
     private readonly Action<string>? _traceUnfinished;
     private readonly ILogger<ZLinkDrainCoordinator>? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly ZLinkStateLane _lane = new();
     private readonly TaskCompletionSource<ZLinkDrainResult> _terminal = new(
         TaskCreationOptions.RunContinuationsAsynchronously
@@ -179,13 +180,15 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
         Func<bool>? flowCaptureEnabled = null,
         ILogger<ZLinkDrainCoordinator>? logger = null,
         Func<ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>>>? snapshotUnfinished = null,
-        Action<string>? traceUnfinished = null
+        Action<string>? traceUnfinished = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _admission = admission;
         _executor = executor;
         _flowCaptureEnabled = flowCaptureEnabled ?? AlwaysDisabled;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _snapshotUnfinished =
             snapshotUnfinished
             ?? (static () => ValueTask.FromResult<IReadOnlyList<ZLinkUnfinishedOperation>>([]));
@@ -375,7 +378,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             }
             else
             {
-                await PublishStateAsync(ZLinkDrainState.Draining).ConfigureAwait(false);
+                LogState(ZLinkDrainState.Draining);
             }
 
             var execution = _executor
@@ -390,7 +393,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             {
                 var first = await Task.WhenAny(detached.Task, execution).ConfigureAwait(false);
                 if (ReferenceEquals(first, detached.Task))
-                    await PublishStateAsync(ZLinkDrainState.Draining).ConfigureAwait(false);
+                    LogState(ZLinkDrainState.Draining);
             }
             var executionResult = await execution.ConfigureAwait(false);
             result = executionResult.Disposition switch
@@ -430,7 +433,12 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
         }
         catch (Exception error)
         {
-            _logger?.LogError(error, "ZLink drain execution failed before terminal teardown.");
+            _telemetrySubmission.LogDiagnostic(
+                _logger,
+                LogLevel.Error,
+                error,
+                "ZLink drain execution failed before terminal teardown."
+            );
             result = await ForceStopAsync(
                     ZLinkDrainForceReason.TeardownFailed,
                     deadline,
@@ -445,18 +453,8 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             return result;
         }
 
-        if (result is Drained)
-        {
-            try
-            {
-                if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
-                    await PublishStateAsync(ZLinkDrainState.Drained).ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                _logger?.LogError(error, "ZLink drained terminal event publication failed.");
-            }
-        }
+        if (result is Drained && intent == ZLinkFrameworkLifecycleIntent.Shutdown)
+            LogState(ZLinkDrainState.Drained);
 
         if (intent != ZLinkFrameworkLifecycleIntent.Relocate || result is not Drained)
         {
@@ -524,7 +522,12 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             }
             catch (Exception error)
             {
-                _logger?.LogError(error, "ZLink drain owner snapshot failed.");
+                _telemetrySubmission.LogDiagnostic(
+                    _logger,
+                    LogLevel.Error,
+                    error,
+                    "ZLink drain owner snapshot failed."
+                );
                 unfinished = [new("owner snapshot unavailable", "framework-runtime")];
             }
             try
@@ -533,17 +536,15 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             }
             catch (Exception error)
             {
-                _logger?.LogError(error, "ZLink drain unfinished operation record failed.");
+                _telemetrySubmission.LogDiagnostic(
+                    _logger,
+                    LogLevel.Error,
+                    error,
+                    "ZLink drain unfinished operation record failed."
+                );
             }
         }
-        try
-        {
-            await PublishStateAsync(ZLinkDrainState.ForceStopping).ConfigureAwait(false);
-        }
-        catch (Exception error)
-        {
-            _logger?.LogError(error, "ZLink force-stopping terminal event publication failed.");
-        }
+        LogState(ZLinkDrainState.ForceStopping);
         try
         {
             await _executor.ForceStopAsync(reason, teardownToken).ConfigureAwait(false);
@@ -554,7 +555,12 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
         }
         catch (Exception error)
         {
-            _logger?.LogError(error, "ZLink forced drain teardown failed.");
+            _telemetrySubmission.LogDiagnostic(
+                _logger,
+                LogLevel.Error,
+                error,
+                "ZLink forced drain teardown failed."
+            );
             reason = teardownToken.IsCancellationRequested
                 ? ZLinkDrainForceReason.DeadlineExceeded
                 : ZLinkDrainForceReason.TeardownFailed;
@@ -574,15 +580,28 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                     )
                 );
         var message = $"runtime drain deadline exceeded; unfinished: {names}";
-        _logger?.LogError("{DrainUnfinished}", message);
+        if (_logger is not null)
+            _telemetrySubmission.LogDiagnostic(
+                _logger,
+                LogLevel.Error,
+                null,
+                "{DrainUnfinished}",
+                message
+            );
         if (_flowCaptureEnabled())
             _traceUnfinished?.Invoke(message);
     }
 
-    private ValueTask PublishStateAsync(ZLinkDrainState state)
+    private void LogState(ZLinkDrainState state)
     {
-        _logger?.LogInformation("ZLink host lifecycle changed. state={State}", state);
-        return ValueTask.CompletedTask;
+        if (_logger is not null)
+            _telemetrySubmission.LogDiagnostic(
+                _logger,
+                LogLevel.Information,
+                null,
+                "ZLink host lifecycle changed. state={State}",
+                state
+            );
     }
 
     private static bool AlwaysDisabled() => false;

@@ -39,6 +39,22 @@ public sealed class RuntimeMetricsTests
     }
 
     [Fact]
+    public async Task FrameworkDiagnosticLogTests_Relocation_interruption_does_not_block_completion()
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkRelocationInterruptionObserver>(
+            "zlink.runtime.relocation.changed"
+        );
+        using var factory = LoggerFactory.Create(builder => builder.AddProvider(logger));
+        var time = new ManualTimeProvider();
+        var observer = new ZLinkRelocationInterruptionObserver(factory, time);
+        var operation = observer.Start(ZLinkRelocationUnitKind.Actor, "entry");
+        time.Advance(TimeSpan.FromSeconds(2));
+
+        var log = await logger.AssertDeliveredWhileCompletingAsync(Task.Run(operation.Complete));
+        Assert.Equal(new EventId(28001, "zlink.runtime.relocation.changed"), log.EventId);
+    }
+
+    [Fact]
     public void Request_Terminals_Use_The_Five_Shared_Outcomes()
     {
         using var caller = new CancellationTokenSource();
@@ -703,6 +719,7 @@ public sealed class RuntimeMetricsTests
         time.Advance(TimeSpan.FromMilliseconds(1_250));
         operation.Complete();
 
+        MessageFlowDeliveryTests.WaitForDelivery();
         var log = Assert.Single(logs.Entries);
         Assert.Equal(LogLevel.Warning, log.Level);
         Assert.Equal("zlink.runtime.relocation.changed", log.EventId.Name);

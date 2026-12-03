@@ -92,9 +92,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkListenerRecords _listenerRecords = new();
     private readonly ZLinkStreamRuntimeManager _streams;
     private ZLinkMessageFlowTracer? _flow;
-    private ILogger? _actorHandoffLogger;
+    private readonly ILogger? _actorHandoffLogger;
     private ILogger? _spotCloseLogger;
-    private ILogger? _timerLogger;
+    private readonly ILogger? _timerLogger;
     private ZLinkRuntimeErrorSink? _generationErrorSink = new();
     private int _lifecyclePhase;
     private ZLinkFrameworkComponentState? _state;
@@ -124,6 +124,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             services.GetService<ZLinkTelemetrySubmission>() ?? new ZLinkTelemetrySubmission();
         handlerRegistry.PrepareInstances(services, registration);
         ZLinkScopedHandlerInstanceOwner.Validate(services, registration.Filters);
+        var loggerFactory = services.GetService<ILoggerFactory>();
+        _actorHandoffLogger = loggerFactory?.CreateLogger("Zlink.Framework.ActorHandoff");
+        _timerLogger = loggerFactory?.CreateLogger("Zlink.Framework.SpotTimer");
         _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(diagnostic: LogActorHandoff);
         _backendAdapterFactory = backendAdapterFactory;
         _autoConnect = services.GetService<ZLinkLocationAutoConnectHost>();
@@ -134,7 +137,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _locationRuntime = services.GetService<ZLinkLocationRuntime>();
         _topologyQuery = services.GetService<IZLinkAutoConnectTopologyQuery>();
         _relocationInterruption = new ZLinkRelocationInterruptionObserver(
-            services.GetService<ILoggerFactory>()
+            loggerFactory,
+            telemetrySubmission: TelemetrySubmission
         );
         var components = ZLinkFrameworkRuntimeComponentFactory.Create(
             this,
@@ -169,7 +173,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             meshName => GetMeshNodeRuntime(meshName).Node,
             registration,
             () => ShutdownToken,
-            loggerFactory: services.GetService<ILoggerFactory>()
+            loggerFactory: loggerFactory,
+            telemetrySubmission: TelemetrySubmission
         )
         {
             RemotePushRelay = RelayRemoteSessionPush,
@@ -243,10 +248,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void LogActorHandoff(string marker)
     {
-        _actorHandoffLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.ActorHandoff");
-        _actorHandoffLogger?.LogInformation("{ActorHandoffMarker}", marker);
+        if (_actorHandoffLogger is not null)
+            TelemetrySubmission.LogDiagnostic(
+                _actorHandoffLogger,
+                LogLevel.Information,
+                null,
+                "{ActorHandoffMarker}",
+                marker
+            );
     }
 
     // Spot context Close returns nothing, so its false, failed, merged and
@@ -302,10 +311,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         TryReportUnhandledCallbackException(exception);
-        _timerLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.SpotTimer");
-        _timerLogger?.LogError(
+        if (_timerLogger is null)
+            return;
+
+        TelemetrySubmission.LogDiagnostic(
+            _timerLogger,
+            LogLevel.Error,
             exception,
             "Spot timer handler failed. source={SourceName} spot={SpotId} entry={IsEntrySpot} timer={TimerName} handler={HandlerType} delivery={DeliveryIndex} scheduled={ScheduledIndex} stopped={Stopped}",
             sourceName,

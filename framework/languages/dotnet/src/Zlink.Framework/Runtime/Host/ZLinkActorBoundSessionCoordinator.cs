@@ -29,7 +29,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         Func<string, IZLinkBackendSpotNode?> getNodeForMesh,
         ZLinkFrameworkRegistration registration,
         Func<CancellationToken> getShutdownToken,
-        ILoggerFactory? loggerFactory = null
+        ILoggerFactory? loggerFactory = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _getState = getState;
@@ -41,7 +42,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             registration.DefaultRequestTimeout + registration.DefaultRequestTimeout,
             registration.Locations.SessionRelocationSealTimeoutAtStartup,
             registration.TimeProvider,
-            logger: loggerFactory?.CreateLogger<ZLinkSessionActorBindingTable>()
+            logger: loggerFactory?.CreateLogger<ZLinkSessionActorBindingTable>(),
+            telemetrySubmission: telemetrySubmission
         );
         _boundSessions = new ZLinkActorBoundSessionRegistry(UnbindActorSession);
         _remoteFrames = new ZLinkRemoteRelayFrameAssembler(

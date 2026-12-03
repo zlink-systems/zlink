@@ -283,18 +283,14 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 
 internal sealed class ZLinkSessionActorBindingTable
 {
-    private static readonly Action<ILogger, string, string, Exception?> LateSessionRouteUpdate =
-        LoggerMessage.Define<string, string>(
-            LogLevel.Warning,
-            new EventId(28002, "late_session_route_update"),
-            "late_session_route_update actor={ActorId} relocation={RelocationId}"
-        );
-    private static readonly Action<ILogger, string, string, Exception?> LateSessionRelocationSeal =
-        LoggerMessage.Define<string, string>(
-            LogLevel.Warning,
-            new EventId(28003, "late_session_relocation_seal"),
-            "late_session_relocation_seal actor={ActorId} relocation={RelocationId}"
-        );
+    private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
+        new EventId(28002, "late_session_route_update"),
+        "late_session_route_update actor={ActorId} relocation={RelocationId}"
+    );
+    private static readonly (EventId Id, string Message) LateSessionRelocationSeal = (
+        new EventId(28003, "late_session_relocation_seal"),
+        "late_session_relocation_seal actor={ActorId} relocation={RelocationId}"
+    );
     internal readonly ZLinkStateLane _lane = new();
 
     // Each binding record lives once: current, or retained for exact retirement cleanup.
@@ -342,6 +338,7 @@ internal sealed class ZLinkSessionActorBindingTable
     private readonly TimeProvider _timeProvider;
     private readonly int _maxTombstones;
     private readonly ILogger? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
 
     private sealed class CanonicalSealTimeoutState(
         ZLinkServiceWireCodec.SessionRelocationSealRecord seal
@@ -368,7 +365,8 @@ internal sealed class ZLinkSessionActorBindingTable
         TimeSpan canonicalRelocationSealTimeout,
         TimeProvider? timeProvider = null,
         int maxTombstones = 4_096,
-        ILogger? logger = null
+        ILogger? logger = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _tombstoneRetention =
@@ -376,6 +374,7 @@ internal sealed class ZLinkSessionActorBindingTable
         _timeProvider = timeProvider ?? TimeProvider.System;
         _maxTombstones = maxTombstones > 0 ? maxTombstones : 4_096;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _canonicalRelocationSealTimeout = canonicalRelocationSealTimeout;
         if (
             _canonicalRelocationSealTimeout <= TimeSpan.Zero
@@ -422,23 +421,21 @@ internal sealed class ZLinkSessionActorBindingTable
     }
 
     private void LogLateSessionControl(
-        Action<ILogger, string, string, Exception?> write,
+        (EventId Id, string Message) diagnostic,
         string actorId,
         ZLinkServiceWireCodec.RelocationWireId relocationId
     )
     {
-        var logger = _logger;
-        if (logger is null)
-            return;
-        try
-        {
-            if (logger.IsEnabled(LogLevel.Warning))
-                write(logger, actorId, relocationId.ToString(), null);
-        }
-        catch
-        {
-            // Diagnostics must not change a late control message's ignored result.
-        }
+        if (_logger is not null)
+            _telemetrySubmission.LogDiagnostic(
+                _logger,
+                LogLevel.Warning,
+                diagnostic.Id,
+                null,
+                diagnostic.Message,
+                actorId,
+                relocationId.ToString()
+            );
     }
 
     private async Task RunCanonicalSealTimeoutAsync(

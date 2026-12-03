@@ -24,7 +24,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         object executionOwner,
         ZLinkApplicationJobQueueCapacity applicationJobQueueCapacity,
         ZLinkListenerRecords listenerRecords,
-        Func<CancellationToken, ValueTask>? drainRelocationTargets = null
+        Func<CancellationToken, ValueTask>? drainRelocationTargets = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         ListenerRecords = listenerRecords;
@@ -40,8 +41,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                     exception
                 ),
             logger: services.GetService<ILogger<ZLinkApplicationJobQueue>>(),
-            loggerFailureReporter: exception =>
-                errorSink.ReportRuntimeTaskException("logger-provider", exception)
+            telemetrySubmission: telemetrySubmission
         );
         context.ConfigureApplicationJobQueue(ApplicationJobQueue);
         Capacity = new ZLinkHostCapacityProjection(

@@ -16,6 +16,39 @@ internal sealed class ZLinkTelemetrySubmission : IDisposable
             Volatile.Write(ref _current, new ZLinkTelemetryLease());
     }
 
+    internal void LogDiagnostic(
+        ILogger? logger,
+        LogLevel level,
+        Exception? failure,
+        string message,
+        params object?[] arguments
+    ) => LogDiagnostic(logger, level, default, failure, message, arguments);
+
+    internal void LogDiagnostic(
+        ILogger? logger,
+        LogLevel level,
+        EventId eventId,
+        Exception? failure,
+        string message,
+        params object?[] arguments
+    )
+    {
+        if (logger is null or NullLogger)
+            return;
+
+        ZLinkMessageFlowDelivery.Shared.Submit(
+            new ZLinkDiagnosticLogRecord(
+                Current,
+                logger,
+                level,
+                eventId,
+                failure,
+                message,
+                arguments
+            )
+        );
+    }
+
     public void Dispose() => ZLinkMessageFlowDelivery.RetireSubmission(Current);
 }
 
@@ -156,6 +189,7 @@ internal sealed class ZLinkMessageFlowDelivery
                 if (diagnostic.Logger.IsEnabled(diagnostic.Level))
                     diagnostic.Logger.Log(
                         diagnostic.Level,
+                        diagnostic.EventId,
                         diagnostic.Failure,
                         diagnostic.Message,
                         diagnostic.Arguments
@@ -265,6 +299,7 @@ internal sealed record ZLinkDiagnosticLogRecord(
     ZLinkTelemetryLease Lease,
     ILogger Logger,
     LogLevel Level,
+    EventId EventId,
     Exception? Failure,
     string Message,
     object?[] Arguments

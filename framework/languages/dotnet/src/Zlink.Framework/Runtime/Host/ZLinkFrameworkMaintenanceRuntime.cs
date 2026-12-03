@@ -36,6 +36,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
     private readonly Action? _resetCapacityMetrics;
     private readonly Func<ZLinkListenerKind, string, ZLinkListenerStatus> _listenerStatus;
     private readonly ILogger<ZLinkFrameworkMaintenanceRuntime>? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly ZLinkStateLane _lane = new();
     private readonly List<ZLinkObservationQueue<ZLinkFrameworkRuntimeStatus>> _observers = [];
 
@@ -70,7 +71,8 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         ILogger<ZLinkFrameworkMaintenanceRuntime>? logger = null,
         Func<bool>? safeToShutdownSnapshot = null,
         Action<Action>? subscribeSafeToShutdownChanged = null,
-        Func<bool>? flowCaptureEnabled = null
+        Func<bool>? flowCaptureEnabled = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _failureReporter = failureReporter;
@@ -86,6 +88,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         _resetCapacityMetrics = resetCapacityMetrics;
         _listenerStatus = listenerStatus;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _metricRegistration = ZLinkRuntimeMetrics.RegisterHostState(() =>
             HostStateMetricValue(_hostLifecycle.State)
         );
@@ -767,38 +770,36 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
 
     private void LogRelocationChanged(ZLinkFrameworkRelocationResult result)
     {
-        try
-        {
-            _logger?.LogInformation(
-                "zlink.runtime.host.relocation_changed mode={Mode} targetApplicationVersion={TargetApplicationVersion} state={State} outcome={Outcome} reason={Reason}",
-                result.Mode,
-                result.TargetApplicationVersion,
-                _hostLifecycle.State,
-                result.Outcome,
-                result.Reason
-            );
-        }
-        catch (Exception error)
-        {
-            _failureReporter.ReportRuntimeTaskException(nameof(LogRelocationChanged), error);
-        }
+        if (_logger is null)
+            return;
+
+        _telemetrySubmission.LogDiagnostic(
+            _logger,
+            LogLevel.Information,
+            null,
+            "zlink.runtime.host.relocation_changed mode={Mode} targetApplicationVersion={TargetApplicationVersion} state={State} outcome={Outcome} reason={Reason}",
+            result.Mode,
+            result.TargetApplicationVersion,
+            _hostLifecycle.State,
+            result.Outcome,
+            result.Reason
+        );
     }
 
     private void LogTerminationChanged(ZLinkFrameworkTerminationResult result)
     {
-        try
-        {
-            _logger?.LogInformation(
-                "zlink.runtime.host.termination_changed state={State} outcome={Outcome} reason={Reason}",
-                _hostLifecycle.State,
-                result.Outcome,
-                result.Reason
-            );
-        }
-        catch (Exception error)
-        {
-            _failureReporter.ReportRuntimeTaskException(nameof(LogTerminationChanged), error);
-        }
+        if (_logger is null)
+            return;
+
+        _telemetrySubmission.LogDiagnostic(
+            _logger,
+            LogLevel.Information,
+            null,
+            "zlink.runtime.host.termination_changed state={State} outcome={Outcome} reason={Reason}",
+            _hostLifecycle.State,
+            result.Outcome,
+            result.Reason
+        );
     }
 
     private static void RecordRelocationCompletion(
