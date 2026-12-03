@@ -735,6 +735,8 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
 - paced 단계의 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
   latency만 `invalid:paced_drain_timeout`으로 기록한다. case 전체 `fail`은 active 단계 상한뿐이다.
+- 현재 C++ PUBSUB subscriber는 latency `PHASE_DONE` 대기 없이, catch-up 여부에 따라 계산한 종료 시각에 도달하면 종료 marker 또는 수신 유휴 시간으로 paced drain 완료를 판정한다. [C++ 수신 루프](../../bindings/cpp/perf/multi/src/perf_pubsub_client.cpp#L345)
+- 러너가 exit code 0으로 종료해도 `RESULT` 줄이 없으면 baseline campaign이 해당 case를 `failed`로 분류할 수 있다.
 - latency duration은 `PERF_MULTI_LATENCY_DURATION_SECONDS`이며 기본값은 throughput 측정 시간과 같다.
 
 ### 5.2 패턴별 divisor 규칙

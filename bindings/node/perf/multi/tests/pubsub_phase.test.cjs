@@ -13,7 +13,7 @@ const {
   stampPayload
 } = require('../../../dist-tools/perf/common/perf_metrics');
 const measurement = require('../../../dist-tools/perf/multi/perf_multi_pubsub_measurement');
-const { CatchUpTracker } = measurement;
+const { CatchUpTracker, PUBSUB_DRAIN_LIMIT_SECONDS } = measurement;
 const { forwardMultiPhase } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
 
 test('PUBSUB catch-up accepts a stable receiver rate over the full window', () => {
@@ -276,6 +276,10 @@ test('PUBSUB client stops on STOP or QUIT during each phase', async () => {
 test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sending', async () => {
   const serverPath = require.resolve('../../../dist-tools/perf/multi/perf_multi_pubsub_server');
   const serverRequire = createRequire(serverPath);
+  const durationSeconds = 1;
+  const connectReadyTimeoutMs = 10_000;
+  const activeDrainWaitMs = PUBSUB_DRAIN_LIMIT_SECONDS * 1000 + connectReadyTimeoutMs;
+  const pacedDrainWaitMs = activeDrainWaitMs + durationSeconds * 1000;
   for (const replyToActive of [false, true]) {
     const control = new EventEmitter();
     control.close = () => control.emit('close');
@@ -286,7 +290,7 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
     let pacedSignalAt;
     let now = 0n;
     const fakeProcess = {
-      argv: ['node', serverPath, '--msg-size', '64', '--duration', '1'],
+      argv: ['node', serverPath, '--msg-size', '64', '--duration', String(durationSeconds)],
       env: {},
       hrtime: { bigint: () => (now += 100_000_000n) }
     };
@@ -301,7 +305,7 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
         createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
         createPubSocket: () => ({ bind() {}, close() {} })
       },
-      '../common/perf_args': { resolveMultiConnectReadyTimeoutMs: () => 10_000 },
+      '../common/perf_args': { resolveMultiConnectReadyTimeoutMs: () => connectReadyTimeoutMs },
       './perf_multi_runtime': {
         applyContextPolicy() {},
         applySocketPolicy() {},
@@ -341,7 +345,7 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
       { filename: serverPath }
     );
     assert.equal(fakeProcess.exitCode, 1);
-    assert.deepEqual(deadlines, replyToActive ? [70_000, 71_000] : [70_000]);
+    assert.deepEqual(deadlines, replyToActive ? [activeDrainWaitMs, pacedDrainWaitMs] : [activeDrainWaitMs]);
     assert.deepEqual(errors, [
       `PUBSUB timed out waiting for ${replyToActive ? 'PHASE_COMPLETE' : 'PHASE_PACED'}`
     ]);
