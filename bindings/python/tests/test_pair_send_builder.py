@@ -135,3 +135,91 @@ def test_builder_payload_cycle_is_collectible(pair):
     del payload
     gc.collect()
     assert ref() is None
+
+
+def test_multipart_with_more_parts_than_inline_storage(pair):
+    sender, receiver, received = pair
+    mutable = bytearray(b"before")
+    with memoryview(mutable) as view:
+        op = sender.send().messages(b"head", view, *(bytes([i]) for i in range(8)))
+        assert op.message(b"") is op
+        mutable[:] = b"after!"
+        assert op.submit_sync() is None
+        assert_submitted(op)
+
+    assert receiver.recv_into(received)
+    assert received.to_bytes_list() == [b"head", b"after!", *(bytes([i]) for i in range(8)), b""]
+
+
+def test_builder_does_not_hold_buffer_exports(pair):
+    sender, receiver, received = pair
+    mutable = bytearray(b"a")
+    op = sender.send().messages(mutable, b"")
+    mutable.extend(b"b")
+    assert op.submit_sync() is None
+    mutable.extend(b"c")
+
+    assert receiver.recv_into(received)
+    assert received.to_bytes_list() == [b"ab", b""]
+
+
+def test_released_view_fails_during_submit(pair):
+    sender, receiver, received = pair
+    mutable = bytearray(b"first")
+    view = memoryview(b"released")
+    op = sender.send().messages(mutable, view, b"")
+    view.release()
+    with pytest.raises(ValueError, match="released memoryview"):
+        op.submit_sync()
+    mutable.extend(b" part")
+    assert_submitted(op)
+    assert not receiver.recv_into(received, flags=zlink.RecvFlags.DONT_WAIT)
+
+
+def test_buffer_conversion_keeps_part_order_and_releases_each_export(pair):
+    sender, receiver, received = pair
+    mutable = bytearray(b"first")
+    conversions = []
+
+    class ConvertingBuffer(bytearray):
+        def to_bytes(self):
+            conversions.append(True)
+            mutable.extend(b" second")
+            return mutable
+
+    op = sender.send().messages(mutable, ConvertingBuffer(b"ignored"), mutable)
+    assert conversions == []
+    assert op.submit_sync() is None
+    assert conversions == [True]
+    mutable.extend(b" third")
+    assert receiver.recv_into(received)
+    assert received.to_bytes_list() == [b"first", b"first second", b"first second"]
+
+
+def test_failed_buffer_conversion_runs_once(pair):
+    sender, receiver, received = pair
+    conversions = []
+
+    class FailingBuffer(bytearray):
+        def to_bytes(self):
+            conversions.append(True)
+            raise RuntimeError("conversion failed")
+
+    op = sender.send().messages(b"head", FailingBuffer(b"body"))
+    assert conversions == []
+    with pytest.raises(RuntimeError, match="conversion failed"):
+        op.submit_sync()
+    assert conversions == [True]
+    assert_submitted(op)
+    assert not receiver.recv_into(received, flags=zlink.RecvFlags.DONT_WAIT)
+
+
+def test_closed_socket_error_precedes_buffer_conversion(pair):
+    sender, _, _ = pair
+    view = memoryview(b"payload")
+    op = sender.send().messages(view, b"")
+    view.release()
+    sender.close()
+    with pytest.raises(TypeError, match="argument 1 must be int"):
+        op.submit_sync()
+    assert_submitted(op)
