@@ -454,7 +454,13 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
                    .get_or_create (fw::spot_id_t (room_id), room_type)
                    .async ()
                    .result ());
-    for (const auto *id : {"wide-member-1", "wide-member-2", "entry-member"})
+    const auto created =
+      actors.get_or_create (fw::actor_id_t ("wide-member-2"), actor_type).async ().result ();
+    ASSERT_TRUE (created);
+    const auto *returning = std::get_if<fw::actor_create_created_t> (&created.value ());
+    ASSERT_NE (returning, nullptr);
+    ASSERT_EQ (returning->actor.node_rid ().value (), source_rid);
+    for (const auto *id : {"wide-member-1", "entry-member"})
         ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type).async ().result ());
     for (const auto *id : {"wide-member-1", "wide-member-2"})
         ASSERT_TRUE (client.send (fw::actor_id_t (id), enter_t{room_id}).async ().result ());
@@ -475,6 +481,14 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
     }
     configure (target, target_rid);
     ASSERT_TRUE (target.start ("spotwide-relocation"));
+    fw::detail::spot_node_runtime_t target_spots (
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state);
+    // The Actor previously left this node for an intermediate host and has since moved again.
+    target_spots.record_actor_route (returning->actor,
+                                     {fw::node_rid_t::from_string ("intermediate-host"),
+                                      fw::spot_id_t ("previous-room"), room_type});
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
     ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name).ready_peer_count == 1; }));
     const auto moved =
