@@ -630,6 +630,41 @@ TEST_F (InstanceSpotHostRelocation, ResumesReadyCommandsAfterSourcePreserve)
     check_ready_command_during_restore (false, true, true);
 }
 
+TEST_F (InstanceSpotHostRelocation, RequestsTheRestoredReadyInstance)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+
+    auto services = target.app.advanced ().services ().build_provider ();
+    auto client = target.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    const auto request = [&] {
+        return client.request_to_spot (spot_id, request_t{})
+          .instance_spot (stable_type)
+          .timeout (wait_budget)
+          .async<reply_t> ()
+          .result ();
+    };
+    ASSERT_TRUE (client.send_to_spot (spot_id, event_t{7}).async ().result ());
+    const auto seeded = request ();
+    ASSERT_TRUE (seeded) << (seeded.error () ? seeded.error ()->what () : "");
+    ASSERT_EQ (seeded.value ().value, 7);
+    ASSERT_NO_FATAL_FAILURE (relocate ());
+
+    const auto authority = std::get<fw::authority_snapshot_t> (read_authority ());
+    ASSERT_EQ (authority.allocation.target.node_rid.value (), target_rid);
+    ASSERT_EQ (restores.load (), 1u);
+    ASSERT_TRUE (target_spot);
+    const auto restored = target_spot;
+    const auto reply = request ();
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "") << " failure_code="
+                        << (reply.error () ? fw::detail::failure_code (*reply.error ()) : 0);
+    EXPECT_EQ (reply.value ().value, 7);
+    EXPECT_EQ (restored->requests.load (), 1u);
+    EXPECT_EQ (target_activations.load (), 1u);
+    EXPECT_EQ (source_spot->requests.load (), 2u);
+}
+
 TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
 {
     ASSERT_NO_FATAL_FAILURE (start_source ());
