@@ -165,8 +165,9 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
     target_link_libraries(zlink_udp_fallback PUBLIC zlink_udp_client OpenSSL::SSL)
 
     add_executable(udp_fallback_tests tests/fallback_tests.cpp)
-    target_link_libraries(udp_fallback_tests PRIVATE zlink_udp_fallback)
-    foreach(scenario udp blocked stalled denied expired race timeout plaintext auth_denied)
+    # Resolve the client symbols with the test variant before the transitive production archive.
+    target_link_libraries(udp_fallback_tests PRIVATE zlink_udp_fallback zlink_udp_client_test)
+    foreach(scenario udp local_failure blocked stalled denied expired race timeout plaintext auth_denied)
         add_test(NAME udp_fallback_${scenario} COMMAND udp_fallback_tests ${scenario})
         set_tests_properties(udp_fallback_${scenario} PROPERTIES TIMEOUT 10 LABELS udp_fallback)
     endforeach()

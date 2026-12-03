@@ -15,6 +15,8 @@
 #include <thread>
 #include <vector>
 
+extern "C" void zlink_udp_client_test_bind_next(uint16_t port);
+
 namespace {
 namespace asio = boost::asio;
 namespace ssl = asio::ssl;
@@ -339,6 +341,26 @@ void run(const std::string &name) {
         require(result.winner == Path::udp && result.outcome == Outcome::connected, "normal UDP must win");
         require(!result.tls.started && f.tls_accepts == 0, "normal UDP must not start TLS");
         require(f.udp_auth == 1 && f.tls_auth == 0 && f.binds == 1 && !result.memory_updated, "normal UDP auth/bind count");
+    } else if (name == "local_failure") {
+        Fixture f;
+        asio::io_context io;
+        udp::socket occupied(io, {udp::v4(), 0});
+        Coordinator coordinator(f.client_context);
+        auto result = coordinator.connect(f.target(), [&] {
+            auto token = f.issue();
+            zlink_udp_client_test_bind_next(occupied.local_endpoint().port());
+            return token;
+        });
+        require(result.udp.started && result.udp.closed && result.tls.started &&
+            !result.udp.connected && *result.udp.closed <= *result.tls.started &&
+            *result.udp.closed - *result.udp.started < 100ms,
+            "UDP creation must fail locally on the occupied port before TLS starts");
+        check_tls_win(result);
+        require(f.udp_auth == 0 && f.tls_auth == 1 && f.binds == 1, "local failure auth/bind count");
+        const auto delay = *result.tls.started - *result.udp.closed;
+        std::cout << "TLS start after local UDP failure: "
+                  << std::chrono::duration<double, std::milli>(delay).count() << " ms\n";
+        require(delay < 100ms, "TLS must start within 100 ms of local UDP failure");
     } else if (name == "blocked" || name == "stalled") {
         // Fails if loss or a single challenge prevents timely TLS, auth/bind or network-scoped memory.
         Fixture f(name == "blocked" ? UdpMode::blocked : UdpMode::stalled);

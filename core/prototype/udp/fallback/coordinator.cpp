@@ -27,10 +27,9 @@ public:
             if (!ec) finish(Outcome::timeout);
         });
 
-        if (skip_udp) {
+        if (skip_udp || !start_udp()) {
             start_tls();
         } else {
-            start_udp();
             fallback_timer_.expires_at(*result_.udp.started + config_.fallback_delay);
             fallback_timer_.async_wait([this](Error ec) {
                 if (!ec && !result_.winner) start_tls();
@@ -42,14 +41,15 @@ public:
     }
 
 private:
-    void start_udp() {
+    bool start_udp() {
         result_.udp.started = Clock::now();
         udp_.reset(zlink_udp_client_create(target_.protocol, target_.client));
         if (!udp_ || zlink_udp_client_connect(udp_.get(), token_.data(), token_.size()) != 0) {
             close_udp();
-            return;
+            return false;
         }
         tick_udp();
+        return true;
     }
 
     void tick_udp() {
