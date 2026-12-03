@@ -29,7 +29,6 @@
     X(_capture_writable) \
     X(_captured) \
     X(_clone_native_for_send) \
-    X(_closed) \
     X(_detached) \
     X(_defer_retry) \
     X(_dispatch_retry) \
@@ -785,10 +784,8 @@ static PyObject *build_received_parts (PyObject *owner, PyTypeObject *type)
         PyObject *message = type->tp_alloc (type, 0);
         PyObject *index = PyLong_FromSsize_t (i);
         if (!message || !index
-            || PyObject_SetAttr (message, hp__msg, Py_None) < 0
             || PyObject_SetAttr (message, hp__owner, owner) < 0
             || PyObject_SetAttr (message, hp__index, index) < 0
-            || PyObject_SetAttr (message, hp__closed, Py_False) < 0
             || PyObject_SetAttr (message, hp_routing_id, Py_None) < 0) {
             Py_XDECREF (message);
             Py_XDECREF (index);
@@ -1351,7 +1348,7 @@ static PyObject *receive_into (PyObject *args, int mode)
     if (!old_owner)
         goto fail;
     PyObject *closed = old_owner == Py_None ? Py_NewRef (Py_None)
-      : hot_call (old_owner, hp_close, NULL);
+      : PyObject_CallMethodNoArgs (old_owner, hp_close);
     Py_DECREF (old_owner);
     if (!closed)
         goto fail;
@@ -1388,7 +1385,7 @@ static PyObject *receive_into (PyObject *args, int mode)
 fail:;
     PyObject *error_type, *value, *tb;
     PyErr_Fetch (&error_type, &value, &tb);
-    PyObject *released = hot_call (owner, hp_close, NULL);
+    PyObject *released = PyObject_CallMethodNoArgs (owner, hp_close);
     Py_XDECREF (released);
     Py_XDECREF (routing);
     Py_XDECREF (token);
