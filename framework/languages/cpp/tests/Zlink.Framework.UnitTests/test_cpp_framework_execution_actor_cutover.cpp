@@ -993,10 +993,15 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
           unknown_at_teardown
             ? !joined_result && joined_result.error_kind () == framework_error_kind_t::unavailable
             : static_cast<bool> (joined_result);
-        // Target Join can return before the one-way source Leave. Wait for
-        // that dispatch to return its own reservation before counting calls.
-        if (expected_terminal && !unknown_at_teardown && leave.released)
+        if (expected_terminal && !unknown_at_teardown && leave.released) {
+            // The lifecycle queue can take ownership of the Leave before its
+            // callback starts. Observe both events before sampling their state.
+            const auto observation_deadline = std::chrono::steady_clock::now () + join_timeout;
             (void) leave.released->task ().result_for (join_timeout);
+            (void) actor_cutover_probe_t::source_leave_started->task ().result_for (
+              std::max (0ms, std::chrono::ceil<std::chrono::milliseconds> (
+                              observation_deadline - std::chrono::steady_clock::now ())));
+        }
         const bool leave_released = leave.released && leave.released->task ().await_ready ();
         const auto active = source.active_application_callbacks ();
         const auto queued = source.pending_application_callbacks ();
