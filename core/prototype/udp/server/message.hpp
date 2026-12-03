@@ -12,7 +12,44 @@
 namespace zlink_udp {
 static const uint32_t MaxPayloadBytes = 65536;
 static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
-struct PayloadMessage : yojimbo::Message {
+
+class PendingReliableBytes;
+class ReliableSendBudget {
+public:
+    enum class Result { Sent, Busy, Error };
+    ReliableSendBudget() = default;
+    ReliableSendBudget(const ReliableSendBudget &) = delete;
+    ReliableSendBudget &operator=(const ReliableSendBudget &) = delete;
+
+    template <typename Create, typename Send>
+    Result Submit(size_t size, Create create, Send send);
+
+private:
+    friend class PendingReliableBytes;
+    // The 1 MiB connection allocator also holds channel tables, receive blocks and packet buffers.
+    static constexpr size_t Limit = 128 * 1024;
+    size_t bytes_ = 0;
+};
+
+class PendingReliableBytes {
+public:
+    ~PendingReliableBytes() {
+        if (budget_) budget_->bytes_ -= size_;
+    }
+
+private:
+    friend class ReliableSendBudget;
+    void Charge(ReliableSendBudget &budget, size_t size) {
+        budget_ = &budget;
+        size_ = size;
+        budget.bytes_ += size;
+    }
+
+    ReliableSendBudget *budget_ = nullptr;
+    size_t size_ = 0;
+};
+
+struct PayloadMessage : yojimbo::Message, PendingReliableBytes {
     std::vector<uint8_t> bytes;
     template <typename Stream> bool Serialize(Stream &stream) {
         uint32_t size = static_cast<uint32_t>(bytes.size());
@@ -26,8 +63,22 @@ struct PayloadMessage : yojimbo::Message {
     }
     YOJIMBO_VIRTUAL_SERIALIZE_FUNCTIONS()
 };
-struct PayloadBlockMessage : yojimbo::BlockMessage {};
+struct PayloadBlockMessage : yojimbo::BlockMessage, PendingReliableBytes {};
 enum { PayloadMessageType, PayloadBlockMessageType, PayloadMessageCount };
+template <typename Create, typename Send>
+ReliableSendBudget::Result ReliableSendBudget::Submit(size_t size, Create create, Send send) {
+    if (size > Limit - bytes_) return Result::Busy;
+    auto *message = create();
+    if (!message) return Result::Error;
+    // The queue releases the message after its ACKs or on connection teardown.
+    PendingReliableBytes &charge = message->GetType() == PayloadBlockMessageType
+        ? static_cast<PendingReliableBytes &>(*static_cast<PayloadBlockMessage *>(message))
+        : static_cast<PendingReliableBytes &>(*static_cast<PayloadMessage *>(message));
+    charge.Charge(*this, size);
+    send(message);
+    return Result::Sent;
+}
+
 YOJIMBO_MESSAGE_FACTORY_START(PayloadFactory, PayloadMessageCount);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadBlockMessageType, PayloadBlockMessage);
@@ -64,7 +115,10 @@ inline yojimbo::Message *CreatePayload(yojimbo::Client &client, int channel, con
         return message;
     }
     auto *message = static_cast<PayloadMessage *>(client.CreateMessage(PayloadMessageType));
-    if (message && size) message->bytes.assign(data, data + size);
+    if (message && size) {
+        try { message->bytes.assign(data, data + size); }
+        catch (...) { client.ReleaseMessage(message); throw; }
+    }
     return message;
 }
 inline yojimbo::Message *CreatePayload(yojimbo::Server &server, int client, int channel, const uint8_t *data, size_t size) {
@@ -88,7 +142,9 @@ public:
     static constexpr size_t MaxQueuedPackets = 1024;
     static constexpr size_t MaxDatagramBytes = yojimbo::MaxAdapterPacketBytes;
     using Send = std::function<void(const yojimbo::Address &, const uint8_t *, int)>;
-    explicit Adapter(Send send) : send_(std::move(send)) {}
+    using Disconnect = std::function<void(int)>;
+    explicit Adapter(Send send, Disconnect disconnect = {})
+        : send_(std::move(send)), disconnect_(std::move(disconnect)) {}
     yojimbo::MessageFactory *CreateMessageFactory(yojimbo::Allocator &a) override {
         return YOJIMBO_NEW(a, PayloadFactory, a);
     }
@@ -115,9 +171,12 @@ public:
     size_t PeakQueueDepth() const { return peak_queue_depth_; }
     uint64_t ConnectedEvents() const { return connected_events_; }
     void OnServerClientConnected(int) override { ++connected_events_; }
+    void OnServerClientDisconnected(int client) override {
+        if (disconnect_) disconnect_(client);
+    }
 private:
     struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };
-    Send send_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
+    Send send_; Disconnect disconnect_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
 };
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;

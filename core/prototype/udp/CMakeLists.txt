@@ -108,7 +108,7 @@ target_compile_definitions(udp_yjmb_server PRIVATE ZLINK_UDP_PEER_SERVER=1)
 target_link_libraries(udp_yjmb_server PRIVATE yojimbo)
 add_executable(udp_yjmb_client tests/interop_peer.cpp)
 target_compile_definitions(udp_yjmb_client PRIVATE ZLINK_UDP_PEER_CLIENT=1)
-target_link_libraries(udp_yjmb_client PRIVATE yojimbo)
+target_link_libraries(udp_yjmb_client PRIVATE zlink_udp_client)
 enable_testing()
 add_test(NAME udp_crypto_${ZLINK_UDP_CRYPTO} COMMAND udp_crypto_tests)
 if(TARGET udp_crypto_openssl_tests)
@@ -145,6 +145,10 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
             "${CMAKE_CURRENT_BINARY_DIR}/cross/sodium/udp_yjmb_client")
     # Measured at 172.7s; 180s left only 7s of headroom.
     set_tests_properties(udp_low_bandwidth_liveness_window1_sequential PROPERTIES TIMEOUT 300 FIXTURES_REQUIRED udp_cross_binaries)
+    add_test(NAME udp_low_bandwidth_reliable_send_budget
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
+            "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --send-budget)
+    set_tests_properties(udp_low_bandwidth_reliable_send_budget PROPERTIES TIMEOUT 105)
     add_test(NAME udp_auth_security
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth.py"
             "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>"
