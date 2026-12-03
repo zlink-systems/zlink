@@ -64,9 +64,9 @@ jobs:
             echo '```'
             nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u
             echo '```'
-            echo "### size (text/data/bss per archive total)"
+            echo "### size (Mach-O __TEXT/__DATA sums over archive members)"
             echo '```'
-            size -t "$A" 2>/dev/null | tail -n 1
+            size "$A" 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {t+=$1; d+=$2} END {print "__TEXT=" t " __DATA=" d " (sum over archive members, bytes)"}' || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           SYMS=$(nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u)
