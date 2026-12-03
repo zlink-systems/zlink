@@ -6830,6 +6830,7 @@ public sealed partial class EntrySpotActorDispatchTests
             includeActorFactory: false,
             userSpotType: typeof(EmptyUserSpot),
             defaultRequestTimeout: TimeSpan.FromMilliseconds(250),
+            joinTimeProvider: new ControllableTimeProvider(),
             locationStoreWrapper: store =>
             {
                 authorityStore = new ZLinkProviderLocationRepository(store);

@@ -282,7 +282,7 @@ internal sealed class ZLinkSpotNodeCatalog(
 
         var deadline =
             absoluteDeadline
-            ?? DateTimeOffset.UtcNow
+            ?? frameworkRegistration.TimeProvider.GetUtcNow()
                 + units
                     .Select(static unit => unit.Activation.DefaultRequestTimeout)
                     .DefaultIfEmpty(TimeSpan.FromSeconds(30))
