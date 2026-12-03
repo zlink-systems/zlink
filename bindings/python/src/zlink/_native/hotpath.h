@@ -22,6 +22,7 @@
     X(_RequestEntry) \
     X(_SendEntry) \
     X(_abandon) \
+    X(_as_bytes_view) \
     X(_attempt_send) \
     X(_capture_writable) \
     X(_captured) \
@@ -52,6 +53,7 @@
     X(_socket) \
     X(_state_changed) \
     X(_submit_parts) \
+    X(_submit_send) \
     X(_thread_id) \
     X(_topic) \
     X(_topic_raw) \
@@ -168,6 +170,42 @@ static Py_ssize_t payload_part_count (PyObject *payload, int sequence)
     return count;
 }
 
+static int init_copied_part (zlink_msg_t *part, const char *data,
+                             size_t size, int *err)
+{
+    int rc = zlink_msg_init_size (part, size);
+    if (rc != ZLINK_CONFIG_OK)
+        *err = zlink_errno ();
+    else if (size)
+        memcpy (zlink_msg_data (part), data, size);
+    return rc;
+}
+
+static void set_part_config_error (int rc, int err)
+{
+    PyObject *module = PyImport_ImportModule ("zlink.contracts.errors.errors");
+    PyObject *type = module ? PyObject_GetAttr (module, hp_ConfigError) : NULL;
+    Py_XDECREF (module);
+    PyObject *error = type ? PyObject_CallFunction (type, "ii", rc, err) : NULL;
+    Py_XDECREF (type);
+    if (error) {
+        PyErr_SetObject ((PyObject *) Py_TYPE (error), error);
+        Py_DECREF (error);
+    }
+}
+
+static PyObject *part_bytes_view (PyObject *part, PyObject *as_view)
+{
+    if (as_view)
+        return PyObject_CallOneArg (as_view, part);
+    PyObject *module = PyImport_ImportModule ("zlink._runtime.handles.native_support");
+    if (!module)
+        return NULL;
+    PyObject *view = PyObject_CallMethodObjArgs (module, hp__as_bytes_view, part, NULL);
+    Py_DECREF (module);
+    return view;
+}
+
 /* Initialize the caller's slot, or return a separately owned ctypes slot for
  * a submission whose parts must survive this native call. */
 static int materialize_part (PyObject *part, PyObject *storage_type,
@@ -175,10 +213,20 @@ static int materialize_part (PyObject *part, PyObject *storage_type,
                              PyObject *as_view, zlink_msg_t *destination,
                              PyObject **result)
 {
+    if (destination && PyBytes_CheckExact (part)) {
+        int err = 0;
+        int rc = init_copied_part (destination, PyBytes_AS_STRING (part),
+                                   PyBytes_GET_SIZE (part), &err);
+        if (rc == ZLINK_CONFIG_OK)
+            return 0;
+        set_part_config_error (rc, err);
+        return -1;
+    }
+
     PyObject *storage = NULL;
     Py_buffer dst;
-    const int clone = PyObject_TypeCheck (part, (PyTypeObject *) message_type);
-    if (PyObject_TypeCheck (part, (PyTypeObject *) received_type)) {
+    const int clone = message_type && PyObject_TypeCheck (part, (PyTypeObject *) message_type);
+    if (received_type && PyObject_TypeCheck (part, (PyTypeObject *) received_type)) {
         storage = hot_call (part, hp__clone_native_for_send, NULL);
         if (!storage)
             return -1;
@@ -213,7 +261,7 @@ static int materialize_part (PyObject *part, PyObject *storage_type,
 
     PyObject *source = clone ? PyObject_GetAttr (part, hp__msg)
       : (PyBytes_CheckExact (part) || PyByteArray_CheckExact (part)
-           ? Py_NewRef (part) : PyObject_CallFunctionObjArgs (as_view, part, NULL));
+           ? Py_NewRef (part) : part_bytes_view (part, as_view));
     if (!source)
         return -1;
     if (!destination) {
@@ -235,28 +283,14 @@ static int materialize_part (PyObject *part, PyObject *storage_type,
     }
     int err = 0;
     int rc = clone ? init_cloned_message (destination, (zlink_msg_t *) src.buf, &err)
-                   : (int) zlink_msg_init_size (destination, src.len);
-    if (!clone) {
-        if (rc != 0)
-            err = zlink_errno ();
-        else if (src.len)
-            memcpy (zlink_msg_data (destination), src.buf, src.len);
-    }
+                   : init_copied_part (destination, src.buf, src.len, &err);
     PyBuffer_Release (&src);
     if (storage)
         PyBuffer_Release (&dst);
     Py_DECREF (source);
     if (rc != 0) {
         Py_XDECREF (storage);
-        PyObject *module = PyImport_ImportModule ("zlink.contracts.errors.errors");
-        PyObject *type = module ? PyObject_GetAttr (module, hp_ConfigError) : NULL;
-        Py_XDECREF (module);
-        PyObject *error = type ? PyObject_CallFunction (type, "ii", rc, err) : NULL;
-        Py_XDECREF (type);
-        if (error) {
-            PyErr_SetObject ((PyObject *) Py_TYPE (error), error);
-            Py_DECREF (error);
-        }
+        set_part_config_error (rc, err);
         return -1;
     }
     if (result)
@@ -436,25 +470,19 @@ fail:;
     return NULL;
 }
 
-static PyObject *py_submit_payload_sync (PyObject *self, PyObject *args)
+static int submit_payload_parts (unsigned long long handle, PyObject *target,
+                                 PyObject *payload, int sequence, Py_ssize_t count,
+                                 PyObject *message_type, PyObject *received_type,
+                                 PyObject *as_view, int *rc, int *err)
 {
-    unsigned long long handle;
-    PyObject *target, *payload, *message_type, *received_type, *as_view;
-    (void) self;
-    if (!PyArg_ParseTuple (args, "KOOOOO", &handle, &target, &payload,
-                          &message_type, &received_type, &as_view))
-        return NULL;
-    int sequence = PyList_Check (payload) || PyTuple_Check (payload);
-    Py_ssize_t count = payload_part_count (payload, sequence);
-    if (count < 0)
-        return NULL;
-
     zlink_msg_t inline_parts[SUBMIT_INLINE_PARTS];
     zlink_msg_t *parts = count <= SUBMIT_INLINE_PARTS ? inline_parts
       : PyMem_New (zlink_msg_t, count);
-    if (!parts)
-        return PyErr_NoMemory ();
-    PyObject *result = NULL;
+    if (!parts) {
+        PyErr_NoMemory ();
+        return -1;
+    }
+    int result = -1;
     Py_ssize_t initialized = 0;
     for (; initialized < count; ++initialized) {
         PyObject *part = sequence
@@ -467,20 +495,237 @@ static PyObject *py_submit_payload_sync (PyObject *self, PyObject *args)
     zlink_routing_id_t rid;
     if (target != Py_None && parse_submit_target (target, &rid) != 0)
         goto done;
-    int err;
-    int rc = submit_native_parts ((void *) (uintptr_t) handle,
-                                  target == Py_None ? NULL : &rid, parts,
-                                  (size_t) count, ZLINK_SEND_FLAGS_NONE, NULL, NULL,
-                                  0, 0, 0, 0, NULL, &err);
+    *rc = submit_native_parts ((void *) (uintptr_t) handle,
+                               target == Py_None ? NULL : &rid, parts,
+                               (size_t) count, ZLINK_SEND_FLAGS_NONE, NULL, NULL,
+                               0, 0, 0, 0, NULL, err);
     /* The Core terminal consumes the entire input array on every result. */
     initialized = 0;
-    result = Py_BuildValue ("ii", rc, err);
+    result = 0;
 done:
     if (initialized > 0)
         zlink_multipart_close (parts, (size_t) initialized);
     if (parts != inline_parts)
         PyMem_Free (parts);
     return result;
+}
+
+static PyObject *py_submit_payload_sync (PyObject *self, PyObject *args)
+{
+    unsigned long long handle;
+    PyObject *target, *payload, *message_type, *received_type, *as_view;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "KOOOOO", &handle, &target, &payload,
+                          &message_type, &received_type, &as_view))
+        return NULL;
+    int sequence = PyList_Check (payload) || PyTuple_Check (payload);
+    Py_ssize_t count = payload_part_count (payload, sequence);
+    int rc, err;
+    if (count < 0 || submit_payload_parts (handle, target, payload, sequence, count,
+                                            message_type, received_type, as_view, &rc, &err) < 0)
+        return NULL;
+    return Py_BuildValue ("ii", rc, err);
+}
+
+typedef struct managed_send_op_t
+{
+    PyObject_HEAD
+    PyObject *socket;
+    PyObject *payload;
+    PyObject *parts;
+    int submitted;
+} managed_send_op_t;
+
+static int managed_send_op_traverse (managed_send_op_t *op, visitproc visit, void *arg)
+{
+    Py_VISIT (op->socket);
+    Py_VISIT (op->payload);
+    Py_VISIT (op->parts);
+    return 0;
+}
+
+static int managed_send_op_clear (managed_send_op_t *op)
+{
+    Py_CLEAR (op->socket);
+    Py_CLEAR (op->payload);
+    Py_CLEAR (op->parts);
+    return 0;
+}
+
+static void managed_send_op_dealloc (managed_send_op_t *op)
+{
+    PyObject_GC_UnTrack (op);
+    managed_send_op_clear (op);
+    PyObject_GC_Del (op);
+}
+
+static int managed_send_op_check_open (managed_send_op_t *op)
+{
+    if (op->submitted)
+        return raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, 0);
+    return 0;
+}
+
+static PyObject *managed_send_op_add (managed_send_op_t *op, PyObject *payload,
+                                      PyObject *batch)
+{
+    if (managed_send_op_check_open (op) < 0)
+        return NULL;
+    if (!op->parts && !op->payload) {
+        Py_XINCREF (payload);
+        Py_XINCREF (batch);
+        op->payload = payload;
+        op->parts = batch;
+        return Py_NewRef ((PyObject *) op);
+    }
+
+    /* Keep messages() in tuple storage even for zero or one added part. */
+    Py_ssize_t prior = op->parts ? PyTuple_GET_SIZE (op->parts) : 1;
+    Py_ssize_t added = batch ? PyTuple_GET_SIZE (batch) : 1;
+    if (!op->parts || added) {
+        if (added > PY_SSIZE_T_MAX - prior)
+            return PyErr_NoMemory ();
+        PyObject *parts = PyTuple_New (prior + added);
+        if (!parts)
+            return NULL;
+        for (Py_ssize_t i = 0; i < prior; ++i) {
+            PyObject *part = op->parts ? PyTuple_GET_ITEM (op->parts, i) : op->payload;
+            PyTuple_SET_ITEM (parts, i, Py_NewRef (part));
+        }
+        for (Py_ssize_t i = 0; i < added; ++i) {
+            PyObject *part = batch ? PyTuple_GET_ITEM (batch, i) : payload;
+            PyTuple_SET_ITEM (parts, prior + i, Py_NewRef (part));
+        }
+        Py_XSETREF (op->parts, parts);
+        Py_CLEAR (op->payload);
+    }
+    return Py_NewRef ((PyObject *) op);
+}
+
+static PyObject *managed_send_op_message (managed_send_op_t *op,
+                                          PyObject *const *args, Py_ssize_t nargs,
+                                          PyObject *kwnames)
+{
+    /* The positional case receives the payload directly through vectorcall. */
+    if (nargs == 1 && (!kwnames || PyTuple_GET_SIZE (kwnames) == 0))
+        return managed_send_op_add (op, args[0], NULL);
+    if (nargs == 0 && kwnames && PyTuple_GET_SIZE (kwnames) == 1
+        && PyUnicode_CompareWithASCIIString (PyTuple_GET_ITEM (kwnames, 0), "payload") == 0)
+        return managed_send_op_add (op, args[0], NULL);
+    PyErr_SetString (PyExc_TypeError, "message() requires one payload argument");
+    return NULL;
+}
+
+static PyObject *managed_send_op_messages (managed_send_op_t *op, PyObject *args)
+{
+    return managed_send_op_add (op, NULL, args);
+}
+
+static PyObject *managed_send_op_submit_buffers (managed_send_op_t *op,
+                                                 PyObject *payload, Py_ssize_t count)
+{
+    PyObject *handle_obj = PyObject_GetAttr (op->socket, hp__handle);
+    if (!handle_obj)
+        return NULL;
+    if (!PyLong_Check (handle_obj)) {
+        PyErr_Format (PyExc_TypeError, "argument 1 must be int, not %.50s",
+                      Py_TYPE (handle_obj)->tp_name);
+        Py_DECREF (handle_obj);
+        return NULL;
+    }
+    unsigned long long handle = PyLong_AsUnsignedLongLongMask (handle_obj);
+    Py_DECREF (handle_obj);
+
+    int rc, err;
+    if (submit_payload_parts (handle, Py_None, payload, count > 1, count,
+                              NULL, NULL, NULL, &rc, &err) < 0)
+        return NULL;
+    if (rc == ZLINK_SUBMIT_OK)
+        Py_RETURN_NONE;
+    raise_submit_error (rc, err);
+    return NULL;
+}
+
+static int managed_send_op_has_buffers (PyObject *payload, Py_ssize_t count)
+{
+    /* A single list or tuple keeps its legacy interpretation in the owner. */
+    if (count == 1)
+        return PyObject_CheckBuffer (payload) && !PyList_Check (payload)
+          && !PyTuple_Check (payload);
+    /* Select the owner before acquiring any buffer or invoking conversion. */
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        if (!PyObject_CheckBuffer (PyTuple_GET_ITEM (payload, i)))
+            return 0;
+    }
+    return 1;
+}
+
+static PyObject *managed_send_op_submit (managed_send_op_t *op, int synchronous)
+{
+    if (managed_send_op_check_open (op) < 0)
+        return NULL;
+    Py_ssize_t count = op->parts ? PyTuple_GET_SIZE (op->parts) : (op->payload != NULL);
+    if (count == 0)
+        return raise_submit_error (ZLINK_SUBMIT_INVALID_ARGUMENT, 0), NULL;
+    op->submitted = 1;
+
+    PyObject *payload = op->payload;
+    if (op->parts)
+        payload = count == 1
+          ? PyTuple_GET_ITEM (op->parts, 0) : op->parts;
+    if (synchronous && managed_send_op_has_buffers (payload, count))
+        return managed_send_op_submit_buffers (op, payload, count);
+    return PyObject_CallMethodObjArgs (op->socket, hp__submit_send, payload,
+                                       synchronous ? Py_True : Py_False, NULL);
+}
+
+static PyObject *managed_send_op_submit_async (managed_send_op_t *op,
+                                               PyObject *Py_UNUSED (ignored))
+{
+    return managed_send_op_submit (op, 0);
+}
+
+static PyObject *managed_send_op_submit_sync (managed_send_op_t *op,
+                                              PyObject *Py_UNUSED (ignored))
+{
+    return managed_send_op_submit (op, 1);
+}
+
+static PyMethodDef managed_send_op_methods[] = {
+  {"message", (PyCFunction) (void (*)(void)) managed_send_op_message,
+   METH_FASTCALL | METH_KEYWORDS, "message($self, /, payload)\n--\n\nAdd one payload part."},
+  {"messages", (PyCFunction) managed_send_op_messages, METH_VARARGS,
+   "messages($self, /, *payloads)\n--\n\nAdd payload parts in order."},
+  {"submit", (PyCFunction) managed_send_op_submit_async, METH_NOARGS,
+   "submit($self, /)\n--\n\nSubmit and return the admission stage."},
+  {"submit_sync", (PyCFunction) managed_send_op_submit_sync, METH_NOARGS,
+   "submit_sync($self, /)\n--\n\nSubmit and wait for admission."},
+  {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject managed_send_op_type = {
+  PyVarObject_HEAD_INIT (NULL, 0)
+  .tp_name = "zlink._native._zlink_native.ManagedSendOp",
+  .tp_basicsize = sizeof (managed_send_op_t),
+  .tp_dealloc = (destructor) managed_send_op_dealloc,
+  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+  .tp_traverse = (traverseproc) managed_send_op_traverse,
+  .tp_clear = (inquiry) managed_send_op_clear,
+  .tp_methods = managed_send_op_methods,
+};
+
+static PyObject *py_managed_send_op (PyObject *self, PyObject *socket)
+{
+    (void) self;
+    managed_send_op_t *op = PyObject_GC_New (managed_send_op_t, &managed_send_op_type);
+    if (!op)
+        return NULL;
+    op->socket = Py_NewRef (socket);
+    op->payload = NULL;
+    op->parts = NULL;
+    op->submitted = 0;
+    PyObject_GC_Track (op);
+    return (PyObject *) op;
 }
 
 static PyObject *build_received_parts (PyObject *owner, PyTypeObject *type)

@@ -411,6 +411,9 @@ class _CompletionSocket:
             owner.finish_shutdown()
 
 
+_pair_send_op = getattr(_native_extension, "managed_send_op", _ManagedSendOp)
+
+
 class PairSocket(_CompletionSocket, _EndpointSocket, _MessageSocket):
     _socket_type_value = SocketType.PAIR
 
@@ -419,7 +422,13 @@ class PairSocket(_CompletionSocket, _EndpointSocket, _MessageSocket):
         self._init_completion_socket()
 
     def send(self):
-        return _ManagedSendOp(self)
+        return _pair_send_op(self)
+
+    def _submit_send(self, payload, synchronous):
+        if synchronous:
+            return self._completion_owner.submit_send_sync(None, payload)
+        result, admitted = self._completion_owner.submit_send(None, payload)
+        return SendSubmission(result, admitted)
 
 
 class DealerSocket(
