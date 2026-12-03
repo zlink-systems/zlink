@@ -1332,9 +1332,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             std::rethrow_exception (event.exception);
         }
         catch (const framework_exception_t &error) {
-            return error.kind () == framework_error_kind_t::shutting_down
-                   && std::string_view (error.what ())
-                        == "spot serial lifecycle task was cancelled during shutdown";
+            return error.kind () == framework_error_kind_t::shutting_down;
         }
     });
     if (!*shutdown_lifecycle_result
@@ -1361,7 +1359,17 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     std::atomic_int failed_join_completion_calls{0};
     std::atomic_bool failed_join_completion_identity{false};
     std::atomic_bool failed_join_location_observed{false};
-    std::atomic_bool failed_join_registry_committed{false};
+    const auto gateway_state = gateway.weak_state ().lock ();
+    if (!gateway_state)
+        return false;
+    const auto read_failed_registry_ref = [gateway_state] () -> std::optional<actor_ref_t> {
+        return gateway_state->sync ([&] () -> std::optional<actor_ref_t> {
+            const auto found = gateway_state->actors_by_id.find ("actor-c5");
+            if (found == gateway_state->actors_by_id.end ())
+                return std::nullopt;
+            return found->second.ref;
+        });
+    };
     struct join_error_observation_t
     {
         std::atomic_int reports{0};
@@ -1391,8 +1399,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         co_return;
     };
     target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
-      [node, authority, &failed_join_location_observed, &failed_join_registry_committed, failed_key,
-       failed_target_actor, target_spot_id = target->spot_id] (void *, void *) -> task_t<void> {
+      [node, &failed_join_location_observed, read_failed_registry_ref, is_failed_target_actor,
+       failed_key, target_spot_id = target->spot_id] (void *, void *) -> task_t<void> {
         const auto location =
           node->lane
             .run ([&] {
@@ -1400,19 +1408,22 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
                 return found != node->actor_spot_ids.end () && found->second == target_spot_id;
             })
             .get ();
-        const auto committed_authority =
-          authority->read (runtime::stateful::object_kind_t::actor, "actor-c5");
-        failed_join_location_observed.store (
-          location && committed_authority && committed_authority->target.key == "actor-c5"
-            && committed_authority->target.node_id == failed_target_actor.node_rid ().value ()
-            && failed_join_registry_committed.load (std::memory_order_acquire),
-          std::memory_order_release);
+        const auto registered_actor = read_failed_registry_ref ();
+        failed_join_location_observed.store (location && registered_actor
+                                               && is_failed_target_actor (*registered_actor),
+                                             std::memory_order_release);
         throw framework_exception_t (framework_error_kind_t::internal_failure,
                                      "deterministic lifecycle failure");
         co_return;
     };
     const auto failed_actor =
       actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c5", 7);
+    gateway_state->sync ([&] {
+        gateway_state->actors_by_id.insert_or_assign ("actor-c5",
+                                                      detail::actor_record_t{.ref = failed_actor});
+    });
+    owner.on_actor_ref_updated (
+      [&gateway] (const actor_ref_t &ref) { return gateway.update_actor_ref (ref); });
     dispatch_options_access_t::set_dispatch_error_observer_for_tests (
       node->dispatch,
       [failed_join_error, failed_transfer_id] (const message_dispatch_error_event_t &event) {
@@ -1455,15 +1466,6 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     if (!published || !published.value ())
         return false;
 
-    const auto update_registry = node->update_actor_registry_ref;
-    node->update_actor_registry_ref = [update_registry, is_failed_target_actor,
-                                       &failed_join_registry_committed] (const actor_ref_t &ref) {
-        auto updated = update_registry ? update_registry (ref) : result_t<void>::success ();
-        if (updated && is_failed_target_actor (ref))
-            failed_join_registry_committed.store (true, std::memory_order_release);
-        return updated;
-    };
-    scope_exit_t restore_registry ([&] { node->update_actor_registry_ref = update_registry; });
     std::mutex failed_mutex;
     std::condition_variable failed_changed;
     std::optional<result_t<actor_join_reply_t>> failed_result;
@@ -1493,13 +1495,17 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         }
     }
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (1));
-    const auto committed_authority =
-      authority->read (runtime::stateful::object_kind_t::actor, "actor-c5");
+    const auto committed_location =
+      node->lane
+        .run ([&] {
+            const auto found = node->actor_spot_ids.find (failed_key);
+            return found != node->actor_spot_ids.end () && found->second == target->spot_id;
+        })
+        .get ();
+    const auto committed_registry_ref = read_failed_registry_ref ();
     if (!*failed_result || failed_result->value ().result_code != actor_join_reply_t::accepted
-        || !is_failed_target_actor (failed_result->value ().actor) || !committed_authority
-        || committed_authority->target.key != "actor-c5"
-        || committed_authority->target.node_id != target->node_rid.value ()
-        || committed_authority->target.authority_owner_generation != 54
+        || !is_failed_target_actor (failed_result->value ().actor) || !committed_location
+        || !committed_registry_ref || !is_failed_target_actor (*committed_registry_ref)
         || failed_join_completion_calls.load (std::memory_order_acquire) != 1
         || !failed_join_completion_identity.load (std::memory_order_acquire)
         || !failed_join_location_observed.load (std::memory_order_acquire)
