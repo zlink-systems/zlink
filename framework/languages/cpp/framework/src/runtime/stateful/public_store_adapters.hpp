@@ -3,6 +3,7 @@
 
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/aggregate_authority_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 
 #include "runtime/stateful/maintenance_runtime.hpp"
@@ -255,10 +256,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     task_t<std::optional<std::string>>
     begin_source_capture (const std::vector<object_ref_t> &participants,
                           const relocation_authority_fence_t &fence,
-                          const std::string &target_node_id,
-                          std::uint64_t target_node_generation,
-                          std::uint64_t application_version,
-                          const std::optional<actor_relocation_spot_t> &target_spot = {}) override
+                          std::uint64_t application_version) override
     {
         try {
             const auto &primary = relocation_primary (participants);
@@ -287,17 +285,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                             fence.source_node_generation, &participant == &primary))
                     co_return std::optional<std::string>{};
                 if (!standalone_actor) {
-                    auto payload = target_authority_payload (
-                      participant.kind, *snapshot,
-                      {participant.mesh_name, node_rid_t::from_string (target_node_id),
-                       target_node_generation, fence.target_owner},
-                      target_spot);
-                    if (!payload)
-                        co_return std::optional<std::string>{};
+                    authority_snapshot_t sealed;
+                    sealed.payload = snapshot->payload;
+                    if (participant.kind == object_kind_t::instance_spot)
+                        authority_relocation_payload_codec_t::project_application_payload (sealed);
                     inventory.push_back ({key,
                                           snapshot->store_version,
                                           authority_generation_transition_t::new_owner,
-                                          std::move (*payload),
+                                          std::move (sealed.payload),
                                           {}});
                 }
                 if (&participant == &primary)
@@ -682,7 +677,6 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                               const object_creation_target_t &target,
                               const std::optional<actor_relocation_spot_t> &target_spot)
     {
-        const auto owner_lease = static_cast<std::uint64_t> (target.owner.lease_generation);
         if (kind == object_kind_t::actor) {
             auto payload = runtime::decode_direct_actor_authority_payload (source.payload);
             if (!payload)
@@ -693,21 +687,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 payload->current_spot_generation = target_spot->generation;
                 payload->current_spot_kind = target_spot->kind;
             }
-            payload->owner_id = target.owner.owner_id;
-            payload->owner_lease_generation = owner_lease;
-            payload->mesh_name = target.mesh_name;
-            payload->node_rid = target.node_rid;
-            payload->node_generation = target.node_lifecycle_generation;
+            set_authority_owner_location (*payload, target);
             return runtime::encode_actor_authority_payload (*payload);
         }
         if (kind == object_kind_t::user_spot) {
             auto payload = runtime::decode_direct_user_spot_authority_payload (source.payload);
             if (!payload)
                 return std::nullopt;
-            payload->owner_id = target.owner.owner_id;
-            payload->owner_lease_generation = owner_lease;
-            payload->node_rid = target.node_rid;
-            payload->node_generation = target.node_lifecycle_generation;
+            set_authority_owner_location (*payload, target);
             return runtime::encode_user_spot_authority_payload (*payload);
         }
         if (kind == object_kind_t::instance_spot) {
@@ -717,10 +704,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             if (!payload || payload->state != runtime::instance_spot_authority_state_t::ready
                 || payload->activation_recovery)
                 return std::nullopt;
-            payload->owner_id = target.owner.owner_id;
-            payload->owner_lease_generation = owner_lease;
-            payload->node_rid = target.node_rid;
-            payload->node_generation = target.node_lifecycle_generation;
+            set_authority_owner_location (*payload, target);
             return runtime::encode_instance_spot_authority_payload (*payload);
         }
         return std::nullopt;
@@ -1240,9 +1224,7 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
                 {}};
     }
 
-    /* The committed aggregate record identifies the move: a row that holds
-     * exactly the payload this aggregate prepared was written by its commit.
-     * The result carries each committed target placement and owner. */
+    /* Check the committed participant against the projection of its sealed bytes. */
     aggregate_publish_result_t commit (aggregate_relocation_fence_t fence) override
     {
         if (fence.value == 0 || fence.durable_fence.aggregate_generation == 0)
@@ -1270,7 +1252,11 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
             const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
             const auto key =
               runtime::authority_key_codec_detail::decode_authority_key (participant.key.value);
-            if (!snapshot || !key || snapshot->payload != participant.authority_payload)
+            if (!snapshot || !key
+                || snapshot->payload
+                     != project_aggregate_authority_payload (participant.authority_payload,
+                                                             snapshot->allocation.object_kind,
+                                                             snapshot->allocation.target))
                 return {};
             authority_relocation_reference_t placement;
             placement.target = {key->kind == 'a' ? object_kind_t::actor : object_kind_t::user_spot,

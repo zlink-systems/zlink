@@ -63,6 +63,46 @@ TEST (AuthorityAggregateRelocation, StandaloneActorInventoryMatchesAggregateStor
                expected.at ("digestSha256").get<std::string> ());
 }
 
+TEST (AuthorityAggregateRelocation, OwnerLocationProjectionMatchesAggregateStorageGolden)
+{
+    const auto fixture = storage_golden ();
+    const auto &vector = fixture.at ("aggregateOwnerLocationCommit");
+    const auto &input = vector.at ("input");
+    const auto &expected = vector.at ("expected");
+    const auto &route = input.at ("target");
+    const auto routing_id =
+      zlink::routing_id_t::from_hex (route.at ("routingIdHex").get<std::string> ());
+    const object_creation_target_t target{
+      route.at ("meshName").get<std::string> (),
+      node_rid_t::from_string (routing_id.to_string ()),
+      std::stoull (route.at ("nodeGeneration").get<std::string> ()),
+      {route.at ("ownerId").get<std::string> (),
+       std::stoll (route.at ("ownerLeaseGeneration").get<std::string> ())}};
+    std::vector<aggregate_participant_t> inventory;
+    for (std::size_t i = 0; i < expected.at ("participants").size (); ++i) {
+        const auto &participant = input.at ("participants").at (i);
+        const auto &entry = expected.at ("participants").at (i);
+        auto payload = zlink::framework::tests::from_hex (
+          entry.at ("sealAuthorityPayloadHex").get<std::string> ());
+        const auto key = participant.at ("authorityKey").get<std::string> ();
+        const auto kind = key.starts_with ("zla1:a:") ? placement_object_kind_t::actor
+                                                      : placement_object_kind_t::user_spot;
+        EXPECT_EQ (aggregate_inventory::digest_hex (payload),
+                   entry.at ("authorityPayloadSha256").get<std::string> ());
+        EXPECT_EQ (project_aggregate_authority_payload (payload, kind, target),
+                   zlink::framework::tests::from_hex (
+                     entry.at ("commitAuthorityPayloadHex").get<std::string> ()));
+        inventory.push_back ({{key},
+                              participant.at ("expectedStoreVersion").get<std::string> (),
+                              authority_generation_transition_t::new_owner,
+                              std::move (payload),
+                              {}});
+    }
+    EXPECT_EQ (
+      aggregate_inventory::build_tree (inventory).root.at ("digestSha256").get<std::string> (),
+      expected.at ("digestSha256").get<std::string> ());
+}
+
 TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
 {
     const auto golden = storage_golden ();
@@ -1039,7 +1079,7 @@ TEST_F (SpotWideAuthorityRelocation, FailedPreparingWriteCancellationRemovesInve
     const std::vector<object_ref_t> participants{actor, spot};
     const auto fence = relocation_authority_fence_t::from_prepare (spot, prepare);
     const auto preparing =
-      failing_authority->begin_source_capture (participants, fence, "t", 4, 1).result ().value ();
+      failing_authority->begin_source_capture (participants, fence, 1).result ().value ();
     ASSERT_FALSE (preparing);
 
     const auto id =

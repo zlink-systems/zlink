@@ -116,8 +116,7 @@ class SingletonSpotInventory : public ::testing::Test
 
     bool capture ()
     {
-        const auto version =
-          authority.begin_source_capture ({source}, fence, "target", 3, 1).result ().value ();
+        const auto version = authority.begin_source_capture ({source}, fence, 1).result ().value ();
         return version && authority.capture_source (source, *version).result ().value ();
     }
 

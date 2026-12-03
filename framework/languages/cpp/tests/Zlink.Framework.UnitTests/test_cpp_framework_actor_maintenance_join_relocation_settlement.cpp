@@ -254,13 +254,9 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     fw::task_t<std::optional<std::string>>
     begin_source_capture (const std::vector<object> &participants,
                           const fence &value,
-                          const std::string &target_node_id,
-                          std::uint64_t target_node_generation,
-                          std::uint64_t application_version,
-                          const std::optional<actor_spot> &spot) override
+                          std::uint64_t application_version) override
     {
-        return _inner.begin_source_capture (participants, value, target_node_id,
-                                            target_node_generation, application_version, spot);
+        return _inner.begin_source_capture (participants, value, application_version);
     }
     fw::task_t<void> verify_actor_target_inventory (
       const object &source, const fw::runtime::protocol::relocation_prepare_t &prepare) override

@@ -687,7 +687,6 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         return;
 
     const auto source_rid = zlink::routing_id_t::from (from.node_routing_id).to_string ();
-    const auto target_rid = zlink::routing_id_t::from (to.node_routing_id).to_string ();
     fw::object_reserve_request_t creation;
     creation.key = {spot_kind, "room"};
     creation.intent.stable_type = "Room";
@@ -780,7 +779,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
     const auto preparing = await_task (authority->begin_source_capture (
       {source_spot}, stateful::relocation_authority_fence_t::from_prepare (source_spot, prepare),
-      target_rid, to.lifecycle_generation, 1));
+      1));
     test.require (preparing && await_task (authority->capture_source (source_spot, *preparing)),
                   "the Location Store must record source capture before Restore");
     auto ready =

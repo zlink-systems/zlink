@@ -248,15 +248,10 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         task_t<std::optional<std::string>>
         begin_source_capture (const std::vector<stateful::object_ref_t> &participants,
                               const stateful::relocation_authority_fence_t &fence,
-                              const std::string &target_node_id,
-                              std::uint64_t target_node_generation,
-                              std::uint64_t application_version,
-                              const std::optional<stateful::actor_relocation_spot_t> &spot) override
+                              std::uint64_t application_version) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
-            return delegate.begin_source_capture (participants, fence, target_node_id,
-                                                  target_node_generation, application_version,
-                                                  spot);
+            return delegate.begin_source_capture (participants, fence, application_version);
         }
         task_t<bool> capture_source (const stateful::object_ref_t &primary,
                                      const std::string &preparing_version) override

@@ -5,6 +5,7 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/aggregate_commit_payload.hpp"
+#include "runtime/locations/aggregate_authority_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -2357,15 +2358,18 @@ provider_location_repository_t::project_authority_async (const store_found_t &ro
             != authority_aggregate_codec::text (aggregate,
                                                 location_record_fields::authorityPayloadSha256))
             authority_aggregate_codec::invalid_record ();
-        snapshot.payload = stored->value.bytes;
         const auto &transition =
           authority_aggregate_codec::text (aggregate, location_record_fields::ownerTransition);
         if (transition == "newOwner") {
+            snapshot.payload = project_aggregate_authority_payload (
+              stored->value.bytes, snapshot.allocation.object_kind, target);
             snapshot.owner = target.owner;
             snapshot.allocation.target = target;
             snapshot.authority_owner_generation = authority_aggregate_codec::number (
               aggregate, location_record_fields::targetAuthorityOwnerGeneration);
-        } else if (transition != "preserve") {
+        } else if (transition == "preserve") {
+            snapshot.payload = stored->value.bytes;
+        } else {
             authority_aggregate_codec::invalid_record ();
         }
         // A participant read may precede the atomic commit observed in the root read.

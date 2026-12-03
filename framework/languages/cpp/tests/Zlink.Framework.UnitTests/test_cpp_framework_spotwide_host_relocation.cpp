@@ -363,11 +363,8 @@ TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregat
         auto fence =
           stateful::relocation_authority_fence_t::from_prepare (participants.front (), prepare);
         stateful::public_authority_store_adapter_t authority (repository);
-        const auto preparing = authority
-                                 .begin_source_capture (participants, fence, target_rid,
-                                                        destination->lifecycle_generation, 1)
-                                 .result ()
-                                 .value ();
+        const auto preparing =
+          authority.begin_source_capture (participants, fence, 1).result ().value ();
         ASSERT_TRUE (preparing);
         ASSERT_TRUE (
           authority.capture_source (participants.front (), *preparing).result ().value ());
@@ -677,6 +674,21 @@ TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommit
     ASSERT_TRUE (before.aggregate && before.aggregate->relocation);
     ASSERT_EQ (before.aggregate->relocation->phase, "prepared");
     ASSERT_EQ (read_record (marker).at ("state"), "prepared");
+    const auto actor = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (actor_authority_key (actor_id.value ())).result ().value ());
+    const auto suffix = before.aggregate->relocation->relocation_id + ":1";
+    const auto read_sealed_payload = [&] (const fw::authority_snapshot_t &participant) {
+        const auto index = participant.aggregate->encoded.at ("index").get<std::size_t> ();
+        const auto read = store
+                            .read ({"zlink:v11:aggregate-inventory:" + suffix + ":participant:"
+                                    + std::to_string (index) + ":authorityPayload"})
+                            .result ()
+                            .value ();
+        return std::get<fw::store_found_t> (read).value.bytes;
+    };
+    ASSERT_TRUE (actor.aggregate);
+    EXPECT_EQ (read_sealed_payload (before), before.payload) << "sealed Spot source bytes";
+    EXPECT_EQ (read_sealed_payload (actor), actor.payload) << "sealed Actor source bytes";
     const auto target_before = read_capacity (target_rid);
     ASSERT_TRUE (target_before);
     ASSERT_EQ (target_before->spots.reserved, 1);

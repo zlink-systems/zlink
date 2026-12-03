@@ -32,12 +32,10 @@ class StandaloneActorInventory : public ::testing::TestWithParam<bool>
         if (GetParam ())
             spot = actor_relocation_spot_t{"target-room", 4, actor_authority_spot_kind_t::user};
         const auto fence = relocation_authority_fence_t::from_prepare (source, prepare);
-        const auto version = authority
-                               .begin_source_capture ({source}, fence, target.node_id,
-                                                      placement.node_lifecycle_generation,
-                                                      prepare.application_version, spot)
-                               .result ()
-                               .value ();
+        const auto version =
+          authority.begin_source_capture ({source}, fence, prepare.application_version)
+            .result ()
+            .value ();
         ASSERT_TRUE (version);
         ASSERT_TRUE (authority.capture_source (source, *version).result ().value ());
     }

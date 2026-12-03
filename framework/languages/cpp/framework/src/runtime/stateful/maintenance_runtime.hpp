@@ -278,13 +278,8 @@ class authority_relocation_port_t
              const std::optional<actor_relocation_spot_t> &target_spot = {},
              std::vector<std::byte> target_application_payload = {},
              std::span<const store_put_t> replies = {}) = 0;
-    virtual task_t<std::optional<std::string>>
-    begin_source_capture (const std::vector<object_ref_t> &,
-                          const relocation_authority_fence_t &fence,
-                          const std::string &,
-                          std::uint64_t,
-                          std::uint64_t,
-                          const std::optional<actor_relocation_spot_t> & = {})
+    virtual task_t<std::optional<std::string>> begin_source_capture (
+      const std::vector<object_ref_t> &, const relocation_authority_fence_t &fence, std::uint64_t)
     {
         co_return std::optional{fence.expected_store_version};
     }

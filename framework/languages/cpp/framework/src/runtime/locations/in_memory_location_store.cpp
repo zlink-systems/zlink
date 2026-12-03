@@ -2,6 +2,7 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 
 #include "runtime/locations/aggregate_commit_payload.hpp"
+#include "runtime/locations/aggregate_authority_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -1185,11 +1186,12 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
               const auto &participant = aggregate->second.request.participants[index];
               auto &snapshot = _authorities.at (participant.key.value);
               snapshot.store_version = next_store_version ();
-              snapshot.payload = participant.authority_payload;
               snapshot.store_now = now;
               snapshot.aggregate =
                 authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
               if (participant.owner_transition == authority_generation_transition_t::new_owner) {
+                  snapshot.payload = project_aggregate_authority_payload (
+                    participant.authority_payload, snapshot.allocation.object_kind, target);
                   snapshot.authority_owner_generation = ++next_owner_generation;
                   snapshot.owner = aggregate->second.request.target_owner;
                   const auto source_allocation = snapshot.allocation;
@@ -1198,6 +1200,8 @@ in_memory_location_repository_t::commit_aggregate (aggregate_fence_t fence,
                                          source_allocation.capacity_bundle, false);
                   apply_capacity_bundle (_active_by_placement, target,
                                          snapshot.allocation.capacity_bundle, true);
+              } else {
+                  snapshot.payload = participant.authority_payload;
               }
           }
           apply_capacity_bundle (_pending_by_placement, target,
