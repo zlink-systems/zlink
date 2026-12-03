@@ -53,9 +53,9 @@ const PATTERN_SEPARATOR =
 interface PerfMetrics {
   throughput: number;
   bandwidth: number;
-  latency: number;
-  latency_p95?: number;
-  latency_p99?: number;
+  latency: number | string;
+  latency_p95?: number | string;
+  latency_p99?: number | string;
 }
 
 function usage() {

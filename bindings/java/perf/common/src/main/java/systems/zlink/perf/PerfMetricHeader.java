@@ -130,6 +130,7 @@ final class PerfMetricHeader {
         int phase = message.readByte(PHASE_OFFSET) & 0xFF;
         if (phase != PerfUtil.PHASE_WARMUP
             && phase != PerfUtil.PHASE_ACTIVE
+            && phase != PerfUtil.PHASE_LATENCY
             && phase != PerfUtil.PHASE_COOLDOWN) {
             return false;
         }

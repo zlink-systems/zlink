@@ -2,6 +2,7 @@
 #include "../common/perf_common_multi.hpp"
 #include "../common/perf_multi_client_helpers.hpp"
 #include "../common/perf_multi_handshake.hpp"
+#include "../common/perf_multi_measurement.hpp"
 #include <set>
 #include <memory>
 #include <thread>
@@ -146,10 +147,10 @@ bool run_recv_duration (const std::vector<void *> &sockets,
                         uint64_t *inflight_floor_out,
                         double *target_rate_out,
                         perf_multi_handshake::start_signal_state_t *phase_gate,
-                        bool *latency_valid_out)
+                        const char **invalid_reason_out)
 {
     if (!throughput_out || !latency_out || !latency_reference_out || !inflight_floor_out
-        || !target_rate_out || !latency_valid_out || sockets.empty () || !poller)
+        || !target_rate_out || !invalid_reason_out || sockets.empty () || !poller)
         return false;
 
     const double active_seconds = static_cast<double> (std::max (1, settings.duration_seconds));
@@ -179,32 +180,41 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     };
     // The publisher waits for PHASE_DRAINED before pacing. Drain every
     // subscriber, with a bounded quiet interval because PUB may drop markers.
-    const auto receive_phase = [&] (perf_multi_metric::phase_t phase, double seconds) -> bool {
+    // A receive error and a drain cap have different outcomes in the paced phase.
+    enum class drain_result_t { complete, capped, failed };
+    const auto receive_phase =
+      [&] (perf_multi_metric::phase_t phase, double seconds) -> drain_result_t {
         const auto deadline = std::chrono::steady_clock::now ()
                               + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
                                 std::chrono::duration<double> (seconds));
-        const auto drain_deadline = deadline + std::chrono::seconds (10);
+        const auto drain_deadline =
+          deadline + std::chrono::milliseconds (perf_multi_measurement::pubsub_drain_limit_ms);
         auto last_payload = std::chrono::steady_clock::now ();
         std::set<void *> stopped;
-        while (!perf_stop_requested ().load (std::memory_order_acquire)
-               && std::chrono::steady_clock::now () < drain_deadline) {
+        while (!perf_stop_requested ().load (std::memory_order_acquire)) {
             const auto now = std::chrono::steady_clock::now ();
             std::chrono::steady_clock::time_point done_receipt;
             const bool producer_done =
               perf_multi_handshake::query_start (phase_gate, msg_size, phase, &done_receipt);
-            if (producer_done
+            if (producer_done && done_receipt < drain_deadline
                 && (stopped.size () == sockets.size ()
                     || (now >= deadline
-                        && now - std::max (last_payload, done_receipt)
+                        && std::min (now, drain_deadline) - std::max (last_payload, done_receipt)
                              >= std::chrono::milliseconds (50)))) {
-                return perf_multi_handshake::wait_for_start (phase_gate, msg_size, 1, phase);
+                return perf_multi_handshake::wait_for_start (phase_gate, msg_size, 1, phase)
+                         ? drain_result_t::complete
+                         : drain_result_t::failed;
+            }
+            if (now >= drain_deadline) {
+                errno = ETIMEDOUT;
+                return drain_result_t::capped;
             }
             const int poll_rc = zlink_poller_wait (poller, events.empty () ? NULL : &events[0],
                                                    static_cast<int> (events.size ()), 10, NULL);
             if (poll_rc < 0) {
                 if (zlink_errno () == EINTR || zlink_errno () == EAGAIN)
                     continue;
-                return false;
+                return drain_result_t::failed;
             }
             for (int i = 0; i < poll_rc; ++i) {
                 if ((events[i].events & ZLINK_POLLIN) == 0)
@@ -220,17 +230,15 @@ bool run_recv_duration (const std::vector<void *> &sockets,
                     const pubsub_recv_result_t status = recv_one_pubsub_message (
                       socket, msg_size, run_id, &header, &sample_ns, &have_sample);
                     if (status == pubsub_recv_error)
-                        return false;
+                        return drain_result_t::failed;
                     if (status == pubsub_recv_empty)
                         break;
-                    last_payload = std::chrono::steady_clock::now ();
-                    if (last_payload >= drain_deadline) {
-                        errno = ETIMEDOUT;
-                        return false;
-                    }
-                    if (phase == perf_multi_metric::phase_latency
-                        && perf_multi_handshake::is_phase_end_marker (header, run_id, phase,
-                                                                      msg_size)) {
+                    const auto received_at = std::chrono::steady_clock::now ();
+                    if (received_at >= drain_deadline)
+                        break;
+                    last_payload = received_at;
+                    if (perf_multi_handshake::is_phase_end_marker (header, run_id, phase,
+                                                                   msg_size)) {
                         stopped.insert (socket);
                         continue;
                     }
@@ -244,13 +252,8 @@ bool run_recv_duration (const std::vector<void *> &sockets,
                     }
                     if (header.phase != static_cast<uint8_t> (phase))
                         continue;
-                    if (perf_multi_handshake::is_phase_end_marker (header, run_id, phase,
-                                                                   msg_size)) {
-                        stopped.insert (socket);
-                        continue;
-                    }
                     if (phase == perf_multi_metric::phase_active) {
-                        if (std::chrono::steady_clock::now () < deadline) {
+                        if (received_at < deadline) {
                             ++recv_count;
                             ++active_received[socket];
                         }
@@ -288,10 +291,10 @@ bool run_recv_duration (const std::vector<void *> &sockets,
                 }
             }
         }
-        errno = ETIMEDOUT;
-        return false;
+        errno = ECANCELED;
+        return drain_result_t::failed;
     };
-    if (!receive_phase (perf_multi_metric::phase_active, active_seconds))
+    if (receive_phase (perf_multi_metric::phase_active, active_seconds) != drain_result_t::complete)
         return false;
     const uint64_t min_received = smallest_received (active_received);
     if (min_received == 0)
@@ -300,9 +303,15 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     paced_target_rate = perf_multi_measurement::target_rate (min_received, active_seconds);
     perf_multi_measurement::catch_up_tracker_t tracker (paced_target_rate);
     catch_up = &tracker;
-    if (!receive_phase (perf_multi_metric::phase_latency, 2.0 * settings.latency_duration_seconds))
+    const auto paced_result =
+      receive_phase (perf_multi_metric::phase_latency, 2.0 * settings.latency_duration_seconds);
+    if (paced_result == drain_result_t::failed)
         return false;
-    *latency_valid_out = tracker.caught_up () && lat_count > 0;
+    *invalid_reason_out = paced_result == drain_result_t::capped
+                            ? "paced_drain_timeout"
+                            : tracker.caught_up () && lat_count > 0
+                                ? nullptr
+                                : "receiver_not_caught_up_by_deadline";
     if (recv_count <= 0)
         return false;
     std::cout << "PHASE_COMPLETE," << msg_size << ',' << smallest_received (latency_received)
@@ -337,22 +346,22 @@ inline bool run_single_size_case (const std::vector<void *> &sockets,
     bench_latency_stats_t latency_reference;
     uint64_t inflight_floor = 0;
     double target_rate = 0.0;
-    bool latency_valid = false;
+    const char *invalid_reason = nullptr;
     const bool ok = run_recv_duration (sockets, poller, paced_received, base_settings, msg_size, run_id,
                                        &throughput, &latency, &latency_reference, &inflight_floor,
-                                       &target_rate, phase_gate, &latency_valid);
+                                       &target_rate, phase_gate, &invalid_reason);
     if (!ok) {
         return false;
     }
 
-    if (latency_valid) {
+    if (!invalid_reason) {
         print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency);
         std::cout << "PUBSUB_LATENCY_DIAG," << msg_size << ",latency_p50_ms," << std::fixed
                   << std::setprecision (6) << latency.p50_ns / 1000000.0 << std::endl;
     } else {
         print_invalid_latency_result (lib_name, k_pattern, transport, msg_size, throughput,
                                       latency_reference, inflight_floor, target_rate,
-                                      "receiver_not_caught_up_by_deadline");
+                                      invalid_reason);
     }
 
     return true;

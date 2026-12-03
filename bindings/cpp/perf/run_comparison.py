@@ -2256,6 +2256,9 @@ def run_sizes_test_split(
         else:
             timeout_sec = max(45, duration_seconds * size_count * 3 + 20)
         timeout_sec += multi_latency_phase_seconds(duration_seconds) * size_count
+        if pattern_name == "PUBSUB":
+            # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains per size.
+            timeout_sec += 120 * size_count
 
     ready_timeout_ms = max(0, parse_env_int("PERF_SERVER_READY_TIMEOUT_MS", 10000))
     shutdown_timeout_ms = max(0, parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", 5000))

@@ -6,7 +6,6 @@ import time
 
 from perf_metrics import HEADER_MAGIC, HEADER_SIZE, _decode_header_fields
 
-
 MAX_BURST_PER_SENDER = 64
 SETTLE_SECONDS = 0.5
 CATCH_UP_WINDOW_SECONDS = 0.5
@@ -18,6 +17,8 @@ PHASE_ACTIVE = 1
 PHASE_LATENCY = 3
 NS_PER_SECOND = 1_000_000_000
 NS_PER_MS = 1_000_000
+# PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
+PUBSUB_DRAIN_LIMIT_SECONDS = 60
 
 
 def wait_ms(now, until):

@@ -18,6 +18,7 @@ const path = require('node:path');
 const {
   resolveLatencyTriplet,
   fixed,
+  isInvalidMetric,
   padStart,
   padEnd
 } = require('./perf_c_format');
@@ -149,9 +150,9 @@ function multiTableRowLine(pattern, size, status, record) {
     );
     tp = multiFormatThroughput(pattern, record.throughput !== undefined ? record.throughput : 0.0);
     bw = multiFormatBandwidth(record.bandwidth !== undefined ? record.bandwidth : 0.0);
-    lat = `${fixed(mean !== undefined && mean !== null ? mean : 0.0, 3, 9)} ms`;
-    lat95 = `${fixed(p95 !== undefined && p95 !== null ? p95 : 0.0, 3, 9)} ms`;
-    lat99 = `${fixed(p99 !== undefined && p99 !== null ? p99 : 0.0, 3, 9)} ms`;
+    [lat, lat95, lat99] = [mean, p95, p99].map(
+      (value) => isInvalidMetric(value) ? value : `${fixed(value ?? 0, 3, 9)} ms`
+    );
   } else {
     const token = status === 'unsupported' ? 'UNSUPPORTED' : 'FAIL';
     tp = bw = lat = lat95 = lat99 = token;

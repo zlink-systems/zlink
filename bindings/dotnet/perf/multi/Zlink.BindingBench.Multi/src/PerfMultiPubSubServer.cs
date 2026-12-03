@@ -52,8 +52,10 @@ internal static class PerfMultiPubSubServer
             return 2;
         }
 
+        int phaseWaitMs = PerfMultiPubSubClient.DrainLimitSeconds * 1000
+            + readyTimeoutMs;
         WriteStdoutLine($"PHASE_DONE,{size},1");
-        if (!controlState.WaitForPhase("PHASE_PACED", readyTimeoutMs,
+        if (!controlState.WaitForPhase("PHASE_PACED", phaseWaitMs,
                 out long activeReceived) || activeReceived <= 0)
         {
             if (!controlState.StopRequested)
@@ -102,8 +104,7 @@ internal static class PerfMultiPubSubServer
             return 2;
         WriteStdoutLine($"PHASE_DONE,{size},3");
         if (!controlState.WaitForPhase("PHASE_COMPLETE",
-                Math.Max(readyTimeoutMs,
-                    2 * latencyDurationSeconds * 1000 + 10_000),
+                phaseWaitMs + latencyDurationSeconds * 1000,
                 out long pacedReceived))
             return 2;
         PrintMultiBenchDiag("PUBSUB", size, activeSends, durationSeconds,

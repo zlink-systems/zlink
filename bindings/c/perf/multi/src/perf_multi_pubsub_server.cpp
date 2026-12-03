@@ -242,7 +242,8 @@ inline bool run_server_loop (void *ctx,
         std::cout << "PHASE_DONE," << size << ',' << perf_multi_metric::phase_active << std::endl;
         size_t received = 0;
         if (!perf_multi_handshake::wait_for_start (&g_paced_gate, size,
-                                                   settings.connect_ready_timeout_ms,
+                                                   perf_multi_measurement::pubsub_drain_limit_ms
+                                                     + settings.connect_ready_timeout_ms,
                                                    perf_multi_metric::phase_active, &received))
             return false;
         const uint64_t epoch = perf_multi_metric::now_ns ();
@@ -302,7 +303,9 @@ inline bool run_server_loop (void *ctx,
         std::cout << "PHASE_DONE," << size << ',' << perf_multi_metric::phase_latency << std::endl;
         size_t paced_received = 0;
         if (!perf_multi_handshake::wait_for_start (
-              &g_paced_gate, size, settings.connect_ready_timeout_ms,
+              &g_paced_gate, size,
+              perf_multi_measurement::pubsub_drain_limit_ms + settings.connect_ready_timeout_ms
+                + settings.latency_duration_seconds * 1000,
               perf_multi_metric::phase_latency, &paced_received))
             return false;
         perf_multi_measurement::print_diagnostic (

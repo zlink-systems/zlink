@@ -133,7 +133,7 @@ fn main() {
     stop(common::PHASE_LATENCY);
     let paced_received = loop {
         let (_, count) = control_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(common::PUBSUB_DRAIN_LIMIT + Duration::from_secs(latency_seconds))
             .expect("phase completion");
         if let Some(count) = count {
             break count;

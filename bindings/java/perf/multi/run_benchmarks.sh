@@ -751,6 +751,7 @@ format_progress_row() {
   local prefix="$5"
   python3 - "$bare_pattern" "$transport" "$size" "$source_file" "$prefix" <<'PY'
 import sys
+from report_common import format_latency, parse_metric
 
 pattern, transport, size, source_file, prefix = sys.argv[1:]
 size = int(size)
@@ -766,14 +767,14 @@ with open(source_file, encoding="utf-8") as f:
         _, _, result_pattern, result_transport, result_size, metric, value = parts
         if result_pattern != pattern or result_transport != transport or int(result_size) != size:
             continue
-        metrics[metric] = float(value)
+        metrics[metric] = parse_metric(value)
 required = ["throughput", "bandwidth", "latency", "latency_p95", "latency_p99"]
 if any(metric not in metrics for metric in required):
     raise SystemExit(1)
 print(
     f"{prefix}| {size}B | {metrics['throughput'] / 1000.0:.2f} {unit} | "
-    f"{metrics['bandwidth']:.2f} MB/s | {metrics['latency']:.3f} ms | "
-    f"{metrics['latency_p95']:.3f} ms | {metrics['latency_p99']:.3f} ms |"
+    f"{metrics['bandwidth']:.2f} MB/s | {format_latency(metrics['latency'])} | "
+    f"{format_latency(metrics['latency_p95'])} | {format_latency(metrics['latency_p99'])} |"
 )
 PY
 }
@@ -789,6 +790,7 @@ import csv
 import math
 import sys
 from collections import defaultdict
+from report_common import format_latency, median_metric, parse_metric
 
 pattern, transport, size, metrics_file, prefix = sys.argv[1:]
 size = int(size)
@@ -800,22 +802,16 @@ with open(metrics_file, newline="", encoding="utf-8") as f:
             continue
         p, t, s, _run, metric, value = row
         if p == pattern and t == transport and int(s) == size:
-            values[metric].append(float(value))
-
-def median(items):
-    usable = [v for v in items if not math.isnan(v)]
-    if not usable:
-        raise SystemExit(1)
-    usable.sort()
-    mid = len(usable) // 2
-    return usable[mid] if len(usable) % 2 else (usable[mid - 1] + usable[mid]) / 2.0
+            values[metric].append(parse_metric(value))
 
 required = ["throughput", "bandwidth", "latency", "latency_p95", "latency_p99"]
-metrics = {metric: median(values[metric]) for metric in required}
+metrics = {metric: median_metric(values[metric]) for metric in required}
+if any(isinstance(value, float) and math.isnan(value) for value in metrics.values()):
+    raise SystemExit(1)
 print(
     f"{prefix}| {size}B | {metrics['throughput'] / 1000.0:.2f} {unit} | "
-    f"{metrics['bandwidth']:.2f} MB/s | {metrics['latency']:.3f} ms | "
-    f"{metrics['latency_p95']:.3f} ms | {metrics['latency_p99']:.3f} ms |"
+    f"{metrics['bandwidth']:.2f} MB/s | {format_latency(metrics['latency'])} | "
+    f"{format_latency(metrics['latency_p95'])} | {format_latency(metrics['latency_p99'])} |"
 )
 PY
 }
@@ -938,12 +934,13 @@ tmp_metrics="$(mktemp)"
 tmp_progress="$(mktemp)"
 tmp_failures="$(mktemp)"
 tmp_auto_hwm="$(mktemp)"
+tmp_pubsub="$(mktemp)"
 tmp_skips="$(mktemp)"
 # pattern -> transports -> sizes iteration plan, so the report emitter can
 # reproduce the canonical C multi structure byte-for-byte. C authority:
 # bindings/c/perf/run_comparison.py
 tmp_plan="$(mktemp)"
-trap 'rm -f "${tmp_metrics}" "${tmp_progress}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_skips}" "${tmp_plan}"' EXIT
+trap 'rm -f "${tmp_metrics}" "${tmp_progress}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_pubsub}" "${tmp_skips}" "${tmp_plan}"' EXIT
 metrics_regex='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
 
 expected_result_lines=0
@@ -1162,6 +1159,46 @@ run_stream_case() {
   CASE_METRIC_LOG="${client_log}"
 }
 
+relay_pubsub_phases() {
+  exec python3 - "$1" "${server_log}" "${client_log}" 3>&"$2" 4>&"$3" <<'PY'
+import os
+import re
+import sys
+import time
+
+size, server_log, client_log = sys.argv[1:]
+server_signal = re.compile(rf"PHASE_DONE,{size},[13]")
+client_signal = re.compile(rf"(?:PHASE_DRAINED,{size},[1-9][0-9]*|"
+                           rf"PHASE_CATCHUP,{size}|PHASE_COMPLETE,{size},[0-9]+)")
+
+
+def forward(source, target, accepted):
+    while True:
+        position = source.tell()
+        line = source.readline()
+        if not line.endswith("\n"):
+            source.seek(position)
+            return False
+        if accepted.fullmatch(line.rstrip("\n")):
+            target.write(line.replace("PHASE_DRAINED,", "PHASE_PACED,", 1))
+            target.flush()
+            if line.startswith("PHASE_COMPLETE,"):
+                return True
+
+
+with open(server_log, encoding="utf-8") as server, open(client_log, encoding="utf-8") as client, \
+     os.fdopen(3, "w") as to_server, os.fdopen(4, "w") as to_client:
+    try:
+        while True:
+            forward(server, to_client, server_signal)
+            if forward(client, to_server, client_signal):
+                break
+            time.sleep(0.001)
+    except BrokenPipeError:
+        pass
+PY
+}
+
 run_socket_case() {
   local concurrency="$1"
   local endpoint
@@ -1214,7 +1251,33 @@ run_socket_case() {
 
   local client_exit=0
   local server_exit=0
-  if [[ "${bare_pattern}" == "DEALER_ROUTER_REQREP" \
+  if [[ "${bare_pattern}" == "PUBSUB" ]]; then
+    local case_budget_ms relay_pid
+    case_budget_ms="$(awk -F, -v size="${size}" \
+      '$1=="PUBSUB_CASE_BUDGET_MS" && $2==size && $3 ~ /^[1-9][0-9]*$/ {print $3; exit}' "${client_log}")"
+    if [[ -n "${case_budget_ms}" ]]; then
+      relay_pubsub_phases "${size}" "${server_fd}" "${client_fd}" &
+      relay_pid=$!
+      wait_for_pid_or_kill "${client_pid}" "${case_budget_ms}" "client" || client_exit=$?
+    else
+      client_exit=1
+    fi
+    if [[ "${client_exit}" -ne 0 ]]; then
+      printf 'STOP\n' >&${server_fd} 2>/dev/null || true
+      printf 'STOP\n' >&${client_fd} 2>/dev/null || true
+    fi
+    wait_for_pid_or_kill "${server_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "server" || server_exit=$?
+    if [[ -n "${relay_pid:-}" ]]; then
+      kill "${relay_pid}" 2>/dev/null || true
+      wait "${relay_pid}" 2>/dev/null || true
+    else
+      wait_for_pid_or_kill "${client_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "client" || true
+    fi
+    exec {client_fd}>&-
+    exec {server_fd}>&-
+    awk '/^(PUBSUB_DRAIN_DIAG|PUBSUB_CATCHUP_DIAG|REFERENCE),/' \
+      "${client_log}" "${server_log}" >> "${tmp_pubsub}"
+  elif [[ "${bare_pattern}" == "DEALER_ROUTER_REQREP" \
      || "${bare_pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
     # PERF_MULTI_TEST_POLICY.md:379-381 / PERF_POLICY.md:483-486 — the
     # request/reply client holds its completion target sockets after
@@ -1265,14 +1328,13 @@ run_socket_case() {
      || "${bare_pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
     metric_log="${client_log}"
   fi
-  if [[ "${client_exit}" -ne 0 ]]; then
+  local status_record
+  status_record="$(case_status "${pattern}" "${transport}" "${size}" "${metric_log}")"
+  if [[ "${client_exit}" -ne 0 && ( "${bare_pattern}" != "PUBSUB" || "${status_record%%,*}" != "fail" ) ]]; then
     record_failure "${pattern}" "${transport}" "${size}" "${run}" "client_exit_${client_exit}"
     CASE_STATUS="fail"
     return 0
   fi
-
-  local status_record
-  status_record="$(case_status "${pattern}" "${transport}" "${size}" "${metric_log}")"
   case "${status_record%%,*}" in
     unsupported)
       CASE_STATUS="unsupported"
@@ -1480,7 +1542,7 @@ for pattern_index in "${!patterns[@]}"; do
 done
 
 python_status=0
-ZLINK_PERF_REPO_DIR="${REPO_DIR}" python3 - "${ROOT_DIR}/report_common.py" "${tmp_metrics}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_plan}" "${tmp_skips}" "${report}" \
+ZLINK_PERF_REPO_DIR="${REPO_DIR}" python3 - "${ROOT_DIR}/report_common.py" "${tmp_metrics}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_pubsub}" "${tmp_plan}" "${tmp_skips}" "${report}" \
   "${RUNS}" "${DURATION}" "${CLIENTS}" "${SERVICE_CLIENTS}" \
   "${display_server_io_threads}" "${display_client_io_threads}" \
   "${display_hwm}" "${display_send_hwm}" "${display_recv_hwm}" "${display_sndbuf}" "${display_rcvbuf}" \
@@ -1504,7 +1566,7 @@ from collections import defaultdict
 from pathlib import Path
 
 (
-    helper_path, metrics_path, failures_path, auto_hwm_path, plan_path,
+    helper_path, metrics_path, failures_path, auto_hwm_path, pubsub_path, plan_path,
     skips_path, report_path, runs, duration, clients, service_clients,
     server_io_threads, client_io_threads, hwm, send_hwm, recv_hwm, sndbuf,
     rcvbuf, ctx_auto_hwm_enable, ctx_auto_hwm_profile, sndtimeo_ms,
@@ -1517,7 +1579,7 @@ from pathlib import Path
     core_source, core_version, core_runtime,
 ) = sys.argv[1:]
 sys.path.insert(0, str(Path(helper_path).resolve().parent))
-from report_common import load_failures
+from report_common import format_latency, load_failures, median_metric, parse_metric
 
 runs = int(runs)
 expected_result_lines = int(expected_result_lines)
@@ -1550,7 +1612,7 @@ rows = defaultdict(lambda: defaultdict(list))
 with open(metrics_path, newline="", encoding="utf-8") as f:
     for pattern, transport, size, run, metric, value in csv.reader(f):
         try:
-            rows[(pattern, transport, int(size))][metric].append(float(value))
+            rows[(pattern, transport, int(size))][metric].append(parse_metric(value))
         except ValueError:
             rows[(pattern, transport, int(size))][metric].append(math.nan)
 
@@ -1572,24 +1634,13 @@ with open(auto_hwm_path, encoding="utf-8", errors="replace") as f:
             auto_hwm_rows.append(fields)
 
 
-def median(values):
-    usable = [v for v in values if not math.isnan(v)]
-    if not usable:
-        return math.nan
-    usable.sort()
-    mid = len(usable) // 2
-    if len(usable) % 2 == 1:
-        return usable[mid]
-    return (usable[mid - 1] + usable[mid]) / 2.0
-
-
 combo = {}
 for pattern, transports, sizes in plan:
     for transport in transports:
         for size in sizes:
             key = (pattern, transport, size)
-            mv = {m: median(rows[key].get(m, [])) for m in all_metrics}
-            if any(math.isnan(mv[m]) for m in all_metrics):
+            mv = {m: median_metric(rows[key].get(m, [])) for m in all_metrics}
+            if any(isinstance(value, float) and math.isnan(value) for value in mv.values()):
                 continue
             combo[key] = mv
 
@@ -1608,10 +1659,6 @@ def fmt_tp(pattern, value):
 
 def fmt_bw(value):
     return f"{value:10.3f} MB/s"
-
-
-def fmt_lat(value):
-    return f"{value:9.3f} ms"
 
 
 def table_header():
@@ -1634,9 +1681,9 @@ def table_row(pattern, size, mv):
     size_w, tp_w, bw_w, l_w = 8, 16, 12, 12
     tp_s = fmt_tp(pattern, mv["throughput"])
     bw_s = fmt_bw(mv["bandwidth"])
-    lat_s = fmt_lat(mv["latency"])
-    lat95_s = fmt_lat(mv["latency_p95"])
-    lat99_s = fmt_lat(mv["latency_p99"])
+    lat_s = format_latency(mv["latency"])
+    lat95_s = format_latency(mv["latency_p95"])
+    lat99_s = format_latency(mv["latency_p99"])
     return (
         f"| {f'{size}B':<{size_w}} | {tp_s:>{tp_w}} | {bw_s:>{bw_w}} | "
         f"{lat_s:>{l_w}} | {lat95_s:>{l_w}} | {lat99_s:>{l_w}} |"
@@ -1924,7 +1971,16 @@ if combo:
     for key in sorted(result_map.keys()):
         p, tr, sz, metric = key
         precision = 6 if metric.startswith("latency") else 3
-        emit(f"RESULT,current,{p},{tr},{sz},{metric},{result_map[key]:.{precision}f}")
+        value = result_map[key]
+        formatted = value if isinstance(value, str) else f"{value:.{precision}f}"
+        emit(f"RESULT,current,{p},{tr},{sz},{metric},{formatted}")
+
+pubsub_diagnostics = Path(pubsub_path).read_text(encoding="utf-8").splitlines()
+if pubsub_diagnostics:
+    emit("")
+    emit("## PUBSUB Diagnostics")
+    for line in pubsub_diagnostics:
+        emit(line)
 
 success = len(combo)
 fail = len({(fp, ft, fs) for fp, ft, fs, _ in all_failures})
