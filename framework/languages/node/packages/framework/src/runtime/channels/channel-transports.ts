@@ -1272,9 +1272,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
 function directSpotRouteFence(
   target: ZLinkSpotRouteTarget
 ): ServiceDirectSpotRouteFence | undefined {
-  // Entry Spots are addressed by their owning MeshNode. They have no
-  // Location Store authority row, so only User and Instance Spots carry the
-  // exact Ready authority fence required by direct Spot submission.
+  // Entry Spot fences use the owning MeshNode lifecycle and the descriptor's
+  // Spot ID. User and Instance Spots use their exact Ready authority fence.
   if (target.spotKind === ZLinkSpotKind.Entry) {
     return undefined;
   }

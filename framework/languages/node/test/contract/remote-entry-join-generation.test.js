@@ -130,6 +130,7 @@ test('Entry descriptor G is retained by admission and the submitted frame', asyn
     encodeStatefulReply
   } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const entrySpotId = 'target-entry-00000000-0000-4000-8000-000000000001';
   const generations = [];
   const frames = [];
   const stateful = new ServiceStatefulRuntime(
@@ -150,7 +151,7 @@ test('Entry descriptor G is retained by admission and the submitted frame', asyn
           encodeStatefulReply(join.correlation, RequestResult.Ok, 0, {
             kind: 'actorJoin',
             joinResult: 0,
-            spot: { spotId: 'target', generation: 11n },
+            spot: { spotId: entrySpotId, generation: 11n },
             membershipEpoch: 2n
           })
         ];
@@ -161,12 +162,20 @@ test('Entry descriptor G is retained by admission and the submitted frame', asyn
   );
   try {
     const actor = stateful.createActor('remote-entry-actor');
-    const result = await stateful.joinActorEntrySpot(actor.ref, 'target', undefined, 1000).promise;
+    const result = await stateful.joinActorEntrySpot(actor.ref, 'target', undefined, 1000, {
+      spot: { spotId: entrySpotId, generation: 11n },
+      targetNodeRid: 'target',
+      targetNodeGeneration: 11n,
+      authorityOwnerGeneration: 11n,
+      ownerLeaseGeneration: 3n
+    }).promise;
     assert.equal(result.terminalResult, RequestResult.Ok);
     assert.deepEqual(generations, [11n]);
     assert.equal(frames.length, 1);
     assert.equal(frames[0].entry, true);
+    assert.equal(frames[0].targetSpot.id, entrySpotId);
     assert.equal(frames[0].targetSpot.targetNodeGeneration, 11n);
+    assert.equal(frames[0].targetSpot.expectedOwnerLeaseGeneration, 3n);
   } finally {
     stateful.close();
   }

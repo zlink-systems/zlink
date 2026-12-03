@@ -13,6 +13,7 @@ import {
   DefaultZLinkActorClient,
   ZLinkActorNativeJoinCoordinator,
   type ZLinkActorTransferRegistry,
+  type ZLinkActorNativeJoinCoordinatorOptions,
   type ZLinkActorManagerOptions
 } from '../actors';
 import type { ZLinkActorHandoffCoordinator } from '../actors';
@@ -66,6 +67,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly notifyEntrySpotActorLeft: (actor: ZLinkActor, signal?: AbortSignal) => Promise<void>;
   readonly locationLifecycle: () => ZLinkLocationLifecycle | undefined;
   readonly primaryMeshName: () => string | undefined;
+  readonly selectEntrySpot: NonNullable<ZLinkActorNativeJoinCoordinatorOptions['selectEntrySpot']>;
   readonly actorMeshName: (actorType: string) => string | undefined;
   readonly createLocationSpotRouteResolver: () => ZLinkSpotRouteResolver | undefined;
   readonly createActorLocationResolver: () => ZLinkStoreLocationResolvers | undefined;
@@ -120,6 +122,7 @@ export class ZLinkActorRuntimeOptionsFactory {
     | 'admission'
   > {
     const actorTransferRegistry = this.options.actorTransferRegistry;
+    const spotRouteResolver = this.options.createLocationSpotRouteResolver();
     const boundSessionProjections = new WeakMap<
       ServiceSessionBinding,
       {
@@ -141,7 +144,8 @@ export class ZLinkActorRuntimeOptionsFactory {
         messageFlow: () => this.options.messageFlow?.(),
         node: this.options.primaryMeshNode,
         completionTableProvider: this.options.primaryMeshCompletions,
-        spotRouteResolver: this.options.createLocationSpotRouteResolver(),
+        spotRouteResolver,
+        selectEntrySpot: spotRouteResolver === undefined ? undefined : this.options.selectEntrySpot,
         locationLifecycle: this.options.locationLifecycle(),
         localSpotJoin: (spotId, actor, request, commit, signal, leaveSource, contentType) => {
           const manager = this.options.spotManager();

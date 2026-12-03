@@ -1,4 +1,7 @@
-import type { ServiceActorRouteFence } from '../../foundation/service-stateful-wire-codec';
+import type {
+  ServiceActorRouteFence,
+  ServiceSpotRouteFence
+} from '../../foundation/service-stateful-wire-codec';
 import type { PendingOperation } from '../../foundation/operation-registry';
 import type { RequestRuntime } from '../../foundation/request-runtime';
 import type {
@@ -425,7 +428,8 @@ export interface ZLinkBackendMeshNode {
     actor: ZLinkBackendActorRef,
     targetNodeRid: unknown,
     request: ServiceApplicationPayload,
-    timeoutMs?: number
+    timeoutMs?: number,
+    targetFence?: ServiceSpotRouteFence
   ): MeshOperationId;
   joinActorEntrySpotCanonical(
     actor: ZLinkBackendActorRef,
@@ -437,7 +441,8 @@ export interface ZLinkBackendMeshNode {
       readonly ownerLeaseGeneration: bigint;
     },
     local: { readonly phase: 'admission'; readonly transferId: string },
-    timeoutMs?: number
+    timeoutMs?: number,
+    targetFence?: ServiceSpotRouteFence
   ): MeshOperationId;
   sendToActor(
     actor: ZLinkBackendActorRef,
@@ -902,6 +907,7 @@ export interface ZLinkMeshBackendAdapter {
     options: {
       readonly meshName: string;
       readonly routingId?: RoutingId;
+      readonly entrySpotId?: string;
       readonly sendHighWaterMark?: number;
       readonly receiveHighWaterMark?: number;
       readonly receiveTimeoutMs?: number;

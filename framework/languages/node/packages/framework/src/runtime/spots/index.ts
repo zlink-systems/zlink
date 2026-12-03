@@ -2347,9 +2347,7 @@ export class DefaultZLinkSpotManager {
     admit?: ZLinkMeshDispatchAdmission
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
-    const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
-    const targetsEntrySpot =
-      spotId === null || (entrySpotId !== undefined && spotId === entrySpotId);
+    const targetsEntrySpot = spotId === null || isEntrySpot(this.options, meshName, spotId);
     const actor = owner.actor;
     if (actor === null) {
       throw new ZLinkConfigurationException('MeshNode Actor record is missing its Actor owner.');
@@ -2524,9 +2522,8 @@ export class DefaultZLinkSpotManager {
         'MeshNode Actor join record is missing its Spot or Actor owner.'
       );
     }
-    const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
     let requestContentType = record.contentType ?? 'application/json';
-    const targetsEntrySpot = entrySpotId !== undefined && String(spotId) === String(entrySpotId);
+    const targetsEntrySpot = isEntrySpot(this.options, meshName, spotId);
     const activation = this.activations.resolve(meshName, spotId);
     const transferRequest =
       record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
@@ -2837,38 +2834,33 @@ export class DefaultZLinkSpotManager {
             ? undefined
             : RuntimeMessage.from(admissionOutcome.reply);
       }
-      if (isRemoteAdmission && targetsEntrySpot) {
-        accepted =
-          admissionOutcome !== undefined &&
-          !('error' in admissionOutcome) &&
-          admissionOutcome.accepted;
-      } else if (targetsEntrySpot) {
-        accepted = actor !== undefined;
-      } else if (
-        !isRemoteAdmission &&
-        control.canonicalActorJoin === undefined &&
-        activation !== undefined &&
-        callbackRequest !== undefined &&
-        actor !== undefined
-      ) {
-        if (!actorJoinIsCurrent()) return;
-        const request = callbackRequest;
-        const response: ZLinkSpotActorJoinResult = await activation.serial.execute(async () =>
-          activation.spot.onActorJoin(
-            actorId,
-            wrapFrameworkPayloadMessage(
-              request,
-              this.options.messageSerializers,
-              requestContentType
+      if (!isRemoteAdmission && control.canonicalActorJoin === undefined) {
+        if (targetsEntrySpot) {
+          accepted = actor !== undefined;
+        } else if (
+          activation !== undefined &&
+          callbackRequest !== undefined &&
+          actor !== undefined
+        ) {
+          if (!actorJoinIsCurrent()) return;
+          const request = callbackRequest;
+          const response: ZLinkSpotActorJoinResult = await activation.serial.execute(async () =>
+            activation.spot.onActorJoin(
+              actorId,
+              wrapFrameworkPayloadMessage(
+                request,
+                this.options.messageSerializers,
+                requestContentType
+              )
             )
-          )
-        );
-        if (!actorJoinIsCurrent()) return;
-        accepted = response.accepted;
-        reply =
-          response.reply === undefined
-            ? undefined
-            : encodeFrameworkPayloadMessage(response.reply, this.options.messageSerializers);
+          );
+          if (!actorJoinIsCurrent()) return;
+          accepted = response.accepted;
+          reply =
+            response.reply === undefined
+              ? undefined
+              : encodeFrameworkPayloadMessage(response.reply, this.options.messageSerializers);
+        }
       }
       const replyActorJoin = (): boolean => {
         if (!actorJoinIsCurrent()) return false;
@@ -2956,13 +2948,12 @@ export class DefaultZLinkSpotManager {
         : (sourceJoinedActor ??
           this.options.actorLifecycleResolver?.(actorId) ??
           this.options.actorResolver?.(actorId));
-    const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
     if (actor === undefined) {
       return;
     }
     if (
       control.lifecycleKind === ActorLifecycleKind.Left &&
-      (spotId === null || (entrySpotId !== undefined && String(spotId) === String(entrySpotId)))
+      (spotId === null || isEntrySpot(this.options, meshName, spotId))
     ) {
       const callback = async () => {
         await this.options.entrySpotCallbacks?.onLeaveActor(
@@ -3043,9 +3034,7 @@ export class DefaultZLinkSpotManager {
     if (!outcome.accepted || (admission.state !== 'admitted' && admission.state !== 'restoring')) {
       throw new Error(`Actor Join relocation '${relocationId}' has no accepted admission.`);
     }
-    const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
-    const targetsEntry =
-      entrySpotId !== undefined && String(admission.admission.spotId) === String(entrySpotId);
+    const targetsEntry = isEntrySpot(this.options, meshName, admission.admission.spotId);
     const activation = targetsEntry
       ? undefined
       : this.activations.resolve(meshName, admission.admission.spotId);
@@ -3149,8 +3138,7 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId | null
   ): ZLinkSpotActivation | undefined {
     if (spotId !== null) {
-      const entrySpotId = this.options.entryNodeRidProvider?.() ?? this.options.entryNodeRid;
-      if (routingIdsEqual(spotId, entrySpotId)) {
+      if (isEntrySpot(this.options, meshName, spotId)) {
         if (this.options.dispatchEntryActorJoin !== undefined) return undefined;
       } else {
         if (this.isSpotClosing(meshName, spotId)) {
@@ -3194,11 +3182,7 @@ export class DefaultZLinkSpotManager {
     const activation = this.activations.resolve(meshName, spotId);
     if (activation === undefined) {
       if (this.options.dispatchEntryActorDelivery === undefined) return;
-      const entrySpotId =
-        this.options.entrySpotIdProvider?.(meshName) ??
-        this.options.entryNodeRidProvider?.() ??
-        this.options.entryNodeRid;
-      if (!routingIdsEqual(spotId, entrySpotId)) return;
+      if (!isEntrySpot(this.options, meshName, spotId)) return;
     }
     this.migrateActorJoinPrewarm(activation, actor, relocationId);
   }
@@ -3446,6 +3430,18 @@ export class DefaultZLinkSpotManager {
       messageFollowOrigin
     );
   }
+}
+
+function isEntrySpot(
+  options: ZLinkSpotManagerOptions,
+  meshName: string,
+  spotId: RoutingId
+): boolean {
+  const entrySpotId =
+    options.entrySpotIdProvider?.(meshName) ??
+    options.entryNodeRidProvider?.() ??
+    options.entryNodeRid;
+  return routingIdsEqual(spotId, entrySpotId);
 }
 
 function requireUserActorSerialExecutor(

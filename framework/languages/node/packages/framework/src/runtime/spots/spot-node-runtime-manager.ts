@@ -321,6 +321,7 @@ export class ZLinkSpotNodeRuntimeManager {
         diagnosticLease: this.options.diagnosticLease,
         meshName: spotNodeName,
         routingId,
+        entrySpotId: this.entrySpotId(spotNodeName, spotNode),
         sendHighWaterMark: spotNode.router?.sendHighWaterMark,
         receiveHighWaterMark: spotNode.router?.receiveHighWaterMark,
         receiveTimeoutMs: spotNode.router?.receiveTimeoutMs,
@@ -1024,11 +1025,7 @@ export class ZLinkSpotNodeRuntimeManager {
 
   private targetsEntrySpot(meshName: string, owner: ReadyRecord): boolean {
     if (owner.spotId === null) return true;
-    const node = this.meshNodes.get(meshName);
-    return (
-      node !== undefined &&
-      routingIdsEqual(owner.spotId as unknown as RoutingId, String(node.status().routingId))
-    );
+    return routingIdsEqual(owner.spotId, this.entrySpotIdForMesh(meshName));
   }
 
   private dispatchFrameworkRecord(
