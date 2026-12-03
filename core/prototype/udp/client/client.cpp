@@ -13,12 +13,16 @@
 #ifdef ZLINK_UDP_TEST_HOOKS
 #include <fstream>
 #include <string>
+#include <utility>
 #endif
 
 using boost::asio::ip::udp;
 namespace {
 std::mutex yojimbo_mutex;
 size_t yojimbo_clients = 0;
+#ifdef ZLINK_UDP_TEST_HOOKS
+thread_local uint16_t next_bind_port = 0;
+#endif
 bool acquire_yojimbo() {
     std::lock_guard<std::mutex> lock(yojimbo_mutex);
     if (yojimbo_clients == 0 && !InitializeYojimbo()) return false;
@@ -70,7 +74,11 @@ struct zlink_udp_client {
         if (const char *cap = std::getenv("ZLINK_UDP_MAX_EVENTS")) max_events = std::strtoull(cap, nullptr, 10);
 #endif
         socket.open(udp::v4());
-        socket.bind(udp::endpoint(udp::v4(), 0));
+        uint16_t bind_port = 0;
+#ifdef ZLINK_UDP_TEST_HOOKS
+        bind_port = std::exchange(next_bind_port, 0);
+#endif
+        socket.bind(udp::endpoint(udp::v4(), bind_port));
         client.reset(new yojimbo::Client(yojimbo::GetDefaultAllocator(), yojimbo::Address("0.0.0.0", 0),
                                          zlink_udp::Config(protocol), adapter, zlink_udp::Now()));
         Receive();
@@ -94,6 +102,11 @@ struct zlink_udp_client {
 };
 
 extern "C" {
+#ifdef ZLINK_UDP_TEST_HOOKS
+void zlink_udp_client_test_bind_next(uint16_t port) {
+    next_bind_port = port;
+}
+#endif
 zlink_udp_client *zlink_udp_client_create(uint64_t protocol, uint64_t id) {
     if (!acquire_yojimbo()) return nullptr;
     try { return new zlink_udp_client(protocol, id); }
