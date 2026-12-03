@@ -8,21 +8,6 @@ import pytest
 import zlink
 
 
-@pytest.fixture
-def pair():
-    with (
-        zlink.create_context() as context,
-        zlink.create_pair_socket(context) as sender,
-        zlink.create_pair_socket(context) as receiver,
-        zlink.create_received() as received,
-    ):
-        sender.options.linger_ms = receiver.options.linger_ms = 0
-        receiver.options.receive_timeout_ms = 1000
-        receiver.bind("inproc://pair-send-builder")
-        sender.connect("inproc://pair-send-builder")
-        yield sender, receiver, received
-
-
 def assert_submitted(op):
     for action in (lambda: op.message(b"late"), op.messages, op.submit, op.submit_sync):
         with pytest.raises(zlink.SubmitError) as raised:

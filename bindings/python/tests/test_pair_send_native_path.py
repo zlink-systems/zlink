@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import errno
+from threading import Event
+from unittest.mock import patch
 
 import pytest
 import zlink
 
-from test_pair_send_builder import pair
+from zlink._runtime.sockets.socket_base_impl import _ManagedSendOp
 
 
 class BytesSubclass(bytes):
@@ -66,3 +71,70 @@ def test_pair_send_native_terminal_selection(pair, monkeypatch, steps, terminal,
     assert calls == ([terminal == "submit_sync"] if delegated else [])
     assert receiver.recv_into(received)
     assert received.to_bytes_list() == expected
+
+
+@pytest.mark.parametrize(
+    "make_op", [lambda sender: sender.send(), _ManagedSendOp], ids=["native", "python"]
+)
+def test_pair_send_message_accepts_empty_vectorcall_kwnames(pair, make_op):
+    sender, receiver, received = pair
+    op = make_op(sender)
+    vectorcall = ctypes.PYFUNCTYPE(
+        ctypes.py_object, ctypes.py_object, ctypes.POINTER(ctypes.py_object),
+        ctypes.c_size_t, ctypes.py_object,
+    )(("PyObject_Vectorcall", ctypes.pythonapi))
+    args = (ctypes.py_object * 1)(b"payload")
+
+    # Python-level calls with **{} need not pass an empty tuple to vectorcall.
+    assert vectorcall(op.message, args, 1, ()) is op
+    assert op.submit_sync() is None
+    assert receiver.recv_into(received)
+    assert received.to_bytes_list() == [b"payload"]
+
+
+def test_pair_send_native_projects_core_backpressure():
+    with (
+        zlink.create_context() as context,
+        zlink.create_pair_socket(context) as sender,
+        patch.object(sender, "_submit_send", wraps=sender._submit_send) as bridge,
+    ):
+        sender.options.linger_ms = 0
+        sender.options.send_timeout_ms = 0
+        sender.bind("inproc://pair-send-native-without-peer")
+
+        with pytest.raises(zlink.SubmitError) as raised:
+            sender.send().messages(bytearray(b"payload"), b"").submit_sync()
+
+        assert raised.value.result is zlink.SubmitResult.BACKPRESSURED
+        assert raised.value.internal_errno == errno.EAGAIN
+        bridge.assert_not_called()
+
+
+def test_pair_send_native_close_races_with_submit():
+    class PausedBuffer(bytearray):
+        def to_bytes(self):
+            # The builder has captured the Core handle before converting buffers.
+            converting.set()
+            assert resume.wait(5)
+            return self
+
+    with zlink.create_context() as context, ThreadPoolExecutor(max_workers=1) as worker:
+        for iteration in range(100):
+            converting = Event()
+            resume = Event()
+            with zlink.create_pair_socket(context) as sender:
+                sender.options.linger_ms = 0
+                sender.options.send_timeout_ms = 0
+                sender.bind(f"inproc://pair-send-native-close-{iteration}")
+                op = sender.send().messages(PausedBuffer(b"payload"), b"")
+                result = worker.submit(op.submit_sync)
+                try:
+                    assert converting.wait(5), iteration
+                    assert sender.close() is None, iteration
+                finally:
+                    resume.set()
+
+                with pytest.raises(zlink.SubmitError) as raised:
+                    result.result(timeout=5)
+                assert raised.value.result is zlink.SubmitResult.TERMINATED, iteration
+                assert raised.value.internal_errno == getattr(errno, "ESHUTDOWN", errno.ENOTCONN), iteration

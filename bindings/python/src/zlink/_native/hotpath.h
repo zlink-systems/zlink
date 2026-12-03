@@ -607,7 +607,7 @@ static PyObject *managed_send_op_message (managed_send_op_t *op,
                                           PyObject *kwnames)
 {
     /* The positional case receives the payload directly through vectorcall. */
-    if (nargs == 1 && !kwnames)
+    if (nargs == 1 && (!kwnames || PyTuple_GET_SIZE (kwnames) == 0))
         return managed_send_op_add (op, args[0], NULL);
     if (nargs == 0 && kwnames && PyTuple_GET_SIZE (kwnames) == 1
         && PyUnicode_CompareWithASCIIString (PyTuple_GET_ITEM (kwnames, 0), "payload") == 0)
