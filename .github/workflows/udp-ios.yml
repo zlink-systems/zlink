@@ -157,7 +157,9 @@ jobs:
           OK=1
           [ "$RC" = 0 ] || OK=0
           [ "${CONN:-0}" -ge 1 ] || OK=0
-          [ "${RX0:-0}" -ge 1 ] || OK=0
+          # reliable channel guarantees delivery: every sent message must be echoed back, and at least one must be sent
+          [ "${TX0:-0}" -ge 1 ] || OK=0
+          [ "${RX0:-x}" = "${TX0:-y}" ] || OK=0
           [ "${RX1:-0}" -ge 1 ] || OK=0
           {
             echo "## iOS Simulator (arm64, iphonesimulator SDK) -- simulator only, real device NOT checked"
@@ -165,8 +167,8 @@ jobs:
             echo "- Simulator: \`$(xcrun simctl list devices booted | grep -E 'Booted' | sed 's/^ *//')\`"
             echo "- Server: prototype zlink_udp_server on host macOS (127.0.0.1:$PORT), probe runs in the simulator via \`xcrun simctl spawn\`"
             echo "- connect: CONNECTED events = **$CONN**"
-            echo "- reliable echo (channel 0): sent tx0=$TX0, received rx0=**$RX0**"
-            echo "- unreliable echo (channel 1): sent tx1=$TX1, received rx1=**$RX1**"
+            echo "- reliable echo (channel 0): sent tx0=$TX0, received rx0=**$RX0** (pass needs tx0 >= 1 and rx0 == tx0)"
+            echo "- unreliable echo (channel 1): sent tx1=$TX1, received rx1=**$RX1** (received/sent = $RX1/$TX1; pass needs rx1 >= 1)"
             echo "- probe exit code: $RC"
             echo "- result: **$([ $OK = 1 ] && echo PASS || echo FAIL)**"
             echo
