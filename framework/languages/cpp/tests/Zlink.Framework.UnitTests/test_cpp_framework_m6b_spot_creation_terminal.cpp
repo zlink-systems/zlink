@@ -456,10 +456,11 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                              "unused one-way activation");
       },
       [&] (const spot_id_t &spot_id, const detail::spot_activation_intent_t &intent,
-           const std::optional<runtime::spot_address_t> &cached_route, std::string, std::type_index,
+           const std::optional<runtime::spot_address_t> &cached_route, std::string,
            std::function<serialized_payload_t (serializer_registry_t &)>,
-           std::chrono::milliseconds timeout,
+           detail::instance_spot_request_context_t &request,
            std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
+          const auto timeout = request.remaining ();
           // The same activation header the app builds for a cached or a cold route.
           auto header = replay_instance_request;
           header.operation = {123, ready_case_operation++};

@@ -78,8 +78,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
           resolver.addresses.insert_or_assign ("cart-17", address);
           co_return zlink::framework::result_t<void>::success ();
       },
-      [&] (const auto &, const auto &, const auto &cached_route, std::string, std::type_index, auto,
-           std::chrono::milliseconds, auto) {
+      [&] (const auto &, const auto &, const auto &cached_route, std::string, auto, const auto &,
+           auto) {
           EXPECT_TRUE (cached_route);
           EXPECT_EQ ("commerce", cached_route->mesh_name);
           EXPECT_EQ ("cart-node", cached_route->node_rid.to_string ());
@@ -245,7 +245,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingWithoutIntentDoesNotActivate)
           co_return zlink::framework::result_t<void>::failure (
             zlink::framework::framework_error_kind_t::internal_failure, "must not activate");
       },
-      [&] (const auto &, const auto &, const auto &, auto, auto, auto, auto, auto) {
+      [&] (const auto &, const auto &, const auto &, auto, auto, const auto &, auto) {
           ++activations;
           return zlink::framework::request_task_t<zlink::message_t> (
             zlink::framework::result_t<zlink::message_t>::failure (
@@ -277,7 +277,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ActivationKeepsSubmissionStartAcross
           observed_start = started_at;
           co_return fw::result_t<void>::success ();
       },
-      [] (const auto &, const auto &, const auto &, auto, auto, auto, auto, auto) {
+      [] (const auto &, const auto &, const auto &, auto, auto, const auto &, auto) {
           return fw::request_task_t<zlink::message_t> (fw::result_t<zlink::message_t>::failure (
             fw::framework_error_kind_t::internal_failure, "unused request activation"));
       });

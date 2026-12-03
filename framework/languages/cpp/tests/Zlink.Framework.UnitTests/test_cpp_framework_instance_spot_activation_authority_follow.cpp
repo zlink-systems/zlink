@@ -235,8 +235,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
                                                      "unused send");
           },
           [&] (const auto &, const auto &, const std::optional<spot_address_t> &route, std::string,
-               std::type_index, auto, std::chrono::milliseconds remaining,
-               auto) -> fw::request_task_t<zlink::message_t> {
+               auto, const auto &request, auto) -> fw::request_task_t<zlink::message_t> {
+              const auto remaining = request.remaining ();
               co_await fw::detail::request_admitted_t{};
               ++attempts;
               EXPECT_EQ (attempts, resolver->reads);
@@ -582,8 +582,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FenceRefusalAfterPublicTerminalDoesN
           co_return zlink::framework::result_t<void>::failure (
             framework_error_kind_t::internal_failure, "unused one-way activation");
       },
-      [&] (const auto &, const auto &, const auto &, std::string, std::type_index, auto,
-           std::chrono::milliseconds, auto) -> zlink::framework::request_task_t<zlink::message_t> {
+      [&] (const auto &, const auto &, const auto &, std::string, auto, const auto &,
+           auto) -> zlink::framework::request_task_t<zlink::message_t> {
           if (activations++ != 0)
               return zlink::framework::request_task_t<zlink::message_t> (
                 zlink::framework::result_t<zlink::message_t>::success (

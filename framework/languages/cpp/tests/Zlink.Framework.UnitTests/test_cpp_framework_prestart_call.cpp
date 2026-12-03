@@ -194,7 +194,7 @@ TEST (PrestartCall, AdmissionPrecedesStoreAndTransportAndAllowsHostedStartup)
           return task_t<result_t<void>> (
             result_t<result_t<void>>::success (result_t<void>::success ()));
       },
-      [&] (const auto &, const auto &, const auto &, auto, auto, auto, auto, auto) {
+      [&] (const auto &, const auto &, const auto &, auto, auto, const auto &, auto) {
           ++transports;
           return request_task_t<zlink::message_t> (
             result_t<zlink::message_t>::success (raw_reply ()));

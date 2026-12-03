@@ -2,11 +2,13 @@
 #include "../support/instance_spot_activation_messages.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
+#include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -22,6 +24,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <system_error>
 #include <thread>
 
@@ -341,6 +344,8 @@ class InstanceSpotHostRelocation : public ::testing::Test
         if (std::string_view (rid) == target_rid) {
             fw::detail::dispatch_options_access_t::set_observer_for_tests (
               dispatch, [this] (const fw::message_flow_event_t &event) {
+                  if (observe_target_flow)
+                      observe_target_flow (event);
                   if (event.outcome == fw::message_flow_outcome_t::admitted
                       && event.spot_id == spot_id) {
                       if (event.message_kind == fw::dispatch_message_kind_t::send)
@@ -438,6 +443,7 @@ class InstanceSpotHostRelocation : public ::testing::Test
     std::atomic<unsigned> target_admitted_sends = 0;
     std::atomic<unsigned> target_admitted_requests = 0;
     std::function<fw::task_t<void> ()> restoring;
+    std::function<void (const fw::message_flow_event_t &)> observe_target_flow;
     std::shared_ptr<instance_t> source_spot;
     std::shared_ptr<instance_t> target_spot;
     std::shared_ptr<counted_location_store_t> locations =
@@ -926,5 +932,133 @@ TEST_F (InstanceSpotHostRelocation, MissingAuthorityDuringSettlementFailsRelocat
     EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::relocation_failed);
     EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::error);
     EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
+}
+
+class stale_instance_route_t final : public fw::runtime::spot_address_resolver_t
+{
+  public:
+    stale_instance_route_t (fw::runtime::spot_address_resolver_t &authority,
+                            fw::runtime::spot_address_t stale) :
+        _authority (authority), _stale (std::move (stale))
+    {
+    }
+
+    fw::task_t<std::optional<fw::runtime::spot_address_t>>
+    resolve_spot_address (std::string mesh, std::string spot) override
+    {
+        if (_stale)
+            co_return _stale;
+        ++refreshes;
+        if (hold_refresh)
+            co_await release_refresh.task ();
+        co_return co_await _authority.resolve_spot_address (std::move (mesh), std::move (spot),
+                                                            true);
+    }
+
+    void invalidate_spot_address (std::string_view spot) override
+    {
+        _stale.reset ();
+        _authority.invalidate_spot_address (spot);
+    }
+
+    void invalidate_all_routes_after_store_recovery () override
+    {
+        _authority.invalidate_all_routes_after_store_recovery ();
+    }
+
+    std::atomic<unsigned> refreshes{0};
+    bool hold_refresh = false;
+    fw::task_completion_source_t<void> release_refresh;
+
+  private:
+    fw::runtime::spot_address_resolver_t &_authority;
+    std::optional<fw::runtime::spot_address_t> _stale;
+};
+
+TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOriginalOperation)
+{
+    struct observation_t
+    {
+        std::mutex mutex;
+        std::vector<std::pair<std::string, std::string>> sends;
+        std::vector<std::uint32_t> failures;
+    };
+    const auto observation = std::make_shared<observation_t> ();
+    observe_target_flow = [observation] (const fw::message_flow_event_t &event) {
+        if (event.spot_id != spot_id || event.message_kind != fw::dispatch_message_kind_t::request)
+            return;
+        const std::lock_guard lock (observation->mutex);
+        if (event.outcome == fw::message_flow_outcome_t::sent && event.target_rid
+            && event.correlation_id)
+            observation->sends.emplace_back (*event.target_rid, *event.correlation_id);
+        if (event.outcome == fw::message_flow_outcome_t::reply_received) {
+            if (const auto error = fw::detail::framework_error (event.exception))
+                observation->failures.push_back (fw::detail::failure_code (*error));
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    auto services = target.app.advanced ().services ().build_provider ();
+    auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
+    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name).ready_peer_count == 1; }));
+    auto &authority = services.get_required<fw::runtime::store_location_resolvers_t> ();
+    auto ready = authority.resolve_spot_address ({}, spot_id, true).result ().value ();
+    ASSERT_TRUE (ready);
+    ASSERT_EQ (ready->node_rid.to_string (), source_rid);
+    auto stale = *ready;
+    stale.node_rid = zlink::routing_id_t::from (target_rid);
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (target.app.advanced ().zlink (), mesh_name);
+    stale.node_generation =
+      runtime->native_node ()->transport ().topology ().local_descriptor ().lifecycle_generation;
+    auto channel =
+      fw::detail::channel_runtime_t::from (target.app.advanced ().zlink ().message_bus ());
+    auto client = target.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    auto resolver = std::make_shared<stale_instance_route_t> (authority, stale);
+    channel.bind_spot_address_resolver (resolver);
+
+    const auto reply = client.request_to_spot (spot_id, request_t{})
+                         .instance_spot (stable_type)
+                         .timeout (wait_budget)
+                         .async<reply_t> ()
+                         .result ();
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
+    EXPECT_EQ (1u, resolver->refreshes.load ());
+    EXPECT_EQ (0u, target_admitted_requests.load ());
+    EXPECT_EQ (2u, source_spot->requests.load ());
+    ASSERT_TRUE (observe ([&] {
+        const std::lock_guard lock (observation->mutex);
+        return !observation->failures.empty ();
+    }));
+    {
+        const std::lock_guard lock (observation->mutex);
+        ASSERT_EQ (observation->failures.size (), 1u);
+        EXPECT_EQ (observation->failures.front (),
+                   static_cast<std::uint32_t> (wire::framework_error_code::spotMoving));
+        ASSERT_EQ (observation->sends.size (), 2u);
+        EXPECT_EQ (observation->sends.front ().first, target_rid);
+        EXPECT_EQ (observation->sends.back ().first, source_rid);
+        EXPECT_EQ (observation->sends.front ().second, observation->sends.back ().second);
+    }
+
+    auto held = std::make_shared<stale_instance_route_t> (authority, stale);
+    held->hold_refresh = true;
+    channel.bind_spot_address_resolver (held);
+    const fw::test::scope_exit_t release (
+      [held] { held->release_refresh.complete (fw::result_t<void>::success ()); });
+    auto expiring = client.request_to_spot (spot_id, request_t{})
+                      .instance_spot (stable_type)
+                      .timeout (1s)
+                      .async<reply_t> ();
+    ASSERT_TRUE (observe ([&] { return held->refreshes == 1; }));
+    const auto expired = expiring.result ();
+    ASSERT_FALSE (expired);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, expired.error_kind ());
+    {
+        const std::lock_guard lock (observation->mutex);
+        ASSERT_EQ (observation->sends.size (), 3u);
+        EXPECT_EQ (observation->sends.back ().first, target_rid);
+    }
 }
 }
