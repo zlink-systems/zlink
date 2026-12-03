@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import asyncio
+import pytest
 
 import zlink
 
@@ -118,3 +119,48 @@ def test_recv_into_replaces_unread_parts_and_preserves_materialized_snapshots():
         assert receiver.recv_into(received)
         received.close()
         assert received.parts == ()
+
+
+def test_recv_into_parts_can_close_independently(pair):
+    sender, receiver, received = pair
+    sender.send().messages(b"first", b"second").submit_sync()
+    assert receiver.recv_into(received)
+    first, second = received.parts
+    first_snapshot = first.data
+
+    first.close()
+    first.close()
+
+    with pytest.raises(RuntimeError, match="received message is closed"):
+        first.to_bytes()
+    assert second.to_bytes() == b"second"
+    assert bytes(first_snapshot) == b"first"
+
+
+@pytest.mark.parametrize("old_payloads", [(b"first",), (b"first", b"")])
+def test_recv_into_closes_previous_owner_even_with_retained_parts(pair, old_payloads):
+    sender, receiver, received = pair
+    sender.send().messages(*old_payloads).submit_sync()
+    assert receiver.recv_into(received)
+    old_parts = received.parts
+    old_owner = received._owner
+    snapshots = tuple(part.data for part in old_parts)
+
+    assert not receiver.recv_into(received, flags=zlink.RecvFlags.DONT_WAIT)
+    assert received.parts is old_parts
+    assert tuple(part.to_bytes() for part in old_parts) == old_payloads
+
+    sender.send().messages(b"replacement", b"tail").submit_sync()
+    assert receiver.recv_into(received)
+
+    assert received.parts is not old_parts
+    assert received.to_bytes_list() == [b"replacement", b"tail"]
+    assert all(old is not new for old, new in zip(old_parts, received.parts))
+    for index, part in enumerate(old_parts):
+        with pytest.raises(RuntimeError, match="received message is closed"):
+            old_owner.to_bytes(index)
+        with pytest.raises(RuntimeError, match="received message is closed"):
+            part.to_bytes()
+        part.close()
+    assert tuple(bytes(view) for view in snapshots) == old_payloads
+    assert received.to_bytes_list() == [b"replacement", b"tail"]
