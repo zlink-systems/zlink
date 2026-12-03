@@ -48,7 +48,7 @@ internal sealed class ZLinkRelocationInterruptionObserver
         string? executionMode = null
     )
     {
-        if (!ZLinkRuntimeMetrics.RelocationInterruptionEnabled && _logger is null)
+        if (!ZLinkRuntimeMetrics.RelocationInterruptionEnabled && !WarningEnabled())
             return ZLinkRelocationInterruptionOperation.Disabled;
 
         return new ZLinkRelocationInterruptionOperation(
@@ -63,7 +63,7 @@ internal sealed class ZLinkRelocationInterruptionObserver
     {
         var duration = _timeProvider.GetElapsedTime(startedTimestamp);
         ZLinkRuntimeMetrics.RecordRelocationInterruption(duration, unitKind, executionMode);
-        if (duration <= _target || _logger is null)
+        if (duration <= _target || !WarningEnabled())
             return;
 
         _telemetrySubmission.LogDiagnostic(
@@ -80,6 +80,18 @@ internal sealed class ZLinkRelocationInterruptionObserver
             true,
             duration.TotalSeconds
         );
+    }
+
+    private bool WarningEnabled()
+    {
+        try
+        {
+            return _logger?.IsEnabled(LogLevel.Warning) == true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string UnitKind(ZLinkRelocationUnitKind unitKind) =>

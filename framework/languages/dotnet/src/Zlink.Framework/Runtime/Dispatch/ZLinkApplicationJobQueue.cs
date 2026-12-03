@@ -162,6 +162,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     private readonly ZLinkStateLane _lane = new();
     private readonly ILogger<ZLinkApplicationJobQueue>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
+    private readonly ZLinkRuntimeErrorSink? _loggerFailureSink;
     private readonly TimeProvider _timeProvider;
     private readonly LinkedList<Waiter> _waiters = new();
     private readonly ZLinkApplicationJobQueueCapacity _capacity;
@@ -189,7 +190,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         TimeProvider? timeProvider = null,
         Action<Exception>? receiveFlowFailureReporter = null,
         ILogger<ZLinkApplicationJobQueue>? logger = null,
-        ZLinkTelemetrySubmission? telemetrySubmission = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        ZLinkRuntimeErrorSink? loggerFailureSink = null
     )
     {
         if (capacity.EffectiveMaxQueuedApplicationJobs is 0 or > int.MaxValue)
@@ -201,6 +203,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         _capacity = capacity;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
+        _loggerFailureSink = loggerFailureSink;
         _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _receiveFlowController = new ZLinkReceiveFlowController(receiveFlowFailureReporter);
     }
@@ -687,12 +690,16 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         _telemetrySubmission.LogDiagnostic(
             _logger,
             LogLevel.Warning,
+            default,
             null,
             "zlink.runtime.host.local_job_backlog_exceeded source_kind={source_kind} source_name={source_name} local_waiters={local_waiters} effective_maximum={effective_maximum}",
-            "host",
-            "zlink.runtime.host",
-            localWaiters,
-            _capacity.EffectiveMaxQueuedApplicationJobs
+            [
+                "host",
+                "zlink.runtime.host",
+                localWaiters,
+                _capacity.EffectiveMaxQueuedApplicationJobs,
+            ],
+            _loggerFailureSink?.CaptureUnhandledCallbackReporter()
         );
     }
 

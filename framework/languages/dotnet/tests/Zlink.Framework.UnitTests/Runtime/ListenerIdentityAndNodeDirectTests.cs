@@ -261,7 +261,9 @@ public sealed class ListenerIdentityAndNodeDirectTests
             Assert.Equal(MeshMonitorEventKind.PeerRejected, monitor.Recv(RecvFlags.DontWait)?.Kind);
         }
         source.Start();
-        var entry = await logger.AssertDeliveredWhileCompletingAsync(WaitForRejection());
+        await logger.AssertDeliveredWhileCompletingAsync(WaitForRejection());
+        MessageFlowDeliveryTests.WaitForDelivery();
+        var entry = Assert.Single(logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
         Assert.Contains("reason=route_mismatch", entry.Message, StringComparison.Ordinal);
         Assert.Contains(

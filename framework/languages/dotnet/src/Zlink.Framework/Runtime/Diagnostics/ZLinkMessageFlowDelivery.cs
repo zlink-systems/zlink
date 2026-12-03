@@ -31,6 +31,16 @@ internal sealed class ZLinkTelemetrySubmission : IDisposable
         Exception? failure,
         string message,
         params object?[] arguments
+    ) => LogDiagnostic(logger, level, eventId, failure, message, arguments, null);
+
+    internal void LogDiagnostic(
+        ILogger? logger,
+        LogLevel level,
+        EventId eventId,
+        Exception? failure,
+        string message,
+        object?[] arguments,
+        Action<Exception>? reportLoggerFailure
     )
     {
         if (logger is null or NullLogger)
@@ -44,17 +54,22 @@ internal sealed class ZLinkTelemetrySubmission : IDisposable
                 eventId,
                 failure,
                 message,
-                arguments
+                arguments,
+                Activity.Current?.Context ?? default,
+                reportLoggerFailure
             )
         );
     }
 
-    public void Dispose() => ZLinkMessageFlowDelivery.RetireSubmission(Current);
+    public void Dispose() => Current.Dispose();
 }
 
-internal sealed class ZLinkTelemetryLease
+internal sealed class ZLinkTelemetryLease : IDisposable
 {
-    internal volatile bool Retired;
+    internal bool Retired => _retired;
+    private volatile bool _retired;
+
+    public void Dispose() => _retired = true;
 }
 
 // One process owner. Provider callbacks never execute under the admission lock.
@@ -69,15 +84,6 @@ internal sealed class ZLinkMessageFlowDelivery
     private static readonly Lazy<ZLinkMessageFlowDelivery> ProcessOwner = new(() => new());
     internal static ZLinkMessageFlowDelivery Shared => ProcessOwner.Value;
     internal static bool IsCreated => ProcessOwner.IsValueCreated;
-
-    internal static void RetireSubmission(ZLinkTelemetryLease lease)
-    {
-        // Closing acceptance precedes checking the lazy owner: concurrent initialization
-        // may finish, but its first submission must observe this retired lease.
-        lease.Retired = true;
-        if (ProcessOwner.IsValueCreated)
-            ProcessOwner.Value.DiscardRetired(lease);
-    }
 
     private readonly object _gate = new();
     private readonly Queue<ZLinkTelemetryRecord> _pending = new(Capacity);
@@ -132,20 +138,6 @@ internal sealed class ZLinkMessageFlowDelivery
         }
     }
 
-    private void DiscardRetired(ZLinkTelemetryLease lease)
-    {
-        lock (_gate)
-        {
-            var count = _pending.Count;
-            while (count-- != 0)
-            {
-                var record = _pending.Dequeue();
-                if (!ReferenceEquals(record.Lease, lease))
-                    _pending.Enqueue(record);
-            }
-        }
-    }
-
     private void Run()
     {
         while (true)
@@ -187,6 +179,8 @@ internal sealed class ZLinkMessageFlowDelivery
             if (record is ZLinkDiagnosticLogRecord diagnostic)
             {
                 if (diagnostic.Logger.IsEnabled(diagnostic.Level))
+                {
+                    using var activity = diagnostic.StartLogActivity();
                     diagnostic.Logger.Log(
                         diagnostic.Level,
                         diagnostic.EventId,
@@ -194,13 +188,18 @@ internal sealed class ZLinkMessageFlowDelivery
                         diagnostic.Message,
                         diagnostic.Arguments
                     );
+                }
             }
             else if (record is ZLinkMessageFlowRecord messageFlow)
                 WriteFlowLog(messageFlow);
         }
         catch (Exception error)
         {
-            Failed(ZLinkTelemetryProviderRole.Logger, error);
+            Failed(
+                ZLinkTelemetryProviderRole.Logger,
+                error,
+                (record as ZLinkDiagnosticLogRecord)?.ReportLoggerFailure
+            );
         }
         if (record is not ZLinkMessageFlowRecord { Source: not null } flow)
             return;
@@ -250,7 +249,11 @@ internal sealed class ZLinkMessageFlowDelivery
         );
     }
 
-    private void Failed(ZLinkTelemetryProviderRole role, Exception error)
+    private void Failed(
+        ZLinkTelemetryProviderRole role,
+        Exception error,
+        Action<Exception>? reportLoggerFailure = null
+    )
     {
         if (
             Interlocked.Increment(ref _failures[(int)role]) != 1
@@ -259,6 +262,7 @@ internal sealed class ZLinkMessageFlowDelivery
             return;
         try
         {
+            reportLoggerFailure?.Invoke(error);
             var message = error
                 .Message.Replace("\r\n", "\\n")
                 .Replace("\r", "\\n")
@@ -302,5 +306,20 @@ internal sealed record ZLinkDiagnosticLogRecord(
     EventId EventId,
     Exception? Failure,
     string Message,
-    object?[] Arguments
-) : ZLinkTelemetryRecord(Lease, Logger);
+    object?[] Arguments,
+    ActivityContext Parent,
+    Action<Exception>? ReportLoggerFailure
+) : ZLinkTelemetryRecord(Lease, Logger)
+{
+    internal Activity? StartLogActivity()
+    {
+        if (Parent == default)
+            return null;
+
+        var activity = new Activity("ZLink diagnostic log")
+            .SetIdFormat(ActivityIdFormat.W3C)
+            .SetParentId(Parent.TraceId, Parent.SpanId, Parent.TraceFlags);
+        activity.TraceStateString = Parent.TraceState;
+        return activity.Start();
+    }
+}

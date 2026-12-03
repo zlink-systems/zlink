@@ -1,11 +1,77 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Runtime.Host;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed class FrameworkDiagnosticLogTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Host_shutdown_diagnostics_reach_the_provider_after_stop(bool force)
+    {
+        const string hold = "hold-delivery-during-host-stop";
+        var logger = new BlockingDiagnosticLogger<ZLinkFrameworkRuntime>(
+            hold,
+            static category =>
+                category
+                    is "Zlink.Framework.Runtime.Host.ZLinkDrainCoordinator"
+                        or "Zlink.Framework.Runtime.Host.ZLinkFrameworkMaintenanceRuntime"
+        );
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Logging.AddProvider(logger);
+        builder.Services.AddZLinkFramework(options =>
+            options.DisableImplicitHandlerAutoRegistration()
+        );
+        using var host = builder.Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        await logger.AssertDeliveredWhileCompletingAsync(
+            Task.Run(async () =>
+            {
+                runtime.LogActorHandoff(hold);
+                await logger.WaitUntilBlockedAsync();
+                if (force)
+                {
+                    await host
+                        .Services.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
+                        .ShutdownAfterStartupFailureAsync(ZLinkDrainForceReason.DeadlineExceeded);
+                }
+                await host.StopAsync();
+            })
+        );
+
+        Assert.True(runtime.TelemetrySubmission.Current.Retired);
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Contains(
+            logger.Entries,
+            entry =>
+                entry.Message.Contains(
+                    force ? "runtime drain deadline exceeded" : "state=Drained",
+                    StringComparison.Ordinal
+                )
+        );
+        if (force)
+            Assert.Contains(
+                logger.Entries,
+                entry => entry.Message.Contains("state=ForceStopping", StringComparison.Ordinal)
+            );
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Message.Contains("termination_changed", StringComparison.Ordinal)
+        );
+        Assert.All(
+            logger.Entries,
+            entry => Assert.Equal("ZLink message-flow delivery", entry.Thread)
+        );
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -20,6 +86,9 @@ public sealed class FrameworkDiagnosticLogTests
         await using var provider = services.BuildServiceProvider();
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
         var failure = new InvalidOperationException("timer failure");
+        using var parent = new Activity("diagnostic-test")
+            .SetIdFormat(ActivityIdFormat.W3C)
+            .Start();
         var operation = Task.Run(() =>
         {
             if (timer)
@@ -44,6 +113,8 @@ public sealed class FrameworkDiagnosticLogTests
             log.Category
         );
         Assert.Same(timer ? failure : null, log.Error);
+        Assert.Equal(parent.TraceId, log.TraceId);
+        Assert.Equal(parent.SpanId, log.ParentSpanId);
         Assert.Contains(
             timer ? "timer=timer" : "handoff-test",
             log.Message,
@@ -52,7 +123,10 @@ public sealed class FrameworkDiagnosticLogTests
     }
 }
 
-internal sealed class BlockingDiagnosticLogger<T>(string prefix) : ILogger<T>, ILoggerProvider
+internal sealed class BlockingDiagnosticLogger<T>(
+    string prefix,
+    Func<string?, bool>? capture = null
+) : ILogger<T>, ILoggerProvider
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly TaskCompletionSource<LogRecord> _entered = new(
@@ -62,13 +136,19 @@ internal sealed class BlockingDiagnosticLogger<T>(string prefix) : ILogger<T>, I
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    internal ConcurrentQueue<LogRecord> Entries { get; } = new();
+
+    internal Task WaitUntilBlockedAsync() => _entered.Task.WaitAsync(Timeout);
+
     internal sealed record LogRecord(
         LogLevel Level,
         EventId EventId,
         string? Category,
         string Message,
         Exception? Error,
-        string? Thread
+        string? Thread,
+        ActivityTraceId TraceId,
+        ActivitySpanId ParentSpanId
     );
 
     internal async Task<LogRecord> AssertDeliveredWhileCompletingAsync(Task operation)
@@ -112,11 +192,23 @@ internal sealed class BlockingDiagnosticLogger<T>(string prefix) : ILogger<T>, I
         Exception? error
     )
     {
-        if (message.StartsWith(prefix, StringComparison.Ordinal))
+        var blocks = message.StartsWith(prefix, StringComparison.Ordinal);
+        if (!blocks && capture?.Invoke(category) != true)
+            return;
+        var record = new LogRecord(
+            level,
+            eventId,
+            category,
+            message,
+            error,
+            Thread.CurrentThread.Name,
+            Activity.Current?.TraceId ?? default,
+            Activity.Current?.ParentSpanId ?? default
+        );
+        Entries.Enqueue(record);
+        if (blocks)
         {
-            _entered.TrySetResult(
-                new(level, eventId, category, message, error, Thread.CurrentThread.Name)
-            );
+            _entered.TrySetResult(record);
             _release.Task.GetAwaiter().GetResult();
         }
     }

@@ -708,8 +708,8 @@ internal sealed record ZLinkDrainExecutionOperations(
                 ? static _ => ValueTask.CompletedTask
                 : locationRuntime.CleanupOwnerForDrainAsync,
             runtime.GetDrainRemainderCounts,
-            runtime.StopAsync,
-            runtime.ForceStopAsync,
+            (deadline, token) => runtime.StopAsync(deadline, token, deferTelemetryRetirement: true),
+            token => runtime.ForceStopAsync(token, deferTelemetryRetirement: true),
             autoConnect is null
                 ? static _ => ValueTask.CompletedTask
                 : runtime

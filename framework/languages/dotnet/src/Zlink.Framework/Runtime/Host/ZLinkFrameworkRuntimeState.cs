@@ -41,7 +41,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                     exception
                 ),
             logger: services.GetService<ILogger<ZLinkApplicationJobQueue>>(),
-            telemetrySubmission: telemetrySubmission
+            telemetrySubmission: telemetrySubmission,
+            loggerFailureSink: errorSink
         );
         context.ConfigureApplicationJobQueue(ApplicationJobQueue);
         Capacity = new ZLinkHostCapacityProjection(

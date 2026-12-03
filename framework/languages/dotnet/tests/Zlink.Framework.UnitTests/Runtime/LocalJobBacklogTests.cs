@@ -139,13 +139,26 @@ public sealed class LocalJobBacklogTests
     [Fact]
     public async Task Logger_failure_preserves_waiting_and_granted_acquisitions()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(LocalJobBacklogTests),
+                nameof(Logger_failure_preserves_waiting_and_granted_acquisitions)
+            )
+        )
+            return;
+
         MessageFlowDeliveryTests.WaitForDelivery();
         var delivery = ZLinkMessageFlowDelivery.Shared;
         var failures = delivery.FailureCount(ZLinkTelemetryProviderRole.Logger);
         var logger = new CaptureLogger { Throw = true };
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        var reported = new List<(Exception Error, string? Thread)>();
+        errorSink.UnhandledCallbackException += error =>
+            reported.Add((error, Thread.CurrentThread.Name));
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
-            logger: logger
+            logger: logger,
+            loggerFailureSink: errorSink
         );
         using var held = await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote);
         var pending = Enumerable
@@ -155,6 +168,9 @@ public sealed class LocalJobBacklogTests
         MessageFlowDeliveryTests.WaitForDelivery();
         Assert.Equal(failures + 1, delivery.FailureCount(ZLinkTelemetryProviderRole.Logger));
         Assert.Equal(1, logger.Attempts);
+        var report = Assert.Single(reported);
+        Assert.Equal("logger failure", report.Error.Message);
+        Assert.Equal("ZLink message-flow delivery", report.Thread);
         Assert.Equal(3UL, queue.GetStatus().CapacityWaiters);
         held.Dispose();
         foreach (var task in pending)

@@ -421,6 +421,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         }
         catch (ZLinkRetiringPublicationRollbackException publicationFailure)
         {
+            using var lease = _telemetrySubmission.Current;
             _failureReporter.ReportRuntimeTaskException(
                 nameof(ExecuteRelocationAsync),
                 publicationFailure
@@ -528,6 +529,8 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         ZLinkDrainForceReason? forcedReason
     )
     {
+        // Runtime teardown can finish before the drain and termination records are submitted.
+        using var lease = _telemetrySubmission.Current;
         await Task.Yield();
         var metricStarted = ZLinkRuntimeMetrics.StartHostShutdown();
         using var deadline = CreateDeadline(absoluteDeadline);
