@@ -246,6 +246,13 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 	reference := perfcommon.NewMultiStats()
 	inflightFloor := ^uint64(0)
 	var nextProgress time.Duration
+	catchUpDiagnostics := make([]string, 0)
+	flushCatchUpDiagnostics := func() {
+		if len(catchUpDiagnostics) > 0 {
+			flushControlLine("%s", strings.Join(catchUpDiagnostics, "\n"))
+			catchUpDiagnostics = nil
+		}
+	}
 	var epochNs int64
 	caughtUp := false
 	receivePhase := func(phase uint8, duration time.Duration, schedule *multiSchedule) bool {
@@ -277,6 +284,7 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 			}
 			n, err := poller.Wait(events, 10*time.Millisecond)
 			if err != nil && !perfcommon.IsTransient(err) {
+				flushCatchUpDiagnostics()
 				perfcommon.Must(err)
 			}
 			for _, event := range events[:n] {
@@ -287,6 +295,7 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 				for range maxBurstPerSender {
 					ok, err := subs[index].Subscribe(received[index], zlink.RecvFlagsDontWait)
 					if err != nil && !perfcommon.IsTransient(err) {
+						flushCatchUpDiagnostics()
 						perfcommon.Must(err)
 					}
 					if !ok || err != nil {
@@ -300,6 +309,9 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 					nowNs := perfcommon.MonotonicNowNs()
 					parts := received[index].Parts()
 					part, err := perfcommon.MeasurementPayload(parts)
+					if err != nil {
+						flushCatchUpDiagnostics()
+					}
 					perfcommon.Must(err)
 					payload := part.Data()
 					header, ok := perfcommon.DecodeMetricHeader(payload)
@@ -348,14 +360,17 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 					minimum := minReceived(pacedCounts)
 					floor := scheduled - min(scheduled, minimum)
 					inflightFloor = min(inflightFloor, floor)
-					flushControlLine("PUBSUB_CATCHUP_PROGRESS,%d,%.6g,%d,%d,%d,%.6g",
-						cfg.msgSize, elapsed.Seconds(), floor, minimum, scheduled, schedule.rate)
+					catchUpDiagnostics = append(catchUpDiagnostics, fmt.Sprintf(
+						"PUBSUB_CATCHUP_PROGRESS,%d,%.6g,%d,%d,%d,%.6g",
+						cfg.msgSize, elapsed.Seconds(), floor, minimum, scheduled, schedule.rate))
 					nextProgress = elapsed + time.Second
 				}
 				if elapsed <= latencyDuration && tracker.observe(elapsed, pacedCounts, scheduled, schedule.rate) {
 					caughtUp = true
 					flushControlLine("PHASE_CATCHUP,%d", cfg.msgSize)
-					flushControlLine("PUBSUB_CATCHUP_DIAG,%d,%.6g,%d,window_start_in_flight,%d", cfg.msgSize, elapsed.Seconds(), tracker.inFlight, tracker.startInFlight)
+					catchUpDiagnostics = append(catchUpDiagnostics, fmt.Sprintf(
+						"PUBSUB_CATCHUP_DIAG,%d,%.6g,%d,window_start_in_flight,%d",
+						cfg.msgSize, elapsed.Seconds(), tracker.inFlight, tracker.startInFlight))
 				}
 			}
 		}
@@ -370,6 +385,7 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 	flushControlLine("PHASE_DRAINED,%d,%d", cfg.msgSize, minimum)
 	schedule := newMultiSchedule(time.Time{}, minimum, cfg.duration)
 	pacedDrained := receivePhase(perfcommon.PhaseLatency, 2*latencyDuration, schedule)
+	flushCatchUpDiagnostics()
 	flushControlLine("PHASE_COMPLETE,%d,%d", cfg.msgSize, minReceived(sampleCounts))
 	result := stats.Snapshot(cfg.duration, cfg.msgSize)
 	var activeTotal uint64
