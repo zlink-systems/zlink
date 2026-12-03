@@ -45,7 +45,8 @@ int outage_ms = 0;
 uint32_t reliable_window = 0;
 constexpr int LinkDelayMs = 40;
 constexpr int DefaultLossPermille = 50;
-constexpr int BandwidthLossPermille = 10;
+int BandwidthLossPermille = 10;
+uint32_t ThroughputSeed = 1;
 std::chrono::steady_clock::time_point transfer_started;
 std::vector<double> unreliable_ages_ms;
 
@@ -59,7 +60,7 @@ public:
         local.sin_port=htons(server ? uint16_t(port) : 0);
         if (fd_ < 0 || bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof local) != 0) std::abort();
         fcntl(fd_, F_SETFL, fcntl(fd_, F_GETFL, 0) | O_NONBLOCK);
-        if (test_send_budget || test_throughput) rng_.seed(server ? 1 : 2);
+        if (test_send_budget || test_throughput) rng_.seed(ThroughputSeed + (server ? 0 : 1));
     }
     ~PacketLink() { if (fd_ >= 0) close(fd_); }
     template <typename Peer>
@@ -89,9 +90,11 @@ public:
             wire_bytes_ += bytes;
             if (credit_ < 0) ++budget_excess_;
         }
-        // In the throughput fixture only full block fragments occupy a payload datagram this large.
+        // Block fragments are at least the remaining fragment payload size; control frames stay below 256 bytes.
         constexpr int NetcodePayloadPacket = 5;
-        if (test_throughput && bytes >= zlink_udp::BlockFragmentBytes &&
+        const int remainder = static_cast<int>(MaxFrameSize % zlink_udp::BlockFragmentBytes);
+        const int minimum_fragment_datagram = std::max(remainder, 256);
+        if (test_throughput && bytes >= minimum_fragment_datagram &&
             (data[0] & 0x0f) == NetcodePayloadPacket) ++block_datagrams_;
         const auto now = Clock::now();
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - transfer_started).count();
@@ -153,17 +156,24 @@ public:
     }
     void Report(const char *label) { std::sort(delays_.begin(),delays_.end()); double p=delays_.empty()?0:delays_[(delays_.size()-1)*99/100]; std::printf("%s shaper_drop=%llu loss_drop=%llu outage_drop=%llu queue_delay_p99_ms=%.3f\n",label,(unsigned long long)drops_,(unsigned long long)loss_,(unsigned long long)outage_drops_,p); }
     bool ReportBlockRetries(const char *label, uint32_t blocks) const {
-        static_assert(MaxFrameSize % zlink_udp::BlockFragmentBytes == 0);
-        const uint64_t unique = blocks * (MaxFrameSize / zlink_udp::BlockFragmentBytes);
+        const uint64_t remainder = MaxFrameSize % zlink_udp::BlockFragmentBytes;
+        const uint64_t fragments_per_block =
+            (MaxFrameSize + zlink_udp::BlockFragmentBytes - 1) / zlink_udp::BlockFragmentBytes;
+        const uint64_t unique = blocks * fragments_per_block;
         if (block_datagrams_ < unique) {
             std::fprintf(stderr, "%s block datagrams=%llu expected at least %llu\n", label,
                          (unsigned long long)block_datagrams_, (unsigned long long)unique);
             return false;
         }
-        const auto retries = static_cast<unsigned long long>(block_datagrams_ - unique);
+        const uint64_t retries = block_datagrams_ - unique;
+        const uint64_t minimum_retry_payload_bytes = retries * (remainder ? remainder : zlink_udp::BlockFragmentBytes);
+        const uint64_t maximum_retry_payload_bytes = retries * zlink_udp::BlockFragmentBytes;
         std::printf("%s block datagrams=%llu retransmit_packets=%llu retransmit_payload_bytes=%llu\n",
-                    label, (unsigned long long)block_datagrams_, retries,
-                    retries * zlink_udp::BlockFragmentBytes);
+                    label, (unsigned long long)block_datagrams_, (unsigned long long)retries,
+                    (unsigned long long)maximum_retry_payload_bytes);
+        std::printf("%s retransmit_payload_bytes_range=%llu..%llu\n", label,
+                    (unsigned long long)minimum_retry_payload_bytes,
+                    (unsigned long long)maximum_retry_payload_bytes);
         return true;
     }
 private:
@@ -748,7 +758,17 @@ int main(int argc, char **argv) {
         else if (!std::strcmp(argv[i], "--unlimited")) unlimited_shaper=true;
         else if (!std::strcmp(argv[i], "--legacy-packets")) legacy_packets=true;
         else if (!std::strcmp(argv[i], "--send-budget")) test_send_budget=true;
-        else if (!std::strcmp(argv[i], "--throughput")) test_throughput=true;
+        else if (!std::strcmp(argv[i], "--throughput")) { test_throughput=true; BandwidthLossPermille=0; }
+        else if (!std::strcmp(argv[i], "--throughput-loss") && i+1<argc) {
+            test_throughput=true;
+            BandwidthLossPermille=std::atoi(argv[++i]);
+            if (BandwidthLossPermille < 0 || BandwidthLossPermille > 1000) return 64;
+        }
+        else if (!std::strcmp(argv[i], "--throughput-seed") && i+1<argc) {
+            const unsigned long seed=std::strtoul(argv[++i], nullptr, 10);
+            if (seed > 0xffffffffUL) return 64;
+            ThroughputSeed=static_cast<uint32_t>(seed);
+        }
         else if (!std::strcmp(argv[i], "--receipt-only")) receipt_only=true;
         else if (argv[i][0]!='-' && port==49381) port=std::atoi(argv[i]);
         else return 64;

@@ -15,7 +15,8 @@ def free_port():
 
 
 def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False, outage_ms=0,
-             send_budget=False, throughput_window=0, receipt_only=False):
+             send_budget=False, throughput_window=0, receipt_only=False, throughput_loss=None,
+             throughput_seed=None):
     port = free_port()
     args = ["--bandwidth", str(bandwidth), "--count", "4", "--timeout", str(timeout)]
     window = 256 if send_budget else throughput_window or 1
@@ -23,7 +24,12 @@ def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False
     if send_budget:
         args.append("--send-budget")
     if throughput_window:
-        args.append("--throughput")
+        if throughput_loss is None:
+            args.append("--throughput")
+        else:
+            args.extend(("--throughput-loss", str(throughput_loss)))
+        if throughput_seed is not None:
+            args.extend(("--throughput-seed", str(throughput_seed)))
     if receipt_only:
         args.append("--receipt-only")
     if unlimited:
@@ -129,9 +135,11 @@ ThroughputBandwidth = 1_000_000
 IdealCompletionSeconds = 4 * 65536 * 8 / ThroughputBandwidth
 
 
-def verified_transfer(server, client, window, receipt_only):
+def verified_transfer(server, client, window, receipt_only, loss_permille=0, seed=None):
     output = scenario(server, client, ThroughputBandwidth, 8, True,
-                      throughput_window=window, receipt_only=receipt_only)
+                      throughput_window=window, receipt_only=receipt_only,
+                      throughput_loss=loss_permille if seed is not None else None,
+                      throughput_seed=seed)
     completion = re.search(r"client verified reliable=4 .*max_frame=65536 "
                            r".*reliable_completion_s=([0-9.]+)", output)
     submitted = re.search(r"client throughput submitted=4 busy=(\d+) retried=(\d+) "
@@ -139,7 +147,7 @@ def verified_transfer(server, client, window, receipt_only):
     if not completion or not submitted or "server verified reliable=4 " not in output:
         raise RuntimeError(f"window={window}: four verified frames required")
     busy, retried, fragment_datagrams = map(int, submitted.groups())
-    if window == 4 and min(busy, retried) < 1:
+    if seed is None and window == 4 and min(busy, retried) < 1:
         raise RuntimeError("window=4: expected budget backpressure and successful retry")
     return float(completion.group(1)), fragment_datagrams
 
@@ -151,13 +159,14 @@ def block_packetization(server, client):
     print("PASS four verified 64 KiB blocks with window=4 and no outer fragmentation")
 
 
-def throughput(server, client):
+def throughput(server, client, loss_permille=0, seed=None, assert_limit=True):
     limit = 1.5
     failures = []
-    for receipt_only in (False, True):
+    for receipt_only in ((True,) if seed is not None else (False, True)):
         mode = "receipt" if receipt_only else "echo"
         for window in (1, 4):
-            samples = [verified_transfer(server, client, window, receipt_only) for _ in range(3)]
+            samples = [verified_transfer(server, client, window, receipt_only, loss_permille, seed)
+                       for _ in range(3)]
             times, fragments = zip(*samples)
             median = statistics.median(times)
             ratio = median / IdealCompletionSeconds
@@ -165,7 +174,7 @@ def throughput(server, client):
                   f"median_s={median:.3f} ideal_s={IdealCompletionSeconds:.6f} ratio={ratio:.3f} "
                   f"fragment_datagrams={fragments}")
             # A full echo transfers the same-sized frames in both directions.
-            if receipt_only and ratio > limit:
+            if assert_limit and receipt_only and ratio > limit:
                 failures.append(f"{mode} window={window} ratio={ratio:.3f}")
     if failures:
         raise RuntimeError(f"throughput limit={limit:.1f}x exceeded: {', '.join(failures)}")
@@ -178,6 +187,9 @@ def main():
         return
     if sys.argv[3:] == ["--throughput"]:
         throughput(server, client)
+        return
+    if len(sys.argv) == 6 and sys.argv[3] == "--throughput-loss":
+        throughput(server, client, int(sys.argv[4]), int(sys.argv[5]), assert_limit=False)
         return
     if sys.argv[3:] == ["--send-budget"]:
         scenario(server, client, 256_000, 8, True, send_budget=True)

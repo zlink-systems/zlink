@@ -151,6 +151,12 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
         COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
             "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --block-packetization)
     set_tests_properties(udp_low_bandwidth_block_packetization PROPERTIES TIMEOUT 30)
+    add_test(NAME udp_low_bandwidth_block_throughput
+        COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
+            "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --throughput)
+    set_tests_properties(udp_low_bandwidth_block_throughput PROPERTIES TIMEOUT 180
+        FIXTURES_REQUIRED udp_cross_binaries)
+    # 손실 1%·5% 측정: python3 tests/test_low_bandwidth.py <server> <client> --throughput-loss <permille> <seed>
     add_test(NAME udp_low_bandwidth_reliable_send_budget
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
             "$<TARGET_FILE:udp_yjmb_server>" "$<TARGET_FILE:udp_yjmb_client>" --send-budget)
