@@ -7,7 +7,9 @@ use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
+use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 use zlink::{
@@ -53,6 +55,117 @@ enum RequestClientSocket {
 type RequestTask = Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>;
 
 type AdmissionTask = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
+
+struct ReplyTasks {
+    by_socket: Vec<ReplySocket>,
+    // The runner drives admission and Poller::wait on the same thread. Both
+    // can wake reply Futures, and the runner drains this queue after each.
+    ready_slots: mpsc::Receiver<usize>,
+    pending: usize,
+}
+
+struct ReplySocket {
+    futures: Vec<RequestTask>,
+    wake: Arc<ReplyWake>,
+    waker: Waker,
+}
+
+struct ReplyWake {
+    slot: usize,
+    ready_slots: mpsc::Sender<usize>,
+    queued: AtomicBool,
+}
+
+impl Wake for ReplyWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            let _ = self.ready_slots.send(self.slot);
+        }
+    }
+}
+
+impl ReplyTasks {
+    fn new(sockets: usize) -> Self {
+        let (ready_tx, ready_slots) = mpsc::channel();
+        Self {
+            by_socket: (0..sockets)
+                .map(|slot| {
+                    let wake = Arc::new(ReplyWake {
+                        slot,
+                        ready_slots: ready_tx.clone(),
+                        queued: AtomicBool::new(false),
+                    });
+                    ReplySocket {
+                        futures: Vec::new(),
+                        waker: Waker::from(Arc::clone(&wake)),
+                        wake,
+                    }
+                })
+                .collect(),
+            ready_slots,
+            pending: 0,
+        }
+    }
+
+    fn push(
+        &mut self,
+        socket: usize,
+        mut future: RequestTask,
+        complete: &mut impl FnMut(Result<Vec<Message>, ZlinkError>),
+    ) {
+        let socket = &mut self.by_socket[socket];
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(&socket.waker))
+        {
+            Poll::Pending => {
+                socket.futures.push(future);
+                self.pending += 1;
+            }
+            Poll::Ready(output) => complete(output),
+        }
+    }
+
+    fn poll_socket(
+        &mut self,
+        socket: usize,
+        complete: &mut impl FnMut(Result<Vec<Message>, ZlinkError>),
+    ) -> usize {
+        let socket = &mut self.by_socket[socket];
+        socket.wake.queued.store(false, Ordering::Release);
+        let mut cx = Context::from_waker(&socket.waker);
+        let futures = &mut socket.futures;
+        let mut completed = 0;
+        let mut index = 0;
+        while index < futures.len() {
+            if let Poll::Ready(output) = futures[index].as_mut().poll(&mut cx) {
+                drop(futures.swap_remove(index));
+                self.pending -= 1;
+                completed += 1;
+                complete(output);
+            } else {
+                index += 1;
+            }
+        }
+        completed
+    }
+
+    fn poll_ready(&mut self, complete: &mut impl FnMut(Result<Vec<Message>, ZlinkError>)) -> usize {
+        let mut completed = 0;
+        while let Ok(socket) = self.ready_slots.try_recv() {
+            completed += self.poll_socket(socket, complete);
+        }
+        completed
+    }
+
+    fn any_pending(&self) -> bool {
+        self.pending != 0
+    }
+}
 
 impl RequestClientSocket {
     fn submit_request(
@@ -283,11 +396,15 @@ pub fn run_client(config: ReqRepConfig) {
         }
         let mut sender = 0;
         let mut sequences = vec![1u64; sockets.len()];
-        let mut requests = common::ConcurrentTasks::<RequestTask>::new(0);
+        let mut requests = ReplyTasks::new(sockets.len());
         let mut admissions = common::ConcurrentTasks::<AdmissionTask>::new(sockets.len());
         let mut latency = common::LatencyStats::new();
         let mut paced_received = 0;
         let sample_start = schedule.as_ref().map(|s| s.epoch + common::SETTLE_NS);
+        let mut complete_reply = |completion| {
+            paced_received +=
+                process_completion(completion, args.msg_size, end, sample_start, &mut latency);
+        };
 
         // Submit once per socket per turn, then progress both admission and reply
         // completions. This preserves continuous load without starving the poller.
@@ -324,7 +441,7 @@ pub fn run_client(config: ReqRepConfig) {
                     .submit_request(message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
-                requests.push(submission.reply);
+                requests.push(socket_index, submission.reply, &mut complete_reply);
                 progressed = true;
                 if result == SubmitResult::Backpressured {
                     pending_due[socket_index] = due;
@@ -336,7 +453,8 @@ pub fn run_client(config: ReqRepConfig) {
                 }
             }
 
-            for (index, result) in admissions.poll_ready() {
+            let admission_ready = admissions.poll_ready();
+            for (index, result) in admission_ready {
                 result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
                 let now = common::now_ns();
                 if let Some(schedule) = &mut schedule {
@@ -346,11 +464,7 @@ pub fn run_client(config: ReqRepConfig) {
                 }
                 progressed = true;
             }
-            let ready = requests.poll_ready_with(|_, completion| {
-                paced_received +=
-                    process_completion(completion, args.msg_size, end, sample_start, &mut latency);
-            });
-            progressed |= ready > 0;
+            progressed |= requests.poll_ready(&mut complete_reply) > 0;
             if common::now_ns() < end {
                 let wait_ms = if progressed {
                     0
@@ -365,6 +479,7 @@ pub fn run_client(config: ReqRepConfig) {
                 completion_poller
                     .wait(&mut completion_events, wait_ms)
                     .expect("request completion wait");
+                requests.poll_ready(&mut complete_reply);
             }
         }
 
@@ -374,19 +489,14 @@ pub fn run_client(config: ReqRepConfig) {
             && Instant::now() < drain_deadline
         {
             let admission_ready = admissions.poll_ready();
-            for (index, result) in &admission_ready {
-                result
-                    .as_ref()
-                    .unwrap_or_else(|error| panic!("request admission failed: {error}"));
+            let mut progressed = !admission_ready.is_empty();
+            for (index, result) in admission_ready {
+                result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
                 if let Some(schedule) = &mut schedule {
-                    schedule.admit(pending_due[*index], common::now_ns());
+                    schedule.admit(pending_due[index], common::now_ns());
                 }
             }
-            let ready = requests.poll_ready_with(|_, completion| {
-                paced_received +=
-                    process_completion(completion, args.msg_size, end, sample_start, &mut latency);
-            });
-            let progressed = ready > 0 || !admission_ready.is_empty();
+            progressed |= requests.poll_ready(&mut complete_reply) > 0;
             if requests.any_pending() || admissions.any_pending() {
                 let wait_ms = if progressed {
                     0
@@ -396,12 +506,9 @@ pub fn run_client(config: ReqRepConfig) {
                 completion_poller
                     .wait(&mut completion_events, wait_ms)
                     .expect("request completion drain wait");
+                requests.poll_ready(&mut complete_reply);
             }
         }
-        requests.poll_ready_with(|_, completion| {
-            paced_received +=
-                process_completion(completion, args.msg_size, end, sample_start, &mut latency);
-        });
         assert!(
             !requests.any_pending() && !admissions.any_pending(),
             "request completion drain timed out"
@@ -539,6 +646,95 @@ fn process_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_completion_wakes_reply_task() {
+        let ctx = zlink::Context::new().unwrap();
+        let router = ctx.create_router_socket().unwrap();
+        router
+            .common_options()
+            .set_receive_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let endpoint = "inproc://perf-reqrep-reply-wake";
+        router.bind(endpoint).unwrap();
+        let dealer = ctx.create_dealer_socket().unwrap();
+        dealer.connect(endpoint).unwrap();
+        let poller = Poller::new().unwrap();
+        poller.add_socket(&dealer, POLLCOMPLETION, 0).unwrap();
+        let submission = dealer
+            .request()
+            .message(Message::try_from(b"request").unwrap())
+            .timeout(Duration::from_secs(1))
+            .submit()
+            .unwrap();
+        assert_eq!(submission.result, SubmitResult::Ok);
+        let mut requests = ReplyTasks::new(1);
+        requests.push(0, submission.reply, &mut |_| {
+            panic!("reply completed before the server replied")
+        });
+
+        let mut received = zlink::Received::empty();
+        assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
+        received
+            .reply()
+            .message(Message::try_from(b"reply").unwrap())
+            .submit()
+            .unwrap();
+
+        let mut events = [PollEvent::default()];
+        assert_eq!(poller.wait(&mut events, 1_000).unwrap(), 1);
+        assert_eq!(events[0].source_kind, zlink::PollSourceKind::Socket);
+        assert_eq!(events[0].slot, 0);
+        assert_ne!(events[0].revents & POLLCOMPLETION, 0);
+        assert_eq!(
+            requests.poll_ready(&mut |reply| {
+                let parts = reply.unwrap();
+                assert_eq!(parts.len(), 1);
+                assert_eq!(parts[0].as_bytes(), b"reply");
+            }),
+            1
+        );
+        assert!(!requests.any_pending());
+    }
+
+    #[test]
+    fn cancelled_admission_completes_reply_without_socket_event() {
+        let ctx = zlink::Context::new().unwrap();
+        let dealer = ctx.create_dealer_socket().unwrap();
+        dealer.common_options().set_immediate(true).unwrap();
+        dealer
+            .connect("inproc://perf-reqrep-cancel-admission")
+            .unwrap();
+        let poller = Poller::new().unwrap();
+        poller.add_socket(&dealer, POLLCOMPLETION, 0).unwrap();
+        let submission = dealer
+            .request()
+            .message(Message::try_from(b"cancel request").unwrap())
+            .submit()
+            .unwrap();
+        assert_eq!(submission.result, SubmitResult::Backpressured);
+
+        let mut requests = ReplyTasks::new(1);
+        requests.push(0, submission.reply, &mut |_| {
+            panic!("reply completed before cancellation")
+        });
+        assert!(requests.any_pending());
+
+        drop(submission.admitted);
+        let mut events = [PollEvent::default()];
+        let count = poller.wait(&mut events, 0).unwrap();
+        assert_eq!(count, 0, "cancellation produced a socket event");
+        let mut completed = Vec::new();
+        assert_eq!(requests.poll_ready(&mut |reply| completed.push(reply)), 1);
+        assert_eq!(completed.len(), 1, "cancellation must complete one reply");
+        assert!(matches!(
+            completed.as_slice(),
+            [Err(ZlinkError::Submit(error))]
+                if error.code() == SubmitResult::Terminated
+                    && error.internal_errno() == libc::ECANCELED
+        ));
+        assert!(!requests.any_pending());
+    }
 
     #[test]
     fn official_configs_keep_distinct_request_roles() {
