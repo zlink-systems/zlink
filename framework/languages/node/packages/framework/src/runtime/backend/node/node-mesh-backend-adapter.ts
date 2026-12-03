@@ -36,7 +36,8 @@ export class ZLinkNodeMeshBackendAdapter implements ZLinkMeshBackendAdapter {
       options.peerAdmissionSealed,
       options.infrastructureTaskRunner,
       undefined,
-      options.diagnosticLease
+      options.diagnosticLease,
+      options.entrySpotId
     );
   }
 }

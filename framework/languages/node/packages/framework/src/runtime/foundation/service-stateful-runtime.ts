@@ -625,7 +625,8 @@ export class ServiceStatefulRuntime {
     readonly nodeRid: string,
     readonly nodeGeneration: bigint,
     onPendingOperationsChanged?: () => void,
-    private readonly requests?: RequestRuntime
+    private readonly requests?: RequestRuntime,
+    entrySpotId?: string
   ) {
     this.operations = new ServiceTerminalOperationRegistry(
       requests?.operations<ServiceStatefulResult, ServiceWireOperationId>() ??
@@ -634,8 +635,8 @@ export class ServiceStatefulRuntime {
         ),
       requests === undefined ? undefined : () => {}
     );
-    this.registry = new ServiceStatefulRegistry(nodeRid, nodeGeneration);
-    this.registry.createEntrySpot(nodeRid);
+    this.registry = new ServiceStatefulRegistry(nodeRid, nodeGeneration, entrySpotId);
+    this.registry.createEntrySpot();
     raw.setServiceIngress((record) => this.ingress(record), acceptsStatefulIngress);
   }
 
@@ -744,7 +745,7 @@ export class ServiceStatefulRuntime {
   }
 
   entrySpot(): ServiceSpotState {
-    return this.registry.createEntrySpot(this.nodeRid);
+    return this.registry.createEntrySpot();
   }
 
   createActor(actorId: string, stableType = 'actor'): ServiceActorState {
@@ -2061,7 +2062,7 @@ export class ServiceStatefulRuntime {
       ...targetSpot,
       generation: targetSpotGeneration
     });
-    this.submitActorJoin(pending, actor, targetNodeRid, target, payload, deadlineMs);
+    this.submitActorJoin(pending, actor, targetNodeRid, target, payload, deadlineMs, false);
     return pending;
   }
 
@@ -2081,7 +2082,7 @@ export class ServiceStatefulRuntime {
       ...targetSpot,
       generation: targetSpotGeneration
     });
-    this.submitActorJoin(pending, actor, targetNodeRid, target, request, deadlineMs, {
+    this.submitActorJoin(pending, actor, targetNodeRid, target, request, deadlineMs, false, {
       request,
       actorFence,
       local
@@ -2093,7 +2094,8 @@ export class ServiceStatefulRuntime {
     actor: ServiceActorRef,
     targetNodeRid: string,
     payload: ServiceApplicationPayload | undefined,
-    timeoutMs: number
+    timeoutMs: number,
+    targetFence?: ServiceSpotRouteFence
   ): ServiceStatefulPendingOperation {
     const deadlineMs = performance.now() + timeoutMs;
     const pending = this.operations.register(timeoutMs, 'registry', undefined, deadlineMs);
@@ -2101,9 +2103,10 @@ export class ServiceStatefulRuntime {
       pending,
       actor,
       targetNodeRid,
-      () => this.tryEntrySpotFence(targetNodeRid),
+      targetFence ?? (() => this.tryEntrySpotFence(targetNodeRid)),
       payload,
-      deadlineMs
+      deadlineMs,
+      true
     );
     return pending;
   }
@@ -2114,7 +2117,8 @@ export class ServiceStatefulRuntime {
     request: ServiceApplicationPayload,
     actorFence: ServiceCanonicalActorJoinCandidate['actorFence'],
     local: ServiceCanonicalActorJoinCandidate['local'],
-    timeoutMs: number
+    timeoutMs: number,
+    targetFence?: ServiceSpotRouteFence
   ): ServiceStatefulPendingOperation {
     const deadlineMs = performance.now() + timeoutMs;
     const pending = this.operations.register(timeoutMs, 'registry', undefined, deadlineMs);
@@ -2122,9 +2126,10 @@ export class ServiceStatefulRuntime {
       pending,
       actor,
       targetNodeRid,
-      () => this.tryEntrySpotFence(targetNodeRid),
+      targetFence ?? (() => this.tryEntrySpotFence(targetNodeRid)),
       request,
       deadlineMs,
+      true,
       { request, actorFence, local }
     );
     return pending;
@@ -5437,6 +5442,7 @@ export class ServiceStatefulRuntime {
     target: ServiceSpotRouteFence | undefined | (() => ServiceSpotRouteFence | undefined),
     payload: ServiceApplicationPayload | undefined,
     deadlineMs: number,
+    entry: boolean,
     canonical?: ServiceCanonicalActorJoinCandidate
   ): void {
     const actorRoute =
@@ -5482,7 +5488,7 @@ export class ServiceStatefulRuntime {
           expectedAuthorityOwnerGeneration: actorRoute.authorityOwnerGeneration,
           expectedOwnerLeaseGeneration: actorRoute.ownerLeaseGeneration
         },
-        entry: target.spot.spotId === targetNodeRid,
+        entry,
         targetSpot: {
           id: target.spot.spotId,
           generation: target.spot.generation,
@@ -6664,15 +6670,18 @@ export class ServiceStatefulRuntime {
    * Entry Spot owner fence: G is the target descriptor's lifecycle generation
    * (spec 05-location-relocation/01-location-runtime). No descriptor, no fence.
    */
-  tryEntrySpotFence(targetNodeRid: string): ServiceDirectSpotRouteFence | undefined {
-    const targetNodeGeneration =
-      targetNodeRid === this.nodeRid
-        ? this.nodeGeneration
-        : this.raw.peerLifecycleGeneration(targetNodeRid);
+  tryEntrySpotFence(
+    targetNodeRid: string,
+    targetSpotId?: string
+  ): ServiceDirectSpotRouteFence | undefined {
+    const local = targetNodeRid === this.nodeRid;
+    const targetNodeGeneration = local
+      ? this.nodeGeneration
+      : this.raw.peerLifecycleGeneration(targetNodeRid);
     if (targetNodeGeneration === undefined) return undefined;
     return {
       spot: {
-        spotId: targetNodeRid,
+        spotId: targetSpotId ?? (local ? this.entrySpot().ref.spotId : targetNodeRid),
         generation: targetNodeGeneration
       },
       targetNodeRid,
@@ -6805,7 +6814,6 @@ export class ServiceStatefulRuntime {
 
 function isEntrySpotFence(fence: ServiceSpotRouteFence): boolean {
   return (
-    fence.spot.spotId === fence.targetNodeRid &&
     fence.spot.generation === fence.targetNodeGeneration &&
     fence.authorityOwnerGeneration === fence.targetNodeGeneration &&
     fence.ownerLeaseGeneration === fence.targetNodeGeneration

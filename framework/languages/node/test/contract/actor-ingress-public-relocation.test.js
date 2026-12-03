@@ -279,13 +279,16 @@ test(
           completions.some((value) => value.status === 'accepted' && value.spot === 'source-room'),
         'initial public Join did not complete'
       );
+      // The last move leaves the Actor on the target node so the test can destroy it there.
+      source.get(n.ZLINK_ROUTE_MESH_RUNTIME_OPTIONS).mesh(mesh).placementWeight = 0;
       const query = source.get(n.ZLINK_LOCATION_RUNTIME_QUERY);
       const descriptor = await until(
         async () =>
           (await query.listMeshNodeDescriptors(mesh)).items.find(
-            (value) => String(value.rid) === sourceRid && value.state === 1
+            (value) =>
+              String(value.rid) === sourceRid && value.state === 1 && value.placementWeight === 0
           ),
-        'source descriptor unavailable'
+        'source descriptor with placement disabled unavailable'
       );
       const target = await start('target', descriptor.endpoint);
       await until(

@@ -355,6 +355,20 @@ export class ZLinkLocalNativeActorJoin {
             },
             local: { phase: 'admission', transferId: relocationId } as const
           };
+    const entryFence =
+      entrySpot &&
+      target.targetSpotGeneration !== undefined &&
+      target.targetNodeGeneration !== undefined &&
+      target.authorityOwnerGeneration !== undefined &&
+      target.ownerLeaseGeneration !== undefined
+        ? {
+            spot: { spotId: String(target.spotId), generation: target.targetSpotGeneration },
+            targetNodeRid: String(target.targetNodeRid),
+            targetNodeGeneration: target.targetNodeGeneration,
+            authorityOwnerGeneration: target.authorityOwnerGeneration,
+            ownerLeaseGeneration: target.ownerLeaseGeneration
+          }
+        : undefined;
     const admission = await this.waitForJoinCompletion(
       () => {
         const remainingTimeoutMs = remainingActorRequestTimeout(
@@ -371,7 +385,8 @@ export class ZLinkLocalNativeActorJoin {
                 actorRef,
                 toBackendRoutingId(target.targetNodeRid),
                 legacyAdmission!,
-                remainingTimeoutMs
+                remainingTimeoutMs,
+                entryFence
               )
             : node.joinActorSpot(
                 actorRef,
@@ -388,7 +403,8 @@ export class ZLinkLocalNativeActorJoin {
                 canonicalAdmission.request,
                 canonicalAdmission.actorFence,
                 canonicalAdmission.local,
-                remainingTimeoutMs
+                remainingTimeoutMs,
+                entryFence
               )
             : node.joinActorSpotCanonical!(
                 actorRef,

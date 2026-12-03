@@ -954,6 +954,7 @@ export class ZLinkLocationSpotRouteResolver implements ZLinkSpotRouteResolver {
         spotKind: ZLinkSpotKind.Entry,
         targetSpotGeneration: entrySpot.targetNodeGeneration,
         targetNodeGeneration: entrySpot.targetNodeGeneration,
+        authorityOwnerGeneration: entrySpot.targetNodeGeneration,
         targetOwnerId: entrySpot.targetOwnerId,
         ownerLeaseGeneration: entrySpot.ownerLeaseGeneration,
         targetNodeState: ZLinkFrameworkRuntimeState.Serving

@@ -128,21 +128,18 @@ export class ServiceStatefulRegistry {
 
   constructor(
     readonly nodeRid: string,
-    readonly nodeGeneration: bigint
+    readonly nodeGeneration: bigint,
+    private readonly entrySpotId: string = nodeRid
   ) {
     requireText(nodeRid, 'nodeRid');
     requirePositive(nodeGeneration, 'nodeGeneration');
   }
 
-  createEntrySpot(spotId = this.nodeRid): ServiceSpotState {
-    return this.createEntrySpotCore(spotId);
-  }
-
-  private createEntrySpotCore(spotId = this.nodeRid): ServiceSpotState {
-    const current = this.spots.get(spotId);
+  createEntrySpot(): ServiceSpotState {
+    const current = this.spots.get(this.entrySpotId);
     if (current !== undefined) return current;
     return this.restoreSpotCore(
-      { spotId, generation: this.nodeGeneration },
+      { spotId: this.entrySpotId, generation: this.nodeGeneration },
       'entry',
       'entry',
       this.nodeGeneration
@@ -212,7 +209,7 @@ export class ServiceStatefulRegistry {
     requirePositive(authorityOwnerGeneration, 'authorityOwnerGeneration');
     if (
       kind === 'entry' &&
-      (ref.spotId !== this.nodeRid ||
+      (ref.spotId !== this.entrySpotId ||
         ref.generation !== this.nodeGeneration ||
         stableType !== 'entry')
     ) {
@@ -276,7 +273,7 @@ export class ServiceStatefulRegistry {
   private createActorCore(
     actorId: string,
     stableType = 'actor',
-    initialSpot = this.createEntrySpotCore().ref
+    initialSpot = this.createEntrySpot().ref
   ): ServiceActorState {
     requireText(actorId, 'actorId');
     requireText(stableType, 'stableType');
@@ -405,7 +402,7 @@ export class ServiceStatefulRegistry {
     if (current.membershipEpoch !== expectedMembershipEpoch) {
       throw new ServiceStaleGenerationError('actor', actor.actorId);
     }
-    return this.joinActorCore(current, this.createEntrySpotCore().ref);
+    return this.joinActorCore(current, this.createEntrySpot().ref);
   }
 
   destroyActor(actor: ServiceActorRef): ServiceActorState {

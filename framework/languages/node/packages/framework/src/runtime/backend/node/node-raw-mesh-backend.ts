@@ -267,7 +267,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       readonly raw?: RawServiceMeshRuntime;
       readonly stateful?: ServiceStatefulRuntime;
     },
-    private readonly diagnosticLease?: import('../../diagnostics/message-flow-delivery').ZLinkTelemetryLease
+    private readonly diagnosticLease?: import('../../diagnostics/message-flow-delivery').ZLinkTelemetryLease,
+    private readonly entrySpotId?: string
   ) {
     if (meshName.length === 0) throw new TypeError('MeshName must be non-empty.');
     if (routingId === undefined || routingId.length === 0) {
@@ -476,7 +477,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       descriptor.nodeRoutingId,
       descriptor.lifecycleGeneration,
       this.onPendingOperationsChanged,
-      this.requests
+      this.requests,
+      this.entrySpotId
     );
     if (this.dispatchErrors !== undefined) {
       this.stateful.setDispatchErrorReporter(this.dispatchErrors, this.meshName);
@@ -1338,8 +1340,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.requireStateful().rememberSpotRoute(route, expectedCurrentRoute);
   }
 
-  entrySpotRouteFence(targetNodeRid: string): ServiceDirectSpotRouteFence | undefined {
-    return this.requireStateful().tryEntrySpotFence(targetNodeRid);
+  entrySpotRouteFence(
+    targetNodeRid: string,
+    targetSpotId: string
+  ): ServiceDirectSpotRouteFence | undefined {
+    return this.requireStateful().tryEntrySpotFence(targetNodeRid, targetSpotId);
   }
 
   sealSpotMessageFollowIngress(
@@ -1513,12 +1518,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     actor: ZLinkBackendActorRef,
     targetNodeRid: unknown,
     request: ServiceApplicationPayload,
-    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+    targetFence?: ServiceSpotRouteFence
   ): MeshOperationId {
     const target = String(targetNodeRid);
     return this.observeStateful(
       OperationKind.ActorJoin,
-      this.requireStateful().joinActorEntrySpot(actor, target, request, timeoutMs)
+      this.requireStateful().joinActorEntrySpot(actor, target, request, timeoutMs, targetFence)
     );
   }
 
@@ -1532,7 +1538,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       readonly ownerLeaseGeneration: bigint;
     },
     local: { readonly phase: 'admission'; readonly transferId: string },
-    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+    targetFence?: ServiceSpotRouteFence
   ): MeshOperationId {
     const target = String(targetNodeRid);
     return this.observeStateful(
@@ -1543,7 +1550,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         request,
         actorFence,
         local,
-        timeoutMs
+        timeoutMs,
+        targetFence
       )
     );
   }
@@ -2275,7 +2283,7 @@ class RawServiceSpot implements ServiceSpot {
     entrySpot: boolean | undefined
   ): ServiceDirectSpotRouteFence | undefined {
     if (routeFence === undefined && entrySpot === true) {
-      return this.backend.entrySpotRouteFence(String(targetNodeRid));
+      return this.backend.entrySpotRouteFence(String(targetNodeRid), String(targetSpotId));
     }
     return requireDirectSpotRouteFence(
       routeFence,

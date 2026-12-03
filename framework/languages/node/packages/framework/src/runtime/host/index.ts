@@ -3094,6 +3094,14 @@ export class ZLinkFrameworkRuntimeHost
       locationLifecycle: () => this.locationOwner.currentLifecycle,
       primaryMeshName: () => this.meshRouters.primaryMeshName(),
       actorMeshName: (actorType) => this.meshRouters.actorMeshName(actorType),
+      selectEntrySpot: async (meshName, actorType, signal) =>
+        this.spotNodeRuntime?.locationAutoConnect?.requestSources.selectPlacement(
+          meshName,
+          'actor',
+          actorType,
+          this.spotNodeRuntime.meshNode(meshName),
+          signal
+        ),
       createLocationSpotRouteResolver: () => this.createLocationSpotRouteResolver(),
       createActorLocationResolver: () => this.createActorLocationResolver(),
       forgetDestroyedActorRef: (actorId) => this.destroyedActorRefs.delete(actorId),
