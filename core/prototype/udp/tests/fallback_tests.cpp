@@ -4,12 +4,15 @@
 #include "netcode.h"
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
+#include <boost/endian/conversion.hpp>
 #include <openssl/x509v3.h>
 #include <openssl/rand.h>
+#include <openssl/sha.h>
 #include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -62,14 +65,21 @@ void make_certificate(ssl::context &server, ssl::context &client) {
 }
 
 enum class UdpMode { normal, blocked, stalled, full, race, reject_auth };
-enum class TlsMode { normal, mute, race, plaintext };
+enum class TlsMode { normal, mute, race, plaintext, reject_first_auth };
+enum class AuthDecision { accepted, invalid_or_expired, wrong_client, spent };
+
+uint64_t token_expiry(const Token &token) {
+    // netcode_write_connect_token writes version, protocol ID, then creation and expiry times.
+    constexpr size_t expiry_offset = 13 + 8 + 8;
+    return boost::endian::load_little_u64(token.data() + expiry_offset);
+}
 
 class Fixture {
     using Client = std::unique_ptr<zlink_udp_client, decltype(&zlink_udp_client_destroy)>;
+    using TokenHash = std::array<uint8_t, SHA256_DIGEST_LENGTH>;
     struct Issued {
-        Token token;
+        TokenHash hash;
         uint64_t client;
-        std::time_t expires;
         bool spent = false;
     };
 
@@ -119,8 +129,12 @@ class Fixture {
                     if (ec) return;
                     auto &f = self->fixture;
                     f.udp_disconnected_before_tls_auth = f.udp_disconnect_seen_.load();
-                    ++f.tls_auth;
-                    self->receipt = f.authenticate(self->token.data(), self->token.size(), client_id);
+                    const int attempts = ++f.tls_auth;
+                    const auto client = f.tls_mode_ == TlsMode::reject_first_auth && attempts == 1
+                        ? client_id + 1 : client_id;
+                    const auto decision = f.authenticate(self->token.data(), self->token.size(), client, Path::tls);
+                    f.last_tls_auth = decision;
+                    self->receipt = decision == AuthDecision::accepted;
                     asio::async_write(transport, asio::buffer(&self->receipt, 1),
                         [self](Error, size_t) {});
                 });
@@ -128,8 +142,9 @@ class Fixture {
     };
 
 public:
-    explicit Fixture(UdpMode udp_mode = UdpMode::normal, TlsMode tls_mode = TlsMode::normal)
-        : udp_mode_(udp_mode), tls_mode_(tls_mode),
+    explicit Fixture(UdpMode udp_mode = UdpMode::normal, TlsMode tls_mode = TlsMode::normal,
+                     std::function<uint64_t()> now = [] { return std::time(nullptr); })
+        : udp_mode_(udp_mode), tls_mode_(tls_mode), now_(std::move(now)),
           runtime_(zlink_udp_client_create(protocol, 1), zlink_udp_client_destroy),
           udp_(io_, {asio::ip::address_v4::loopback(), 0}),
           acceptor_(io_, {asio::ip::address_v4::loopback(), 0}),
@@ -164,12 +179,20 @@ public:
         Token token;
         std::array<uint8_t, NETCODE_USER_DATA_BYTES> user_data{};
         const auto *address = udp_address_.c_str();
-        const auto now = std::time(nullptr);
         require(netcode_generate_connect_token(1, &address, &address, lifetime, 10, client, protocol,
             key_.data(), user_data.data(), token.data()) == NETCODE_OK, "fixture token issuance failed");
+        TokenHash hash;
+        require(SHA256(token.data(), token.size(), hash.data()) != nullptr, "fixture token hash failed");
         std::lock_guard<std::mutex> lock(issued_mutex_);
-        issued_.push_back({token, client, now + lifetime});
+        prune_expired_locked();
+        issued_.emplace(token_expiry(token), Issued{hash, client});
         return token;
+    }
+
+    size_t recorded_tokens() {
+        std::lock_guard<std::mutex> lock(issued_mutex_);
+        return std::count_if(issued_.begin(), issued_.end(),
+            [](const auto &entry) { return entry.second.spent; });
     }
 
     void occupy_udp_slot() {
@@ -194,20 +217,30 @@ public:
     std::atomic<int> udp_auth{0}, tls_auth{0}, binds{0}, tls_accepts{0}, tls_handshakes{0};
     std::atomic<int> tls_handshake_aborted{0}, challenges{0}, dropped_responses{0}, udp_dropped{0};
     std::atomic<int> race_releases{0};
+    std::atomic<AuthDecision> last_tls_auth{AuthDecision::invalid_or_expired};
     std::atomic<bool> udp_disconnected_before_tls_auth{false};
 
 private:
-    bool authenticate(const uint8_t *bytes, size_t size, uint64_t client) {
+    void prune_expired_locked() {
+        issued_.erase(issued_.begin(), issued_.upper_bound(now_()));
+    }
+
+    AuthDecision authenticate(const uint8_t *bytes, size_t size, uint64_t client, Path path) {
+        TokenHash hash;
+        if (size != Token{}.size() || SHA256(bytes, size, hash.data()) == nullptr)
+            return AuthDecision::invalid_or_expired;
         std::lock_guard<std::mutex> lock(issued_mutex_);
-        for (auto &record : issued_) {
-            if (size != record.token.size() || !std::equal(record.token.begin(), record.token.end(), bytes))
-                continue;
-            if (record.client != client || record.spent || record.expires <= std::time(nullptr)) return false;
-            record.spent = true;
+        prune_expired_locked();
+        for (auto &entry : issued_) {
+            auto &record = entry.second;
+            if (record.hash != hash) continue;
+            if (record.client != client) return AuthDecision::wrong_client;
+            if (record.spent) return AuthDecision::spent;
+            if (path == Path::tls) record.spent = true;
             ++binds;
-            return true;
+            return AuthDecision::accepted;
         }
-        return false;
+        return AuthDecision::invalid_or_expired;
     }
 
     void accept_tls() {
@@ -270,6 +303,10 @@ private:
         tick_.expires_after(2ms);
         tick_.async_wait([this](Error ec) {
             if (ec) return;
+            {
+                std::lock_guard<std::mutex> lock(issued_mutex_);
+                prune_expired_locked();
+            }
             server_->ReceivePackets();
             server_->AdvanceTime(zlink_udp::Now());
             for (int slot = 0; slot < server_->GetMaxClients(); ++slot) {
@@ -278,7 +315,7 @@ private:
                     ++udp_auth;
                     const auto [bytes, size] = zlink_udp::PayloadBytes(message);
                     const uint8_t receipt = udp_mode_ != UdpMode::reject_auth &&
-                        authenticate(bytes, size, server_->GetClientId(slot));
+                        authenticate(bytes, size, server_->GetClientId(slot), Path::udp) == AuthDecision::accepted;
                     server_->ReleaseMessage(slot, message);
                     if (udp_mode_ == UdpMode::race) {
                         auto timer = std::make_shared<asio::steady_timer>(io_, 120ms);
@@ -297,6 +334,7 @@ private:
 
     const UdpMode udp_mode_;
     const TlsMode tls_mode_;
+    const std::function<uint64_t()> now_;
     Client runtime_;
     asio::io_context io_;
     ssl::context server_context_{ssl::context::tls_server};
@@ -314,7 +352,8 @@ private:
     std::string udp_address_;
     tcp::endpoint tls_endpoint_;
     std::mutex issued_mutex_;
-    std::vector<Issued> issued_;
+    // The fixture uses the issuance table in place of validating sealed match claims.
+    std::multimap<uint64_t, Issued> issued_;
     std::thread worker_;
 };
 
@@ -374,6 +413,7 @@ void run(const std::string &name) {
         check_tls_win(result);
         require(f.udp_auth == 0 && f.tls_auth == 1 && f.binds == 1 && result.memory_updated, "fallback auth/bind and memory");
         if (name == "blocked") {
+            require(f.recorded_tokens() == 1, "TLS fallback must consume the token once");
             require(f.udp_dropped > 0 && f.challenges == 0, "server adapter must drop incoming UDP");
             require(f.udp_disconnected_before_tls_auth, "server must observe UDP disconnect before TLS authentication");
             auto next = coordinator.connect(f.target(), [&] {
@@ -429,7 +469,55 @@ void run(const std::string &name) {
             f.tls_handshake_aborted == 1 && f.tls_handshakes == 0, "TLS server must observe the losing socket close during UDP auth");
         require(result.tls.closed && result.auth_started && *result.tls.closed <= *result.auth_started,
             "TLS loser must close before UDP auth");
-        require(f.udp_auth + f.tls_auth == 1 && f.binds == 1 && !result.memory_updated, "race must authenticate and bind once");
+        require(f.udp_auth == 1 && f.tls_auth == 0 && f.binds == 1 && !result.memory_updated &&
+            f.recorded_tokens() == 0, "race must authenticate and bind once without consuming on TLS");
+    } else if (name == "token_reuse" || name == "token_auth_failure") {
+        const bool reject_first = name == "token_auth_failure";
+        Fixture f(UdpMode::blocked, reject_first ? TlsMode::reject_first_auth : TlsMode::normal);
+        Coordinator coordinator(f.client_context);
+        const auto token = f.issue();
+        auto first = coordinator.connect(f.target(), [&] { return token; });
+        check_tls_trigger(first);
+        if (reject_first) {
+            require(first.winner == Path::tls && first.outcome == Outcome::auth_denied &&
+                f.last_tls_auth == AuthDecision::wrong_client && f.tls_auth == 1 && f.binds == 0 &&
+                f.recorded_tokens() == 0, "client authorization failure must leave the token unused");
+        } else {
+            check_tls_win(first);
+            require(f.tls_auth == 1 && f.binds == 1 && f.recorded_tokens() == 1,
+                "successful TLS auth must consume the token once");
+        }
+        auto second = coordinator.connect(f.target(), [&] { return token; });
+        if (reject_first) {
+            check_tls_win(second);
+            require(f.tls_auth == 2 && f.binds == 1 && f.recorded_tokens() == 1,
+                "the same token must authenticate after the failed attempt");
+            std::cout << "TLS auth: wrong client, then accepted; binds=1\n";
+        } else {
+            require(second.winner == Path::tls && second.outcome == Outcome::auth_denied &&
+                f.last_tls_auth == AuthDecision::spent && f.tls_auth == 2 && f.binds == 1 &&
+                f.recorded_tokens() == 1, "second TLS authentication must deny the used token");
+            std::cout << "TLS auth: accepted, then spent token denied; binds=1\n";
+        }
+    } else if (name == "token_expiry") {
+        std::atomic<uint64_t> now{static_cast<uint64_t>(std::time(nullptr))};
+        Fixture f(UdpMode::blocked, TlsMode::normal, [&] { return now.load(); });
+        Coordinator coordinator(f.client_context);
+        const auto token = f.issue();
+        auto result = coordinator.connect(f.target(), [&] { return token; });
+        check_tls_win(result);
+        require(f.recorded_tokens() == 1, "successful TLS auth must create one token record");
+        now = token_expiry(token);
+        const auto end = Clock::now() + 100ms;
+        while (Clock::now() < end && f.recorded_tokens() != 0)
+            std::this_thread::sleep_for(1ms);
+        const auto remaining = f.recorded_tokens();
+        std::cout << "Used token records after expiry: " << remaining << '\n';
+        require(remaining == 0, "expired token record must be removed without new auth");
+        const auto expired = coordinator.connect(f.target(), [&] { return token; });
+        require(expired.winner == Path::tls && expired.outcome == Outcome::auth_denied &&
+            f.last_tls_auth == AuthDecision::invalid_or_expired && f.tls_auth == 2 && f.binds == 1 &&
+            f.recorded_tokens() == 0, "an evicted token must still be denied");
     } else if (name == "timeout") {
         // Fails if a silent TLS peer resets the first attempt's five-second deadline or either path authenticates.
         Fixture f(UdpMode::blocked, TlsMode::mute);
