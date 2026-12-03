@@ -90,6 +90,7 @@ std::shared_ptr<host::public_host_runtime_t> make_host ()
 }
 
 fw::tests::allocation_measurement_t caller_baseline (host::actor_handle_t &actor,
+                                                     host::spot_handle_t &spot,
                                                      unsigned scenario,
                                                      const std::vector<zlink::message_t> &parts)
 {
@@ -98,7 +99,7 @@ fw::tests::allocation_measurement_t caller_baseline (host::actor_handle_t &actor
       zlink::routing_id_t::from ("remote"), "missing", 1);
     host::spot_handle_t invalid;
     host::pending_operation_t operation;
-    return fw::tests::measure_allocations ([&] {
+    const auto cost = fw::tests::measure_allocations ([&] {
         auto pending = [&] {
             switch (scenario) {
                 case 0:
@@ -109,16 +110,27 @@ fw::tests::allocation_measurement_t caller_baseline (host::actor_handle_t &actor
                 case 2:
                     return invalid.send_to_spot (zlink::routing_id_t::from ("n"), "missing", 1,
                                                  parts);
-                default:
+                case 3:
                     return invalid.request_to_spot (zlink::routing_id_t::from ("n"), "missing", 1,
                                                     parts, operation, zlink::send_flags_t::none,
                                                     std::chrono::seconds (30));
+                default:
+                    // The same public Spot request on a valid handle, rejected for its
+                    // timeout: this ABI's request coroutine frames, without a route or enqueue.
+                    return spot.request_to_spot (zlink::routing_id_t::from ("n"), "missing", 1,
+                                                 parts, operation, zlink::send_flags_t::none,
+                                                 std::chrono::milliseconds::zero ());
             }
         }();
+        if (scenario == 4) {
+            EXPECT_FALSE (pending.result ());
+            return;
+        }
         EXPECT_EQ (pending.result ().value (), scenario < 2
                                                  ? zlink::submit_result_t::not_found
                                                  : zlink::submit_result_t::invalid_handle);
     });
+    return cost;
 }
 
 TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordStorage)
@@ -148,7 +160,10 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
         };
         ASSERT_EQ (submit ().result ().value (), zlink::submit_result_t::not_found);
         zlink::submit_result_t submitted = zlink::submit_result_t::ok;
-        const auto caller = caller_baseline (actor, scenario == 0 ? 0 : scenario + 1, parts);
+        // Scenario 1 is the Spot send, scenario 2 the Spot request: each compares with the
+        // public caller frames of its own kind.
+        const auto caller =
+          caller_baseline (actor, spot, scenario == 0 ? 0 : scenario == 1 ? 2 : 4, parts);
         const auto measured = fw::tests::measure_allocations ([&] {
             auto pending = submit ();
             EXPECT_TRUE (pending.await_ready ());
@@ -220,7 +235,7 @@ TEST (LocalEnqueueAllocations, SuccessfulLocalMessagesOnlyAllocateTheirPublished
         };
         ASSERT_EQ (submit ().result ().value (), zlink::submit_result_t::ok);
         drain ();
-        const auto caller = caller_baseline (actor, scenario, parts);
+        const auto caller = caller_baseline (actor, spot, scenario, parts);
         // Reply completion does not join the preceding deadline-index turn.
         // Keep that warm-up work outside this caller-thread allocation sample.
         const auto infrastructure = fw::runtime::infrastructure_executor ();
