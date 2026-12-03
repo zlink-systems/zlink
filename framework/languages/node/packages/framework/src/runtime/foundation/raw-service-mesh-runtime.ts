@@ -2327,6 +2327,7 @@ function routeConnectionId(generation: bigint): string {
  * record outside the frozen control vocabulary remains a protocol error.
  */
 const BARE_INFRASTRUCTURE_CONTROLS: ReadonlySet<number> = new Set<number>([
+  ServiceWireCommand.actorLeft,
   ServiceWireCommand.relocationReady,
   ServiceWireCommand.relocationData,
   ServiceWireCommand.replyRelay,

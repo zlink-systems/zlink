@@ -29,7 +29,7 @@ export interface ZLinkTelemetryLease {
 }
 
 export interface ZLinkDiagnosticRecord {
-  readonly level: 'warn' | 'error';
+  readonly level: 'info' | 'warn' | 'error';
   readonly marker: string;
   readonly category: string;
   readonly message?: string;

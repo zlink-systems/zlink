@@ -103,6 +103,7 @@ import {
 } from '../../packages/framework/src/runtime/actors/actor-message-follow-context';
 import {
   MeshPeerRuntimeState,
+  ReadyDomain,
   ReceiveKind
 } from '../../packages/framework/src/runtime/foundation/service-runtime-contracts';
 import {
@@ -1774,12 +1775,9 @@ test('ActorJoin without captured requests normalizes before completion and prese
       }
     }),
     meshNode: () => ({
-      async sendToNode() {
+      async sendInfrastructureControl() {
         events.push('sourceLeave:submit');
         return SubmitResult.NotConnected;
-      },
-      async sendInfrastructureControl() {
-        return SubmitResult.Ok;
       }
     }),
     actorTransfer: {
@@ -1812,7 +1810,33 @@ test('ActorJoin without captured requests normalizes before completion and prese
     replayPackets: []
   };
   const stage = {
-    offer: { prepareFingerprint: 'actor-join' },
+    offer: {
+      prepareFingerprint: 'actor-join',
+      reservation: {
+        prepared: {
+          actor: {
+            expected: {
+              ...authority,
+              payload: encodeActorAuthorityIdentity({
+                actorType: 'Player',
+                actor: {
+                  actorId: actor.context.actorId,
+                  meshName: 'mesh-a',
+                  nodeRid: 'source',
+                  objectGeneration: 5n
+                },
+                meshName: 'mesh-a',
+                ownerNodeGeneration: 2n,
+                owner: { ownerId: 'source-owner', leaseGeneration: 3n },
+                spotId: 'source-room',
+                spotGeneration: 4n,
+                spotKind: ZLinkSpotKind.User
+              })
+            }
+          }
+        }
+      }
+    },
     owner: {
       async publish() {
         events.push('route:closed');
@@ -3166,6 +3190,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceLeaveDone = resolve;
   });
   const sourceCleanupRefs: unknown[] = [];
+  let submittedSourceLeave: Buffer | undefined;
   const sourceLeaveSpotIds: unknown[] = [];
   const sourceActorManager = {
     detachRelocationSource(state: typeof sourceState) {
@@ -3501,7 +3526,12 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     const delivery = Promise.resolve(
       runtime.tryHandleControl('mesh-a', {
         kind: ReceiveKind.NodeSend,
+        domain: ReadyDomain.Infrastructure,
         sourceNodeRid,
+        sourceNodeGeneration:
+          sourceNodeRid === 'source'
+            ? sourceNode.status().lifecycleGeneration
+            : targetDescriptor.lifecycleGeneration,
         parts: [part]
       } as never)
     )
@@ -3724,6 +3754,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       targetCanonicalRuntime.restoreActorSessionBinding(...args);
     },
     sendInfrastructureControl(_sourceRid: string, bytes: Uint8Array) {
+      submittedSourceLeave = Buffer.from(bytes);
       events.push('sourceLeave:submit');
       if (options.sourceLeaveResult !== undefined) return options.sourceLeaveResult;
       if (options.transport !== undefined)
@@ -3732,20 +3763,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
       queueMicrotask(() => deliver(sourceRuntime, 'target', Buffer.from(bytes), sourceDeliveries));
       return SubmitResult.Ok;
-    },
-    sendToNode(_sourceRid: string, bytes: Uint8Array) {
-      events.push('sourceLeave:submit');
-      if (options.transport !== undefined)
-        return options.transport.target.raw
-          .sendService(_sourceRid, [bytes])
-          .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
-      const result = options.sourceLeaveResult ?? SubmitResult.Ok;
-      if (result === SubmitResult.Ok) {
-        queueMicrotask(() =>
-          deliver(sourceRuntime, 'target', Buffer.from(bytes), sourceDeliveries)
-        );
-      }
-      return result;
     }
   };
   const targetSpotManager = {
@@ -4067,7 +4084,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           const handled = await runtime.tryHandleControl('mesh-a', {
             kind:
               record.requestSequence === undefined ? ReceiveKind.NodeSend : ReceiveKind.NodeRequest,
+            domain: ReadyDomain.Infrastructure,
             sourceNodeRid: record.sourceRoutingId,
+            sourceNodeGeneration: record.sourceNodeGeneration,
             parts,
             reply: (reply: Uint8Array | readonly Uint8Array[]) => {
               if (record.reply === undefined)
@@ -4365,20 +4384,14 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       await dispatchRelocationControl(targetRuntime, 'source', wire as never);
     },
     async deliverSourceLeaveAgain() {
-      const part = Message.from(
-        Buffer.from(
-          JSON.stringify({
-            packetName: '__zlink.actor.source_leave.terminal',
-            transferId: relocationId,
-            actorId,
-            succeeded: true
-          })
-        )
-      );
+      assert.ok(submittedSourceLeave, 'target must submit the original ActorLeft command');
+      const part = Message.from(submittedSourceLeave);
       try {
         return await sourceRuntime.tryHandleControl('mesh-a', {
           kind: ReceiveKind.NodeSend,
+          domain: ReadyDomain.Infrastructure,
           sourceNodeRid: 'target',
+          sourceNodeGeneration: targetDescriptor.lifecycleGeneration,
           parts: [part]
         } as never);
       } finally {

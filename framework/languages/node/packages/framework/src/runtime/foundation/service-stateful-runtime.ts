@@ -7412,6 +7412,7 @@ function acceptsStatefulIngress(command: number): boolean {
   // fall through to RawServiceMeshRuntime's relocation ingress instead of
   // being decoded as stateful actor/spot work.
   if (
+    command === M6bServiceWireCommand.actorLeft ||
     command === M6bServiceWireCommand.relocationReady ||
     command === M6bServiceWireCommand.relocationData ||
     command === M6bServiceWireCommand.replyRelay ||
