@@ -1,8 +1,11 @@
 using System.Buffers.Binary;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -22,7 +25,9 @@ internal static class ZLinkCanonicalActorAcceptedJournal
     private const byte FramePayloadVersion = 1;
     private const byte BoundSessionFramePayloadVersion = 2;
     private const uint RequestFlag = 1U;
-    private const string FrameContentType = "application/x-zlink-actor-frame-v1";
+    private const string LegacyFrameContentType = "application/x-zlink-actor-frame-v1";
+    private const string ReplayFrameMetadataKey = "__zlink.actorReplayFrame";
+    private const string FollowHopMetadataKey = "__zlink.messageFollowHopCount";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static byte[] Encode(
@@ -74,7 +79,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         );
         using (var identity = new MemoryStream())
         {
-            Text8(identity, source.NodeRid.ToHex());
+            Bytes8(identity, source.NodeRid.ToBytes());
             U64(identity, source.NodeGeneration);
             Text8(identity, source.OwnerId);
             U64(identity, source.LeaseGeneration);
@@ -94,7 +99,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
                     );
                 Text8(identity, bound.ActorId);
                 U64(identity, bound.ActorGeneration);
-                Text8(identity, bound.SessionRid.ToHex());
+                Bytes8(identity, bound.SessionRid.ToBytes());
                 U64(identity, bound.BindingGeneration);
                 U64(identity, bound.SessionSequence);
             }
@@ -102,7 +107,29 @@ internal static class ZLinkCanonicalActorAcceptedJournal
             identity.Position = 0;
             identity.CopyTo(stream);
         }
-        stream.WriteByte(0); // metadata is carried byte-exact in the frame header
+        // The application parts remain byte-exact. Local reply and Session replay
+        // state that is absent from the frozen record travels in its metadata.
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (
+            frame.ReplyActorNodeRid.Length != 0
+            || frame.ReplyActorGeneration != 0
+            || frame.SourceSessionRid.Length != 0
+            || frame.RequestId != replyRoute
+            || frame.Flags != (request ? RequestFlag : 0)
+            || frame.RouteContext.ReplyFlags != 0
+            || frame.RouteContext.ReplyCapability is not null
+            || boundSession is not null
+        )
+            metadata[ReplayFrameMetadataKey] = Convert.ToBase64String(
+                EncodeReplayFrameMetadata(frame)
+            );
+        if (frame.RouteContext.MessageFollowHopCount != 0)
+            metadata[FollowHopMetadataKey] = frame.RouteContext.MessageFollowHopCount.ToString(
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+        stream.WriteByte(metadata.Count == 0 ? (byte)0 : (byte)1);
+        if (metadata.Count != 0)
+            stream.Write(ZLinkMeshMetadataCodec.Encode(new ZLinkMessageMetadata(metadata)).Span);
         U64(stream, operation.High);
         U64(stream, operation.Low);
         U32(
@@ -117,23 +144,16 @@ internal static class ZLinkCanonicalActorAcceptedJournal
 
         Text8(stream, targetActor.ActorId);
         U64(stream, targetActor.Generation);
-        Text8(stream, targetActor.NodeRid.ToHex());
+        Bytes8(stream, targetActor.NodeRid.ToBytes());
         U64(stream, frame.RouteContext.TargetNodeGeneration);
         U64(stream, frame.RouteContext.AuthorityOwnerGeneration);
         U64(stream, frame.RouteContext.OwnerLeaseGeneration);
 
-        var payload = EncodeFramePayload(frame);
-        stream.WriteByte(1); // application-payload-envelope-v1
-        using (var body = new MemoryStream())
-        {
-            Text8(body, ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Name);
-            Text8(body, FrameContentType);
-            U32(body, checked((uint)payload.Length));
-            body.Write(payload);
-            U32(stream, checked((uint)body.Length));
-            body.Position = 0;
-            body.CopyTo(stream);
-        }
+        stream.Write(
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                (ReadOnlyMemory<byte>[])[frame.Header, frame.Body]
+            )
+        );
         var encoded = stream.ToArray();
         if (!ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded))
             throw new InvalidOperationException(
@@ -169,7 +189,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         )
             throw new InvalidDataException("The accepted Actor source kind is invalid.");
         var sourceReader = new Reader(reader.Bytes(reader.U16()));
-        var sourceNodeRid = TextRid(sourceReader.Text8());
+        var sourceNodeRid = sourceReader.Rid8();
         var sourceNodeGeneration = sourceReader.U64();
         var sourceOwnerId = sourceReader.Text8();
         var sourceOwnerLease = sourceReader.U64();
@@ -184,7 +204,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         {
             var sourceActorId = sourceReader.Text8();
             var sourceActorGeneration = sourceReader.U64();
-            var sourceSessionRid = TextRid(sourceReader.Text8());
+            var sourceSessionRid = sourceReader.Rid8();
             var bindingGeneration = sourceReader.U64();
             var sessionSequence = sourceReader.U64();
             boundSession = new ZLinkActorBoundSessionHandoffFence(
@@ -198,10 +218,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         }
         sourceReader.End();
         ValidateDecodedSource(source);
-        if (reader.Byte() != 0)
-            throw new InvalidDataException(
-                "Actor frame metadata must be embedded in its exact header."
-            );
+        var metadata = reader.ReadMetadata();
         var operation = new MeshOperationId(reader.U64(), reader.U64());
         var operationKind = reader.U32();
         var replyReader = new Reader(reader.Bytes(reader.U16()));
@@ -218,22 +235,56 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         )
             throw new InvalidDataException("The accepted Actor operation kind is invalid.");
         var actor = new ZLinkBackendActorRef(default, reader.Text8(), reader.U64());
-        var targetNodeRid = TextRid(reader.Text8());
+        var targetNodeRid = reader.Rid8();
         var targetNodeGeneration = reader.U64();
         var authorityOwnerGeneration = reader.U64();
         var ownerLeaseGeneration = reader.U64();
-        actor = actor with { NodeRid = targetNodeRid };
         if (reader.Byte() != 1)
             throw new InvalidDataException("The accepted Actor payload version is invalid.");
         var application = new Reader(reader.Bytes(checked((int)reader.U32())));
-        _ = application.Text8();
-        if (!string.Equals(application.Text8(), FrameContentType, StringComparison.Ordinal))
-            throw new InvalidDataException("The accepted Actor payload type is invalid.");
+        var packetName = application.Text8();
+        var contentType = application.Text8();
         var payload = application.Bytes(checked((int)application.U32()));
         application.End();
         reader.End();
+        byte[][]? streamParts = null;
+        if (contentType == LegacyFrameContentType)
+        {
+            source = source with { NodeRid = LegacyRid(sourceNodeRid) };
+            targetNodeRid = LegacyRid(targetNodeRid);
+            if (boundSession is not null)
+                boundSession = boundSession with
+                {
+                    SessionRid = LegacyRid(boundSession.SessionRid),
+                };
+        }
+        else
+        {
+            if (
+                packetName != ServiceWireConstants.FrameworkMultipartPacketName
+                || contentType != ServiceWireConstants.FrameworkMultipartContentType
+                || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(payload, out var parts)
+            )
+                throw new InvalidDataException("The accepted Actor multipart payload is invalid.");
+            try
+            {
+                if (parts.Length != 2)
+                    throw new InvalidDataException(
+                        "The accepted Actor multipart requires a header and body."
+                    );
+                streamParts = [parts[0].ToArray(), parts[1].ToArray()];
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+            }
+        }
+        actor = actor with { NodeRid = targetNodeRid };
         var frame = DecodeFramePayload(
-            payload,
+            streamParts is null ? payload : ReadReplayFrameMetadata(metadata),
+            streamParts,
+            metadata,
+            encoded.Length,
             actor,
             source,
             boundSession,
@@ -251,7 +302,7 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         );
     }
 
-    private static byte[] EncodeFramePayload(ZLinkActorHandoffFrame frame)
+    private static byte[] EncodeReplayFrameMetadata(ZLinkActorHandoffFrame frame)
     {
         using var stream = new MemoryStream();
         stream.WriteByte(
@@ -262,11 +313,8 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         Bytes8(stream, frame.SourceSessionRid);
         U64(stream, frame.RequestId);
         U32(stream, frame.Flags);
-        stream.WriteByte(frame.RouteContext.MessageFollowHopCount);
         U32(stream, frame.RouteContext.ReplyFlags);
         OptionalText8(stream, frame.RouteContext.ReplyCapability);
-        Bytes32(stream, frame.Header);
-        Bytes32(stream, frame.Body);
         if (frame.BoundSessionSource is { } boundSession)
             Text8(stream, boundSession.BindingToken);
         return stream.ToArray();
@@ -274,6 +322,9 @@ internal static class ZLinkCanonicalActorAcceptedJournal
 
     private static ZLinkActorHandoffFrame DecodeFramePayload(
         ReadOnlySpan<byte> encoded,
+        byte[][]? streamParts,
+        ZLinkMessageMetadata metadata,
+        int canonicalEncodedLength,
         ZLinkBackendActorRef actor,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
         ZLinkActorBoundSessionHandoffFence? boundSession,
@@ -285,24 +336,48 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         long arrivalIndex
     )
     {
-        var reader = new Reader(encoded);
-        var payloadVersion = reader.Byte();
+        byte[] replyActorRid = [];
+        ulong replyActorGeneration = 0;
+        byte[] sessionRid = boundSession?.SessionRid.ToBytes().ToArray() ?? [];
+        var requestId = replyRoute;
+        var flags = replyRoute == 0 ? 0 : RequestFlag;
+        byte hop = 0;
+        uint replyFlags = 0;
+        string? capability = null;
         if (
-            payloadVersion is not (FramePayloadVersion or BoundSessionFramePayloadVersion)
-            || (payloadVersion == BoundSessionFramePayloadVersion) != (boundSession is not null)
+            metadata.Find(FollowHopMetadataKey) is { } hopText
+            && !byte.TryParse(
+                hopText,
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out hop
+            )
         )
-            throw new InvalidDataException("The accepted Actor frame payload version is invalid.");
-        var replyActorRid = reader.Bytes(reader.Byte()).ToArray();
-        var replyActorGeneration = reader.U64();
-        var sessionRid = reader.Bytes(reader.Byte()).ToArray();
-        var requestId = reader.U64();
-        var flags = reader.U32();
-        var hop = reader.Byte();
-        var replyFlags = reader.U32();
-        var capability = reader.Byte() == 1 ? reader.Text8() : null;
-        var header = reader.Bytes(checked((int)reader.U32())).ToArray();
-        var body = reader.Bytes(checked((int)reader.U32())).ToArray();
-        if (boundSession is not null)
+            throw new InvalidDataException("The accepted Actor follow hop count is invalid.");
+        var reader = new Reader(encoded);
+        if (!encoded.IsEmpty)
+        {
+            var payloadVersion = reader.Byte();
+            if (
+                payloadVersion is not (FramePayloadVersion or BoundSessionFramePayloadVersion)
+                || (payloadVersion == BoundSessionFramePayloadVersion) != (boundSession is not null)
+            )
+                throw new InvalidDataException(
+                    "The accepted Actor frame payload version is invalid."
+                );
+            replyActorRid = reader.Bytes(reader.Byte()).ToArray();
+            replyActorGeneration = reader.U64();
+            sessionRid = reader.Bytes(reader.Byte()).ToArray();
+            requestId = reader.U64();
+            flags = reader.U32();
+            if (streamParts is null)
+                hop = reader.Byte();
+            replyFlags = reader.U32();
+            capability = reader.Byte() == 1 ? reader.Text8() : null;
+        }
+        var header = streamParts?[0] ?? reader.Bytes(checked((int)reader.U32())).ToArray();
+        var body = streamParts?[1] ?? reader.Bytes(checked((int)reader.U32())).ToArray();
+        if (boundSession is not null && !encoded.IsEmpty)
             boundSession = boundSession with { BindingToken = reader.Text8() };
         reader.End();
         if (
@@ -335,9 +410,26 @@ internal static class ZLinkCanonicalActorAcceptedJournal
             requestSource.NodeGeneration,
             requestSource,
             replyRoute,
-            encoded.Length,
+            canonicalEncodedLength,
             boundSession
         );
+    }
+
+    private static byte[] ReadReplayFrameMetadata(ZLinkMessageMetadata metadata)
+    {
+        if (metadata.Find(ReplayFrameMetadataKey) is not { } encoded)
+            return [];
+        try
+        {
+            var bytes = Convert.FromBase64String(encoded);
+            if (bytes.Length != 0)
+                return bytes;
+        }
+        catch (FormatException error)
+        {
+            throw new InvalidDataException("The accepted Actor replay metadata is invalid.", error);
+        }
+        throw new InvalidDataException("The accepted Actor replay metadata is empty.");
     }
 
     private static void ValidateSource(ZLinkServiceWireCodec.RequestSourceFence source)
@@ -366,11 +458,11 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         }
     }
 
-    private static RoutingId TextRid(string value)
+    private static RoutingId LegacyRid(RoutingId value)
     {
         try
         {
-            return RoutingId.FromHex(value);
+            return RoutingId.FromHex(StrictUtf8.GetString(value.ToBytes()));
         }
         catch (Exception error) when (error is ArgumentException or FormatException)
         {
@@ -399,12 +491,6 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         if (value.Length > byte.MaxValue)
             throw new InvalidDataException("bytes8 exceeds its bound.");
         stream.WriteByte(checked((byte)value.Length));
-        stream.Write(value);
-    }
-
-    private static void Bytes32(Stream stream, ReadOnlySpan<byte> value)
-    {
-        U32(stream, checked((uint)value.Length));
         stream.Write(value);
     }
 
@@ -441,6 +527,25 @@ internal static class ZLinkCanonicalActorAcceptedJournal
         internal uint U32() => BinaryPrimitives.ReadUInt32BigEndian(Bytes(4));
 
         internal ulong U64() => BinaryPrimitives.ReadUInt64BigEndian(Bytes(8));
+
+        internal RoutingId Rid8() => RoutingId.From(Bytes(Byte()));
+
+        internal ZLinkMessageMetadata ReadMetadata()
+        {
+            if (Byte() == 0)
+                return ZLinkMessageMetadata.Empty;
+            var start = _offset;
+            _ = Byte();
+            var count = Byte();
+            for (var index = 0; index < count; index++)
+            {
+                _ = Bytes(Byte());
+                _ = Bytes(U16());
+            }
+            if (!ZLinkMeshMetadataCodec.TryDecode(_bytes[start.._offset], out var metadata))
+                throw new InvalidDataException("The accepted Actor metadata is invalid.");
+            return metadata;
+        }
 
         internal string Text8()
         {

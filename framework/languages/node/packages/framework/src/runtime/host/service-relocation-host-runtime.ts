@@ -8,7 +8,7 @@ import type { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { inspectRuntime } from '../internal-observation';
 import { encodeActorReply } from '../actors/actor-reply';
-import { ZLinkStreamMessageKind } from '../streams/protocol';
+import { decodeActorRequestDeadlineUnixMs, ZLinkStreamMessageKind } from '../streams/protocol';
 import {
   decodeApplicationPayload,
   encodeMultipartPayload,
@@ -56,9 +56,11 @@ import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { DefaultZLinkActorManager } from '../actors';
 import { decodeRelocatingActorAuthorityIdentity } from '../actors/actor-authority-publication';
 import {
+  originalHandoffRequestSource,
   type ZLinkActorHandoffPacket,
   type ZLinkActorHandoffResult
 } from '../actors/actor-handoff';
+import { createInitialActorMessageFollowContext } from '../actors/actor-message-follow-context';
 import type { ZLinkActorJoinRelocation } from '../actors/actor-join-relocation';
 import {
   ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL,
@@ -70,6 +72,7 @@ import {
   type ZLinkRemoteBoundSessionTarget
 } from '../actors/actor-runtime-state';
 import { decodeRelocatedInstanceSpotRecord } from '../backend/node/node-raw-mesh-backend';
+import { ZLinkBufferMessage } from '../backend/runtime-message';
 import type { ZLinkBackendMeshNode, ZLinkMeshCompletionTable } from '../backend';
 import { RequestResult, SubmitResult, ZLinkBackendResultError } from '../backend/runtime-values';
 import type { ZLinkFrameworkRegistration } from '../configuration';
@@ -3820,7 +3823,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         (await this.options.activationAdmission?.acquire(meshName, signal)) ?? (() => undefined);
       // Restore deferred Join completion into the source authority's relocation
       // slot before reserving the target's authority fence.
-      materialized = await this.materializeTargetEnvelope(meshName, inventoryEnvelope, signal);
+      materialized = await this.materializeTargetEnvelope(
+        meshName,
+        inventoryEnvelope,
+        signal,
+        request.coordinator.ownerId
+      );
       await materialized.owner.restoreSavedWork(materialized.staging, signal);
       for (const participant of inventoryEnvelope.participants) {
         const binding = participant.sessionBinding;
@@ -4275,10 +4283,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       key.value,
       {
         sequence: 0n,
-        payload:
-          object.kind === 'instanceSpot'
-            ? frozenRecord.canonicalBytes
-            : Buffer.from(frozenRecord.applicationPayload!.bytes)
+        payload: frozenRecord.canonicalBytes
       },
       signal
     );
@@ -5550,9 +5555,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   async materializeTargetEnvelope(
     meshName: string,
     envelope: ServiceRelocationEnvelope,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    sourceOwnerId?: string
   ): Promise<Pick<LocalStage, 'owner' | 'staging'> & { readonly target: LocalTargetPort }> {
-    const target = new LocalTargetPort(this.options, meshName, envelope);
+    const target = new LocalTargetPort(this.options, meshName, envelope, sourceOwnerId);
     const owner = new ServiceRelocationObjectRestoreOwner(
       target,
       (value) => ({ value }) as ZLinkAuthorityKey
@@ -6168,7 +6174,8 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
   constructor(
     private readonly options: ZLinkHostRelocationOptions,
     private readonly meshName: string,
-    private readonly envelope: ServiceRelocationEnvelope
+    private readonly envelope: ServiceRelocationEnvelope,
+    private readonly sourceOwnerId?: string
   ) {
     this.joinAdmissionId = actorJoinAdmissionIdentity(envelope);
   }
@@ -6473,7 +6480,14 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       await this.requireSpotManager().restoreCanonicalActorJoinRecovery(recovery);
       return;
     }
-    const packet = decodeQueuedHandoffPacket(message);
+    const sequence =
+      message.sequence === 0n
+        ? BigInt((hidden.replayPackets.at(-1)?.index ?? -1) + 2)
+        : message.sequence;
+    const packet = decodeQueuedHandoffPacket(
+      { sequence, payload: message.payload },
+      this.sourceOwnerId
+    );
     const state = this.requireActorManager().getState(hidden.actor.context.actorId);
     if (state === undefined) throw new Error('Relocated Actor state is not staged.');
     hidden.replayPackets.push(packet);
@@ -6746,12 +6760,14 @@ interface RelocationTerminalCompletion {
 }
 
 export function decodeQueuedHandoffPacket(
-  message: ServiceRelocationQueuedMessage
+  message: ServiceRelocationQueuedMessage,
+  sourceOwnerId?: string
 ): ZLinkActorHandoffPacket {
   const payload = Buffer.from(message.payload);
-  const frozen = isCanonicalFrozenRecord(payload)
-    ? decodeServiceWireFrozenRecord(payload)
-    : undefined;
+  const frozen = tryDecodeFrozenHandoffRecord(payload);
+  if (frozen?.applicationPayload?.packetName === SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME) {
+    return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId);
+  }
   const value = JSON.parse(
     Buffer.from(frozen?.applicationPayload?.bytes ?? payload).toString('utf8')
   ) as Record<string, unknown>;
@@ -6784,6 +6800,74 @@ export function decodeQueuedHandoffPacket(
     };
   }
   return { ...decoded, index: index as number };
+}
+
+function decodeMultipartHandoffPacket(
+  frozen: ServiceWireFrozenRecord,
+  sequence: bigint,
+  sourceOwnerId: string | undefined
+): ZLinkActorHandoffPacket {
+  const { applicationPayload, target, operationId, replyRouteId } = frozen;
+  if (
+    applicationPayload?.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE ||
+    target?.kind !== 'actor' ||
+    sourceOwnerId === undefined ||
+    sequence <= 0n ||
+    sequence > BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    throw new TypeError('Frozen Actor multipart record has an invalid relocation fence.');
+  }
+  const parts = decodeMultipartParts(applicationPayload.bytes, ZLinkBufferMessage.fromOwned);
+  if (parts.length !== 2) {
+    throw new TypeError('Frozen Actor multipart requires a stream header and body.');
+  }
+  const [header, body] = parts;
+  const request = replyRouteId !== undefined;
+  const operation =
+    operationId.high.toString(16).padStart(16, '0') +
+    operationId.low.toString(16).padStart(16, '0');
+  const messageFollowOrigin = request
+    ? {
+        requestSource: frozen.source,
+        sourceNodeRid: frozen.source.nodeRid,
+        originalOperation: operationId,
+        originalReplyRouteId: replyRouteId,
+        target: {
+          actor: {
+            actorId: target.actorId,
+            generation: target.generation,
+            nodeRid: target.targetNodeRid
+          },
+          targetNodeGeneration: target.targetNodeGeneration,
+          authorityOwnerGeneration: target.authorityOwnerGeneration,
+          ownerLeaseGeneration: target.ownerLeaseGeneration
+        }
+      }
+    : undefined;
+  return {
+    index: Number(sequence - 1n),
+    header: header!.data().toString('base64'),
+    payload: body!.data().toString('base64'),
+    returnResponse: request,
+    source: originalHandoffRequestSource(messageFollowOrigin),
+    messageFollowOrigin,
+    messageFollowContext: createInitialActorMessageFollowContext(
+      {
+        actorRef: { nodeRid: target.targetNodeRid, objectGeneration: target.generation },
+        ownerId: sourceOwnerId,
+        ownerLeaseGeneration: target.ownerLeaseGeneration,
+        ownerNodeGeneration: target.targetNodeGeneration,
+        authorityOwnerGeneration: target.authorityOwnerGeneration
+      },
+      parts,
+      request,
+      request ? decodeActorRequestDeadlineUnixMs(header!.data()) : undefined,
+      request ? operation : undefined,
+      operation,
+      request ? operation : undefined,
+      frozen.messageFollowHopCount
+    )
+  };
 }
 
 /**
@@ -6906,12 +6990,12 @@ function appendCanonicalActorJoinRecovery(
   return { ...envelope, participants };
 }
 
-function isCanonicalFrozenRecord(payload: Uint8Array): boolean {
+function tryDecodeFrozenHandoffRecord(payload: Uint8Array): ServiceWireFrozenRecord | undefined {
   try {
-    decodeServiceWireFrozenRecord(payload);
-    return true;
-  } catch {
-    return false;
+    return decodeServiceWireFrozenRecord(payload);
+  } catch (error) {
+    if (error instanceof ServiceWireProtocolError || error instanceof RangeError) return undefined;
+    throw error;
   }
 }
 

@@ -148,6 +148,10 @@ test('oversize reply records the requestFailed reply in one result CAS', async (
 
 test('source boundary snapshots replay request identities and excludes sends', async () => {
   const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
+  const {
+    decodeServiceWireFrozenRecord,
+    encodeServiceWireFrozenActorApplicationRecord
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const key = { value: defaultIdentity.objectKey };
   const makePacket = (index) => ({
     returnResponse: index !== 0,
@@ -166,19 +170,45 @@ test('source boundary snapshots replay request identities and excludes sends', a
     offer: { prepare: { target: {} } },
     boundaryRelay: [2, 0].map((index) => ({
       object: { actorId: 'actor' },
-      frozenRecord: { applicationPayload: { bytes: Buffer.from([index]) } }
+      frozenRecord: encodeServiceWireFrozenActorApplicationRecord({
+        source: { ownerId: 'owner-A', leaseGeneration: 9n, nodeRid: 'A', nodeGeneration: 7n },
+        target: {
+          actorId: 'actor',
+          objectGeneration: 1n,
+          nodeRid: 'source',
+          nodeGeneration: 1n,
+          authorityOwnerGeneration: 1n,
+          ownerLeaseGeneration: 1n
+        },
+        operationId: { high: 0n, low: BigInt(index || 1) },
+        replyRouteId: index === 0 ? undefined : BigInt(index),
+        payload: {
+          packetName: 'Relay',
+          contentType: 'application/octet-stream',
+          bytes: Buffer.from([index])
+        }
+      })
     })),
     owner: {
       async replayRelayedMessage(_staging, objectKey, message) {
         assert.equal(objectKey, key.value);
-        stage.staging.hidden.get(key.value).replayPackets.push(makePacket(message.payload[0]));
+        const record = decodeServiceWireFrozenRecord(message.payload);
+        stage.staging.hidden
+          .get(key.value)
+          .replayPackets.push(makePacket(Number(record.replyRouteId ?? 0n)));
       }
     },
     staging: {
       envelope: { aggregateId: defaultIdentity.relocationId },
       primaryAuthorityKey: key,
       hidden: new Map([
-        [key.value, { actor: { context: { actorId: 'actor' } }, replayPackets: [makePacket(0), makePacket(1)] }]
+        [
+          key.value,
+          {
+            actor: { context: { actorId: 'actor' } },
+            replayPackets: [makePacket(0), makePacket(1)]
+          }
+        ]
       ])
     }
   };
