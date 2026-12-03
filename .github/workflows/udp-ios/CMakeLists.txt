@@ -19,6 +19,7 @@ target_compile_options(zlink_udp_client PRIVATE -ffunction-sections -fdata-secti
 set_source_files_properties("${YJ}/sodium/sodium.c" PROPERTIES COMPILE_OPTIONS "-w")
 # Native stand-in probe (no Unity): the same file the Android/Windows device runs use.
 add_executable(device_probe "${UDP_DIR}/unity/native/probe/device_probe.c")
+set_target_properties(device_probe PROPERTIES MACOSX_BUNDLE OFF)
 target_include_directories(device_probe PRIVATE "${UDP_DIR}/client/include")
 target_link_libraries(device_probe PRIVATE zlink_udp_client c++)
 target_link_options(device_probe PRIVATE -Wl,-dead_strip)
