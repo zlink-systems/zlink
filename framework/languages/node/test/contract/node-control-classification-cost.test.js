@@ -5,6 +5,7 @@ const test = require('node:test');
 const {
   ZLinkMeshDispatchPump
 } = require('../../packages/framework/dist/runtime/backend/mesh-dispatch-pump');
+const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
 const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
   ReadyDomain,
@@ -37,9 +38,16 @@ test('ordinary node messages bypass ActorLeft decoding', async (t) => {
   const host = Object.create(ZLinkHostServiceRelocationRuntime.prototype);
   const parsed = t.mock.method(JSON, 'parse');
   const [frame] = encodeActorLeftCommand(leave, {});
-  for (const header of ['{"kind":3,"channelName":"bench"}', '{malformed', frame]) {
+  const ordinaryHeaders = ['{"kind":3,"channelName":"bench"}', '{malformed'];
+  for (const header of [...ordinaryHeaders, frame]) {
     assert.equal(
       await host.tryHandleControl('bench', record(ReadyDomain.Application, header)),
+      false
+    );
+  }
+  for (const header of ordinaryHeaders) {
+    assert.equal(
+      await host.tryHandleControl('bench', record(ReadyDomain.Infrastructure, header, 'body')),
       false
     );
   }
@@ -99,6 +107,13 @@ test('ActorLeft requires a single authenticated infrastructure frame', () => {
     host.tryHandleControl('bench', {
       ...record(ReadyDomain.Infrastructure, frame),
       sourceNodeGeneration: undefined
+    }),
+    false
+  );
+  assert.equal(
+    host.tryHandleControl('bench', {
+      ...record(ReadyDomain.Infrastructure, frame),
+      sourceNodeGeneration: 0n
     }),
     false
   );
@@ -190,20 +205,24 @@ test(
   }
 );
 
-test('Actor Join reports missing previous membership at source leave submission', async (t) => {
-  const {
-    messageFlowDelivery
-  } = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
-  const diagnostics = t.mock.method(messageFlowDelivery(), 'submit');
-  const steps = [];
+test('Actor Join fails when previous membership is missing', async () => {
+  const spotManager = {
+    options: {
+      entrySpotId: 'entry',
+      dispatchEntryActorJoin: () => assert.fail('missing membership must prevent OnJoinedActor')
+    },
+    formalRemoteActorAdmissions: {
+      get: () => ({
+        admission: { actorId: 'actor', actorRef: { nodeRid: 'source' }, spotId: 'entry' },
+        result: { accepted: true },
+        state: 'admitted'
+      }),
+      markCommitted: () => assert.fail('missing membership must prevent Join completion')
+    },
+    finalizeActorJoinRelocation: DefaultZLinkSpotManager.prototype.finalizeActorJoinRelocation
+  };
   const host = new ZLinkHostServiceRelocationRuntime({
-    spotManager: () => ({
-      finalizeActorJoinRelocation: async (_mesh, _id, _actor, _ref, submit) => {
-        steps.push('target lifecycle completed');
-        await submit('source');
-        steps.push('join completed');
-      }
-    }),
+    spotManager: () => spotManager,
     actorManager: () => ({
       getState: () => ({
         nativeActorRef: { actorId: 'actor', generation: 7n, nodeRid: 'target' }
@@ -211,24 +230,18 @@ test('Actor Join reports missing previous membership at source leave submission'
     }),
     meshNode: () => assert.fail('missing membership must not produce a wire command')
   });
-  await host.finalizeActorJoinProfiles(
-    'bench',
-    {
-      offer: { reservation: { prepared: { actor: { expected: { payload: Buffer.alloc(0) } } } } },
-      staging: {
-        envelope: { aggregateId: 'join', participants: [] },
-        hidden: new Map([['actor', { actor: { context: { actorId: 'actor' } } }]])
-      }
-    },
-    { authorityOwnerGeneration: 3n }
-  );
-  assert.deepEqual(steps, ['target lifecycle completed', 'join completed']);
-  assert.deepEqual(
-    diagnostics.mock.calls.map(({ arguments: [, record] }) => [
-      record.level,
-      record.marker,
-      record.detail
-    ]),
-    [['warn', '[zlink.runtime.relocation.source_leave_membership_missing]', { actorId: 'actor' }]]
+  await assert.rejects(
+    host.finalizeActorJoinProfiles(
+      'bench',
+      {
+        offer: { reservation: { prepared: { actor: { expected: { payload: Buffer.alloc(0) } } } } },
+        staging: {
+          envelope: { aggregateId: 'join', participants: [] },
+          hidden: new Map([['actor', { actor: { context: { actorId: 'actor' } } }]])
+        }
+      },
+      { authorityOwnerGeneration: 3n }
+    ),
+    /Actor 'actor' Join has no previous membership/
   );
 });

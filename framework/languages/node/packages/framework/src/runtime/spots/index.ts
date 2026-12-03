@@ -3019,7 +3019,7 @@ export class DefaultZLinkSpotManager {
     relocationId: string,
     actor: ZLinkActor,
     actorRef: ActorRef,
-    submitSourceLeave: (sourceNodeRid: RoutingId) => Promise<void>,
+    submitSourceLeave: ((sourceNodeRid: RoutingId) => Promise<void>) | undefined,
     signal?: AbortSignal,
     beforeJoinCompletion?: () => Promise<void>
   ): Promise<boolean> {
@@ -3033,6 +3033,9 @@ export class DefaultZLinkSpotManager {
     if ('error' in outcome) throw outcome.error;
     if (!outcome.accepted || (admission.state !== 'admitted' && admission.state !== 'restoring')) {
       throw new Error(`Actor Join relocation '${relocationId}' has no accepted admission.`);
+    }
+    if (submitSourceLeave === undefined) {
+      throw new Error(`Actor '${actor.context.actorId}' Join has no previous membership.`);
     }
     const targetsEntry = isEntrySpot(this.options, meshName, admission.admission.spotId);
     const activation = targetsEntry

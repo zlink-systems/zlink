@@ -578,7 +578,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   constructor(readonly options: ZLinkHostRelocationOptions) {}
 
   private diagnostic(
-    level: 'warn' | 'error',
+    level: Parameters<typeof logDiagnostic>[1],
     marker: string,
     entry?: Parameters<typeof logDiagnostic>[4]
   ): void {
@@ -4328,21 +4328,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         joinAdmissionId,
         hidden.actor,
         toFrameworkActorRef(nativeRef, meshName),
-        (sourceNodeRid) => {
-          if (previousMembership === undefined) {
-            this.diagnostic('warn', '[zlink.runtime.relocation.source_leave_membership_missing]', {
-              detail: { actorId: nativeRef.actorId }
-            });
-            return Promise.resolve();
-          }
-          return this.submitActorJoinSourceLeave(meshName, sourceNodeRid, {
-            command: 'actorLeft',
-            flags: 0,
-            actor: { actorId: nativeRef.actorId, objectGeneration: nativeRef.generation },
-            previousMembership,
-            currentAuthorityOwnerGeneration: authority.authorityOwnerGeneration
-          });
-        },
+        previousMembership === undefined
+          ? undefined
+          : (sourceNodeRid) =>
+              this.submitActorJoinSourceLeave(meshName, sourceNodeRid, {
+                command: 'actorLeft',
+                flags: 0,
+                actor: { actorId: nativeRef.actorId, objectGeneration: nativeRef.generation },
+                previousMembership,
+                currentAuthorityOwnerGeneration: authority.authorityOwnerGeneration
+              }),
         signal,
         beforeJoinCompletion
       );
@@ -4394,7 +4389,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         return true;
       }
     }
-    this.diagnostic('warn', '[zlink.runtime.relocation.source_leave_unmatched]', {
+    this.diagnostic('info', '[zlink.runtime.relocation.source_leave_unmatched]', {
       detail: { meshName, actorId: leave.actor.actorId, sender, senderGeneration }
     });
     return true;

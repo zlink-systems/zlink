@@ -309,11 +309,13 @@ for (const notification of ['delayed', 'lost']) {
       });
     };
     const telemetry = t.mock.method(messageFlowDelivery(), 'submit');
-    const unmatched = () =>
-      telemetry.mock.calls.filter(
-        ({ arguments: [, record] }) =>
-          record.marker === '[zlink.runtime.relocation.source_leave_unmatched]'
-      ).length;
+    const unmatched = () => {
+      const records = telemetry.mock.calls
+        .map(({ arguments: [, record] }) => record)
+        .filter((record) => record.marker === '[zlink.runtime.relocation.source_leave_unmatched]');
+      for (const record of records) assert.equal(record.level, 'info');
+      return records.length;
+    };
     if (notification === 'delayed') {
       for (const [invalid, sender, senderGeneration] of [
         [command, 'different-target'],

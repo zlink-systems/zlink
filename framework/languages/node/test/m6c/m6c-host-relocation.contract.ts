@@ -114,7 +114,6 @@ import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_WIRE_REQUIRED_CAPABILITY
 } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
-import { encodeActorLeftCommand } from '../../packages/framework/src/runtime/protocol/service_wire_codec.generated';
 import type { CanonicalActorJoinRecovery } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
 import { ZLinkActivationAdmission } from '../../packages/framework/src/runtime/activation-admission';
@@ -3191,6 +3190,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceLeaveDone = resolve;
   });
   const sourceCleanupRefs: unknown[] = [];
+  let submittedSourceLeave: Buffer | undefined;
   const sourceLeaveSpotIds: unknown[] = [];
   const sourceActorManager = {
     detachRelocationSource(state: typeof sourceState) {
@@ -3754,6 +3754,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       targetCanonicalRuntime.restoreActorSessionBinding(...args);
     },
     sendInfrastructureControl(_sourceRid: string, bytes: Uint8Array) {
+      submittedSourceLeave = Buffer.from(bytes);
       events.push('sourceLeave:submit');
       if (options.sourceLeaveResult !== undefined) return options.sourceLeaveResult;
       if (options.transport !== undefined)
@@ -4383,17 +4384,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       await dispatchRelocationControl(targetRuntime, 'source', wire as never);
     },
     async deliverSourceLeaveAgain() {
-      const [frame] = encodeActorLeftCommand(
-        {
-          command: 'actorLeft',
-          flags: 0,
-          actor: { actorId, objectGeneration: 5n },
-          previousMembership: { spot: { spotId: 'source-room', objectGeneration: 4n } },
-          currentAuthorityOwnerGeneration: 12n
-        },
-        {}
-      );
-      const part = Message.from(frame!);
+      assert.ok(submittedSourceLeave, 'target must submit the original ActorLeft command');
+      const part = Message.from(submittedSourceLeave);
       try {
         return await sourceRuntime.tryHandleControl('mesh-a', {
           kind: ReceiveKind.NodeSend,
