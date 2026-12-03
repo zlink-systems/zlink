@@ -13,11 +13,13 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False, outage_ms=0):
+def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False, outage_ms=0,
+             send_budget=False):
     port = free_port()
     args = ["--bandwidth", str(bandwidth), "--count", "4", "--timeout", str(timeout)]
-    # Four reliable blocks are sent sequentially with one in flight.
-    args.extend(("--reliable-window", "1"))
+    args.extend(("--reliable-window", "256" if send_budget else "1"))
+    if send_budget:
+        args.append("--send-budget")
     if unlimited:
         args.append("--unlimited")
     if outage_ms:
@@ -43,6 +45,16 @@ def scenario(server, client, bandwidth, timeout, expect_success, unlimited=False
         if expect_success:
             if client_proc.returncode != 0 or server_proc.returncode != 0:
                 raise RuntimeError(f"bandwidth={bandwidth} failed client={client_proc.returncode} server={server_proc.returncode}\n{output}")
+            if send_budget:
+                for name, peer_output in (("client", client_out), ("server", server_out)):
+                    match = re.search(
+                        rf"^{name} send budget window=256 bandwidth={bandwidth} rtt=80ms loss=1% "
+                        r"sent=4 received=4 busy=(\d+) retried=(\d+) disconnects=0$",
+                        peer_output, re.MULTILINE)
+                    if not match or min(map(int, match.groups())) < 1:
+                        raise RuntimeError(f"{name}: missing busy, successful retry or complete transfer\n{output}")
+                print(output, end="")
+                return output
             for peer_output in (client_out, server_out):
                 for required in ("reliable=4", "unreliable_last=1000", "max_frame=65536",
                                  "unreliable_age_p99_ms=", "disconnect_reason=none",
@@ -106,6 +118,9 @@ def legacy_mutation(server, client):
 
 def main():
     server, client = sys.argv[1:3]
+    if sys.argv[3:] == ["--send-budget"]:
+        scenario(server, client, 256_000, 8, True, send_budget=True)
+        return
     limited = scenario(server, client, 256_000, 8, True)
     scenario(server, client, 1_000_000, 8, True)
     unlimited = scenario(server, client, 256_000, 8, True, unlimited=True)

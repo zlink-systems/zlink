@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "yojimbo.h"
+#include "netcode.h"
+#include "../client/include/zlink_udp_client.h"
 #include "../server/message.hpp"
 #include "../channel/channel.hpp"
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include <random>
 #include <array>
 #include <cerrno>
+#include <memory>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -33,6 +36,7 @@ int port = 49381;
 uint64_t bandwidth_bps = 0;
 bool unlimited_shaper = false;
 bool legacy_packets = false;
+bool test_send_budget = false;
 int timeout_seconds = 8;
 int outage_ms = 0;
 uint32_t reliable_window = 0;
@@ -52,6 +56,7 @@ public:
         local.sin_port=htons(server ? uint16_t(port) : 0);
         if (fd_ < 0 || bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof local) != 0) std::abort();
         fcntl(fd_, F_SETFL, fcntl(fd_, F_GETFL, 0) | O_NONBLOCK);
+        if (test_send_budget) rng_.seed(server ? 1 : 2);
     }
     ~PacketLink() { if (fd_ >= 0) close(fd_); }
     void Send(const Address &to, const uint8_t *data, int bytes) {
@@ -96,12 +101,23 @@ public:
         uint8_t ip[4]; std::memcpy(ip,&peer.sin_addr.s_addr,4); from=Address(ip,ntohs(peer.sin_port));
         return bytes;
     }
+    Address LocalAddress() const {
+        sockaddr_in local{};
+        socklen_t size = sizeof local;
+        if (getsockname(fd_, reinterpret_cast<sockaddr *>(&local), &size) != 0) std::abort();
+        return Address(127, 0, 0, 1, ntohs(local.sin_port));
+    }
+    void Forward(const Address &to, const uint8_t *data, int size) {
+        const auto address = Native(to);
+        sendto(fd_, data, size, 0, reinterpret_cast<const sockaddr *>(&address), sizeof address);
+    }
+    bool Pending() const { return !queue_.empty(); }
     void Report(const char *label) { std::sort(delays_.begin(),delays_.end()); double p=delays_.empty()?0:delays_[(delays_.size()-1)*99/100]; std::printf("%s shaper_drop=%llu loss_drop=%llu outage_drop=%llu queue_delay_p99_ms=%.3f\n",label,(unsigned long long)drops_,(unsigned long long)loss_,(unsigned long long)outage_drops_,p); }
 private:
     using Clock=std::chrono::steady_clock;
     struct Packet { Address to; std::array<uint8_t,MaxAdapterPacketBytes> data{}; int size=0; Clock::time_point due{},enqueued{}; };
     sockaddr_in Native(const Address &a) const { sockaddr_in x{}; x.sin_family=AF_INET; std::memcpy(&x.sin_addr.s_addr,a.GetAddress4(),4); x.sin_port=htons(a.GetPort()); return x; }
-    void Drain() { auto now=Clock::now(); while(!queue_.empty() && queue_.front().due<=now) { auto &p=queue_.front(); auto dst=Native(p.to); sendto(fd_,p.data.data(),p.size,0,reinterpret_cast<sockaddr*>(&dst),sizeof dst); delays_.push_back(std::max(0.0,std::chrono::duration<double,std::milli>(now-p.enqueued).count()-LinkDelayMs)); queued_bytes_-=p.size; queue_.pop_front(); } }
+    void Drain() { auto now=Clock::now(); while(!queue_.empty() && queue_.front().due<=now) { auto &p=queue_.front(); Forward(p.to,p.data.data(),p.size); delays_.push_back(std::max(0.0,std::chrono::duration<double,std::milli>(now-p.enqueued).count()-LinkDelayMs)); queued_bytes_-=p.size; queue_.pop_front(); } }
     int fd_=-1; std::deque<Packet> queue_; size_t queued_bytes_=0;
     Clock::time_point next_send_{}; uint64_t drops_=0,loss_=0,outage_drops_=0; std::vector<double> delays_; std::mt19937 rng_{std::random_device{}()};
 };
@@ -165,6 +181,158 @@ bool IsExpectedPayload(const std::vector<uint8_t> &actual, uint32_t sequence) {
     const size_t size = bandwidth_bps || sequence == ReliableCount ? MaxFrameSize : SmallFrameSize;
     return actual == Payload(sequence, size);
 }
+bool CheckBudgetPayload(const uint8_t *data, size_t size, uint32_t &received) {
+    const auto expected = Payload(received + 1, MaxFrameSize);
+    if (received == ReliableCount || size != expected.size() ||
+        std::memcmp(data, expected.data(), size) != 0) return false;
+    ++received;
+    return true;
+}
+
+struct SendWindow {
+    uint32_t sent = 0;
+    uint32_t retried = 0;
+    uint64_t busy = 0;
+    bool retry = false;
+
+    template <typename Send>
+    bool Submit(uint32_t completed, Send send) {
+        while (sent < ReliableCount && sent - completed < reliable_window) {
+            const auto bytes = Payload(sent + 1, MaxFrameSize);
+            const int result = send(bytes);
+            if (result == ZLINK_UDP_SEND_BUSY) {
+                ++busy;
+                retry = true;
+                return true;
+            }
+            if (result != 0) {
+                std::fprintf(stderr, "reliable submit failed sequence=%u result=%d\n", sent + 1, result);
+                return false;
+            }
+            ++sent;
+            if (retry) {
+                ++retried;
+                retry = false;
+            }
+        }
+        return true;
+    }
+
+    int Report(const char *peer, uint32_t received) const {
+        std::printf("%s send budget window=%u bandwidth=%llu rtt=%dms loss=%g%% sent=%u received=%u busy=%llu retried=%u disconnects=0\n",
+                    peer, reliable_window, static_cast<unsigned long long>(bandwidth_bps),
+                    2 * LinkDelayMs, BandwidthLossPermille / 10.0, sent, received,
+                    static_cast<unsigned long long>(busy), retried);
+        return sent == ReliableCount && received == ReliableCount && busy > 0 && retried > 0 ? 0 : 16;
+    }
+};
+#if defined(ZLINK_UDP_PEER_SERVER)
+int BudgetServer(Server &server, zlink_udp::ReliableSendBudget &budget) {
+    SendWindow window;
+    uint32_t received = 0;
+    bool connected = false;
+    auto tick = std::chrono::steady_clock::now();
+    while (true) {
+        server.ReceivePackets();
+        server.AdvanceTime(Now());
+        if (server.IsClientConnected(0)) {
+            connected = true;
+            while (auto *message = server.ReceiveMessage(0, ReliableChannel)) {
+                const bool valid = zlink_udp::IsPayloadMessage(message) && [&] {
+                    auto [data, size] = zlink_udp::PayloadBytes(message);
+                    return CheckBudgetPayload(data, size, received);
+                }();
+                server.ReleaseMessage(0, message);
+                if (!valid) return 12;
+            }
+            // Start a burst after receiving the full request stream.
+            if (received == ReliableCount && !window.Submit(0, [&](const auto &bytes) {
+                if (!server.CanSendMessage(0, ReliableChannel)) return -1;
+                using Result = zlink_udp::ReliableSendBudget::Result;
+                const auto result = budget.Submit(bytes.size(),
+                    [&] { return zlink_udp::CreatePayload(server, 0, ReliableChannel, bytes.data(), bytes.size()); },
+                    [&](auto *message) { server.SendMessage(0, ReliableChannel, message); });
+                if (result == Result::Busy) return int(ZLINK_UDP_SEND_BUSY);
+                return result == Result::Sent ? 0 : -1;
+            })) return 9;
+        } else if (connected) {
+            const int reason = server.GetClientDisconnectReason(0);
+            if (reason == YOJIMBO_SERVER_CLIENT_DISCONNECT_REASON_DISCONNECTED &&
+                received == ReliableCount && window.sent == ReliableCount)
+                return window.Report("server", received);
+            std::fprintf(stderr, "server disconnected received=%u sent=%u reason=%d\n", received, window.sent, reason);
+            return 14;
+        }
+        server.SendPackets();
+        tick += std::chrono::milliseconds(16);
+        std::this_thread::sleep_until(tick);
+    }
+}
+#else
+int BudgetClient() {
+    std::unique_ptr<zlink_udp_client, decltype(&zlink_udp_client_destroy)> client(
+        zlink_udp_client_create(ProtocolId, 1), zlink_udp_client_destroy);
+    if (!client) return 8;
+    PacketLink link(false);
+    const Address server(127, 0, 0, 1, port);
+    char public_text[MaxAddressLength], internal_text[MaxAddressLength];
+    const char *public_address = link.LocalAddress().ToString(public_text, sizeof public_text);
+    const char *internal_address = server.ToString(internal_text, sizeof internal_text);
+    uint8_t token[ZLINK_UDP_CONNECT_TOKEN_BYTES], user_data[NETCODE_USER_DATA_BYTES]{};
+    if (netcode_generate_connect_token(1, &public_address, &internal_address, 60, timeout_seconds,
+            1, ProtocolId, PrivateKey, user_data, token) != NETCODE_OK ||
+        zlink_udp_client_connect(client.get(), token, sizeof token) != 0) return 8;
+
+    // Shape the ABI client's outbound link. The interop server already shapes replies.
+    Address client_address;
+    auto relay = [&] {
+        uint8_t data[MaxAdapterPacketBytes];
+        Address from;
+        while (const int bytes = link.Receive(from, data, sizeof data)) {
+            if (from == server) {
+                if (client_address.IsValid()) link.Forward(client_address, data, bytes);
+            } else {
+                client_address = from;
+                link.Send(server, data, bytes);
+            }
+        }
+    };
+    SendWindow window;
+    uint32_t received = 0;
+    bool connected = false;
+    auto tick = std::chrono::steady_clock::now();
+    while (received < ReliableCount) {
+        relay();
+        if (zlink_udp_client_update(client.get(), Now()) != 0) return 11;
+        zlink_udp_event event{};
+        while (zlink_udp_client_poll(client.get(), &event, 1)) {
+            if (event.type == ZLINK_UDP_CONNECTED) connected = true;
+            if (event.type == ZLINK_UDP_DISCONNECTED) {
+                std::fprintf(stderr, "client disconnected received=%u sent=%u reason=%d(%s)\n",
+                    received, window.sent, event.reason, zlink_udp_client_disconnect_reason_string(event.reason));
+                zlink_udp_event_release(&event);
+                return 14;
+            }
+            const bool valid = event.type != ZLINK_UDP_MESSAGE ||
+                (event.channel == ReliableChannel && CheckBudgetPayload(event.data, event.len, received));
+            zlink_udp_event_release(&event);
+            if (!valid) return 12;
+        }
+        if (connected && !window.Submit(received, [&](const auto &bytes) {
+            return zlink_udp_client_send(client.get(), ReliableChannel, bytes.data(), bytes.size());
+        })) return 9;
+        tick += std::chrono::milliseconds(16);
+        std::this_thread::sleep_until(tick);
+    }
+    client.reset();
+    do {
+        relay();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (link.Pending());
+    return window.Report("client", received);
+}
+#endif
+
 bool Send(Client &client, int channel, const std::vector<uint8_t> &bytes) {
     auto *message = legacy_packets ? client.CreateMessage(zlink_udp::PayloadMessageType)
                                    : zlink_udp::CreatePayload(client, channel, bytes.data(), bytes.size());
@@ -185,8 +353,16 @@ bool Send(Server &server, int client, int channel, const std::vector<uint8_t> &b
 int server_main() {
     auto config = MakeConfig();
     StressAdapter adapter(true);
+    zlink_udp::ReliableSendBudget budget;
     TestServer server(GetDefaultAllocator(), PrivateKey, Address("127.0.0.1", port), config, adapter, Now());
     if (!server.Start(1)) return 2;
+#if defined(ZLINK_UDP_PEER_SERVER)
+    if (test_send_budget) {
+        const int result = BudgetServer(server, budget);
+        server.Stop();
+        return result;
+    }
+#endif
     uint32_t reliable_received = 0;
     double reliable_completion_s = 0.0;
     uint32_t unreliable_received = 0;
@@ -388,6 +564,7 @@ int main(int argc, char **argv) {
         else if (!std::strcmp(argv[i], "--reliable-window") && i+1<argc) reliable_window=static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         else if (!std::strcmp(argv[i], "--unlimited")) unlimited_shaper=true;
         else if (!std::strcmp(argv[i], "--legacy-packets")) legacy_packets=true;
+        else if (!std::strcmp(argv[i], "--send-budget")) test_send_budget=true;
         else if (argv[i][0]!='-' && port==49381) port=std::atoi(argv[i]);
         else return 64;
     }
@@ -397,6 +574,9 @@ int main(int argc, char **argv) {
     if (!reliable_window) reliable_window = bandwidth_bps ? 1 : 256;
     transfer_started=std::chrono::steady_clock::now();
     if (bandwidth_bps) UnreliableCount=1000;
+#if !defined(ZLINK_UDP_PEER_SERVER)
+    if (test_send_budget) return BudgetClient();
+#endif
     if (!InitializeYojimbo()) return 1;
 #if defined(ZLINK_UDP_PEER_SERVER)
     const int result = server_main();

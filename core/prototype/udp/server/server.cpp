@@ -56,7 +56,8 @@ class UdpServer {
 public:
     UdpServer(boost::asio::io_context &io, uint16_t port, const std::string &public_host, const std::string &bind_host, uint64_t protocol, const uint8_t *key, unsigned hz, bool amplification_probe)
         : io_(io), socket_(io_, udp::endpoint(boost::asio::ip::make_address_v4(bind_host), port)), timer_(io_), interval_(1000 / hz),
-          adapter_([this](const yojimbo::Address &to, const uint8_t *data, int size){ Send(to,data,size); }),
+          adapter_([this](const yojimbo::Address &to, const uint8_t *data, int size){ Send(to,data,size); },
+                   [this](int client) { OnDisconnect(client); }),
           server_(yojimbo::GetDefaultAllocator(), key, yojimbo::Address(public_host.c_str(), port), ServerConfig(protocol), adapter_, zlink_udp::Now()),
           port_(port), amplification_probe_(amplification_probe) {
         boost::system::error_code buffer_error;
@@ -131,31 +132,52 @@ private:
         });
         } catch (...) { io_failed_ = true; }
     }
+    void OnDisconnect(int client) {
+        auto &pending = reliable_[client].pending_echo;
+        if (pending) server_.ReleaseMessage(client, std::exchange(pending, nullptr));
+        incoming_[client].reset();
+        outgoing_[client].reset();
+        latest_state_sent_us_[client] = 0;
+    }
+
+    void EchoReliable(int client) {
+        auto &peer = reliable_[client];
+        while (server_.CanSendMessage(client, 0)) {
+            if (!peer.pending_echo) peer.pending_echo = server_.ReceiveMessage(client, 0);
+            auto *message = peer.pending_echo;
+            if (!message) return;
+            if (!zlink_udp::IsPayloadMessage(message)) {
+                server_.ReleaseMessage(client, std::exchange(peer.pending_echo, nullptr));
+                continue;
+            }
+            const auto result = peer.send.Submit(zlink_udp::PayloadBytes(message).second,
+                [&] { return message; },
+                [&](auto *reply) { server_.SendMessage(client, 0, reply); });
+            // Retry the same echo after an ACK frees budget, before receiving another.
+            if (result != zlink_udp::ReliableSendBudget::Result::Sent) return;
+            peer.pending_echo = nullptr;
+        }
+    }
+
     void Tick() {
         timer_.expires_after(interval_); timer_.async_wait([this](boost::system::error_code ec){ if(ec)return; const auto tick_start=std::chrono::steady_clock::now();
             server_.AdvanceTime(zlink_udp::Now());
             server_.ReceivePackets();
             for(int i=0;i<yojimbo::MaxClients;i++) {
-                if(!server_.IsClientConnected(i)) { incoming_[i].reset(); outgoing_[i].reset(); latest_state_sent_us_[i]=0; continue; }
+                if(!server_.IsClientConnected(i)) continue;
                 if(!incoming_[i]) incoming_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
                 if(!outgoing_[i]) outgoing_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
-                for(int ch=0;ch<2;ch++) while(auto *base=server_.ReceiveMessage(i,ch)) {
+                EchoReliable(i);
+                while(auto *base=server_.ReceiveMessage(i,1)) {
                     if (!zlink_udp::IsPayloadMessage(base)) { server_.ReleaseMessage(i,base); continue; }
                     auto [payload, payload_size] = zlink_udp::PayloadBytes(base);
-                    if(ch==0) {
-                        yojimbo::Message *reply=nullptr;
-                        try { reply=zlink_udp::CreatePayload(server_,i,ch,payload,payload_size);
-                            if(reply){if(server_.CanSendMessage(i,ch)) server_.SendMessage(i,ch,reply); else server_.ReleaseMessage(i,reply);}
-                        } catch (...) { if(reply) server_.ReleaseMessage(i,reply); }
-                    } else {
-                        zlink_udp::UnreliableFrame frame;
-                        if(incoming_[i]->ReceiveUnreliable(payload,payload_size,0,frame)) {
-                            if (frame.body.size() >= sizeof(uint64_t)) {
-                                uint64_t sent_us=0; std::memcpy(&sent_us,frame.body.data(),sizeof sent_us);
-                                if (sent_us > latest_state_sent_us_[i]) latest_state_sent_us_[i]=sent_us;
-                            }
-                            outgoing_[i]->QueueUnreliable(frame.channel,frame.binding_generation,frame.header_length,frame.body.data(),frame.body.size());
+                    zlink_udp::UnreliableFrame frame;
+                    if(incoming_[i]->ReceiveUnreliable(payload,payload_size,0,frame)) {
+                        if (frame.body.size() >= sizeof(uint64_t)) {
+                            uint64_t sent_us=0; std::memcpy(&sent_us,frame.body.data(),sizeof sent_us);
+                            if (sent_us > latest_state_sent_us_[i]) latest_state_sent_us_[i]=sent_us;
                         }
+                        outgoing_[i]->QueueUnreliable(frame.channel,frame.binding_generation,frame.header_length,frame.body.data(),frame.body.size());
                     }
                     server_.ReleaseMessage(i,base);
                 }
@@ -185,11 +207,16 @@ private:
             if(io_failed_){std::fprintf(stderr,"server send adapter failed on port %u\n",port_); Stop(); io_.stop(); return;}
             Tick(); });
     }
+    struct ReliablePeer {
+        zlink_udp::ReliableSendBudget send;
+        yojimbo::Message *pending_echo = nullptr;
+    };
     boost::asio::io_context &io_; udp::socket socket_; boost::asio::steady_timer timer_; std::chrono::milliseconds interval_;
     std::array<uint8_t,yojimbo::MaxAdapterPacketBytes + 1> buffer_{}; udp::endpoint from_;
-    zlink_udp::Adapter adapter_; yojimbo::Server server_; uint16_t port_; bool started_=false, stopped_=false, io_failed_=false;
+    std::array<ReliablePeer,yojimbo::MaxClients> reliable_{};
     std::array<std::unique_ptr<zlink_udp::ChannelLayer>,yojimbo::MaxClients> incoming_{}, outgoing_{};
     std::array<uint64_t,yojimbo::MaxClients> latest_state_sent_us_{};
+    zlink_udp::Adapter adapter_; yojimbo::Server server_; uint16_t port_; bool started_=false, stopped_=false, io_failed_=false;
     bool amplification_probe_=false;
     std::unordered_map<TrafficKey,std::pair<uint64_t,uint64_t>,TrafficKeyHash> traffic_; uint64_t rx_packets_=0,tx_packets_=0,request_packets_rx_=0,response_packets_rx_=0,challenge_packets_tx_=0,receive_errors_=0,send_errors_=0;
 };

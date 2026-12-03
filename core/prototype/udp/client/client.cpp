@@ -1,5 +1,5 @@
 #include "zlink_udp_client.h"
-#include "../../server/message.hpp"
+#include "../server/message.hpp"
 #include "../channel/channel.hpp"
 #include <boost/asio.hpp>
 #include <array>
@@ -9,7 +9,6 @@
 #include <cstring>
 #include <memory>
 #include <new>
-#include <cstdlib>
 #include <mutex>
 #ifdef ZLINK_UDP_TEST_HOOKS
 #include <fstream>
@@ -38,6 +37,7 @@ struct zlink_udp_client {
     std::array<uint8_t, yojimbo::MaxAdapterPacketBytes> rx{};
     std::deque<zlink_udp_event> events;
     zlink_udp::Adapter adapter;
+    zlink_udp::ReliableSendBudget reliable_send;
     std::unique_ptr<yojimbo::Client> client;
     bool was_connected = false, was_disconnected = false;
     bool send_failed = false;
@@ -120,12 +120,18 @@ int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data,
     if (!c || channel < 0 || channel > 1 || (len && !data) || len > zlink_udp::MaxPayloadBytes ||
         (channel == 1 && len + zlink_udp::ChannelLayer::PrefixBytes > zlink_udp::InlinePayloadBytes)) return -1;
     try {
-        if (!c->client || !c->client->IsConnected() || !c->client->CanSendMessage(channel)) return -1;
-        if (channel == 1) return c->channels.QueueUnreliable(0, 0, 0, data, len) ? 0 : -1;
-        auto *m = zlink_udp::CreatePayload(*c->client, channel, data, len);
-        if (!m) return -1;
-        c->client->SendMessage(channel, m);
-        return 0;
+        if (!c->client || !c->client->IsConnected()) return -1;
+        if (channel == 1)
+            return c->client->CanSendMessage(channel) && c->channels.QueueUnreliable(0, 0, 0, data, len) ? 0 : -1;
+        using Result = zlink_udp::ReliableSendBudget::Result;
+        const auto result = c->reliable_send.Submit(len,
+            [&]() -> yojimbo::Message * {
+                if (!c->client->CanSendMessage(channel)) return nullptr;
+                return zlink_udp::CreatePayload(*c->client, channel, data, len);
+            },
+            [&](auto *message) { c->client->SendMessage(channel, message); });
+        if (result == Result::Busy) return ZLINK_UDP_SEND_BUSY;
+        return result == Result::Sent ? 0 : -1;
     } catch (...) { return -1; }
 }
 int zlink_udp_client_update(zlink_udp_client *c, double time) {
