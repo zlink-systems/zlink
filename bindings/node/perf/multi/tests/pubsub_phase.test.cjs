@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { readFileSync } = require('node:fs');
+const { createRequire } = require('node:module');
 const test = require('node:test');
-const { CatchUpTracker } = require('../../../dist-tools/perf/multi/perf_multi_pubsub_measurement');
+const { runInNewContext } = require('node:vm');
+const {
+  createPayload,
+  createRunId,
+  stampPayload
+} = require('../../../dist-tools/perf/common/perf_metrics');
+const measurement = require('../../../dist-tools/perf/multi/perf_multi_pubsub_measurement');
+const { CatchUpTracker } = measurement;
 const { forwardMultiPhase } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
 
 test('PUBSUB catch-up accepts a stable receiver rate over the full window', () => {
@@ -65,4 +75,249 @@ test('runner keeps invalid PUBSUB latency and aggregates valid throughput', () =
     ]
   );
   assert.equal(medianMetrics([measured(100, 0.1), measured(200, 0.3)]).latency, 0.2);
+});
+
+async function runPubsubClient(scenario) {
+  const clientPath = require.resolve('../../../dist-tools/perf/multi/perf_multi_pubsub_client');
+  const clientRequire = createRequire(clientPath);
+  const control = new EventEmitter();
+  control.close = () => control.emit('close');
+  const output = [];
+  const errors = [];
+  const activeDeadline = 1_010_000_000n;
+  const drainDeadline = activeDeadline + 1_000_000_000n;
+  let time = 10_000_000n;
+  let nextDeadline;
+  let polls = 0;
+  let frames = [];
+  let pacedStart;
+  const resource = { close() {} };
+  const payload = (phase, marker = false) => {
+    const data = createPayload(64);
+    stampPayload(data, {
+      phase,
+      runId: createRunId(1),
+      msgSize: 64,
+      seq: marker ? 0n : 1n,
+      sentTsNs: marker ? 0n : time
+    });
+    return [{ data: () => data }];
+  };
+  const sub = {
+    ...resource,
+    setSubscription() {},
+    subscribe(message) {
+      if (frames.length === 0) {
+        if (polls === 1) time = activeDeadline + 1n;
+        return false;
+      }
+      message.parts = frames.shift();
+      return true;
+    }
+  };
+  const zlink = {
+    createContext: () => ({ ...resource, recalculateAutoHwm() {} }),
+    createSubSocket: () => sub,
+    TopicMessage: class {
+      close() {}
+    },
+    RecvFlags: { DontWait: 1 },
+    createPollEvents: () => ({ ...resource, slot: () => 0, revents: () => 1 }),
+    createPoller: () => ({
+      ...resource,
+      add() {},
+      wait() {
+        polls += 1;
+        if (polls === 1) frames.push(payload(measurement.PHASE_ACTIVE));
+        if (polls === 2) {
+          frames.push(payload(measurement.PHASE_ACTIVE));
+          if (scenario !== 'timeout') frames.push(payload(measurement.PHASE_ACTIVE, true));
+        }
+        if (polls === 3) frames.push(payload(measurement.PHASE_LATENCY, true));
+        assert.ok(polls <= 3, 'phase continued polling after its expected end');
+        return 1;
+      }
+    })
+  };
+  const runtime = {
+    applyContextPolicy() {},
+    applySocketPolicy() {},
+    emitMultiSocketHwmDetail() {},
+    pollEvents: () => 1,
+    pollEventHas: () => true,
+    measurementPayload: ([part]) => part,
+    waitForConnectionReady: async () => {}
+  };
+  const fakeProcess = {
+    argv: ['node', clientPath, '--msg-size', '64', '--duration', '1'],
+    env: {},
+    hrtime: {
+      bigint() {
+        const now = time;
+        if (nextDeadline !== undefined) {
+          time = nextDeadline;
+          nextDeadline = undefined;
+        }
+        return now;
+      }
+    }
+  };
+  const phaseDone = (phase, deadline) => {
+    if (deadline !== undefined) time = deadline - 1n;
+    control.emit('line', `PHASE_DONE,64,${phase}`);
+    nextDeadline = deadline;
+  };
+  const overrides = {
+    'node:readline': {
+      createInterface() {
+        queueMicrotask(() => control.emit('line', 'START,64'));
+        return control;
+      }
+    },
+    '@zlink-systems/zlink': zlink,
+    './perf_multi_runtime': runtime,
+    './perf_multi_pubsub_measurement': { ...measurement, PUBSUB_DRAIN_LIMIT_SECONDS: 1 }
+  };
+  await runInNewContext(
+    readFileSync(clientPath, 'utf8'),
+    {
+      exports: {},
+      require: (name) => overrides[name] ?? clientRequire(name),
+      process: fakeProcess,
+      console: {
+        log(line) {
+          output.push(line);
+          if (line.startsWith('PHASE_DRAINED,')) pacedStart = time;
+        },
+        error: (error) => errors.push(error.message)
+      },
+      setImmediate(callback) {
+        setImmediate(() => {
+          if (polls === 0 && scenario === 'stop') control.emit('line', 'STOP');
+          if (polls === 2) {
+            phaseDone(
+              measurement.PHASE_ACTIVE,
+              scenario === 'active-boundary' ? drainDeadline : undefined
+            );
+            if (scenario === 'timeout') time = drainDeadline;
+            if (scenario === 'quit') control.emit('line', 'QUIT');
+          }
+          if (polls === 3) {
+            phaseDone(
+              measurement.PHASE_LATENCY,
+              scenario === 'paced-boundary' ? pacedStart + 3_000_000_000n : undefined
+            );
+            if (scenario === 'paced-stop') control.emit('line', 'STOP');
+          }
+          callback();
+        });
+      }
+    },
+    { filename: clientPath }
+  );
+  return { output, errors, exitCode: fakeProcess.exitCode ?? 0, polls };
+}
+
+test('PUBSUB client excludes drain payloads from active count and throughput', async () => {
+  const { output, errors, exitCode } = await runPubsubClient('success');
+  assert.equal(exitCode, 0, errors.join('\n'));
+  assert.ok(output.includes('PHASE_DRAINED,64,1'));
+  assert.ok(output.includes('RESULT,current,PUBSUB,tcp,64,throughput,1.000'));
+});
+
+test('PUBSUB active drain at its cap fails the case without recording results', async () => {
+  const { output, errors, exitCode } = await runPubsubClient('timeout');
+  assert.equal(exitCode, 1);
+  assert.deepEqual(errors, ['PUBSUB active drain timed out']);
+  assert.ok(!output.some((line) => /^PHASE_DRAINED,|^RESULT,/.test(line)));
+});
+
+for (const phase of ['active', 'paced']) {
+  test(`PUBSUB keeps ${phase} completion observed one nanosecond before its drain cap`, async () => {
+    const { output, errors, exitCode } = await runPubsubClient(`${phase}-boundary`);
+    assert.equal(exitCode, 0, errors.join('\n'));
+    assert.ok(output.includes('CLIENT_DONE,64'));
+  });
+}
+
+test('PUBSUB client stops on STOP or QUIT during each phase', async () => {
+  for (const [command, expectedPolls] of [
+    ['stop', 0],
+    ['quit', 2],
+    ['paced-stop', 3]
+  ]) {
+    const { output, errors, exitCode, polls } = await runPubsubClient(command);
+    assert.equal(exitCode, 0, errors.join('\n'));
+    assert.equal(polls, expectedPolls);
+    const expectedOutput = ['CLIENT_READY,64'];
+    if (command === 'paced-stop') expectedOutput.push('PHASE_DRAINED,64,1');
+    assert.deepEqual(output, expectedOutput);
+  }
+});
+
+test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sending', async () => {
+  const serverPath = require.resolve('../../../dist-tools/perf/multi/perf_multi_pubsub_server');
+  const serverRequire = createRequire(serverPath);
+  for (const replyToActive of [false, true]) {
+    const control = new EventEmitter();
+    control.close = () => control.emit('close');
+    const output = [];
+    const errors = [];
+    const deadlines = [];
+    let now = 0n;
+    const fakeProcess = {
+      argv: ['node', serverPath, '--msg-size', '64', '--duration', '1'],
+      env: {},
+      hrtime: { bigint: () => (now += 2_000_000_000n) }
+    };
+    const overrides = {
+      'node:readline': {
+        createInterface() {
+          queueMicrotask(() => control.emit('line', 'START,64'));
+          return control;
+        }
+      },
+      '@zlink-systems/zlink': {
+        createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
+        createPubSocket: () => ({ bind() {}, close() {} })
+      },
+      '../common/perf_args': { resolveMultiConnectReadyTimeoutMs: () => 10_000 },
+      './perf_multi_runtime': {
+        applyContextPolicy() {},
+        applySocketPolicy() {},
+        emitMultiSocketHwmDetail() {},
+        measurementParts: (data) => data,
+        trySocketPublish: () => true
+      }
+    };
+    await runInNewContext(
+      readFileSync(serverPath, 'utf8'),
+      {
+        exports: {},
+        require: (name) => overrides[name] ?? serverRequire(name),
+        process: fakeProcess,
+        console: {
+          log(line) {
+            output.push(line);
+            if (line === 'PHASE_DONE,64,1' && replyToActive) {
+              queueMicrotask(() => control.emit('line', 'PHASE_PACED,64,10'));
+            }
+          },
+          error: (error) => errors.push(error.message)
+        },
+        setTimeout(callback, delay) {
+          deadlines.push(delay);
+          return setImmediate(callback);
+        },
+        clearTimeout: clearImmediate
+      },
+      { filename: serverPath }
+    );
+    assert.equal(fakeProcess.exitCode, 1);
+    assert.deepEqual(deadlines, replyToActive ? [70_000, 71_000] : [70_000]);
+    assert.deepEqual(errors, [
+      `PUBSUB timed out waiting for ${replyToActive ? 'PHASE_COMPLETE' : 'PHASE_PACED'}`
+    ]);
+    assert.equal(output.includes('PHASE_DONE,64,3'), replyToActive);
+  }
 });

@@ -84,6 +84,10 @@ async function main() {
     console.log(`CLIENT_READY,${options.msgSize}`);
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     rl.on('line', (line) => {
+      if (line === 'STOP' || line === 'QUIT') {
+        rl.close();
+        return;
+      }
       const nowNs = monotonicNs();
       if (line === `PHASE_DONE,${options.msgSize},${PHASE_ACTIVE}`) {
         activeDoneAtNs = nowNs;
@@ -101,13 +105,12 @@ async function main() {
       inputClosed = true;
       while (commandWaiters.length > 0) commandWaiters.shift()(null);
     });
-    const nextCommand = () => commandQueue.length > 0
-      ? Promise.resolve(commandQueue.shift())
-      : inputClosed ? Promise.resolve(null)
+    const nextCommand = () => inputClosed ? Promise.resolve(null)
+      : commandQueue.length > 0 ? Promise.resolve(commandQueue.shift())
         : new Promise((resolve) => commandWaiters.push(resolve));
     while (true) {
       const line = await nextCommand();
-      if (line === null) break;
+      if (line === null || inputClosed) return;
       if (line === `START,${options.msgSize}`) {
         const activeStartNs = monotonicNs();
         const activeStopNs = activeStartNs + BigInt(Math.floor(options.duration * 1_000_000_000));
@@ -116,12 +119,17 @@ async function main() {
         const stopped = new Set();
         let lastPayloadNs = activeStartNs;
         const drainDeadlineNs = activeStopNs + DRAIN_LIMIT_NS;
-        while (monotonicNs() < drainDeadlineNs) {
-          // The phase signals arrive on stdin through readline; this poll loop
-          // is synchronous, so after the active deadline it yields once per
-          // turn to let those line events run. The active window is not slowed.
-          if (monotonicNs() >= activeStopNs) await yieldToEventLoop();
+        while (true) {
+          // Synchronous socket polls need an event-loop turn for stdin control.
+          await yieldToEventLoop();
+          if (inputClosed) return;
           const nowNs = monotonicNs();
+          if (nowNs >= drainDeadlineNs) {
+            if (activeDoneAtNs === 0n) {
+              throw new Error('PUBSUB active producer completion signal missing');
+            }
+            throw new Error('PUBSUB active drain timed out');
+          }
           if (activeDoneAtNs !== 0n
               && (stopped.size === subs.length
                 || (nowNs >= activeStopNs
@@ -129,8 +137,7 @@ async function main() {
                     >= 50_000_000n))) break;
           const remainingNs = nowNs < activeStopNs ? activeStopNs - nowNs : drainDeadlineNs - nowNs;
           const waitMs = Number((remainingNs + 999_999n) / 1_000_000n);
-          const pollLimitMs = nowNs < activeStopNs ? 100 : 10;
-          const readyCount = poller.wait(pollBuffer, Math.min(pollLimitMs, Math.max(1, waitMs)));
+          const readyCount = poller.wait(pollBuffer, Math.min(10, Math.max(1, waitMs)));
           for (let offset = 0; offset < readyCount; offset += 1) {
             const index = pollBuffer.slot(offset);
             if (!Number.isInteger(index) || index < 0 || index >= subs.length
@@ -160,8 +167,6 @@ async function main() {
             }
           }
         }
-        if (activeDoneAtNs === 0n) throw new Error('PUBSUB active producer completion signal missing');
-        if (monotonicNs() >= drainDeadlineNs) throw new Error('PUBSUB active drain timed out');
         const activeReceived = Math.min(...activeCounts);
         if (activeReceived <= 0) throw new Error('PUBSUB active receiver count is zero');
         console.log(`PHASE_DRAINED,${options.msgSize},${activeReceived}`);
@@ -181,9 +186,11 @@ async function main() {
         let catchUpNs = 0n;
         const pacedStopped = new Set();
         lastPayloadNs = pacedStartNs;
-        while (monotonicNs() < pacedDrainDeadlineNs) {
+        while (true) {
           await yieldToEventLoop();
+          if (inputClosed) return;
           const nowNs = monotonicNs();
+          if (nowNs >= pacedDrainDeadlineNs) throw new Error('PUBSUB paced drain timed out');
           if (latencyDoneAtNs !== 0n
               && (pacedStopped.size === subs.length
                 || nowNs - (lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
@@ -231,13 +238,11 @@ async function main() {
             }
           }
         }
-        if (latencyDoneAtNs === 0n || monotonicNs() >= pacedDrainDeadlineNs) {
-          throw new Error('PUBSUB paced drain timed out');
-        }
         const latencyReceived = Math.min(...latencyCounts);
         console.log(`PHASE_COMPLETE,${options.msgSize},${latencyReceived}`);
         const activeTotal = activeCounts.reduce((sum, count) => sum + count, 0);
         const latencyResult = await latency.finish();
+        if (inputClosed) return;
         if (tracker.caughtUp && latencyResult.accepted > 0) {
           for (const resultLine of summarizeMetrics(
             'PUBSUB', options.transport, options.msgSize, latencyResult.latenciesNs, options.duration,

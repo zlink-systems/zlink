@@ -12,6 +12,7 @@ const {
   stampPayload
 } = require('../common/perf_metrics');
 const { configureTlsServer } = require('../common/perf_tls');
+const { resolveMultiConnectReadyTimeoutMs } = require('../common/perf_args');
 const { parseMultiArgs } = require('./perf_multi_common');
 const {
   applyContextPolicy,
@@ -24,6 +25,7 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
+  PUBSUB_DRAIN_LIMIT_SECONDS,
   targetRate
 } = require('./perf_multi_pubsub_measurement');
 const TOPIC = 'bench';
@@ -71,6 +73,29 @@ async function main() {
       ? Promise.resolve(commandQueue.shift())
       : inputClosed ? Promise.resolve(null)
         : new Promise((resolve) => commandWaiters.push(resolve));
+    const waitForPhaseCommand = async (phase, timeoutMs, parse) => {
+      let timer;
+      const waitForCommand = async () => {
+        while (true) {
+          const command = await nextCommand();
+          if (command === null || command === 'STOP' || command === 'QUIT') return null;
+          const value = parse(command);
+          if (value !== null) return value;
+        }
+      };
+      try {
+        return await Promise.race([
+          waitForCommand(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`PUBSUB timed out waiting for ${phase}`)),
+              timeoutMs);
+          })
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const drainWaitMs = PUBSUB_DRAIN_LIMIT_SECONDS * 1000 + resolveMultiConnectReadyTimeoutMs();
     while (true) {
       const line = await nextCommand();
       if (line === null) break;
@@ -99,17 +124,11 @@ async function main() {
         await sleepImmediate();
       }
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_ACTIVE}`);
-      let activeReceived = 0;
-      while (true) {
-        const command = await nextCommand();
-        if (command === null) return;
+      const activeReceived = await waitForPhaseCommand('PHASE_PACED', drainWaitMs, (command) => {
         const match = /^PHASE_PACED,([0-9]+),([0-9]+)$/.exec(command);
-        if (match && Number(match[1]) === options.msgSize) {
-          activeReceived = Number(match[2]);
-          break;
-        }
-        if (command === 'STOP' || command === 'QUIT') return;
-      }
+        return match && Number(match[1]) === options.msgSize ? Number(match[2]) : null;
+      });
+      if (activeReceived === null) return;
 
       const latencySeconds = Math.max(1,
         Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
@@ -152,13 +171,10 @@ async function main() {
       });
       while (!trySocketPublish(pub, TOPIC, measurementParts(latencyMarker))) await sleepImmediate();
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_LATENCY}`);
-      while (true) {
-        const command = await nextCommand();
-        if (command === null) return;
-        if (command === `PHASE_COMPLETE,${options.msgSize}`
-            || command.startsWith(`PHASE_COMPLETE,${options.msgSize},`)) break;
-        if (command === 'STOP' || command === 'QUIT') return;
-      }
+      const completion = `PHASE_COMPLETE,${options.msgSize}`;
+      if (await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
+        (command) => command === completion || command.startsWith(`${completion},`) ? true : null
+      ) === null) return;
       activeDone = true;
     }
   } finally {

@@ -32,6 +32,13 @@ PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
 TOOLCHAIN = [('python3', ['--version']), ('java', ['-version']), ('node', ['--version']),
              ('dotnet', ['--version']), ('go', ['version']), ('cargo', ['--version']),
              ('rustc', ['--version']), ('gcc', ['--version']), ('cmake', ['--version'])]
+THROUGHPUT_STATUSES = ('complete', 'latency_invalid')
+UNSUPPORTED_RESULT = re.compile(
+    r'^UNSUPPORTED,|^- unsupported: [1-9][0-9]*[ \t]*$'
+    r'|^[ \t]*Testing [^:\s]+: unsupported Done[ \t]*$'
+    r'|^SKIP,current,[^,]+,ipc,windows_ipc_unsupported[ \t]*$',
+    re.M,
+)
 
 
 def csv_values(value, convert=str):
@@ -170,19 +177,45 @@ def load_state():
     return load, dstate, max(0.0, load - dstate)
 
 
-def case_timeout_seconds(args, pattern, env):
+def env_int(env, key, default):
+    try:
+        return int(env.get(key) or default)
+    except ValueError:
+        return default
+
+
+def case_timeout_seconds(args, pattern, transport, size, env):
     if args.timeout is not None:
         return args.timeout
     if args.suite == 'single':
         return 120
     if pattern != 'PUBSUB':
         return 300
-    try:
-        latency_seconds = max(1, int(env.get('PERF_MULTI_LATENCY_DURATION_SECONDS', args.duration)))
-    except ValueError:
-        latency_seconds = args.duration
-    # PERF_MULTI_TEST_POLICY.md §5.1: reserve 120s for both drains and 60s for runner overhead.
-    return max(300, args.duration + 2 * latency_seconds + 180)
+    duration = max(1, args.duration)
+    latency = max(1, env_int(env, 'PERF_MULTI_LATENCY_DURATION_SECONDS', duration))
+    paced = 2 * latency
+    # C/C++ budget for one size, including both 60s drains.
+    secure_large = transport in ('tls', 'wss') and size >= 131072
+    native = (max(240, 12 * duration + 60) if secure_large else max(45, 3 * duration + 20))
+    native += paced + 120
+    # Rust's 64 KiB threshold also covers the large-payload budgets of Go/Python.
+    script = max(90, 6 * duration + paced + 150) if size >= 65536 else 3 * duration + paced + 140
+    node = max(45, 3 * duration + paced + 20) + 120
+    connect_ms = env_int(env, 'PERF_MULTI_CONNECT_READY_TIMEOUT_MS',
+                         env_int(env, 'PERF_CONNECT_READY_TIMEOUT_MS', 10000))
+    java = duration + paced + 120 + (connect_ms + 999) // 1000
+    # .NET can spend six phase waits, one catch-up wait, and one result wait in sequence.
+    multi_override = env_int(env, 'PERF_MULTI_TIMEOUT_SECONDS', 0)
+    dotnet_result = (multi_override or 60) + paced
+    dotnet_phase = dotnet_result if multi_override else duration + paced + 75
+    dotnet = 6 * dotnet_phase + latency + dotnet_result
+    ready_ms = max(env_int(env, 'PERF_MULTI_SERVER_READY_TIMEOUT_MS', 10000),
+                   env_int(env, 'PERF_SERVER_READY_TIMEOUT_MS', 10000))
+    shutdown_ms = max(env_int(env, 'PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS', 5000),
+                      env_int(env, 'PERF_SERVER_SHUTDOWN_TIMEOUT_MS', 5000))
+    overhead = (ready_ms + connect_ms + 2 * shutdown_ms + 999) // 1000 + 60
+    return max(native, script, node, java, dotnet, multi_override,
+               env_int(env, 'PERF_TIMEOUT_SECONDS', 0)) + overhead
 
 
 def gated_run(cmd, cwd, env, timeout, output):
@@ -220,10 +253,13 @@ def gated_run(cmd, cwd, env, timeout, output):
 def parse(log):
     content = Path(log).read_text(errors='replace') if Path(log).exists() else ''
     values = {}
+    invalid_latency = None
     for line in content.splitlines():
         if line.startswith('RESULT,'):
             cols = line.split(',')
             if len(cols) == 7:
+                if cols[2] in ('PUBSUB', 'MULTI_PUBSUB') and cols[5] == 'latency':
+                    invalid_latency = cols[6] if cols[6].startswith('invalid:') else None
                 try:
                     values[cols[5]] = float(cols[6])
                 except ValueError:
@@ -240,15 +276,28 @@ def parse(log):
             # bindings/rust/perf/core_runtime.sh:41 (the Multi runner prints this form).
             runtime = line.split('Rust perf runtime:', 1)[1].strip()
     start = re.search(r'GATE attempt=1 start_load1=([0-9.]+)', content)
-    end = re.search(r'GATE attempt=1 end_load1=([0-9.]+).*exit=([0-9-]+)', content)
-    # Runner summaries always print "- unsupported: <n>"; only a nonzero count,
-    # an UNSUPPORTED result line, an explicit reason or a PUBSUB latency that
-    # PERF_POLICY.md marks invalid (throughput kept) makes the cell 미지원.
-    unsupported = bool(re.search(r'^UNSUPPORTED,|^- unsupported: [1-9]|unsupported_transport|unsupported pattern|not supported|invalid:receiver_not_caught_up_by_deadline', content, re.I | re.M))
-    status = 'complete' if values.get('throughput') is not None and values.get('latency') is not None else ('미지원' if unsupported else 'failed')
+    end = re.search(r'GATE attempt=1 end_load1=([0-9.]+)', content)
+    status = '미지원' if UNSUPPORTED_RESULT.search(content) else 'failed'
+    if values.get('throughput') is not None:
+        if invalid_latency:
+            status = 'latency_invalid'
+        elif values.get('latency') is not None:
+            status = 'complete'
+    if status == 'latency_invalid':
+        values['latency'] = None
     return {'throughput': values.get('throughput'), 'latency': values.get('latency'),
             'start_load': float(start.group(1)) if start else None,
             'end_load': float(end.group(1)) if end else None, 'runtime': runtime, 'status': status}
+
+
+def read_result(path):
+    info = json.loads(path.read_text())
+    log = path.with_suffix('.log')
+    if info.get('status') in ('미지원', 'failed') and log.exists():
+        parsed = parse(log)
+        info.update(status=parsed['status'], throughput=parsed['throughput'],
+                    latency=parsed['latency'])
+    return info
 
 
 def execute(args, runtime, lang, role, pattern, transport, size):
@@ -256,7 +305,7 @@ def execute(args, runtime, lang, role, pattern, transport, size):
     d.mkdir(parents=True, exist_ok=True)
     log, done, marker = d/f'{role}.log', d/f'{role}.json', d/f'{role}.attempted'
     if done.exists():
-        return json.loads(done.read_text())
+        return read_result(done)
     if marker.exists():
         info = {'status': 'hang', 'reason': 'prior attempt incomplete; not rerun', 'runtime': None}
         done.write_text(json.dumps(info, indent=2) + '\n')
@@ -267,12 +316,11 @@ def execute(args, runtime, lang, role, pattern, transport, size):
         output.write('COMMAND ' + json.dumps(cmd) + '\n')
         output.flush()
         env = env_for(args, lang, runtime)
-        rc = gated_run(cmd, args.worktree, env, case_timeout_seconds(args, pattern, env), output)
+        timeout = case_timeout_seconds(args, pattern, transport, size, env)
+        rc = gated_run(cmd, args.worktree, env, timeout, output)
     info = parse(log)
     if rc == 124:
         info['status'] = 'hang'
-    elif rc != 0 and info['status'] not in ('complete', '미지원'):
-        info['status'] = 'failed'
     info.update({'returncode': rc, 'runtime_expected': str(runtime), 'role': role})
     done.write_text(json.dumps(info, indent=2) + '\n')
     return info
@@ -284,13 +332,20 @@ def fmt(x, n=1):
 
 def load_info(args, lang, pat, tr, size, role):
     p = result_dir(args, lang, pat, tr, size) / f'{role}.json'
-    return json.loads(p.read_text()) if p.exists() else {}
+    return read_result(p) if p.exists() else {}
+
+
+def throughput_ratio(c, language):
+    if c.get('status') not in THROUGHPUT_STATUSES or language.get('status') not in THROUGHPUT_STATUSES:
+        return None
+    baseline, measured = c.get('throughput'), language.get('throughput')
+    return measured / baseline * 100 if baseline and measured is not None else None
 
 
 def ratio_for(args, lang, pat, tr, size):
-    c = load_info(args, lang, pat, tr, size, 'c').get('throughput')
-    a = load_info(args, lang, pat, tr, size, 'lang').get('throughput')
-    return a / c * 100 if a is not None and c else None
+    c = load_info(args, lang, pat, tr, size, 'c')
+    a = load_info(args, lang, pat, tr, size, 'lang')
+    return throughput_ratio(c, a)
 
 
 def write_report(args):
@@ -319,7 +374,7 @@ def write_report(args):
                 for size in args.sizes:
                     c = load_info(args, lang, pat, tr, size, 'c')
                     a = load_info(args, lang, pat, tr, size, 'lang')
-                    rv = ratio_for(args, lang, pat, tr, size)
+                    rv = throughput_ratio(c, a)
                     cl, al = c.get('latency'), a.get('latency')
                     lat = al/cl if al is not None and cl else None
                     state = f'{a.get("status", "미완료")}/C:{c.get("status", "미완료")}'
@@ -416,18 +471,20 @@ def run_preflight(args, runtime):
             d = result_dir(args, lang, preflight_pattern, tr, 64)
             c = execute(args, runtime, lang, 'c', preflight_pattern, tr, 64)
             a = execute(args, runtime, lang, 'lang', preflight_pattern, tr, 64)
-            ratio = a.get('throughput')/c.get('throughput')*100 if a.get('throughput') and c.get('throughput') else None
+            ratio = throughput_ratio(c, a)
             print(f'PREFLIGHT {lang} {preflight_pattern} {tr} 64 c={c.get("status")}:{fmt(c.get("throughput"))} lang={a.get("status")}:{fmt(a.get("throughput"))} ratio={fmt(ratio)}%', flush=True)
-            if c.get('status') != 'complete' or a.get('status') != 'complete' or c.get('runtime') != str(runtime) or a.get('runtime') != str(runtime):
+            failed_roles = [role for role, info in [('c', c), ('lang', a)]
+                            if info.get('status') not in THROUGHPUT_STATUSES
+                            or info.get('runtime') != str(runtime)]
+            if failed_roles:
                 stamp = time.strftime('%Y%m%d-%H%M%S')
-                for role, info in [('c', c), ('lang', a)]:
-                    if info.get('status') != 'complete' or info.get('runtime') != str(runtime):
-                        failed = args.out/'failed-preflight'/lang/tr/stamp/role
-                        failed.mkdir(parents=True, exist_ok=True)
-                        for suffix in ('log', 'json', 'attempted'):
-                            src = d/f'{role}.{suffix}'
-                            if src.exists():
-                                shutil.move(str(src), str(failed/src.name))
+                for role in failed_roles:
+                    failed = args.out/'failed-preflight'/lang/tr/stamp/role
+                    failed.mkdir(parents=True, exist_ok=True)
+                    for suffix in ('log', 'json', 'attempted'):
+                        src = d/f'{role}.{suffix}'
+                        if src.exists():
+                            shutil.move(str(src), str(failed/src.name))
                 print(f'PREFLIGHT_FAILED {lang} {tr}; inspect {d}', flush=True)
                 return 1
         write_report(args)
@@ -476,7 +533,7 @@ def main():
             # execute() returns the stored JSON when a role already finished (resume).
             c = execute(args, runtime, lang, 'c', pat, tr, size)
             a = execute(args, runtime, lang, 'lang', pat, tr, size)
-            ratio = a.get('throughput')/c.get('throughput')*100 if a.get('throughput') and c.get('throughput') else None
+            ratio = throughput_ratio(c, a)
             print(f'CELL {lang} {pat} {tr} {size} c={c.get("status")} lang={a.get("status")} ratio={fmt(ratio)}%', flush=True)
         write_report(args)
         print(f'LANG_COMPLETE {lang}', flush=True)
