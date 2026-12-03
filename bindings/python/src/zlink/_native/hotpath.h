@@ -15,7 +15,9 @@
     X(_shutdown) \
     X(Condition) \
     X(ConfigError) \
+    X(Message) \
     X(RecvError) \
+    X(ReceivedMessage) \
     X(SubmitError) \
     X(ZlinkCompletion) \
     X(_DrainResult) \
@@ -531,6 +533,7 @@ typedef struct managed_send_op_t
 {
     PyObject_HEAD
     PyObject *socket;
+    PyObject *target;
     PyObject *payload;
     PyObject *parts;
     int submitted;
@@ -539,6 +542,7 @@ typedef struct managed_send_op_t
 static int managed_send_op_traverse (managed_send_op_t *op, visitproc visit, void *arg)
 {
     Py_VISIT (op->socket);
+    Py_VISIT (op->target);
     Py_VISIT (op->payload);
     Py_VISIT (op->parts);
     return 0;
@@ -547,6 +551,7 @@ static int managed_send_op_traverse (managed_send_op_t *op, visitproc visit, voi
 static int managed_send_op_clear (managed_send_op_t *op)
 {
     Py_CLEAR (op->socket);
+    Py_CLEAR (op->target);
     Py_CLEAR (op->payload);
     Py_CLEAR (op->parts);
     return 0;
@@ -637,7 +642,7 @@ static PyObject *managed_send_op_submit_buffers (managed_send_op_t *op,
     Py_DECREF (handle_obj);
 
     int rc, err;
-    if (submit_payload_parts (handle, Py_None, payload, count > 1, count,
+    if (submit_payload_parts (handle, op->target, payload, count > 1, count,
                               NULL, NULL, NULL, &rc, &err) < 0)
         return NULL;
     if (rc == ZLINK_SUBMIT_OK)
@@ -646,16 +651,43 @@ static PyObject *managed_send_op_submit_buffers (managed_send_op_t *op,
     return NULL;
 }
 
-static int managed_send_op_has_buffers (PyObject *payload, Py_ssize_t count)
+static int managed_send_op_can_copy_part (PyObject *part)
+{
+    if (PyBytes_CheckExact (part) || PyByteArray_CheckExact (part)
+        || PyMemoryView_Check (part))
+        return 1;
+    if (!PyObject_CheckBuffer (part))
+        return 0;
+
+    /* Message subclasses can export a buffer and still require native
+     * message ownership handling. */
+    PyObject *module = PyImport_ImportModule ("zlink._runtime.messaging.native_parts");
+    if (!module)
+        return -1;
+    PyObject *message_type = PyObject_GetAttr (module, hp_Message);
+    PyObject *received_type = message_type
+      ? PyObject_GetAttr (module, hp_ReceivedMessage) : NULL;
+    Py_DECREF (module);
+    int result = received_type
+      ? !PyObject_TypeCheck (part, (PyTypeObject *) message_type)
+        && !PyObject_TypeCheck (part, (PyTypeObject *) received_type)
+      : -1;
+    Py_XDECREF (received_type);
+    Py_XDECREF (message_type);
+    return result;
+}
+
+static int managed_send_op_can_copy_payload (PyObject *payload, Py_ssize_t count)
 {
     /* A single list or tuple keeps its legacy interpretation in the owner. */
     if (count == 1)
-        return PyObject_CheckBuffer (payload) && !PyList_Check (payload)
-          && !PyTuple_Check (payload);
+        return PyList_Check (payload) || PyTuple_Check (payload)
+          ? 0 : managed_send_op_can_copy_part (payload);
     /* Select the owner before acquiring any buffer or invoking conversion. */
     for (Py_ssize_t i = 0; i < count; ++i) {
-        if (!PyObject_CheckBuffer (PyTuple_GET_ITEM (payload, i)))
-            return 0;
+        int copy = managed_send_op_can_copy_part (PyTuple_GET_ITEM (payload, i));
+        if (copy <= 0)
+            return copy;
     }
     return 1;
 }
@@ -673,10 +705,13 @@ static PyObject *managed_send_op_submit (managed_send_op_t *op, int synchronous)
     if (op->parts)
         payload = count == 1
           ? PyTuple_GET_ITEM (op->parts, 0) : op->parts;
-    if (synchronous && managed_send_op_has_buffers (payload, count))
+    int copy = synchronous ? managed_send_op_can_copy_payload (payload, count) : 0;
+    if (copy < 0)
+        return NULL;
+    if (copy)
         return managed_send_op_submit_buffers (op, payload, count);
-    return PyObject_CallMethodObjArgs (op->socket, hp__submit_send, payload,
-                                       synchronous ? Py_True : Py_False, NULL);
+    return PyObject_CallMethodObjArgs (op->socket, hp__submit_send, op->target,
+                                       payload, synchronous ? Py_True : Py_False, NULL);
 }
 
 static PyObject *managed_send_op_submit_async (managed_send_op_t *op,
@@ -714,13 +749,19 @@ static PyTypeObject managed_send_op_type = {
   .tp_methods = managed_send_op_methods,
 };
 
-static PyObject *py_managed_send_op (PyObject *self, PyObject *socket)
+static PyObject *py_managed_send_op (PyObject *self, PyObject *const *args,
+                                     Py_ssize_t nargs)
 {
     (void) self;
+    if (nargs < 1 || nargs > 2) {
+        PyErr_SetString (PyExc_TypeError, "managed_send_op requires a socket and optional target");
+        return NULL;
+    }
     managed_send_op_t *op = PyObject_GC_New (managed_send_op_t, &managed_send_op_type);
     if (!op)
         return NULL;
-    op->socket = Py_NewRef (socket);
+    op->socket = Py_NewRef (args[0]);
+    op->target = Py_NewRef (nargs == 2 ? args[1] : Py_None);
     op->payload = NULL;
     op->parts = NULL;
     op->submitted = 0;
