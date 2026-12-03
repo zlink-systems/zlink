@@ -69,10 +69,11 @@ jobs:
             size -t "$A" 2>/dev/null | tail -n 1
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          SYMS=$(nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u)
           for s in create destroy connect send update poll disconnect_reason_string; do
-            nm -g "$A" 2>/dev/null | grep -q " T _zlink_udp_client_$s\$" || { echo "MISSING symbol zlink_udp_client_$s"; exit 1; }
+            echo "$SYMS" | grep -q " T _zlink_udp_client_$s\$" || { echo "MISSING symbol zlink_udp_client_$s"; exit 1; }
           done
-          nm -g "$A" 2>/dev/null | grep -q ' T _zlink_udp_event_release$' || { echo "MISSING zlink_udp_event_release"; exit 1; }
+          echo "$SYMS" | grep -q ' T _zlink_udp_event_release$' || { echo "MISSING zlink_udp_event_release"; exit 1; }
           {
             echo
             echo "All 8 C ABI symbols present (zlink_udp_client_{create,destroy,connect,send,update,poll,disconnect_reason_string}, zlink_udp_event_release)."
