@@ -162,6 +162,9 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
         zlink::submit_result_t submitted = zlink::submit_result_t::ok;
         // Scenario 1 is the Spot send, scenario 2 the Spot request: each compares with the
         // public caller frames of its own kind.
+        // MSVC's Spot request frame (about 2.9 KB) is larger than the record storage, so on
+        // that ABI this limit cannot catch a record-sized allocation; Linux keeps the limit
+        // below the record storage size.
         const auto caller =
           caller_baseline (actor, spot, scenario == 0 ? 0 : scenario == 1 ? 2 : 4, parts);
         const auto measured = fw::tests::measure_allocations ([&] {
