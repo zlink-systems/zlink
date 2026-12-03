@@ -82,6 +82,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
 
 - active 이후 수신 큐를 비운 뒤 paced latency를 시작한다. drain 완료 조건과 멈춤 방지 상한은
   [Multi 정책 §5.1](PERF_MULTI_TEST_POLICY.md#51-phase-순서)을 따른다.
+  paced 단계 상한에 도달하면 latency만 무효(`invalid:paced_drain_timeout`)로 기록하고 throughput은 유지한다.
+  case 전체 `fail`은 active 단계 상한뿐이다.
 - catch-up은 적체가 더 늘지 않는 상태로 판정한다. paced 시작 뒤 0.5초 창에서 추정 in-flight의
   최댓값이 그 창 시작 값 이하이고, 그 창에서 최소 수신 subscriber의 수신율이 목표 송신률 이상이면
   그 창의 끝을 catch-up 시각으로 본다. 추정 in-flight는 목표 송신 일정의 누적 수에서 최소 수신

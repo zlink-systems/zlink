@@ -733,6 +733,8 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 - PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
   catch-up 판정 뒤 latency 표본을 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
+- paced 단계의 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
+  latency만 `invalid:paced_drain_timeout`으로 기록한다. case 전체 `fail`은 active 단계 상한뿐이다.
 - latency duration은 `PERF_MULTI_LATENCY_DURATION_SECONDS`이며 기본값은 throughput 측정 시간과 같다.
 
 ### 5.2 패턴별 divisor 규칙
