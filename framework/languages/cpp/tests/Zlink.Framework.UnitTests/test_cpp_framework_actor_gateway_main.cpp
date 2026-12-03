@@ -11,6 +11,19 @@ int main (int argc, char **argv)
 {
     using namespace zlink::framework::test::actor_gateway;
 
+    const auto source_cleanup_failures = [] {
+        const auto submission = interrupted_source_cleanup_unblocks_return_restore (false, true);
+        const auto transfer_lane = source_cleanup_handles_lane_closure (true);
+        const auto node_lane = source_cleanup_handles_lane_closure (false);
+        std::cerr << "backlog submission failure result: " << submission
+                  << ", transfer lane closure result: " << transfer_lane
+                  << ", node lane closure result: " << node_lane << '\n';
+        return submission || transfer_lane || node_lane ? 1 : 0;
+    };
+    if (argc == 2 && std::string_view (argv[1]) == "--source-cleanup-failures") {
+        zlink::framework::completion_owner_t completion_owner;
+        return source_cleanup_failures ();
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--source-cleanup-routes") {
         zlink::framework::completion_owner_t completion_owner;
         const auto result = source_cleanup_releases_actor_with_leave_still_pending ();
@@ -380,6 +393,8 @@ int main (int argc, char **argv)
                   << diagnostic_failure << '\n';
         return 580 + diagnostic_failure;
     }
+    if (source_cleanup_failures () != 0)
+        return 1;
     if (const auto failed =
           failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
         failed != 0)

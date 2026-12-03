@@ -13,6 +13,7 @@
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/channels/route_packet_dispatcher.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include "../support/actor_transfer_coordinator_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
@@ -62,14 +63,6 @@ struct state_lane_test_access_t
     }
 };
 } // namespace zlink::framework::runtime
-
-namespace zlink::framework::detail
-{
-struct actor_transfer_coordinator_test_access_t
-{
-    static runtime::state_lane_t &lane (actor_transfer_coordinator_t &owner) { return owner._lane; }
-};
-} // namespace zlink::framework::detail
 
 namespace
 {

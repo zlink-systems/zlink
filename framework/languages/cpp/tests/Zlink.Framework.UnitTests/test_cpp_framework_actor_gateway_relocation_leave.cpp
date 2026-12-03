@@ -3,6 +3,7 @@
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/actor_gateway_task_result.hpp"
+#include "../support/actor_transfer_coordinator_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -202,7 +203,8 @@ int failed_source_retirement_does_not_publish_a_successful_restore_barrier ()
     return 0;
 }
 
-int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws)
+int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
+                                                        bool backlog_submission_throws)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -228,6 +230,31 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws)
         || moves.try_reserve_source (key, "return-admission"))
         return 1;
     const auto close = moves.source_cleanup_completion (key, transfer_id);
+    spot_node_runtime_t spots (node);
+    std::shared_ptr<task_completion_source_t<void>> failed_submission;
+    if (backlog_submission_throws) {
+        failed_submission = std::make_shared<task_completion_source_t<void>> ();
+        spots.on_actor_handoff_terminal (
+          [failed_submission] (const zlink::routing_id_t &, const zlink::routing_id_t &,
+                               const runtime::protocol::wire_operation_id_t &, std::uint64_t,
+                               const runtime::protocol::actor_route_fence_t &,
+                               const result_t<zlink::message_t> &failure) -> task_t<bool> {
+              if (!failure && failure.error_kind () == framework_error_kind_t::unavailable)
+                  failed_submission->complete (result_t<void>::success ());
+              throw std::runtime_error ("backlog terminal submission failed");
+          });
+        const auto caller = zlink::routing_id_t::from ("remote-caller").to_hex ();
+        if (moves.try_append_backlog (
+              key, {.packet_name = "PendingRequest",
+                    .metadata = {{std::string (actor_handoff_source_node_key), caller},
+                                 {std::string (actor_handoff_parking_node_key), caller},
+                                 {std::string (actor_handoff_operation_high_key), "1"},
+                                 {std::string (actor_handoff_operation_low_key), "2"},
+                                 {std::string (actor_handoff_reply_route_key), "3"}},
+                    .is_request = true})
+            != handoff_append_result_t::appended)
+            return 11;
+    }
     bool interrupted = false;
     bool retired_at_diagnostic = false;
     std::vector<std::exception_ptr> failures;
@@ -246,12 +273,16 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws)
         if (!std::exchange (interrupted, true))
             std::rethrow_exception (interruption);
     });
-    spot_node_runtime_t spots (node);
     const auto terminal = finite_task_result (spots.complete_remote_actor_transfer (
       actor, target, {target.node_rid (), spot_id_t ("target-spot"), {}}, fence,
       {target_rid, 2, "owner-b", 1}, std::nullopt, transfer_id));
     if (!terminal || !interrupted)
         return 2;
+    if (failed_submission) {
+        const auto submitted = finite_task_result (failed_submission->task ());
+        if (!submitted || !*submitted)
+            return 12;
+    }
 
     const auto pending_close = [node] {
         return node->lane.run_task ([node] {
@@ -288,6 +319,72 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws)
     const auto deadline = node->pending_remote_source_cleanups.front ().leave_deadline;
     spots.cleanup_expired_actor_admissions_at (deadline);
     return node->pending_remote_source_cleanups.empty () ? 0 : 6;
+}
+
+int source_cleanup_handles_lane_closure (bool close_transfer_lane)
+{
+    using namespace zlink::framework::detail;
+    namespace runtime = zlink::framework::runtime;
+
+    auto node = runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
+    const auto actor = test_actor_ref ("actor-a", "player", "closing-source", 1);
+    const auto target = test_actor_ref ("actor-b", "player", "closing-source", 1);
+    const std::string key = "player:closing-source";
+    const std::string transfer = "closing-source-transfer";
+    const auto source_rid = zlink::routing_id_t::from ("actor-a").to_bytes ();
+    const auto target_rid = zlink::routing_id_t::from ("actor-b").to_bytes ();
+    const runtime::protocol::actor_route_fence_t fence{"closing-source", 1, source_rid, 1, 1, 1};
+    node->actor_instances.emplace (key, std::make_shared<int> (7));
+    node->actor_authority_fences.emplace (key, fence);
+
+    auto &moves = *node->actor_transfer_coordinator;
+    if (!moves.try_begin_source_remote (key, transfer)
+        || moves.try_append_backlog (key, {.packet_name = "PendingSend"})
+             != handoff_append_result_t::appended)
+        return 1;
+    const auto close = moves.source_cleanup_completion (key, transfer);
+    if (!close)
+        return 2;
+    auto &lane =
+      close_transfer_lane ? actor_transfer_coordinator_test_access_t::lane (moves) : node->lane;
+    spot_node_runtime_t spots (node);
+    spots.on_actor_message_follow (
+      [&lane] (const actor_ref_t &, const runtime::messaging::envelope_header_t &,
+               const zlink::message_t &, std::chrono::milliseconds, const zlink::routing_id_t &,
+               const runtime::protocol::actor_route_fence_t &, std::uint8_t,
+               const runtime::protocol::wire_operation_id_t &,
+               std::uint64_t) -> task_t<std::optional<zlink::message_t>> {
+          lane.close ();
+          co_return std::nullopt;
+      });
+    std::vector<std::string> diagnostics;
+    node->runtime_failures ()->bind_runtime_reporter ([&diagnostics] (std::exception_ptr error) {
+        try {
+            std::rethrow_exception (error);
+        }
+        catch (const std::exception &failure) {
+            diagnostics.emplace_back (failure.what ());
+        }
+    });
+    const auto terminal = finite_task_result (spots.complete_remote_actor_transfer (
+      actor, target, {target.node_rid (), spot_id_t ("target-spot"), {}}, fence,
+      {target_rid, 2, "owner-b", 1}, 2, transfer));
+    const auto closed = finite_task_result (close->task ());
+    if (!terminal || !closed || !lane.closed ())
+        return 3;
+    if (close_transfer_lane) {
+        const auto retired =
+          node->lane.run ([&] { return !node->actor_instances.contains (key); }).get ();
+        return *terminal && *closed && retired
+                   && diagnostics
+                        == std::vector<std::string>{"state lane is closed; state lane is closed"}
+                 ? 0
+                 : 4;
+    }
+    return !*terminal && !*closed && closed->error_kind () == framework_error_kind_t::unavailable
+               && node->actor_instances.contains (key)
+             ? 0
+             : 5;
 }
 
 int cancelled_source_transfer_sweeps_early_actor_left ()
@@ -583,10 +680,14 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     stale = leave_command;
     stale.current_authority_owner_generation = 6;
     deliver (stale, 1);
+    stale.current_authority_owner_generation = source_fence.authority_owner_generation;
+    deliver (stale, 1);
+    stale.current_authority_owner_generation = source_fence.authority_owner_generation - 1;
+    deliver (stale, 1);
     deliver (leave_command, 0);
     deliver (leave_command, 2);
     acknowledge_delivery ();
-    if (leave_calls.load (std::memory_order_acquire) != 0 || unmatched->load () != 5)
+    if (leave_calls.load (std::memory_order_acquire) != 0 || unmatched->load () != 7)
         return 7;
     const auto leave_parts = [&] {
         return runtime::messaging::message_parts_t (std::vector<zlink::message_t>{
