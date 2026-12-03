@@ -652,14 +652,21 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 .whenComplete(
                                         (ignored, failure) -> {
                                             if (failure != null) {
-                                                LOGGER.log(
+                                                ZLinkTelemetryOwner.log(
+                                                        flow.telemetryHost(),
+                                                        LOGGER,
                                                         Level.FINE,
-                                                        "STREAM admission queue report failed",
+                                                        () -> "STREAM admission queue report failed",
                                                         failure);
                                             }
                                         });
                     } catch (RuntimeException failure) {
-                        LOGGER.log(Level.FINE, "STREAM admission queue report failed", failure);
+                        ZLinkTelemetryOwner.log(
+                                flow.telemetryHost(),
+                                LOGGER,
+                                Level.FINE,
+                                () -> "STREAM admission queue report failed",
+                                failure);
                     }
                 },
                 0,
@@ -688,7 +695,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             if (body != null) {
                 body.close();
             }
-            LOGGER.log(Level.FINE, "STREAM admission queue push failed", failure);
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.FINE,
+                    () -> "STREAM admission queue push failed",
+                    failure);
         }
     }
 
@@ -2672,9 +2684,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         boolean receiveStopped =
                 awaitExecutorTermination(receiveExecutor, "STREAM receive executor");
         if (!replyRetriesStopped || !livenessStopped || !receiveStopped) {
-            LOGGER.severe(
-                    "STREAM runtime resources did not quiesce; native stream and context remain"
-                            + " open");
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.SEVERE,
+                    () ->
+                            "STREAM runtime resources did not quiesce; native stream and context"
+                                    + " remain open",
+                    null);
             return;
         }
         for (StreamReceiveLoop reader : receiveLoops.values()) {
@@ -2685,7 +2702,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
-    private static boolean awaitExecutorTermination(ExecutorService executor, String description) {
+    private boolean awaitExecutorTermination(ExecutorService executor, String description) {
         boolean interrupted = false;
         for (int attempt = 0;
                 attempt < EXECUTOR_TERMINATION_ATTEMPTS && !executor.isTerminated();
@@ -2705,7 +2722,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             Thread.currentThread().interrupt();
         }
         if (!executor.isTerminated()) {
-            LOGGER.warning(description + " did not terminate within the close deadline");
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.WARNING,
+                    () -> description + " did not terminate within the close deadline",
+                    null);
         }
         return executor.isTerminated();
     }

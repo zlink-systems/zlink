@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -29,6 +30,8 @@ import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.channels.ZLinkRequestStage;
+import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -60,6 +63,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSpotBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -70,6 +76,9 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
+import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
+import systems.zlink.framework.spots.ZLinkSpotRequestCall;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -104,6 +113,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -2287,6 +2297,223 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(stream.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
         assertEquals(1, stream.sessionClosingSends.get());
         assertNull(TestSession.lastSession.get());
+    }
+
+    private enum AdmissionLogPath {
+        REPORT_COMPLETION,
+        REPORT_TIMER,
+        PUSH_COMPLETION
+    }
+
+    @ParameterizedTest
+    @EnumSource(AdmissionLogPath.class)
+    void admissionQueueLogDoesNotBlockProcessing(AdmissionLogPath path) throws Exception {
+        var scheduler = new ScheduledThreadPoolExecutor(1);
+        var reply = new CompletableFuture<ZLinkAdmissionQueueMessages.NodeReportReply>();
+        var reportSubmitted = new CountDownLatch(1);
+        var request = admissionReportCall(path, reply, reportSubmitted);
+        ZLinkRouteClient route =
+                proxy(
+                        ZLinkRouteClient.class,
+                        (instance, method, args) -> {
+                            assertEquals("requestToSpot", method.getName());
+                            return request;
+                        });
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addRouteMesh("queue").listen(0).objects().server();
+        options.addStreamNode("stream")
+                .bind(0)
+                .registerSession(TestSession.class)
+                .authenticationPacketName("Login")
+                .admissionQueueEnabled(true)
+                .admissionQueueKey(AdmissionQueueFixture.KEY);
+        ZLinkInternalMeshNode mesh =
+                proxy(
+                        ZLinkInternalMeshNode.class,
+                        (instance, method, args) -> {
+                            assertEquals("status", method.getName());
+                            return new MeshNodeStatus(
+                                    MeshNodeState.READY, PEER_A, "queue", "", 1, 1, 0, 0, 0,
+                                    0, 0, 0, 0, 0, 0);
+                        });
+        var runtime = runtimeWithScheduler(options, Map.of("queue", mesh), scheduler);
+        runtimes.add(runtime);
+        String message =
+                path == AdmissionLogPath.PUSH_COMPLETION
+                        ? "STREAM admission queue push failed"
+                        : "STREAM admission queue report failed";
+        try (var location =
+                        new ZLinkLocationRuntime(
+                                ZLinkRegisteredLocationStores.fromUnified(
+                                        new ZLinkInMemoryLocationStore()),
+                                Duration.ofSeconds(30),
+                                Duration.ofSeconds(5));
+                var log = new BlockingStreamLog(Level.FINE, message)) {
+            runtime.attachAdmissionQueue(route, location);
+            runtime.start();
+            assertTrue(reportSubmitted.await(5, TimeUnit.SECONDS));
+
+            CompletableFuture<?> processing;
+            if (path == AdmissionLogPath.REPORT_TIMER) {
+                var nextTimer = new CompletableFuture<Void>();
+                scheduler.execute(() -> nextTimer.complete(null));
+                processing = nextTimer;
+            } else {
+                scheduler.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                var deliveries =
+                        path == AdmissionLogPath.REPORT_COMPLETION
+                                ? Collections.<ZLinkAdmissionQueueMessages.Delivery>singletonList(null)
+                                : List.of(
+                                        new ZLinkAdmissionQueueMessages.Delivery(
+                                                "stream", "!", "position", 1, 1, null, null));
+                processing =
+                        CompletableFuture.runAsync(
+                                () ->
+                                        reply.complete(
+                                                new ZLinkAdmissionQueueMessages.NodeReportReply(
+                                                        1L, deliveries)));
+            }
+            log.assertProcessingCompletes(processing);
+        }
+    }
+
+    private static ZLinkSpotRequestCall admissionReportCall(
+            AdmissionLogPath path,
+            CompletableFuture<ZLinkAdmissionQueueMessages.NodeReportReply> reply,
+            CountDownLatch reportSubmitted) {
+        Object stage =
+                path == AdmissionLogPath.REPORT_TIMER
+                        ? proxy(
+                                ZLinkRequestStage.class,
+                                (instance, method, args) -> {
+                                    assertEquals("handle", method.getName());
+                                    throw new RejectedExecutionException("report continuation");
+                                })
+                        : ZLinkRequestStages.observe(reply, new CompletableFuture<>());
+        return proxy(
+                ZLinkSpotRequestCall.class,
+                (instance, method, args) ->
+                        switch (method.getName()) {
+                            case "instanceSpot", "inMesh" -> instance;
+                            case "submit" -> {
+                                reportSubmitted.countDown();
+                                yield stage;
+                            }
+                            default -> throw new AssertionError(method.getName());
+                        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shutdownLogDoesNotBlockTeardown(boolean severe) throws Exception {
+        var stalled = new AtomicBoolean(true);
+        var scheduler =
+                new ScheduledThreadPoolExecutor(1) {
+                    @Override
+                    public boolean isTerminated() {
+                        return !stalled.get() && super.isTerminated();
+                    }
+
+                    @Override
+                    public boolean awaitTermination(long timeout, TimeUnit unit)
+                            throws InterruptedException {
+                        return !stalled.get() && super.awaitTermination(timeout, unit);
+                    }
+                };
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addStreamNode("stream").bind(0).registerSession(TestSession.class);
+        var runtime = runtimeWithScheduler(options, Map.of(), scheduler).start();
+        runtimes.add(runtime);
+        var level = severe ? Level.SEVERE : Level.WARNING;
+        String message =
+                severe
+                        ? "STREAM runtime resources did not quiesce; native stream and context remain open"
+                        : "STREAM liveness executor did not terminate within the close deadline";
+        CompletableFuture<Void> closed;
+        try (var log = new BlockingStreamLog(level, message)) {
+            closed = runtime.closeAsync().toCompletableFuture();
+            try {
+                log.assertProcessingCompletes(closed);
+            } finally {
+                log.release.complete(null);
+                try {
+                    closed.get(5, TimeUnit.SECONDS);
+                } finally {
+                    stalled.set(false);
+                }
+            }
+        }
+    }
+
+    private static ZLinkStreamRuntime runtimeWithScheduler(
+            DefaultZLinkFrameworkOptions options,
+            Map<String, ZLinkInternalMeshNode> meshes,
+            ScheduledExecutorService scheduler) {
+        return new ZLinkStreamRuntime(
+                new FakeProvider(new FakeStream()),
+                new ZLinkBackendAdapterOptions(Duration.ofSeconds(1)),
+                options.registration(),
+                Map.of(),
+                meshes,
+                new ZLinkJsonMessageSerializer(),
+                null,
+                ZLinkHandlerActivator.reflection(),
+                null,
+                null,
+                new FakeContext(),
+                false,
+                (backend, key) -> (ready, shutdown) -> CompletableFuture.completedFuture(null),
+                System::nanoTime,
+                () -> scheduler);
+    }
+
+    private static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler invocation) {
+        return type.cast(
+                Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, invocation));
+    }
+
+    private static final class BlockingStreamLog extends Handler implements AutoCloseable {
+        private final Logger logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
+        private final Level previousLevel = logger.getLevel();
+        private final Level level;
+        private final String message;
+        private final CompletableFuture<Thread> entered = new CompletableFuture<>();
+        private final CompletableFuture<Void> release = new CompletableFuture<>();
+
+        private BlockingStreamLog(Level level, String message) {
+            this.level = level;
+            this.message = message;
+            logger.setLevel(Level.FINE);
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            if (level.equals(record.getLevel()) && message.equals(record.getMessage())) {
+                entered.complete(Thread.currentThread());
+                release.join();
+            }
+        }
+
+        private void assertProcessingCompletes(CompletableFuture<?> processing) throws Exception {
+            Thread publisher = entered.get(5, TimeUnit.SECONDS);
+            try {
+                processing.get(10, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException timeout) {
+                throw new AssertionError("STREAM processing blocked by JUL on " + publisher, timeout);
+            }
+            assertEquals("zlink-process-telemetry", publisher.getName());
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            release.complete(null);
+            logger.removeHandler(this);
+            logger.setLevel(previousLevel);
+        }
     }
 
     @Test
