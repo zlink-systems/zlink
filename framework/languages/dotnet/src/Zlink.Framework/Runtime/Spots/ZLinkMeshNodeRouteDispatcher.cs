@@ -104,16 +104,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             ZLinkRemoteActorReplyProtocol.PacketName
                         )
                     )
-                )
-                .Append(
-                    ToRouteDescriptor(
-                        ZLinkHandlerScanner.CreateExplicitRouteInterfaceDescriptor(
-                            typeof(ZLinkRemoteActorSourceLeaveHandler),
-                            typeof(IZLinkRouteSendHandler<ZLinkRemoteActorSourceLeave>),
-                            ZLinkMessageKind.Command,
-                            ZLinkRemoteActorSourceLeaveProtocol.PacketName
-                        )
-                    )
                 );
         var routeDescriptors = descriptors.ToArray();
         var channelEndpoints = BuildChannelEndpoints(registration, spotNode).ToArray();
@@ -544,8 +534,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         && header.Kind == ZLinkMessageKind.Command
         && header.MessageName
             is ZLinkRemoteActorFrameProtocol.PacketName
-                or ZLinkRemoteActorReplyProtocol.PacketName
-                or ZLinkRemoteActorSourceLeaveProtocol.PacketName;
+                or ZLinkRemoteActorReplyProtocol.PacketName;
 
     private async ValueTask DispatchRemoteSessionPushAsync(
         ZLinkBackendRouteReceived received,

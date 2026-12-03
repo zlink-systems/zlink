@@ -8,7 +8,7 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class CanonicalActorJoinIngressReplyTests
+public sealed partial class CanonicalActorJoinIngressReplyTests
 {
     [Fact]
     public async Task Lost_command_42_expires_and_aborts_the_confirmed_seal_once()
@@ -122,7 +122,8 @@ public sealed class CanonicalActorJoinIngressReplyTests
         )
         {
             ZLinkServiceWireCodec.SessionRelocationSealedRecord? response =
-                seal.Actor.Actor.ActorId == "lost-actor" && Interlocked.Increment(ref _submissions) == 1
+                seal.Actor.Actor.ActorId == "lost-actor"
+                && Interlocked.Increment(ref _submissions) == 1
                     ? null
                     : new(seal.RelocationId, seal.Coordinator, seal.Actor, seal.Session);
             return ValueTask.FromResult(response);
@@ -489,6 +490,12 @@ public sealed class CanonicalActorJoinIngressReplyTests
     private sealed class CountingRelocationTarget : ICanonicalRelocationTarget
     {
         internal int PrepareCount;
+
+        public bool TrySubmitSourceMembershipLeave(
+            RoutingId sender,
+            ulong senderGeneration,
+            ServiceWireCodec.ActorLeft29 command
+        ) => throw new InvalidOperationException("Unexpected ActorLeft in the Join ingress test.");
 
         public ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
             ZLinkServiceWireCodec.RelocationPrepareRecord prepare,

@@ -501,6 +501,12 @@ internal sealed record SpotTargetAdmission(
 
 internal interface ICanonicalRelocationTarget
 {
+    bool TrySubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    );
+
     Func<Task<bool>>? ConfirmSpotIngress(
         SpotRelocationIngress request,
         CancellationToken cancellationToken
@@ -1187,6 +1193,11 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
+        CancellationToken cancellationToken
+    );
+    ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
         CancellationToken cancellationToken
     );
     ValueTask SendCanonicalRelocationDataAsync(

@@ -311,7 +311,8 @@ internal sealed class ZLinkSpotHandlerInvoker(
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,
         ZLinkMessage? request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool useSpotScope = false
     )
     {
         EnsureActorType(
@@ -322,12 +323,14 @@ internal sealed class ZLinkSpotHandlerInvoker(
         );
 
         using var relocationReady = ZLinkSpotRelocationReadyHandlerScope.Open(activation);
+        var handler = useSpotScope
+            ? ResolveHandler(descriptor.HandlerType)
+            : await ResolveActorHandlerAsync(descriptor.HandlerType, actor).ConfigureAwait(false);
         if (descriptor.PassRequestArgument)
         {
             await ZLinkHandlerInvocationEngine
                 .InvokeAsync(
-                    await ResolveActorHandlerAsync(descriptor.HandlerType, actor)
-                        .ConfigureAwait(false),
+                    handler,
                     descriptor.Invoker,
                     actor,
                     request ?? ZLinkMessage.Empty,
@@ -338,26 +341,13 @@ internal sealed class ZLinkSpotHandlerInvoker(
         else if (descriptor.PassSpotArgument)
         {
             await ZLinkHandlerInvocationEngine
-                .InvokeAsync(
-                    await ResolveActorHandlerAsync(descriptor.HandlerType, actor)
-                        .ConfigureAwait(false),
-                    descriptor.Invoker,
-                    spot,
-                    actor,
-                    cancellationToken
-                )
+                .InvokeAsync(handler, descriptor.Invoker, spot, actor, cancellationToken)
                 .ConfigureAwait(false);
         }
         else
         {
             await ZLinkHandlerInvocationEngine
-                .InvokeAsync(
-                    await ResolveActorHandlerAsync(descriptor.HandlerType, actor)
-                        .ConfigureAwait(false),
-                    descriptor.Invoker,
-                    actor,
-                    cancellationToken
-                )
+                .InvokeAsync(handler, descriptor.Invoker, actor, cancellationToken)
                 .ConfigureAwait(false);
         }
         relocationReady.Complete();

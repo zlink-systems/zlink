@@ -841,7 +841,40 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  token in the same locked call as the seal itself closes the
             //  window where a status read could observe the seal without the
             //  obligation counted, or an abort could race the attach.
-            actorState.Handoff.SealCapture(runtime.BeginPendingRelocationUnit(), handoffId);
+            var leave = new ZLinkActorHandoffState.SourceMembershipNotice(
+                new ServiceWireCodec.ActorLeft29(
+                    0,
+                    new(new(actorRef.ActorId), new(actorRef.Generation)),
+                    new(
+                        new(
+                            new(sourceAuthority.CurrentSpotId),
+                            new(sourceAuthority.CurrentSpotGeneration)
+                        )
+                    ),
+                    new(checked(currentAuthority.Snapshot.AuthorityOwnerGeneration + 1))
+                ),
+                targetNodeRid,
+                targetReservation.TargetNodeGeneration,
+                actor,
+                actorState.LiveActivation,
+                runtime.GetSpotNodeRuntime(actorRef.NodeRid).EntrySpotActivation
+            );
+            var releaseMembershipNotice = await actorSessionManager
+                .RegisterSourceMembershipNoticeAsync(leave)
+                .ConfigureAwait(false);
+            try
+            {
+                actorState.Handoff.SealCapture(
+                    runtime.BeginPendingRelocationUnit(),
+                    handoffId,
+                    releaseMembershipNotice
+                );
+            }
+            catch
+            {
+                releaseMembershipNotice();
+                throw;
+            }
             var committedFrames = actorState.Handoff.SnapshotFrames();
             var relocationStore =
                 registration.Locations.ResolveRelocationStore()

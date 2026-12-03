@@ -7,7 +7,7 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
 {
     [Fact]
-    public async Task Disconnect_before_source_leave_acceptance_reports_failure_after_join_completes()
+    public async Task Disconnect_before_source_leave_submission_preserves_accepted_join()
     {
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseJoinHandler.SetResult();
@@ -33,12 +33,14 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
         );
         Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
 
+        var probe = new CanonicalRelocationTransportProbe(trace);
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
             store,
             roots,
-            registerTargetSpot: true
+            registerTargetSpot: true,
+            canonicalTransportProbe: probe
         );
         var spot = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
@@ -47,22 +49,22 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
 
-        var backend = Assert.IsType<ZLinkBackendSpotNodeWrapper>(
-            target.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node
-        );
-        var node = backend.NativeNode;
-        var scheduler = node._routedSubmitScheduler.ExclusiveScheduler;
+        var failures = new AuditRuntimeFailureReporter();
+        target.Runtime.ErrorSink.UnhandledCallbackException += failures.ReportHandlerException;
         var workerPaused = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         using var releaseWorker = new ManualResetEventSlim();
-        var failures = new AuditRuntimeFailureReporter();
-        target.Runtime.ErrorSink.UnhandledCallbackException += failures.ReportHandlerException;
-        RoutingId physicalSource = default;
         Task? pause = null;
-        trace.OnTargetJoined = async _ =>
+        var sourceLeaveReached = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var allowSourceLeave = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        probe.BeforeSourceLeaveSubmission = async node =>
         {
-            physicalSource = node.RequireDirectPeer(source.LocalNodeRid).PhysicalRoutingId;
+            var physicalSource = node.RequireDirectPeer(source.LocalNodeRid).PhysicalRoutingId;
             pause = Task.Factory.StartNew(
                 () =>
                 {
@@ -71,47 +73,44 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
                 },
                 CancellationToken.None,
                 TaskCreationOptions.None,
-                scheduler
+                node._routedSubmitScheduler.ExclusiveScheduler
             );
             await workerPaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        };
-
-        try
-        {
-            _ = await source
-                .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
-                .Async<BehaviorAck>();
-            await trace.WaitAsync("publicJoinCompleted");
-            var completion = Assert.Single(trace.JoinCompletions);
-            Assert.Equal("target", completion.Node);
-            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
-            Assert.Empty(failures.Failures);
+            sourceLeaveReached.SetResult();
+            await allowSourceLeave.Task;
             var socket = node._socket!;
             Assert.Contains(socket.RoutesSnapshot(), route => route.RoutingId == physicalSource);
             socket.DisconnectRid(physicalSource);
             using var disconnected = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             while (socket.RoutesSnapshot().Any(route => route.RoutingId == physicalSource))
                 await Task.Delay(1, disconnected.Token);
-            output.WriteLine(
-                "Join accepted while source-leave submission was paused. Source route disconnected."
-            );
+        };
+
+        var begin = source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
+            .Async<BehaviorAck>()
+            .AsTask();
+        try
+        {
+            await sourceLeaveReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Empty(failures.Failures);
+            Assert.DoesNotContain("publicJoinCompleted", trace.Events);
+            allowSourceLeave.SetResult();
         }
         finally
         {
+            allowSourceLeave.TrySetResult();
             releaseWorker.Set();
             if (pause is not null)
                 await pause;
         }
+        _ = await begin;
+        await trace.WaitAsync("publicJoinCompleted");
+        var completion = Assert.Single(trace.JoinCompletions);
+        Assert.Equal("target", completion.Node);
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
 
-        await Task
-            .Factory.StartNew(
-                static () => { },
-                CancellationToken.None,
-                TaskCreationOptions.None,
-                scheduler
-            )
-            .WaitAsync(TimeSpan.FromSeconds(5));
         var failure = Assert.IsType<ZlinkSubmitException>(Assert.Single(failures.Failures));
         Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, failure.Result);
         output.WriteLine($"Source-leave acceptance failed once: {failure.Result}.");

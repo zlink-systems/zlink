@@ -1,3 +1,4 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
@@ -12,6 +13,45 @@ internal sealed class ZLinkActorSessionRegistry(
 {
     private readonly ZLinkStateLane _lane = lane ?? new();
     private readonly Dictionary<ZLinkActorId, ZLinkActorRuntimeState> _states = [];
+    private readonly Dictionary<
+        (RoutingId Sender, ulong Generation, ServiceWireCodec.ActorLeft29 Command),
+        ZLinkActorHandoffState.SourceMembershipNotice
+    > _sourceMembershipNotices = [];
+
+    internal async ValueTask<Action> RegisterSourceMembershipNoticeAsync(
+        ZLinkActorHandoffState.SourceMembershipNotice notice
+    )
+    {
+        var key = (notice.TargetNodeRid, notice.TargetNodeGeneration, notice.Command);
+        await _lane
+            .RunAsync(() =>
+            {
+                _sourceMembershipNotices[key] = notice;
+            })
+            .ConfigureAwait(false);
+        var registered = new WeakReference<ZLinkActorHandoffState.SourceMembershipNotice>(notice);
+        return () =>
+            _lane.TryPost(() =>
+            {
+                if (
+                    _sourceMembershipNotices.TryGetValue(key, out var current)
+                    && registered.TryGetTarget(out var expected)
+                    && ReferenceEquals(current, expected)
+                )
+                    _sourceMembershipNotices.Remove(key);
+            });
+    }
+
+    internal ValueTask<ZLinkActorHandoffState.SourceMembershipNotice?> TakeSourceMembershipNoticeAsync(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    ) =>
+        _lane.RunAsync(() =>
+            _sourceMembershipNotices.Remove((sender, senderGeneration, command), out var notice)
+                ? notice
+                : null
+        );
 
     public ZLinkActorRuntimeState GetOrCreate(ZLinkActorId actorId) =>
         AwaitStateLane(GetOrCreateAsync(actorId));
@@ -86,16 +126,17 @@ internal sealed class ZLinkActorSessionRegistry(
         // The reset call itself is the force-stop admission boundary. Fence
         // the snapshot before clearing it so the registry cannot publish a
         // successor while the previous runtime generation is still usable.
-        var states = AwaitStateLane(
-            _lane.RunAsync(() =>
+        var states = await _lane
+            .RunAsync(() =>
             {
                 var snapshot = _states.Values.ToArray();
                 foreach (var state in snapshot)
                     state.FenceRuntimeGeneration(ZLinkObjectExecutionStatus.Stopped);
                 _states.Clear();
+                _sourceMembershipNotices.Clear();
                 return snapshot;
             })
-        );
+            .ConfigureAwait(false);
         var cleanup = Task.WhenAll(
             states.Select(static state =>
                 state.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask()

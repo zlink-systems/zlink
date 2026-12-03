@@ -1,4 +1,6 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -416,7 +418,8 @@ internal sealed class ZLinkActorHandoffState(
                         $"Actor '{actorId}' does not have a source migration to complete."
                     );
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
-                ClearSourceMembershipLeave();
+                _sourceMembershipLeave?.Completion.TrySetCanceled();
+                _sourceMembershipLeave = null;
                 completion = _sourceCompletion;
                 _sourceCompletion = null;
                 return completion;
@@ -521,12 +524,23 @@ internal sealed class ZLinkActorHandoffState(
     private void ClearSourceMembershipLeave()
     {
         _sourceMembershipLeave?.Completion.TrySetCanceled();
+        _sourceMembershipLeave?.ReleaseNotice?.Invoke();
         _sourceMembershipLeave = null;
     }
 
-    private sealed class SourceMembershipLeave(string handoffId)
+    internal sealed record SourceMembershipNotice(
+        ServiceWireCodec.ActorLeft29 Command,
+        RoutingId TargetNodeRid,
+        ulong TargetNodeGeneration,
+        IZLinkActor Actor,
+        ZLinkSpotActivation? UserSpot,
+        ZLinkEntrySpotActivation? EntrySpot
+    );
+
+    private sealed class SourceMembershipLeave(string handoffId, Action? releaseNotice)
     {
         internal string HandoffId { get; } = handoffId;
+        internal Action? ReleaseNotice { get; } = releaseNotice;
         internal bool NotificationStarted { get; set; }
         internal TaskCompletionSource Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1431,7 +1445,8 @@ internal sealed class ZLinkActorHandoffState(
     /// </summary>
     internal void SealCapture(
         IDisposable shutdownToken,
-        string? sourceMembershipLeaveHandoffId = null
+        string? sourceMembershipLeaveHandoffId = null,
+        Action? releaseSourceMembershipNotice = null
     )
     {
         ArgumentNullException.ThrowIfNull(shutdownToken);
@@ -1448,7 +1463,8 @@ internal sealed class ZLinkActorHandoffState(
                 _sourceCaptureSealed = true;
                 if (sourceMembershipLeaveHandoffId is not null)
                     _sourceMembershipLeave = new SourceMembershipLeave(
-                        sourceMembershipLeaveHandoffId
+                        sourceMembershipLeaveHandoffId,
+                        releaseSourceMembershipNotice
                     );
                 SetPendingShutdownToken(shutdownToken);
             })

@@ -548,6 +548,27 @@ internal abstract partial class ZLinkSpotActivation
             );
     }
 
+    internal void SubmitMigratedActorLeft(IZLinkActor actor)
+    {
+        if (
+            !_serial.QueueLifecycle(
+                (activation, ct) =>
+                    activation.CompleteActorLeftAfterCommittedMembershipCoreAsync(
+                        actor,
+                        ct,
+                        useSpotScope: true
+                    )
+            )
+        )
+            ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitMigratedActorLeft),
+                new ZLinkFrameworkException(
+                    ZLinkAcceptedWorkAdmission.Closed.ErrorKind(),
+                    "The User Spot source leave notification queue closed before admission."
+                )
+            );
+    }
+
     private async ValueTask CommitActorJoinCoreAsync(
         IZLinkActor actor,
         CancellationToken cancellationToken,
@@ -890,7 +911,8 @@ internal abstract partial class ZLinkSpotActivation
 
     private async ValueTask CompleteActorLeftAfterCommittedMembershipCoreAsync(
         IZLinkActor actor,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool useSpotScope = false
     )
     {
         if (
@@ -899,7 +921,13 @@ internal abstract partial class ZLinkSpotActivation
             && descriptor is not null
         )
             await HandlerInvoker
-                .InvokeActorLifecycleAsync(descriptor, actor, cancellationToken)
+                .InvokeActorLifecycleAsync(
+                    descriptor,
+                    actor,
+                    request: null,
+                    cancellationToken,
+                    useSpotScope
+                )
                 .ConfigureAwait(false);
     }
 

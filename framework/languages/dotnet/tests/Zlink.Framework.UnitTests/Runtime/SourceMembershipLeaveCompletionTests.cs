@@ -41,6 +41,40 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(1, reportCount);
     }
 
+    [Fact]
+    public async Task CommittedSourceLeave_ClosedUserSpotQueueReportsOnce()
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            userSpotType: typeof(OneWayLeaveUserSpot)
+        );
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var source = await runtime.CreateAsync<OneWayLeaveUserSpot>();
+            var activation = runtime
+                .GetSpotNodeRuntime("entry")
+                .Spots.Single(spot => spot.SpotId == source.Spot.SpotId);
+            var probe = Assert.IsType<OneWayLeaveUserSpot>(activation.Spot).Probe;
+            Assert.IsType<ZLinkActorJoinResult.Accepted>(
+                await runtime.JoinActorAsync(source.Spot.SpotId, actor, ZLinkMessage.Empty)
+            );
+            await activation.DisposeAsync();
+
+            var failures = new AuditRuntimeFailureReporter();
+            runtime.ErrorSink.UnhandledCallbackException += failures.ReportHandlerException;
+            activation.SubmitMigratedActorLeft(actor);
+
+            Assert.False(probe.Started.Task.IsCompleted);
+            var failure = Assert.IsType<ZLinkFrameworkException>(Assert.Single(failures.Failures));
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

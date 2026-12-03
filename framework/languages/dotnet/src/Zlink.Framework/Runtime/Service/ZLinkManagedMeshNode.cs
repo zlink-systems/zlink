@@ -198,7 +198,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     >? _boundSessionReplacedNotificationHandler;
     private IInstanceSpotActivationTarget? _instanceSpotActivationTarget;
     private IRelocationReplyRelayTarget? _relocationReplyRelayTarget;
-    private ICanonicalRelocationTarget? _canonicalRelocationTarget;
+    private volatile ICanonicalRelocationTarget? _canonicalRelocationTarget;
     private ISessionRelocationBarrierTarget? _sessionRelocationBarrierTarget;
     private RoutingId _routingId;
     private ZLinkManagedSpot? _entrySpot;
@@ -1999,6 +1999,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ErrorMessage = errorDetails.Message,
             }
         );
+    }
+
+    public async ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
+        CancellationToken cancellationToken
+    )
+    {
+        var peer = await _lane
+            .RunAsync(() => _peersByRid.GetValueOrDefault(targetNodeRid))
+            .ConfigureAwait(false);
+        if (peer is null)
+            throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
+        await SendCanonicalRelocationRecordAsync(
+                peer,
+                ServiceWireCodec.EncodeActorLeft29Header(
+                    command,
+                    ServiceWireCodec.DecodeContext.Empty
+                ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public async ValueTask SendCanonicalRelocationDataAsync(
@@ -6912,6 +6934,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.LivenessProbe
                 or ServiceWireConstants.Command.LivenessAck
                 or ServiceWireConstants.Command.Reply
+                or ServiceWireConstants.Command.ActorLeft
                 or ServiceWireConstants.Command.RelocationReady
                 or ServiceWireConstants.Command.RelocationFailed
                 or ServiceWireConstants.Command.ReplyRelay
@@ -7085,6 +7108,31 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
                 SignalReceiveOwner();
             });
+            return true;
+        }
+        if (head[3] == (byte)ServiceWireConstants.Command.ActorLeft)
+        {
+            if (replyToken is not null || parts.Count != 1)
+                return false;
+            ServiceWireCodec.ActorLeft29 left;
+            try
+            {
+                left = ServiceWireCodec.DecodeActorLeft29Header(
+                    head,
+                    ServiceWireCodec.DecodeContext.Empty
+                );
+            }
+            catch (Exception failure) when (failure is InvalidDataException or EndOfStreamException)
+            {
+                return false;
+            }
+            // Registration publishes a single target for the lifetime of this node.
+            var target = _canonicalRelocationTarget;
+            if (
+                target is null
+                || !target.TrySubmitSourceMembershipLeave(sourceRid, sourceGeneration, left)
+            )
+                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             return true;
         }
         if (head[3] == (byte)ServiceWireConstants.Command.BoundSessionBind)

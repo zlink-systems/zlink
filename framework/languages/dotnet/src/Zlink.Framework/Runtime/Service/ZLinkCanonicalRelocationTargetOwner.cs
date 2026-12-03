@@ -21,6 +21,19 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     private readonly Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask> _awaitTargetReady =
         awaitTargetReady ?? (static (_, _) => ValueTask.CompletedTask);
 
+    public bool TrySubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    )
+    {
+        if (standaloneActorRuntime is null)
+            return false;
+
+        standaloneActorRuntime.SubmitSourceMembershipLeave(sender, senderGeneration, command);
+        return true;
+    }
+
     public Func<Task<bool>>? ConfirmSpotIngress(
         SpotRelocationIngress request,
         CancellationToken cancellationToken

@@ -1,3 +1,4 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -317,6 +318,49 @@ internal sealed partial class ZLinkActorSessionManager(
 
         actor = state.Actor!;
         return true;
+    }
+
+    internal ValueTask<Action> RegisterSourceMembershipNoticeAsync(
+        ZLinkActorHandoffState.SourceMembershipNotice notice
+    ) => _actorSessions.RegisterSourceMembershipNoticeAsync(notice);
+
+    internal void SubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    ) => _ = DispatchSourceMembershipLeaveAsync(sender, senderGeneration, command);
+
+    private async Task DispatchSourceMembershipLeaveAsync(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    )
+    {
+        try
+        {
+            var notice = await _actorSessions
+                .TakeSourceMembershipNoticeAsync(sender, senderGeneration, command)
+                .ConfigureAwait(false);
+            if (notice is null)
+                runtime.LogActorHandoff(
+                    $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration}"
+                );
+            else if (notice.UserSpot is { } spot)
+                spot.SubmitMigratedActorLeft(notice.Actor);
+            else if (notice.EntrySpot is { } entry)
+                entry.SubmitMigratedActorLeft(notice.Actor);
+            else
+                runtime.LogActorHandoff(
+                    $"source_leave_spot_missing actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration}"
+                );
+        }
+        catch (Exception failure)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitSourceMembershipLeave),
+                failure
+            );
+        }
     }
 
     public bool TryGetCreatedActorState(string actorId, out ZLinkActorRuntimeState state)

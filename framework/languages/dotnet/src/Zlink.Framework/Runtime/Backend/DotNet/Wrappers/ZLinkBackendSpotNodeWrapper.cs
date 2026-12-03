@@ -365,6 +365,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         );
     }
 
+    public ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
+        CancellationToken cancellationToken
+    ) => _node.SendCanonicalActorLeftAsync(targetNodeRid, command, cancellationToken);
+
     public ValueTask SendCanonicalRelocationDataAsync(
         RoutingId targetNodeRid,
         ZLinkServiceWireCodec.RelocationDataRecord data,

@@ -1549,6 +1549,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                                 stage.ActorState,
                                 remoteJoinRequest,
                                 remoteJoinRecovery,
+                                stage.PreviousMembership,
                                 stage.TargetAuthorityOwnerGeneration,
                                 cutoverToken
                             )
@@ -2189,6 +2190,23 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     envelope.AggregateId.ToString("N"),
                     frames
                 );
+            ServiceWireCodec.SpotMembership? previousMembership = null;
+            if (remoteJoinRequest is not null)
+            {
+                if (
+                    !ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                        current.Snapshot.Payload.Span,
+                        out var sourceMembership
+                    )
+                )
+                    throw DataLost("Standalone Actor Join source membership is unavailable.");
+                previousMembership = new(
+                    new(
+                        new(sourceMembership.CurrentSpotId),
+                        new(sourceMembership.CurrentSpotGeneration)
+                    )
+                );
+            }
             var stage = new TargetStage(
                 prepare,
                 authenticatedSourceNodeRid,
@@ -2197,6 +2215,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 targetAuthority,
                 frames,
                 effectiveTargetAuthorityOwnerGeneration,
+                previousMembership,
                 targetActivation ?? actorState.Activation,
                 remoteJoinRequest,
                 remoteJoinRecovery,
@@ -3394,6 +3413,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal void ObserveTerminal(Task cleanup) => _terminal.TrySetResult(cleanup);
     }
 
+    internal void SubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    ) => runtime.SubmitSourceMembershipLeave(sender, senderGeneration, command);
+
     internal sealed class TargetStage(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         RoutingId sourceNodeRid,
@@ -3402,6 +3427,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkActorAuthorityPayload targetAuthority,
         IReadOnlyList<ZLinkActorHandoffFrame> acceptedFrames,
         ulong targetAuthorityOwnerGeneration,
+        ServiceWireCodec.SpotMembership? previousMembership,
         ZLinkSpotActivation? targetActivation,
         ZLinkRemoteActorJoinRequest? remoteJoinRequest,
         ZLinkActorRelocationRecoveryRecord? remoteJoinRecovery,
@@ -3420,6 +3446,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
         internal ZLinkRelocationParticipantEnvelope Participant => Envelope.Participants[0];
         internal ZLinkActorRuntimeState ActorState { get; } = actorState;
+        internal ServiceWireCodec.SpotMembership? PreviousMembership { get; } = previousMembership;
         internal ZLinkSpotActivation? TargetActivation { get; } = targetActivation;
         internal ZLinkRemoteActorJoinRequest? RemoteJoinRequest { get; } = remoteJoinRequest;
         internal ZLinkActorRelocationRecoveryRecord? RemoteJoinRecovery { get; } =
