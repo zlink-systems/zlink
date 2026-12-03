@@ -2,36 +2,12 @@
 
 import asyncio
 import errno
-import socket
 
 import pytest
-import zlink
-
 from test_pair_send_builder import assert_submitted
 
-
-@pytest.fixture(params=["dealer", "router"])
-def managed_link(request):
-    with (
-        zlink.create_context() as context,
-        zlink.create_dealer_socket(context) as dealer,
-        zlink.create_router_socket(context) as router,
-        zlink.create_received() as received,
-    ):
-        for sock in (dealer, router):
-            sock.options.linger_ms = 0
-            sock.options.receive_timeout_ms = 1000
-            sock.options.send_timeout_ms = 1000
-        router.router_options.mandatory = True
-        dealer.set_routing_id(b"builder-dealer")
-        router.bind("inproc://managed-send-builder")
-        dealer.connect("inproc://managed-send-builder")
-        if request.param == "dealer":
-            yield dealer, router, received, ()
-        else:
-            dealer.send().message(b"ready").submit_sync()
-            assert router.recv_into(received)
-            yield router, dealer, received, (received.routing_id,)
+import zlink
+from zlink._runtime.sockets.socket_base_impl import _ManagedSendOp
 
 
 def test_managed_send_reads_multipart_at_submit(managed_link):
@@ -147,29 +123,6 @@ def test_routed_send_validates_routing_id_at_creation(factory):
             sender.send(object())
 
 
-@pytest.fixture
-def stream_link():
-    with (
-        zlink.create_context() as context,
-        zlink.create_stream_socket(context) as stream,
-        zlink.create_received() as received,
-        socket.socket() as client,
-    ):
-        stream.stream_options.recv_mode = zlink.StreamRecvMode.RAW
-        stream.options.linger_ms = 0
-        stream.options.receive_timeout_ms = 1000
-        stream.options.send_timeout_ms = 1000
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            address = probe.getsockname()
-        stream.bind(f"tcp://127.0.0.1:{address[1]}")
-        client.settimeout(1)
-        client.connect(address)
-        client.sendall(b"ready")
-        assert stream.recv_into(received)
-        yield stream, client, received.routing_id
-
-
 def test_stream_send_preserves_single_part_contract(stream_link):
     stream, client, rid = stream_link
     with pytest.raises(zlink.SubmitError) as raised:
@@ -255,3 +208,31 @@ def test_stream_send_submits_buffer_without_owner(stream_link, monkeypatch):
     assert stream.send(rid).message(bytearray(b"stream")).submit_sync() is None
     with client.makefile("rb") as wire:
         assert wire.read(6) == b"stream"
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "python"])
+def test_managed_send_message_accepts_empty_vectorcall_kwnames(
+    managed_link, vectorcall, native
+):
+    sender, receiver, received, args = managed_link
+    op = sender.send(*args) if native else _ManagedSendOp(
+        sender, args[0].to_bytes() if args else None
+    )
+
+    assert vectorcall(op.message, b"payload") is op
+    assert op.submit_sync() is None
+    assert receiver.recv_into(received)
+    assert received.to_bytes_list() == [b"payload"]
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "python"])
+def test_stream_send_message_accepts_empty_vectorcall_kwnames(
+    stream_link, vectorcall, native
+):
+    stream, client, rid = stream_link
+    op = stream.send(rid) if native else _ManagedSendOp(stream, rid.to_bytes())
+
+    assert vectorcall(op.message, b"payload") is op
+    assert op.submit_sync() is None
+    with client.makefile("rb") as wire:
+        assert wire.read(7) == b"payload"
