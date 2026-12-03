@@ -333,7 +333,7 @@ for (const [changedVersion, departed] of [
         phase: 'ready',
         releaseActivation() {},
         releaseJoinAdmission() {},
-        offer: { reservation: {}, prepareFingerprint: 'move' }
+        offer: { reservation: { prepared: {} }, prepareFingerprint: 'move' }
       };
       runtime.commitTargetReservation = async () => committed;
       runtime.clearTargetRelocationPublication = async () => {

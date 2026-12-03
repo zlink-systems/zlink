@@ -63,10 +63,6 @@ import {
 import { createInitialActorMessageFollowContext } from '../actors/actor-message-follow-context';
 import type { ZLinkActorJoinRelocation } from '../actors/actor-join-relocation';
 import {
-  ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL,
-  decodeRemoteActorSourceLeaveTerminal
-} from '../actors/actor-remote-wire';
-import {
   toFrameworkActorRef,
   type ZLinkActorRuntimeState,
   type ZLinkRemoteBoundSessionTarget
@@ -190,7 +186,12 @@ import {
 } from '../foundation/service-stateful-wire-codec';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants.generated';
 import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
-import { enumWireRelocationPhase } from '../protocol/service_wire_codec.generated';
+import {
+  decodeActorLeftCommand,
+  encodeActorLeftCommand,
+  enumWireRelocationPhase,
+  type ActorLeftCommand
+} from '../protocol/service_wire_codec.generated';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -461,6 +462,7 @@ interface SourceActorJoinProfile {
   readonly sourceSpotId: RoutingId | undefined;
   readonly targetSpotId: RoutingId;
   readonly targetNodeRid: RoutingId;
+  readonly targetNodeGeneration: bigint;
   readonly relocationContentType: string;
   readonly completionOperationId?: Parameters<
     ZLinkActorJoinRelocation['relocateActorJoin']
@@ -471,6 +473,8 @@ interface SourceActorJoinProfile {
   readonly relayReady: () => void;
   readonly ready: Promise<void>;
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
+  sourceMembership?: ActorLeftCommand['previousMembership'];
+  sourceAuthorityOwnerGeneration?: bigint;
   retirement?: Promise<void>;
 }
 
@@ -562,9 +566,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private readonly peerPayloadBudgets = new Map<string, ZLinkRelocationInFlightBudget>();
   private nodePayloadBudget?: ZLinkRelocationInFlightBudget;
   private readonly sourceActorJoinProfiles = new Map<string, SourceActorJoinProfile>();
-  private readonly terminalActorJoinSourceLeaves = new BoundedReplayMap<string, string>(
-    SERVICE_CONTROL_TERMINAL_CAPACITY
-  );
   readonly codec = new ServiceRelocationAuthorityPayloadCodec();
   /**
    * Set once dispose() starts tearing assemblies down. A payload() rejection
@@ -671,6 +672,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       sourceSpotId: input.state.spotId,
       targetSpotId: input.target.spotId,
       targetNodeRid: input.target.targetNodeRid,
+      targetNodeGeneration: target.lifecycleGeneration,
       relocationContentType:
         actorRegistration.relocation.kind === 'snapshot'
           ? SNAPSHOT_RELOCATION_CONTENT_TYPE
@@ -773,7 +775,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.terminalSessionRelocations.clear();
     this.failedSessionRouteSubmits.clear();
     await this.drainActorJoinSources();
-    this.terminalActorJoinSourceLeaves.clear();
     await this.options.boundSessionRelocation?.clear?.();
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, 'Relocation runtime stop failed.');
@@ -873,7 +874,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       () => {
         if (this.sourceActorJoinProfiles.get(relocationId) === profile) {
           this.sourceActorJoinProfiles.delete(relocationId);
-          this.terminalActorJoinSourceLeaves.remember(relocationId, profile.state.actorId);
         }
       }
     ));
@@ -1099,11 +1099,23 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (record.parts.length === 0) return false;
     const payload = record.parts[0]!.data();
     const command = serviceRelocationControlCommand(payload);
-    if (command === undefined) {
-      if (record.kind !== ReceiveKind.NodeSend || record.parts.length !== 1) return false;
-      const sourceLeave = decodeRemoteActorSourceLeaveTerminal(payload);
-      if (sourceLeave === undefined) return false;
-      return this.acceptActorJoinSourceLeave(sourceLeave);
+    if (command === undefined) return false;
+    if (command === M6bServiceWireCommand.actorLeft) {
+      if (
+        record.domain !== ReadyDomain.Infrastructure ||
+        record.kind !== ReceiveKind.NodeSend ||
+        record.parts.length !== 1 ||
+        record.sourceNodeRid === null ||
+        record.sourceNodeGeneration === undefined ||
+        record.sourceNodeGeneration === 0n
+      )
+        return false;
+      return this.acceptActorJoinSourceLeave(
+        meshName,
+        record.sourceNodeRid,
+        record.sourceNodeGeneration,
+        decodeActorLeftCommand([payload], {})
+      );
     }
     return this.handleControl(meshName, record, payload, command, signal);
   }
@@ -1125,12 +1137,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       return true;
     }
     if (record.parts.length !== 1) return false;
-    if (record.kind === ReceiveKind.NodeSend) {
-      const sourceLeave = decodeRemoteActorSourceLeaveTerminal(payload);
-      if (sourceLeave !== undefined) {
-        return this.acceptActorJoinSourceLeave(sourceLeave);
-      }
-    }
     if (command === M6bServiceWireCommand.sessionRelocationSealed) {
       this.acceptSessionRelocationResponse(
         decodeSessionRelocationSealed(payload),
@@ -2276,6 +2282,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         { actorId: state.actorId },
         this.options.diagnosticLease?.()
       );
+      const profile = this.sourceActorJoinProfiles.get(aggregateId);
+      if (profile !== undefined) {
+        profile.sourceMembership = previousActorMembership(authority);
+        profile.sourceAuthorityOwnerGeneration = authority.authorityOwnerGeneration;
+      }
       await this.runCoordinator(
         meshName,
         target,
@@ -4177,6 +4188,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         await this.finalizeActorJoinProfiles(
           meshName,
           stage,
+          authority,
           signal,
           beforeJoinCompletion ? () => (normalization ??= normalizePublication()) : undefined
         );
@@ -4292,11 +4304,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   async finalizeActorJoinProfiles(
     meshName: string,
     stage: LocalStage,
+    authority: ZLinkAuthoritySnapshot,
     signal?: AbortSignal,
     beforeJoinCompletion?: () => Promise<void>
   ): Promise<void> {
     const manager = this.options.spotManager();
     if (manager === undefined) return;
+    const { prepared } = stage.offer.reservation;
+    const previousMembership =
+      'actor' in prepared ? previousActorMembership(prepared.actor.expected) : undefined;
     const joinAdmissionId = actorJoinAdmissionIdentity(stage.staging.envelope);
     for (const hidden of stage.staging.hidden.values()) {
       if (hidden.actor === undefined) continue;
@@ -4312,13 +4328,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         joinAdmissionId,
         hidden.actor,
         toFrameworkActorRef(nativeRef, meshName),
-        (sourceNodeRid) =>
-          this.submitActorJoinSourceLeave(
-            meshName,
-            sourceNodeRid,
-            stage.staging.envelope.aggregateId,
-            hidden.actor!.context.actorId
-          ),
+        (sourceNodeRid) => {
+          if (previousMembership === undefined) {
+            this.diagnostic('warn', '[zlink.runtime.relocation.source_leave_membership_missing]', {
+              detail: { actorId: nativeRef.actorId }
+            });
+            return Promise.resolve();
+          }
+          return this.submitActorJoinSourceLeave(meshName, sourceNodeRid, {
+            command: 'actorLeft',
+            flags: 0,
+            actor: { actorId: nativeRef.actorId, objectGeneration: nativeRef.generation },
+            previousMembership,
+            currentAuthorityOwnerGeneration: authority.authorityOwnerGeneration
+          });
+        },
         signal,
         beforeJoinCompletion
       );
@@ -4328,21 +4352,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   async submitActorJoinSourceLeave(
     meshName: string,
     sourceNodeRid: RoutingId,
-    relocationId: string,
-    actorId: string
+    leave: ActorLeftCommand
   ): Promise<void> {
+    const { actorId } = leave.actor;
     try {
-      const submitted = await this.requireMeshNode(meshName).sendToNode(
-        sourceNodeRid,
-        Buffer.from(
-          JSON.stringify({
-            packetName: ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL,
-            transferId: relocationId,
-            actorId,
-            succeeded: true
-          })
-        )
-      );
+      const [frame] = encodeActorLeftCommand(leave, {});
+      const submitted = await this.sendInfrastructureControl(meshName, sourceNodeRid, frame!);
       if (submitted !== SubmitResult.Ok) {
         this.diagnostic('warn', '[zlink.runtime.relocation.source_leave_submit_failed]', {
           detail: { actorId, submitted }
@@ -4356,27 +4371,32 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
   }
 
-  acceptActorJoinSourceLeave(input: {
-    readonly transferId: string;
-    readonly actorId: string;
-    readonly succeeded: boolean;
-  }): boolean {
-    const profile = this.sourceActorJoinProfiles.get(input.transferId);
-    if (profile === undefined) {
-      const terminalActorId = this.terminalActorJoinSourceLeaves.get(input.transferId);
-      if (terminalActorId === undefined) return false;
-      if (terminalActorId !== input.actorId || !input.succeeded) {
-        throw new Error(
-          `Actor Join relocation '${input.transferId}' source leave identity changed.`
-        );
+  acceptActorJoinSourceLeave(
+    meshName: string,
+    sender: RoutingId,
+    senderGeneration: bigint,
+    leave: ActorLeftCommand
+  ): boolean {
+    for (const [relocationId, profile] of this.sourceActorJoinProfiles) {
+      const previous = profile.sourceMembership?.spot;
+      if (
+        profile.state.meshName === meshName &&
+        profile.sourceActorRef.actorId === leave.actor.actorId &&
+        profile.sourceActorRef.generation === leave.actor.objectGeneration &&
+        routingIdsEqual(profile.targetNodeRid, sender) &&
+        profile.targetNodeGeneration === senderGeneration &&
+        previous?.spotId === leave.previousMembership.spot.spotId &&
+        previous.objectGeneration === leave.previousMembership.spot.objectGeneration &&
+        profile.sourceAuthorityOwnerGeneration !== undefined &&
+        profile.sourceAuthorityOwnerGeneration + 1n === leave.currentAuthorityOwnerGeneration
+      ) {
+        void this.retireActorJoinSource(relocationId, profile);
+        return true;
       }
-      this.terminalActorJoinSourceLeaves.touch(input.transferId);
-      return true;
     }
-    if (profile.state.actorId !== input.actorId || !input.succeeded) {
-      throw new Error(`Actor Join relocation '${input.transferId}' source leave identity changed.`);
-    }
-    void this.retireActorJoinSource(input.transferId, profile);
+    this.diagnostic('warn', '[zlink.runtime.relocation.source_leave_unmatched]', {
+      detail: { meshName, actorId: leave.actor.actorId, sender, senderGeneration }
+    });
     return true;
   }
 
@@ -6896,6 +6916,18 @@ function canonicalizeCapturedHandoffBacklog(
           }
     )
   };
+}
+
+function previousActorMembership(
+  authority: ZLinkAuthoritySnapshot
+): ActorLeftCommand['previousMembership'] | undefined {
+  const source = decodeRelocatingActorAuthorityIdentity(
+    authority.payload,
+    authority.objectGeneration
+  );
+  if (source === undefined || source.spotId === '' || source.spotGeneration === 0n)
+    return undefined;
+  return { spot: { spotId: source.spotId, objectGeneration: source.spotGeneration } };
 }
 
 function appendCanonicalActorJoinRecovery(

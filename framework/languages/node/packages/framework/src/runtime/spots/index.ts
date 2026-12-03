@@ -3055,11 +3055,14 @@ export class DefaultZLinkSpotManager {
         }
       });
     }
-    const sourceLeave = submitSourceLeave(admission.admission.actorRef.nodeRid);
-    this.options.detachedTaskRunner.runDetached(
-      `actor Join source leave ${actorId}`,
-      () => sourceLeave
-    );
+    try {
+      await submitSourceLeave(admission.admission.actorRef.nodeRid);
+    } catch (error) {
+      this.options.closeErrorSink?.reportRuntimeTaskException(
+        `actor Join source leave ${actorId}`,
+        error
+      );
+    }
     await beforeJoinCompletion?.();
     if (outcome.deferredJoinCompletion !== undefined) {
       await this.options.actorTransferRuntime?.deliverDeferredJoinCompletion(
