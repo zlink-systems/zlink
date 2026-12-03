@@ -78,6 +78,8 @@ bindings 성능 개선 계획 문서는 실행 규칙과 완료 기준을 정의
 handshake 의미를 바꿔야 할 때는 C perf를 먼저 수정하고, 그 변경을 본 정책과
 suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
 
+측정 구간의 송수신·poll·completion·drain에서는 기본 설정 동기 로그·console 출력을 하지 않는다. 진단은 측정 뒤 모아 출력하거나 비동기 로거를 쓴다. 프로세스 간 phase 신호(`PHASE_*` 등)는 로그와 분리된 프로토콜로 다룬다.
+
 ### PUBSUB multi latency
 
 - active 이후 수신 큐를 비운 뒤 paced latency를 시작한다. drain 완료 조건과 멈춤 방지 상한은

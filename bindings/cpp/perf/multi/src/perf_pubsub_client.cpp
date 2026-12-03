@@ -19,6 +19,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -324,6 +325,14 @@ class pubsub_client_bench_t
         uint64_t epoch = 0;
         uint64_t catch_up_at = 0;
         uint64_t next_progress_ns = 0;
+        std::vector<std::string> catch_up_diagnostics;
+        const auto flush_catch_up_diagnostics = [&] () {
+            for (const std::string &line : catch_up_diagnostics)
+                std::cout << line << '\n';
+            if (!catch_up_diagnostics.empty ())
+                std::cout.flush ();
+            catch_up_diagnostics.clear ();
+        };
         const uint64_t duration_ns =
           static_cast<uint64_t> (_settings.latency_duration_seconds) * 1000000000ULL;
         const uint64_t outer_deadline =
@@ -361,8 +370,10 @@ class pubsub_client_bench_t
                     perf_metric::header_t header = {};
                     const pubsub_recv_result_t rc =
                       recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
-                    if (rc == pubsub_recv_error)
+                    if (rc == pubsub_recv_error) {
+                        flush_catch_up_diagnostics ();
                         return false;
+                    }
                     if (rc == pubsub_recv_empty)
                         break;
                     const auto received_at = static_cast<uint64_t> (perf_metric::now_ns ());
@@ -398,23 +409,26 @@ class pubsub_client_bench_t
                 if (now >= next_progress_ns) {
                     const uint64_t in_flight = tracker.in_flight ();
                     _inflight_floor = std::min (_inflight_floor, in_flight);
-                    std::cout << "PUBSUB_CATCHUP_PROGRESS," << _msg_size << ','
-                              << (now - epoch) / 1e9 << ',' << in_flight << ','
-                              << tracker.min_received () << ',' << scheduled << ',' << target_rate
-                              << std::endl;
+                    std::ostringstream line;
+                    line << "PUBSUB_CATCHUP_PROGRESS," << _msg_size << ',' << (now - epoch) / 1e9
+                         << ',' << in_flight << ',' << tracker.min_received () << ',' << scheduled
+                         << ',' << target_rate;
+                    catch_up_diagnostics.push_back (line.str ());
                     next_progress_ns = now + 1000000000ULL;
                 }
 
                 if (caught_up) {
                     catch_up_at = now;
                     std::cout << "PHASE_CATCHUP," << _msg_size << std::endl;
-                    std::cout << "PUBSUB_CATCHUP_DIAG," << _msg_size << ',' << (now - epoch) / 1e9
-                              << ',' << tracker.in_flight_at_catch_up ()
-                              << ",window_start_in_flight," << tracker.window_start_in_flight ()
-                              << std::endl;
+                    std::ostringstream line;
+                    line << "PUBSUB_CATCHUP_DIAG," << _msg_size << ',' << (now - epoch) / 1e9
+                         << ',' << tracker.in_flight_at_catch_up ()
+                         << ",window_start_in_flight," << tracker.window_start_in_flight ();
+                    catch_up_diagnostics.push_back (line.str ());
                 }
             }
         }
+        flush_catch_up_diagnostics ();
         *received_out = *std::min_element (latency_received.begin (), latency_received.end ());
         _result.latency = latency.snapshot ();
         _latency_reference = reference.snapshot ();

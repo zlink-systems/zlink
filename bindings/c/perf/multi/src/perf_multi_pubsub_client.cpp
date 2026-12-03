@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -172,6 +173,14 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     uint64_t next_catch_up_progress_ns = 0;
     double paced_target_rate = 0.0;
     uint64_t inflight_floor = std::numeric_limits<uint64_t>::max ();
+    std::vector<std::string> catch_up_diagnostics;
+    const auto flush_catch_up_diagnostics = [&] () {
+        for (const std::string &line : catch_up_diagnostics)
+            std::cout << line << '\n';
+        if (!catch_up_diagnostics.empty ())
+            std::cout.flush ();
+        catch_up_diagnostics.clear ();
+    };
     const auto smallest_received = [&] (const std::map<void *, uint64_t> &counts) {
         uint64_t count = std::numeric_limits<uint64_t>::max ();
         for (const auto &entry : counts)
@@ -277,17 +286,20 @@ bool run_recv_duration (const std::vector<void *> &sockets,
                 if (now_ns >= next_catch_up_progress_ns) {
                     const uint64_t in_flight = catch_up->in_flight ();
                     inflight_floor = std::min (inflight_floor, in_flight);
-                    std::cout << "PUBSUB_CATCHUP_PROGRESS," << msg_size << ',' << elapsed << ','
-                              << in_flight << ',' << catch_up->min_received () << ',' << scheduled
-                              << ',' << paced_target_rate << std::endl;
+                    std::ostringstream line;
+                    line << "PUBSUB_CATCHUP_PROGRESS," << msg_size << ',' << elapsed << ','
+                         << in_flight << ',' << catch_up->min_received () << ',' << scheduled
+                         << ',' << paced_target_rate;
+                    catch_up_diagnostics.push_back (line.str ());
                     next_catch_up_progress_ns = now_ns + 1000000000ULL;
                 }
                 if (caught_up) {
                     std::cout << "PHASE_CATCHUP," << msg_size << std::endl;
-                    std::cout << "PUBSUB_CATCHUP_DIAG," << msg_size << ','
-                              << elapsed << ',' << catch_up->in_flight_at_catch_up ()
-                              << ",window_start_in_flight," << catch_up->window_start_in_flight ()
-                              << std::endl;
+                    std::ostringstream line;
+                    line << "PUBSUB_CATCHUP_DIAG," << msg_size << ',' << elapsed << ','
+                         << catch_up->in_flight_at_catch_up () << ",window_start_in_flight,"
+                         << catch_up->window_start_in_flight ();
+                    catch_up_diagnostics.push_back (line.str ());
                 }
             }
         }
@@ -305,6 +317,7 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     catch_up = &tracker;
     const auto paced_result =
       receive_phase (perf_multi_metric::phase_latency, 2.0 * settings.latency_duration_seconds);
+    flush_catch_up_diagnostics ();
     if (paced_result == drain_result_t::failed)
         return false;
     *invalid_reason_out = paced_result == drain_result_t::capped
