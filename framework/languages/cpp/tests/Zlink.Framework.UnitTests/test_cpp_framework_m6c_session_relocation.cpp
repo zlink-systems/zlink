@@ -71,8 +71,8 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     source.configure_relocation_runtime (authority, roots, aggregates);
     // Keep the confirmed seal alive past the coordinator's wait for the second reply.
     const auto seal_wait = 1s;
-    source.configure_spot_route_fence_resolver (
-      {}, detail::default_owner_lease_fencing_margin, seal_wait);
+    source.configure_spot_route_fence_resolver ({}, detail::default_owner_lease_fencing_margin,
+                                                seal_wait);
     std::atomic<unsigned> session_controls{0};
     session_owner.configure_session_route_owner ([&] {
         ++session_controls;
@@ -351,29 +351,29 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     std::atomic<unsigned> seal_submissions{0};
     std::chrono::steady_clock::time_point seal_received;
     std::chrono::steady_clock::time_point relocation_finished;
-    session_owner.configure_session_route_owner ([&] ()
-      -> std::optional<framework::location_owner_token_t> {
-        if (lose_first_seal && seal_submissions.fetch_add (1) == 0) {
-            seal_received = std::chrono::steady_clock::now ();
-            return std::nullopt;
-        }
-        const auto inventory =
-          target.native_node ().objects ().inventory_async ().result ().value ();
-        const auto active =
-          std::find_if (inventory.begin (), inventory.end (), [] (const auto &item) {
-              return item.owner.key == "production-remote-actor";
-          });
-        if (active != inventory.end ()) {
-            route_owner_observed_target_ready.store (active->state == object_state_t::ready,
-                                                     std::memory_order_release);
-            if (command44_order) {
-                ++route_commits_before_lifecycle;
-                if (active->state != object_state_t::ready)
-                    command44_observed_open_dispatch.store (false, std::memory_order_release);
-            }
-        }
-        return std::optional<framework::location_owner_token_t>{{"session-owner", 17}};
-    });
+    session_owner.configure_session_route_owner (
+      [&] () -> std::optional<framework::location_owner_token_t> {
+          if (lose_first_seal && seal_submissions.fetch_add (1) == 0) {
+              seal_received = std::chrono::steady_clock::now ();
+              return std::nullopt;
+          }
+          const auto inventory =
+            target.native_node ().objects ().inventory_async ().result ().value ();
+          const auto active =
+            std::find_if (inventory.begin (), inventory.end (), [] (const auto &item) {
+                return item.owner.key == "production-remote-actor";
+            });
+          if (active != inventory.end ()) {
+              route_owner_observed_target_ready.store (active->state == object_state_t::ready,
+                                                       std::memory_order_release);
+              if (command44_order) {
+                  ++route_commits_before_lifecycle;
+                  if (active->state != object_state_t::ready)
+                      command44_observed_open_dispatch.store (false, std::memory_order_release);
+              }
+          }
+          return std::optional<framework::location_owner_token_t>{{"session-owner", 17}};
+      });
     if (missing_target_session_peer) {
         session_owner.configure_bound_session_operations (
           {.bind =
@@ -784,8 +784,9 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                              >= detail::default_session_relocation_seal_timeout - 200ms,
                       "unanswered command 42 must fail at the seal wait deadline");
         test.require (source_relocation_gate == relocation_gate_snapshot_t{}
-                        && source.native_node ().objects ().find (
-                             object_kind_t::actor, "production-remote-actor") == bound_source_object
+                        && source.native_node ().objects ().find (object_kind_t::actor,
+                                                                  "production-remote-actor")
+                             == bound_source_object
                         && late_routes.load () == 0,
                       "the source must retain the Actor and the unconfirmed seal receives no 44");
         source.stop ();

@@ -995,7 +995,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             (void) leave.released->task ().result_for (join_timeout);
             (void) actor_cutover_probe_t::source_leave_started->task ().result_for (
               std::max (0ms, std::chrono::ceil<std::chrono::milliseconds> (
-                              observation_deadline - std::chrono::steady_clock::now ())));
+                               observation_deadline - std::chrono::steady_clock::now ())));
         }
         const bool leave_released = leave.released && leave.released->task ().await_ready ();
         const auto active = source.active_application_callbacks ();
