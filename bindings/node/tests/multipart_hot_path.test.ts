@@ -31,6 +31,7 @@ for (const count of [2, 17]) {
         assert.ok(poller.wait(events, 1000) > 0);
       }
       assert.equal(received.parts.length, count);
+      assert.equal(received.routingId?.toString(), 'multipart-relay');
       let reply = received.reply();
       for (let index = 0; index < count; ++index) {
         const part = received.parts[index];

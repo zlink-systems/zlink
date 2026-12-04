@@ -23,6 +23,7 @@ test('multipart receive reuse preserves captured reply routes and collection ide
       const parts = received.parts;
       assert.ok(Object.isFrozen(parts));
       assert.equal(parts.length, 2);
+      assert.equal(received.routingId?.toString(), `peer-${index}`);
       saved.push({ parts, route: received.routingId, token: received.replyToken,
         reply: received.reply().message(`reply-${index}`), view: parts[0].data() });
     }
