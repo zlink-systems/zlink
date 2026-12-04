@@ -45,12 +45,12 @@ public final class ZLinkSessionRelocationPeerClient {
                         deadline)
                 .thenApply(codec::decodeSessionRelocationSealed)
                 .thenApply(
-                        sealed -> {
-                            if (!sealed.echoes(command)) {
+                        sealedAck -> {
+                            if (!sealedAck.echoes(command)) {
                                 throw new ZLinkConfigurationException(
                                         "command 43 differs from command 42");
                             }
-                            return sealed;
+                            return sealedAck;
                         });
     }
 }

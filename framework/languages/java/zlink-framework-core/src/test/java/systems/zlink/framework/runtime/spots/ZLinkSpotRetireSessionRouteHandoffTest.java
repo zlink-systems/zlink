@@ -19,9 +19,9 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
-import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
@@ -63,9 +63,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -134,21 +134,33 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                             .read(ZLinkAuthorityKeyCodec.spot(SPOT_ID), NEVER)
                                             .thenCompose(
                                                     value -> {
-                                                        var snapshot = assertInstanceOf(
-                                                                ZLinkAuthoritySnapshot.class, value);
+                                                        var snapshot =
+                                                                assertInstanceOf(
+                                                                        ZLinkAuthoritySnapshot
+                                                                                .class,
+                                                                        value);
                                                         assertTrue(snapshot.relocation().aborted());
                                                         return spotRuntime
                                                                 .spotLifecycle()
                                                                 .spotActivationFor(SPOT_ID)
-                                                                .context.serials.spotQueue
+                                                                .context
+                                                                .serials
+                                                                .spotQueue
                                                                 .relocationPreparationSeal();
                                                     })
-                                            .thenAccept(seal -> assertTrue(
-                                                    seal.isEmpty(), "source capture is restored"))
-                                            .whenComplete((ignored, failure) -> {
-                                                if (failure == null) restoreObserved.complete(null);
-                                                else restoreObserved.completeExceptionally(failure);
-                                            })
+                                            .thenAccept(
+                                                    seal ->
+                                                            assertTrue(
+                                                                    seal.isEmpty(),
+                                                                    "source capture is restored"))
+                                            .whenComplete(
+                                                    (ignored, failure) -> {
+                                                        if (failure == null)
+                                                            restoreObserved.complete(null);
+                                                        else
+                                                            restoreObserved.completeExceptionally(
+                                                                    failure);
+                                                    })
                             : () -> CompletableFuture.completedFuture(null);
             var peer =
                     peer(
@@ -237,7 +249,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .toCompletableFuture();
                 if (dropSecondSeal) {
                     var failure =
-                            preparation.handle(
+                            preparation
+                                    .handle(
                                             (prepared, error) -> {
                                                 source.set(prepared);
                                                 return error;
@@ -255,9 +268,11 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                     assertEquals(1, seals.size());
                     assertEquals(1, routes.size());
                     var route = routes.getFirst().command();
-                    assertEquals(ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
+                    assertEquals(
+                            ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
                             route.action());
-                    assertEquals(seals.getFirst().actor().actor().actorId(), route.actor().actorId());
+                    assertEquals(
+                            seals.getFirst().actor().actor().actorId(), route.actor().actorId());
                     assertEquals(seals.getFirst().relocation(), route.relocation());
                     restoreObserved.get(5, TimeUnit.SECONDS);
                     return;
@@ -699,7 +714,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                         return CompletableFuture.supplyAsync(
                                                 () -> {
                                                     throw new ZLinkFrameworkException(
-                                                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                            ZLinkFrameworkErrorKind
+                                                                    .DEADLINE_EXCEEDED,
                                                             "Command 42 was lost");
                                                 },
                                                 CompletableFuture.delayedExecutor(
@@ -728,11 +744,17 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                         wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
                                 routes.add(new SubmittedRoute((RoutingId) arguments[0], route));
                                 if (sessionHost != null) {
-                                    return beforeAbort.get().thenCompose(
-                                            ignored -> sessionHost
-                                                    .sessionActors(
-                                                            "gateway", route.session().sessionRid())
-                                                    .applyRelocationRouteCommand(route));
+                                    return beforeAbort
+                                            .get()
+                                            .thenCompose(
+                                                    ignored ->
+                                                            sessionHost
+                                                                    .sessionActors(
+                                                                            "gateway",
+                                                                            route.session()
+                                                                                    .sessionRid())
+                                                                    .applyRelocationRouteCommand(
+                                                                            route));
                                 }
                                 return CompletableFuture.completedFuture(null);
                             }

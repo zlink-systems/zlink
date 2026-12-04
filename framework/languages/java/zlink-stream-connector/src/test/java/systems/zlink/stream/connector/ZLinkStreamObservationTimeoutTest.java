@@ -23,8 +23,10 @@ import java.util.concurrent.TimeUnit;
 final class ZLinkStreamObservationTimeoutTest {
     private static final ZLinkStreamConnectorOptions OPTIONS =
             new ZLinkStreamConnectorOptions(
-                    URI.create("tcp://127.0.0.1:1"), ZLinkStreamDispatchMode.MANUAL,
-                    Duration.ofSeconds(5), 1024);
+                    URI.create("tcp://127.0.0.1:1"),
+                    ZLinkStreamDispatchMode.MANUAL,
+                    Duration.ofSeconds(5),
+                    1024);
     private static final Duration TIMEOUT = Duration.ofMillis(150);
     private static final Duration TOLERANCE = Duration.ofMillis(750);
 
@@ -71,15 +73,18 @@ final class ZLinkStreamObservationTimeoutTest {
                 if (observation == Observation.NONE) {
                     assertNull(result.get(remaining, TimeUnit.NANOSECONDS));
                 } else {
-                    var error = assertThrows(
-                            ExecutionException.class,
-                            () -> result.get(remaining, TimeUnit.NANOSECONDS));
+                    var error =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> result.get(remaining, TimeUnit.NANOSECONDS));
                     assertEquals(
                             ZLinkStreamErrorCode.VALIDATION_FAILED,
-                            assertInstanceOf(ZLinkStreamException.class, error.getCause()).errorCode());
+                            assertInstanceOf(ZLinkStreamException.class, error.getCause())
+                                    .errorCode());
                 }
                 long elapsed = System.nanoTime() - start;
-                assertTrue(elapsed >= TIMEOUT.minusMillis(20).toNanos(), "Completed before deadline");
+                assertTrue(
+                        elapsed >= TIMEOUT.minusMillis(20).toNanos(), "Completed before deadline");
                 assertTrue(elapsed <= upperBound, "Completed after deadline tolerance");
             } finally {
                 result.cancel(false);
@@ -103,11 +108,14 @@ final class ZLinkStreamObservationTimeoutTest {
                 Proxy.newProxyInstance(
                         ZLinkStreamConnector.class.getClassLoader(),
                         new Class<?>[] {ZLinkStreamConnector.class},
-                        (proxy, method, arguments) -> switch (method.getName()) {
-                            case "options" -> OPTIONS;
-                            case "on" -> (AutoCloseable) () -> {};
-                            default -> InvocationHandler.invokeDefault(proxy, method, arguments);
-                        });
+                        (proxy, method, arguments) ->
+                                switch (method.getName()) {
+                                    case "options" -> OPTIONS;
+                                    case "on" -> (AutoCloseable) () -> {};
+                                    default ->
+                                            InvocationHandler.invokeDefault(
+                                                    proxy, method, arguments);
+                                });
     }
 
     private enum Observation {
@@ -119,7 +127,8 @@ final class ZLinkStreamObservationTimeoutTest {
             return switch (this) {
                 case WAIT -> connector.waitFor("Push").timeout(TIMEOUT).submit();
                 case SEQUENCE ->
-                        connector.waitForSequence("Push")
+                        connector
+                                .waitForSequence("Push")
                                 .expect(message -> true)
                                 .timeout(TIMEOUT)
                                 .submit();
