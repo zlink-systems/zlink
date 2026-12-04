@@ -169,7 +169,8 @@ binding의 공개 request terminal이 admission 결과를 직접 돌려주지 �
   진행시킬 때. worker의 loop를 한 턴 넘기는 것은 그 thread가 자기 completion을
   진행시키는 유일한 수단이므로 여기서 말하는 "다른 thread의 event loop"가 아니다.
 - Rust `Future` — 러너가 직접 poll하거나 러너가 소유한 단일 thread executor일 때
-- Python `asyncio` — 전용 worker thread가 자체 event loop를 만들고 실행할 때. 공유 loop나 다른 thread의 loop는 금지한다.
+- Python `asyncio` — REQREP requester worker thread에서 자체 event loop를 생성하고
+  실행한다. 공유 event loop와 다른 thread에서의 continuation에는 위 제한을 적용한다.
 
 판정 기준은 하나다. **측정 구간에서 그 역할의 진행을 실제로 밀고 있는 것이 러너가 만든
 전용 OS thread인가.** 그렇다면 통과하고, 런타임이 관리하는 다른 주체라면 위반이다.
@@ -640,8 +641,8 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | C perf 엔진 외 구현이 percentile 계산에 보관할 최대 sample 수 | 1,000,000 |
 | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | PUBSUB의 `ZLINK_XPUB_NODROP` 기본값 | (바이너리별) |
 
-- C perf 엔진 외 구현의 percentile sample이 없을 때의 보고 값과 보간식은
-  [PERF_POLICY.md § 1.1](PERF_POLICY.md)의 공통 규칙을 따른다. C 기준은 전체 메시지를 histogram에 기록한다.
+- percentile 산식과 Python의 표본 입력별 동작은
+  [PERF_POLICY.md § 1.1](PERF_POLICY.md#11-공통-원칙)을 참조한다.
 - backpressure 검증은 `core/tests/integration`로 분리한다. one-way 통합 범위는
   `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`, `PUBSUB` 이며, `STREAM`, echo,
   `PAIR` 은 제외한다.
