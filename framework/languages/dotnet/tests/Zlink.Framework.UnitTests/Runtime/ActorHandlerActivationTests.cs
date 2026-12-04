@@ -311,8 +311,8 @@ public sealed class ActorHandlerActivationTests : IAsyncLifetime
         var reset = registry.ResetGenerationAsync(deadline.Token).AsTask();
         Assert.Throws<InvalidOperationException>(() => firstState.HandlerInstances);
         Assert.Throws<InvalidOperationException>(() => secondState.HandlerInstances);
-        Assert.Throws<ZLinkFrameworkException>(firstState.EnsureContextValid);
-        Assert.Throws<ZLinkFrameworkException>(secondState.EnsureContextValid);
+        Assert.True(firstState.ContextInvalidated);
+        Assert.True(secondState.ContextInvalidated);
 
         deadline.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reset);

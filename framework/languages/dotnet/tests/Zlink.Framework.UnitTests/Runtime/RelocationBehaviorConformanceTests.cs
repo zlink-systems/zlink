@@ -3400,12 +3400,13 @@ public sealed partial class RelocationBehaviorConformanceTests
                 var retired = source.Runtime.GetOrCreateActorState(actorId);
                 await WaitUntilAsync(() => retired.Actor is null && retired.Context is null);
                 Assert.Throws<InvalidOperationException>(() => retired.HandlerInstances);
-                trace.ObserveSourceLeave = actor =>
+                trace.ObserveSourceLeave = (actor, _) =>
                 {
                     Assert.Null(retired.Actor);
                     Assert.Null(retired.Context);
                     Assert.Equal(actorId, actor.ActorId);
                     Assert.Equal(actorId, actor.Context.ActorId);
+                    return ValueTask.CompletedTask;
                 };
                 Assert.DoesNotContain("publicJoinCompleted", trace.Events);
             };
@@ -4078,7 +4079,7 @@ internal sealed class RelocationBehaviorTrace
     internal TaskCompletionSource ReleaseJoinHandler { get; } = Signal();
     internal TaskCompletionSource ReleaseTargetLifecycle { get; } = Signal();
     internal TaskCompletionSource ReleaseSourceLeave { get; } = Signal();
-    internal Action<BehaviorActor>? ObserveSourceLeave { get; set; }
+    internal Func<BehaviorActor, CancellationToken, ValueTask>? ObserveSourceLeave { get; set; }
     internal TaskCompletionSource ReleaseSealStageWork { get; } = Signal();
     private TaskCompletionSource TargetAuthorityObserved { get; } = Signal();
     private TaskCompletionSource TargetAuthorityMutationObserved { get; } = Signal();
@@ -4878,7 +4879,8 @@ internal sealed class BehaviorEntrySpot(
     )
     {
         Assert.Equal("source", node.Name);
-        trace.ObserveSourceLeave?.Invoke(actor);
+        if (trace.ObserveSourceLeave is { } observe)
+            await observe(actor, cancellationToken);
         trace.Record("sourceMembershipLeaveStarted");
         await trace.ReleaseSourceLeave.Task.WaitAsync(cancellationToken);
     }
