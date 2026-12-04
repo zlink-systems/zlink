@@ -198,7 +198,18 @@ func (s *connectionSocket) getPubBytesOption(option C.zlink_pub_option_t, capHin
 	size := C.size_t(len(buf))
 	nativeResult3, nativeErr3 := C.zlink_get_pub_option(s.raw(), option, unsafe.Pointer(&buf[0]), &size)
 	if err := configErrorFromCall(nativeResult3, nativeErr3); err != nil {
-		return nil, err
+		// Variable-length byte options report their required size even when the
+		// initial buffer is too small. Retry only when that size is larger than
+		// the first buffer and within the supported 64 KiB bound.
+		if size <= C.size_t(len(buf)) || size > C.size_t(64<<10) {
+			return nil, err
+		}
+		buf = make([]byte, int(size))
+		size = C.size_t(len(buf))
+		nativeResult3, nativeErr3 = C.zlink_get_pub_option(s.raw(), option, unsafe.Pointer(&buf[0]), &size)
+		if retryErr := configErrorFromCall(nativeResult3, nativeErr3); retryErr != nil {
+			return nil, retryErr
+		}
 	}
 	return buf[:int(size)], nil
 }
