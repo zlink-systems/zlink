@@ -171,7 +171,7 @@ class Job:
         self.outcomes = {}
         self.context = {
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
-            "inputs.single_worker": "false",
+            "inputs.single_worker": "false", "runner.temp": str(temp),
             "github.event_name == 'schedule' || inputs.single_worker": "false",
             "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",

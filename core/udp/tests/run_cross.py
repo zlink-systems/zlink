@@ -11,7 +11,12 @@ import tempfile
 
 
 def run(command, timeout=120):
-    return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout)
+    try:
+        return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"command failed ({error.returncode}): {command}\nstdout:\n{error.stdout}\nstderr:\n{error.stderr}") from None
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"command timed out after {timeout}s: {command}\nstdout:\n{error.stdout}\nstderr:\n{error.stderr}") from None
 
 
 def cross_crypto(openssl_probe, sodium_probe):
@@ -98,18 +103,19 @@ def main():
         temp_source = pathlib.Path(temp_source)
         mutated_source = temp_source / "source"
         shutil.copytree(source, mutated_source, ignore=shutil.ignore_patterns("build", "build-*", "cross", "CMakeFiles", "CMakeCache.txt"))
-        netcode = mutated_source / "external/yojimbo/netcode/netcode.c"
+        external_source = source.parent / "prototype/udp/external"
+        mutated_external = temp_source / "external"
+        shutil.copytree(external_source, mutated_external)
+        netcode = mutated_external / "yojimbo/netcode/netcode.c"
         contents = netcode.read_text()
         original = "if ( packet_connect_token_expire_timestamp <= current_timestamp )"
         assert contents.count(original) == 1
         netcode.write_text(contents.replace(original, "if ( 0 && packet_connect_token_expire_timestamp <= current_timestamp )"))
-        cmake_file = mutated_source / "CMakeLists.txt"
-        cmake_file.write_text(cmake_file.read_text().replace(
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/external/boost",
-            str(pathlib.Path(source).parents[1] / "external/boost")))
         expiry_build = temp_source / "build"
         run(["cmake", "-S", str(mutated_source), "-B", str(expiry_build),
              "-DZLINK_UDP_CRYPTO=openssl", "-DZLINK_UDP_CROSS_CHILD=ON", "-DCMAKE_BUILD_TYPE=Release",
+             f"-DZLINK_UDP_EXTERNAL_DIR={mutated_external}",
+             f"-DZLINK_UDP_BOOST_DIR={pathlib.Path(source).parents[0] / 'external/boost'}",
              *cmake_options])
         run(["cmake", "--build", str(expiry_build), "--target", "zlink_udp_server", "udp_token_issuer", "-j3"])
         result = run([sys.executable, str(source / "tests" / "test_expired_request.py"),

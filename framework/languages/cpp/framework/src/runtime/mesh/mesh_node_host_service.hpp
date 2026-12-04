@@ -65,7 +65,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void stop () noexcept override;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes () const;
     actor_manager_t actor_manager ();
-    task_t<mesh_node_descriptor_t> select_actor_entry_spot (actor_ref_t actor);
+    task_t<mesh_node_descriptor_t>
+    select_actor_entry_spot (actor_ref_t actor, std::chrono::steady_clock::time_point deadline);
     task_t<zlink::submit_result_t>
     submit_local_node_send (std::shared_ptr<detail::mesh_node_runtime_t> node,
                             std::vector<zlink::message_t> parts);
