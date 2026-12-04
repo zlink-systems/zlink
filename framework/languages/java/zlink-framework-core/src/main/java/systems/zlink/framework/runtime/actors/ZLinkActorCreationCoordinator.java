@@ -24,11 +24,13 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -238,23 +240,21 @@ public final class ZLinkActorCreationCoordinator
             long deadline,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             CompletableFuture<?> terminal) {
-        return selectTarget(actorType, excludedTargets, true, terminal)
+        return selectTarget(actorType, excludedTargets, terminal)
                 .thenCompose(
                         target ->
-                                resolveEntrySpot(target)
-                                        .thenCompose(
-                                                entry ->
-                                                        reserveAndSubmit(
-                                                                operation,
-                                                                actorId,
-                                                                actorType,
-                                                                requestEnvelope,
-                                                                getOrCreate,
-                                                                deadline,
-                                                                target,
-                                                                entry,
-                                                                excludedTargets,
-                                                                terminal)));
+                                reserveAndSubmit(
+                                        operation,
+                                        actorId,
+                                        actorType,
+                                        requestEnvelope,
+                                        getOrCreate,
+                                        deadline,
+                                        target,
+                                        resolveEntrySpot(
+                                                target, ZLinkFrameworkErrorKind.UNAVAILABLE),
+                                        excludedTargets,
+                                        terminal));
     }
 
     private CompletionStage<ZLinkActorCreateResult> reserveAndSubmit(
@@ -943,13 +943,11 @@ public final class ZLinkActorCreationCoordinator
     CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
             String actorType,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            boolean newActor,
             CompletableFuture<?> terminal) {
         return locationResolvers.selectPlacement(
                 meshName,
                 ZLinkPlacementObjectKind.ACTOR,
                 actorType,
-                newActor,
                 node,
                 excludedTargets,
                 terminal);
@@ -966,63 +964,29 @@ public final class ZLinkActorCreationCoordinator
         var caller =
                 ZLinkServiceOperationRegistry.<ZLinkActorRuntime.EntrySpotTarget>prepareOperation(
                         ZLinkServiceOperationIds.next());
-        // Entry Spot join resolves a route for an existing Actor; it is not logical creation.
         return operations.submit(
                 caller,
                 timeout,
                 () ->
-                        locationResolvers
-                                .listPeers(ZLinkAutoConnectType.ROUTE_MESH, meshName, null)
-                                .thenCompose(
-                                        ignored ->
-                                                selectTarget(
-                                                        actorType,
-                                                        Set.of(),
-                                                        false,
-                                                        caller.completion()))
-                                .thenCompose(
-                                        target ->
-                                                target.entrySpotId()
-                                                        .<CompletionStage<
-                                                                        ZLinkActorRuntime
-                                                                                .EntrySpotTarget>>
-                                                                map(
-                                                                        spotId ->
-                                                                                CompletableFuture
-                                                                                        .completedFuture(
-                                                                                                new ZLinkActorRuntime
-                                                                                                        .EntrySpotTarget(
-                                                                                                        new systems
-                                                                                                                .zlink
-                                                                                                                .framework
-                                                                                                                .runtime
-                                                                                                                .internal
-                                                                                                                .spots
-                                                                                                                .SpotTransportAddress(
-                                                                                                                target
-                                                                                                                        .meshName(),
-                                                                                                                target
-                                                                                                                        .rid(),
-                                                                                                                spotId,
-                                                                                                                target
-                                                                                                                        .lifecycleGeneration(),
-                                                                                                                target
-                                                                                                                        .lifecycleGeneration(),
-                                                                                                                target
-                                                                                                                        .lifecycleGeneration(),
-                                                                                                                target
-                                                                                                                        .leaseGeneration(),
-                                                                                                                systems
-                                                                                                                        .zlink
-                                                                                                                        .framework
-                                                                                                                        .spots
-                                                                                                                        .ZLinkSpotKind
-                                                                                                                        .ENTRY))))
-                                                        .orElseGet(
-                                                                () ->
-                                                                        failed(
-                                                                                "Target descriptor has no Entry"
-                                                                                        + " Spot identity"))),
+                        selectTarget(actorType, Set.of(), caller.completion())
+                                .thenApply(
+                                        target -> {
+                                            var entry =
+                                                    resolveEntrySpot(
+                                                            target,
+                                                            ZLinkFrameworkErrorKind
+                                                                    .INTERNAL_FAILURE);
+                                            return new ZLinkActorRuntime.EntrySpotTarget(
+                                                    new SpotTransportAddress(
+                                                            target.meshName(),
+                                                            target.rid(),
+                                                            entry.spotId(),
+                                                            entry.spotGeneration(),
+                                                            target.lifecycleGeneration(),
+                                                            target.lifecycleGeneration(),
+                                                            target.leaseGeneration(),
+                                                            ZLinkSpotKind.ENTRY));
+                                        }),
                 ignored -> {});
     }
 
@@ -1037,17 +1001,16 @@ public final class ZLinkActorCreationCoordinator
         return Set.copyOf(result);
     }
 
-    private CompletionStage<EntrySpot> resolveEntrySpot(ZLinkMeshNodeDescriptor target) {
-        return target.entrySpotId()
-                .<CompletionStage<EntrySpot>>map(
-                        spotId ->
-                                CompletableFuture.completedFuture(
-                                        new EntrySpot(spotId, target.lifecycleGeneration())))
-                .orElseGet(
-                        () ->
-                                failed(
-                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                        "Target descriptor has no Entry Spot identity"));
+    private static EntrySpot resolveEntrySpot(
+            ZLinkMeshNodeDescriptor target, ZLinkFrameworkErrorKind missingIdentityKind) {
+        var spotId =
+                target.entrySpotId()
+                        .orElseThrow(
+                                () ->
+                                        frameworkFailure(
+                                                missingIdentityKind,
+                                                "Target descriptor has no Entry Spot identity"));
+        return new EntrySpot(spotId, target.lifecycleGeneration());
     }
 
     private record EntrySpot(String spotId, long spotGeneration) {}
@@ -1141,10 +1104,6 @@ public final class ZLinkActorCreationCoordinator
 
     private static <T> CompletionStage<T> failed(String message) {
         return CompletableFuture.failedFuture(stale(message));
-    }
-
-    private static <T> CompletionStage<T> failed(ZLinkFrameworkErrorKind kind, String message) {
-        return CompletableFuture.failedFuture(frameworkFailure(kind, message));
     }
 
     private static Throwable unwrap(Throwable failure) {
