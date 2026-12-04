@@ -78,6 +78,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Test the latest-tag picker
+        run: python3 scripts/tutorial/test_latest_framework_tags.py
+
       - name: Pick the ref for this trigger
         id: pick
         env:
@@ -145,7 +148,8 @@ jobs:
               ref="$(REFS="${REFS}" EXAMPLE_LANG="${lang}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"])[os.environ["EXAMPLE_LANG"]])')"
               python3 scripts/tutorial/export_examples.py .artifacts/examples "${ref}" --lang "${lang}"
             done < <(printf '%s' "${LANGUAGES}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))')
-            engine_ref="$(REFS="${REFS}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); print(next(iter(r.values()), "HEAD"))')"
+            # Engine examples build on the C++ connector, so their tree comes from the cpp lane's tag (HEAD if there is none).
+            engine_ref="$(REFS="${REFS}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"]).get("cpp", "HEAD"))')"
           else
             python3 scripts/tutorial/export_examples.py .artifacts/examples "${REF}"
             engine_ref="${REF}"
