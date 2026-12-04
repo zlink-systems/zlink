@@ -1,5 +1,6 @@
 #include "message.hpp"
 #include "../channel/channel.hpp"
+#include "receive_buffer_warning.hpp"
 #include "netcode.h"
 #include <boost/asio.hpp>
 #include <array>
@@ -66,9 +67,11 @@ public:
         boost::system::error_code query_error;
         socket_.get_option(actual_option, query_error);
         const int actual = query_error ? -1 : actual_option.value();
-        std::fprintf(stderr, "SO_RCVBUF port=%u requested=%d actual=%d set_error=%d get_error=%d%s\n",
-                     port_, RequestedReceiveBufferBytes, actual, buffer_error.value(), query_error.value(),
-                     actual >= 0 && actual < RequestedReceiveBufferBytes ? " capped" : "");
+        std::fprintf(stderr, "SO_RCVBUF port=%u requested=%d actual=%d set_error=%d get_error=%d\n",
+                     port_, RequestedReceiveBufferBytes, actual, buffer_error.value(), query_error.value());
+        const std::string warning = zlink_udp::ReceiveBufferWarning(RequestedReceiveBufferBytes, actual);
+        if (!warning.empty())
+            std::fprintf(stderr, "%s", warning.c_str());
         started_ = server_.Start(yojimbo::MaxClients); if(started_){if(SimulatorLatencyMs()>0.0 || SimulatorLossPercent()>0.0){server_.SetLatency(static_cast<float>(SimulatorLatencyMs())); server_.SetPacketLoss(static_cast<float>(SimulatorLossPercent()));} Receive(); Tick();}
 #ifdef ZLINK_UDP_AUTH_MUTATION_INFLATE
         if(amplification_probe){ traffic_[MakeTrafficKey(std::array<uint8_t,4>{127,0,0,1}.data(),9)].first=1; const uint8_t byte=0; Send(yojimbo::Address(127,0,0,1,9),&byte,1); }
