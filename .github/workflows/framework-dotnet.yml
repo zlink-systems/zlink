@@ -209,20 +209,25 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         uses: ./.github/actions/test-redis
 
+      - name: Install OpenSSL headers for the native UDP issuer
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+
       - name: Build native UDP issuer and test reader
         if: ${{ matrix.target.name == 'linux-x64' }}
         shell: bash
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
           cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
             -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
             -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
             -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" -j3 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
           cat > "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" <<'EOF'
           #include "netcode.c"
 
