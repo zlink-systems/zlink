@@ -11,7 +11,12 @@ import tempfile
 
 
 def run(command, timeout=120):
-    return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout)
+    try:
+        return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"command failed ({error.returncode}): {command}\nstdout:\n{error.stdout}\nstderr:\n{error.stderr}") from None
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"command timed out after {timeout}s: {command}\nstdout:\n{error.stdout}\nstderr:\n{error.stderr}") from None
 
 
 def cross_crypto(openssl_probe, sodium_probe):
