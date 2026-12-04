@@ -2353,12 +2353,6 @@ spot_node_runtime_t::transfer_actor_out (const actor_ref_t &actor_ref,
                 return result_t<std::string>::failure (framework_error_kind_t::not_found,
                                                        "source actor factory is not registered");
             }
-            // The new Join supersedes an unclaimed notice for the same membership key.
-            std::erase_if (_state->pending_remote_source_cleanups, [&] (const auto &entry) {
-                return !entry.leave_submitted && actor_left_key (entry) == membership
-                       && owner_generation_advanced (entry.source_fence.authority_owner_generation,
-                                                     previous_owner_generation);
-            });
             const auto type =
               factory->second.relocation.kind == detail::factory_relocation_kind_t::preserve_state
                 ? runtime::protocol::actor_join_snapshot_content_type
@@ -2376,6 +2370,21 @@ spot_node_runtime_t::transfer_actor_out (const actor_ref_t &actor_ref,
                 ->try_begin_source_remote (key, transfer_id, previous_owner_generation)
                 .value ();
           });
+        co_await _state->lane.run_task ([&] {
+            using match_t = spot_node_builder_state_t::source_leave_match_t;
+            auto &cleanups = _state->pending_remote_source_cleanups;
+            for (auto &entry : cleanups) {
+                if (entry.leave_match == match_t::open && actor_left_key (entry) == membership
+                    && owner_generation_advanced (entry.source_fence.authority_owner_generation,
+                                                  previous_owner_generation))
+                    entry.leave_match = match_t::closed;
+            }
+            // A retired entry can still own physical cleanup or an accepted OnLeave.
+            std::erase_if (cleanups, [] (const auto &entry) {
+                return entry.leave_match == match_t::closed && !entry.leave_submitted
+                       && !entry.settled_leave && !entry.close_completion;
+            });
+        });
     }
     catch (const framework_exception_t &error) {
         replay_actor_handoff_until_move_closed (actor_ref);
@@ -3052,24 +3061,25 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
                std::vector<std::uint8_t> sender, std::uint64_t sender_generation) -> task_t<void> {
         auto state = self._state;
         using pending_t = spot_node_builder_state_t::pending_remote_actor_leave_t;
+        using match_t = spot_node_builder_state_t::source_leave_match_t;
         const actor_left_key_t notice{command.actor_id,
                                       command.object_generation,
                                       command.previous_spot_id,
                                       command.previous_spot_generation,
                                       sender,
                                       sender_generation};
-        const auto lookup = [&] () -> std::optional<pending_t> {
+        const auto match_cleanup = [&] () -> std::optional<pending_t> {
             const auto found =
               std::ranges::find_if (state->pending_remote_source_cleanups, [&] (const auto &entry) {
-                  return !entry.leave_submitted && !entry.settled_leave
-                         && actor_left_key (entry) == notice
+                  return entry.leave_match == match_t::open && !entry.leave_submitted
+                         && !entry.settled_leave && actor_left_key (entry) == notice
                          && owner_generation_advanced (
                            entry.source_fence.authority_owner_generation,
                            command.current_authority_owner_generation);
               });
             if (found == state->pending_remote_source_cleanups.end ())
                 return std::nullopt;
-            return pending_t{
+            pending_t pending{
               .transfer_id = found->transfer_id,
               .source_actor = found->source_actor,
               .source_spot_id = found->source_spot_id,
@@ -3077,6 +3087,8 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
               .target_fence = {command.actor_id, command.object_generation, sender,
                                sender_generation, command.current_authority_owner_generation,
                                found->target_identity.target_owner_lease_generation}};
+            found->leave_match = match_t::matched;
+            return pending;
         };
         const auto report_unmatched = [&] {
             report_spot_dispatch_trace (
@@ -3090,7 +3102,7 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
             report_unmatched ();
             co_return;
         }
-        auto pending = co_await state->lane.run_task (lookup);
+        auto pending = co_await state->lane.run_task (match_cleanup);
         if (!pending) {
             const auto actor = co_await state->lane.run_task ([&] () -> std::optional<actor_ref_t> {
                 const auto type = state->actor_types_by_id.find (command.actor_id);
@@ -3118,7 +3130,7 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
             };
             bool parked = false;
             pending = co_await state->lane.run_task ([&] () -> std::optional<pending_t> {
-                if (auto committed = lookup ())
+                if (auto committed = match_cleanup ())
                     return committed;
                 if (!transfer
                     || !owner_generation_advanced (transfer->previous_owner_generation,

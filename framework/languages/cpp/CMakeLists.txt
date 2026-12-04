@@ -2537,6 +2537,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIMEOUT 30)
   endforeach()
   add_zlink_framework_test(
+    test_cpp_framework_actor_left_supersession
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_left_supersession.cpp
+    "framework-unit;framework-contract;framework-actor" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_actor_left_supersession)
+  target_include_directories(test_cpp_framework_actor_left_supersession PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
+  add_zlink_framework_test(
     test_cpp_framework_maintenance_failure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_maintenance_failure.cpp
     "framework-unit;framework-contract;framework-actor;relocation"

@@ -283,6 +283,12 @@ class spot_node_builder_state_t
     std::function<task_t<zlink::submit_result_t> (const zlink::routing_id_t &,
                                                   std::vector<zlink::message_t>)>
       actor_leave_notification_sender;
+    enum class source_leave_match_t
+    {
+        open,
+        closed,
+        matched
+    };
     struct pending_remote_source_cleanup_t
     {
         actor_ref_t source_actor;
@@ -293,6 +299,7 @@ class spot_node_builder_state_t
         spot_id_t target_spot_id;
         runtime::protocol::relocation_target_fence_t target_identity;
         std::chrono::steady_clock::time_point not_before;
+        source_leave_match_t leave_match = source_leave_match_t::open;
         // The retired instance is retained solely for the one-way membership callback.
         bool leave_submitted = false;
         bool leave_completed = false;

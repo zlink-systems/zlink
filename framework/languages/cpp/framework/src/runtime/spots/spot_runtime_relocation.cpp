@@ -1099,16 +1099,17 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
             key,
             [state, key, owner = frozen.owner] {
                 return state->lane.run_task ([state, key, owner] {
-                    const auto cleanup = std::ranges::find_if (
-                      state->pending_remote_source_cleanups, [&] (const auto &entry) {
+                    const auto &cleanups = state->pending_remote_source_cleanups;
+                    // Earlier entries may hold a completed waiter until they submit OnLeave.
+                    const auto cleanup =
+                      std::find_if (cleanups.rbegin (), cleanups.rend (), [&] (const auto &entry) {
                           return entry.close_completion && actor_key (entry.source_actor) == key
                                  && entry.source_fence.object_generation == owner.object_generation
                                  && entry.source_fence.authority_owner_generation
                                       < owner.authority_owner_generation;
                       });
-                    return cleanup == state->pending_remote_source_cleanups.end ()
-                             ? std::shared_ptr<lane_completion_waiter_t>{}
-                             : cleanup->close_completion;
+                    return cleanup == cleanups.rend () ? std::shared_ptr<lane_completion_waiter_t>{}
+                                                       : cleanup->close_completion;
                 });
             }),
           deadline, cancellation);
