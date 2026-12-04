@@ -860,21 +860,13 @@ internal sealed class ZLinkActorRemoteJoiner(
                     : null,
                 deadline.Monotonic
             );
-            var releaseMembershipNotice = await actorSessionManager
-                .RegisterSourceMembershipNoticeAsync(leave)
+            await actorSessionManager
+                .SealSourceMembershipNoticeAsync(
+                    leave,
+                    actorState.Handoff,
+                    runtime.BeginPendingRelocationUnit()
+                )
                 .ConfigureAwait(false);
-            try
-            {
-                actorState.Handoff.SealCapture(
-                    runtime.BeginPendingRelocationUnit(),
-                    releaseMembershipNotice
-                );
-            }
-            catch
-            {
-                releaseMembershipNotice();
-                throw;
-            }
             var committedFrames = actorState.Handoff.SnapshotFrames();
             var relocationStore =
                 registration.Locations.ResolveRelocationStore()

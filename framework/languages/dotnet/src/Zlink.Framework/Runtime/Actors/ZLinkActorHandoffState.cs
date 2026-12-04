@@ -1400,11 +1400,17 @@ internal sealed class ZLinkActorHandoffState(
     internal void SealCapture(
         IDisposable shutdownToken,
         Action? releaseSourceMembershipNotice = null
+    ) => AwaitStateLane(SealCaptureAsync(shutdownToken, releaseSourceMembershipNotice));
+
+    internal async ValueTask SealCaptureAsync(
+        IDisposable shutdownToken,
+        Action? releaseSourceMembershipNotice,
+        Func<ValueTask>? registerSourceMembershipNotice = null
     )
     {
         ArgumentNullException.ThrowIfNull(shutdownToken);
-        AwaitStateLane(
-            _lane.RunAsync(() =>
+        var registration = await _lane
+            .RunAsync<ValueTask>(() =>
             {
                 if (!CanSealCaptureLocked())
                 {
@@ -1416,8 +1422,11 @@ internal sealed class ZLinkActorHandoffState(
                 _sourceCaptureSealed = true;
                 _releaseSourceMembershipNotice = releaseSourceMembershipNotice;
                 SetPendingShutdownToken(shutdownToken);
+                // Submit on this turn so an abort queues release after registration.
+                return registerSourceMembershipNotice?.Invoke() ?? ValueTask.CompletedTask;
             })
-        );
+            .ConfigureAwait(false);
+        await registration.ConfigureAwait(false);
     }
 
     //  Shared by both SealCapture overloads: a capture may be sealed exactly

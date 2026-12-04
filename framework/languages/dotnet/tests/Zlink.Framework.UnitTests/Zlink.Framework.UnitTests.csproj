@@ -145,6 +145,7 @@
         <Compile Include="Runtime/SameNodeActorJoinTests.cs"/>
         <Compile Include="Runtime/ActorSpotJoinRelocationPolicyTests.cs"/>
         <Compile Include="Runtime/SourceMembershipLeaveCompletionTests.cs"/>
+        <Compile Include="Runtime/SourceMembershipSupersessionTests.cs"/>
         <Compile Include="Runtime/PerActorShellClosingTests.cs"/>
         <Compile Include="Runtime/ActorRemoteJoinRecoveryCodecBoundaryTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTests.cs"/>
