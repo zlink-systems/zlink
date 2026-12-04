@@ -21,6 +21,63 @@ public sealed partial class EntrySpotActorDispatchTests
     public Task SuccessfulSuccessorSealRejectsLateSourceLeave() =>
         AssertSourceLeaveSupersessionAsync(successorSeals: true, sendLateCommand: true);
 
+    [Fact]
+    public async Task SuccessfulSuccessorSealReplacesSourceLeaveAwaitingSettlement()
+    {
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var clock = new ControllableTimeProvider();
+        var runtime = CreateSourceNoticeRuntime(services, clock);
+        await using var activation = CreateSourceLeaveActivation(runtime, services);
+        var (spot, sourceRef, state, previous) = await StageSourceLeaveAsync(runtime, activation);
+        var sessions = runtime._actorSessionManager;
+        var registry = sessions._actorSessions;
+
+        var previousHandoff = new ZLinkActorHandoffState(sourceRef.ActorId, clock);
+        previousHandoff.BeginCapture();
+        await SealSourceLeaveForTestAsync(sessions, previousHandoff, previous);
+        Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
+
+        var successor = previous with { PreviousAuthorityOwnerGeneration = 2 };
+        Assert.Equal(previous.Key, successor.Key);
+        state.Handoff.BeginCapture();
+        await SealSourceLeaveForTestAsync(sessions, state.Handoff, successor);
+        Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
+
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                previous.TargetNodeRid,
+                previous.TargetNodeGeneration,
+                SourceCommand(previous)
+            )
+        );
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(previous));
+        Assert.Equal(0, spot.LeaveCount);
+
+        CutOverSourceLeave(state, sourceRef, successor);
+        await sessions.ConfirmSourceMembershipCommitAsync(successor);
+        await sessions.FinalizeMigratedSourceAsync(state, sourceRef);
+        Assert.Equal(0, spot.LeaveCount);
+
+        var command = SourceCommand(successor, currentGeneration: 3);
+        await sessions.SubmitSourceMembershipLeaveAsync(
+            successor.TargetNodeRid,
+            successor.TargetNodeGeneration,
+            command
+        );
+        await sessions.SubmitSourceMembershipLeaveAsync(
+            successor.TargetNodeRid,
+            successor.TargetNodeGeneration,
+            command
+        );
+        await activation._serial.ExecuteLifecycleAsync(
+            (_, _) => ValueTask.CompletedTask,
+            CancellationToken.None
+        );
+        Assert.Equal(1, spot.LeaveCount);
+        Assert.Equal(0, await registry.CountSourceMembershipNoticesAsync());
+    }
+
     private static async Task AssertSourceLeaveSupersessionAsync(
         bool successorSeals,
         bool sendLateCommand
@@ -32,57 +89,13 @@ public sealed partial class EntrySpotActorDispatchTests
             .BuildServiceProvider();
         var clock = new ControllableTimeProvider();
         var runtime = CreateSourceNoticeRuntime(services, clock);
-        await using var activation = new ZLinkUserSpotActivation(
-            runtime,
-            services.CreateAsyncScope(),
-            new CapturingSpot(),
-            "source-spot",
-            RoutingId.From("source-node"),
-            "source-node",
-            "channel",
-            TimeSpan.FromSeconds(1),
-            ZLinkUserSpotExecutionMode.PerActor
-        );
-        var spot = new SourceLeaveProbeSpot(activation);
-        activation.AttachSpot(spot);
-        await activation.BindDescriptorsAsync(CancellationToken.None);
-        var sourceRef = new ZLinkBackendActorRef(RoutingId.From("source-node"), "actor-a", 1);
-        var actor = RegisterProbeActor(runtime, sourceRef);
-        var state = runtime.GetOrCreateActorState(sourceRef.ActorId);
-        activation.StageRelocatedPerActorMember(actor, state);
-        activation.PublishRelocatedPerActorMember(actor, state);
-
-        var previous = SourceNotice() with
-        {
-            ActorRef = new(new(sourceRef.ActorId), new(sourceRef.Generation)),
-            PreviousMembership = new(new(new(activation.SpotId), new(activation.ObjectGeneration))),
-            Actor = actor,
-            UserSpot = activation,
-        };
+        await using var activation = CreateSourceLeaveActivation(runtime, services);
+        var (spot, sourceRef, state, previous) = await StageSourceLeaveAsync(runtime, activation);
         var sessions = runtime._actorSessionManager;
         var registry = sessions._actorSessions;
-        var targetRef = new ZLinkBackendActorRef(
-            previous.TargetNodeRid,
-            sourceRef.ActorId,
-            sourceRef.Generation
-        );
-        state.BindNativeActorRef(targetRef);
         state.Handoff.BeginCapture();
         await SealSourceLeaveForTestAsync(sessions, state.Handoff, previous);
-        _ = state.Handoff.FreezeCaptureCommitBoundary();
-        _ = state.Handoff.CutoverCaptureToMessageFollow(
-            0,
-            sourceRef,
-            targetRef,
-            "mesh",
-            1,
-            previous.TargetNodeGeneration,
-            1,
-            2,
-            1,
-            2,
-            TimeSpan.FromSeconds(1)
-        );
+        CutOverSourceLeave(state, sourceRef, previous);
 
         var command = SourceCommand(previous);
         Assert.Equal(
@@ -141,6 +154,76 @@ public sealed partial class EntrySpotActorDispatchTests
             )
         );
         await registry.ResetGenerationAsync();
+    }
+
+    private static ZLinkUserSpotActivation CreateSourceLeaveActivation(
+        ZLinkFrameworkRuntime runtime,
+        ServiceProvider services
+    ) =>
+        new(
+            runtime,
+            services.CreateAsyncScope(),
+            new CapturingSpot(),
+            "source-spot",
+            RoutingId.From("source-node"),
+            "source-node",
+            "channel",
+            TimeSpan.FromSeconds(1),
+            ZLinkUserSpotExecutionMode.PerActor
+        );
+
+    private static async Task<(
+        SourceLeaveProbeSpot Spot,
+        ZLinkBackendActorRef SourceRef,
+        ZLinkActorRuntimeState State,
+        ZLinkActorSessionRegistry.SourceMembershipNotice Notice
+    )> StageSourceLeaveAsync(ZLinkFrameworkRuntime runtime, ZLinkUserSpotActivation activation)
+    {
+        var spot = new SourceLeaveProbeSpot(activation);
+        activation.AttachSpot(spot);
+        await activation.BindDescriptorsAsync(CancellationToken.None);
+        var sourceRef = new ZLinkBackendActorRef(RoutingId.From("source-node"), "actor-a", 1);
+        var actor = RegisterProbeActor(runtime, sourceRef);
+        var state = runtime.GetOrCreateActorState(sourceRef.ActorId);
+        activation.StageRelocatedPerActorMember(actor, state);
+        activation.PublishRelocatedPerActorMember(actor, state);
+
+        var notice = SourceNotice() with
+        {
+            ActorRef = new(new(sourceRef.ActorId), new(sourceRef.Generation)),
+            PreviousMembership = new(new(new(activation.SpotId), new(activation.ObjectGeneration))),
+            Actor = actor,
+            UserSpot = activation,
+        };
+        return (spot, sourceRef, state, notice);
+    }
+
+    private static void CutOverSourceLeave(
+        ZLinkActorRuntimeState state,
+        ZLinkBackendActorRef sourceRef,
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        var targetRef = new ZLinkBackendActorRef(
+            notice.TargetNodeRid,
+            sourceRef.ActorId,
+            sourceRef.Generation
+        );
+        state.BindNativeActorRef(targetRef);
+        _ = state.Handoff.FreezeCaptureCommitBoundary();
+        _ = state.Handoff.CutoverCaptureToMessageFollow(
+            0,
+            sourceRef,
+            targetRef,
+            "mesh",
+            1,
+            notice.TargetNodeGeneration,
+            sourceAuthorityOwnerGeneration: notice.PreviousAuthorityOwnerGeneration,
+            targetAuthorityOwnerGeneration: notice.PreviousAuthorityOwnerGeneration + 1,
+            sourceOwnerLeaseGeneration: 1,
+            targetOwnerLeaseGeneration: 2,
+            TimeSpan.FromSeconds(1)
+        );
     }
 
     private static Task SealSourceLeaveForTestAsync(
