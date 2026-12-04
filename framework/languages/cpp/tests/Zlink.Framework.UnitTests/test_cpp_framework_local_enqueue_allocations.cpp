@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <cstdio>
+#include <stdexcept>
 #include <thread>
 
 using zlink::framework::test::begin_reserved_object;
@@ -144,7 +145,20 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
     const auto local = runtime->status ().routing_id ();
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("payload"));
+    // An empty node ID rejects the send before either route can run.
+    const auto unroutable = fw::detail::actor_ref_access_t::make ({}, "player", "missing", 1);
+    std::optional<fw::task_t<zlink::submit_result_t>> rejected;
+    const auto actor_caller = fw::tests::measure_allocations (
+      [&] { rejected.emplace (actor.send_to (unroutable, parts)); });
+    const auto actor_caller_frame = actor_caller.largest;
+    ASSERT_TRUE (rejected->await_ready ());
+    ASSERT_THROW ((void) rejected->result ().value (), std::invalid_argument);
+    std::printf ("actor send caller storage=%zu\n", actor_caller_frame);
+
+    constexpr auto record_storage = sizeof (host::receive_record_t) + sizeof (host::ready_record_t);
+    constexpr auto record_limit = record_storage - 1;
     for (unsigned scenario = 0; scenario != 3; ++scenario) {
+        SCOPED_TRACE (scenario);
         host::pending_operation_t operation;
         auto submit = [&] {
             switch (scenario) {
@@ -159,28 +173,47 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
             }
         };
         ASSERT_EQ (submit ().result ().value (), zlink::submit_result_t::not_found);
+        const bool actor_send = scenario == 0;
+        // The Spot request's caller frame can exceed the record size on MSVC.
+        const auto limit =
+          actor_send
+            ? record_limit
+            : std::max (record_limit,
+                        caller_baseline (actor, spot, scenario == 1 ? 2 : 4, parts).largest);
         zlink::submit_result_t submitted = zlink::submit_result_t::ok;
-        // Scenario 1 is the Spot send, scenario 2 the Spot request: each compares with the
-        // public caller frames of its own kind.
-        // MSVC's Spot request frame (about 2.9 KB) is larger than the record storage, so on
-        // that ABI this limit cannot catch a record-sized allocation; Linux keeps the limit
-        // below the record storage size.
-        const auto caller =
-          caller_baseline (actor, spot, scenario == 0 ? 0 : scenario == 1 ? 2 : 4, parts);
-        const auto measured = fw::tests::measure_allocations ([&] {
-            auto pending = submit ();
-            EXPECT_TRUE (pending.await_ready ());
-            submitted = pending.result ().value ();
-        });
+        std::array<fw::tests::allocation_event_t, 128> events{};
+        fw::tests::allocation_event_log_t log{events.data (), events.size ()};
+        const auto measured = [&] {
+            const fw::tests::allocation_event_scope_t track (log);
+            return fw::tests::measure_allocations ([&] {
+                auto pending = submit ();
+                EXPECT_TRUE (pending.await_ready ());
+                submitted = pending.result ().value ();
+            });
+        }();
         EXPECT_EQ (submitted, zlink::submit_result_t::not_found);
-        // A rejected target never needs the storage for an application record.
-        // sizeof follows the compiler/ABI instead of fixing a platform byte count.
-        EXPECT_LE (measured.largest,
-                   std::max (caller.largest,
-                             sizeof (host::receive_record_t) + sizeof (host::ready_record_t) - 1));
-        std::printf ("local enqueue %u: allocations=%zu bytes=%zu largest=%zu record_storage=%zu\n",
-                     scenario, measured.count, measured.bytes, measured.largest,
-                     sizeof (host::receive_record_t) + sizeof (host::ready_record_t));
+        ASSERT_FALSE (log.overflow);
+
+        // A rejected target does not need application record storage. Exempt one
+        // measured Actor caller frame by size so it cannot hide smaller allocations.
+        auto largest = measured.largest;
+        if (actor_send && actor_caller_frame > limit) {
+            const auto end = events.begin () + log.count;
+            const auto frame = std::find_if (events.begin (), end, [&] (const auto &event) {
+                return event.size == actor_caller_frame;
+            });
+            ASSERT_NE (frame, end);
+            largest = 0;
+            for (auto event = events.begin (); event != end; ++event) {
+                if (event != frame)
+                    largest = std::max (largest, event->size);
+            }
+        }
+        std::printf ("local enqueue %u: allocations=%zu bytes=%zu largest=%zu record_storage=%zu "
+                     "checked_largest=%zu limit=%zu\n",
+                     scenario, measured.count, measured.bytes, measured.largest, record_storage,
+                     largest, limit);
+        EXPECT_LE (largest, limit);
     }
     runtime->close ();
 }
