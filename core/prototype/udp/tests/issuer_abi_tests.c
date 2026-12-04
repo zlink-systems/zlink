@@ -112,8 +112,11 @@ static void test_open(void)
     const uint64_t protocol = UINT64_C(0x11223344556677);
     const uint64_t client = UINT64_C(0x1020304050607080);
     const uint32_t lifetime = 30;
-    const char *ipv4 = "127.0.0.1:40100";
-    const char *ipv6 = "[::1]:40100";
+    const char *spot_addresses[] = {
+        "127.0.0.1:4000",
+        "[::1]:4000",
+        "[2001:db8::1]:65535"
+    };
     uint8_t key[ZLINK_UDP_TOKEN_KEY_BYTES + 1];
     uint8_t wrong_key[ZLINK_UDP_TOKEN_KEY_BYTES];
     uint8_t data[ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES];
@@ -126,9 +129,9 @@ static void test_open(void)
     for (size_t i = 0; i < sizeof data; ++i)
         data[i] = (uint8_t)(0x80 | (i & 0x7f));
 
-    const size_t data_lengths[] = {0, sizeof data};
+    const size_t data_lengths[] = {0, sizeof data, sizeof data};
     for (size_t i = 0; i < sizeof data_lengths / sizeof data_lengths[0]; ++i) {
-        const char *address = i == 0 ? ipv4 : ipv6;
+        const char *address = spot_addresses[i];
         const size_t data_len = data_lengths[i];
         const uint64_t before = (uint64_t)time(NULL);
         check(zlink_udp_issue_connect_token(protocol, client, &address, 1, data, data_len,
@@ -197,7 +200,7 @@ static void test_open(void)
     token[0] ^= 1;
     OPEN_FAILURE("invalid token version", protocol, token, token_len, key, 32, INVALID_TOKEN);
 
-    const char *addresses[] = {ipv4, ipv6};
+    const char *addresses[] = {spot_addresses[0], spot_addresses[1]};
     check(netcode_generate_connect_token(2, addresses, addresses, (int)lifetime, 10,
                                          client, protocol, key, data, token) == NETCODE_OK,
           "two addresses", "netcode generated token");
