@@ -45,7 +45,7 @@ internal abstract partial class ZLinkSpotActivation
     private bool _configurationOpen = true;
     private int _nativeDispatchAttached;
     private int _disposed;
-    private Task<bool>? _closingOutcome;
+    private int _closingState;
     private ZLinkSpotHandlerInvoker? _handlerInvoker;
     private Task? _finalization;
     private Task<AggregateException?> _localResourceRelease = Task.FromResult<AggregateException?>(
@@ -54,7 +54,14 @@ internal abstract partial class ZLinkSpotActivation
     private int _releasedLocalResources;
     private object? _spot;
     private TaskCompletionSource<ZLinkSpotActivation?>? _successor;
-    private ZLinkPerActorShellRelocationPlan? _perActorShellRelocation;
+    private PerActorShellRelocation? _perActorShellRelocation;
+
+    private sealed class PerActorShellRelocation(ZLinkPerActorShellRelocationPlan plan)
+    {
+        internal ZLinkPerActorShellRelocationPlan Plan { get; } = plan;
+        internal TaskCompletionSource<bool> ClosingOutcome { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     protected ZLinkSpotActivation(
         ZLinkFrameworkRuntime runtime,
@@ -191,7 +198,7 @@ internal abstract partial class ZLinkSpotActivation
     internal ZLinkSpotRelocationCoordinationMode RelocationCoordinationMode { get; }
 
     internal ZLinkPerActorShellRelocationPlan? PerActorShellRelocationPlan =>
-        Volatile.Read(ref _perActorShellRelocation);
+        Volatile.Read(ref _perActorShellRelocation)?.Plan;
 
     internal async ValueTask PublishPerActorShellRelocationPlanAsync(
         ZLinkPerActorShellRelocationPlan plan,
@@ -205,11 +212,15 @@ internal abstract partial class ZLinkSpotActivation
         await _membershipPublicationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (
-                Interlocked.CompareExchange(ref _perActorShellRelocation, plan, null)
-                    is { } existing
-                && existing != plan
-            )
+            var relocation = Volatile.Read(ref _perActorShellRelocation);
+            if (relocation is null)
+            {
+                relocation = new PerActorShellRelocation(plan);
+                Volatile.Write(ref _perActorShellRelocation, relocation);
+                if (Volatile.Read(ref _closingState) == (int)ClosingState.Other)
+                    relocation.ClosingOutcome.TrySetResult(false);
+            }
+            else if (relocation.Plan != plan)
                 throw new ZLinkRelocationDataLostException(
                     $"SPOT '{SpotId}' shell relocation target changed."
                 );

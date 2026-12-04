@@ -1608,7 +1608,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 // The drain deadline has already expired: listeners close without linger.
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
-                        DateTimeOffset.UtcNow,
+                        Registration.TimeProvider.GetUtcNow(),
                         forceStop.Token
                     )
                     .ConfigureAwait(false);

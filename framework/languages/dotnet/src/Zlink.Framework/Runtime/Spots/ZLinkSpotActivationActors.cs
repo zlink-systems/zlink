@@ -537,8 +537,7 @@ internal abstract partial class ZLinkSpotActivation
         )
             return;
 
-        // The committed shell's gate rejects lifecycle work before closing
-        // starts. Resolve a concurrent closing claim after that rejection.
+        // A relocation plan may be published while the gate rejects this submission.
         outcome ??= PerActorRelocationClosingOutcome;
         if (outcome is not null && await outcome.ConfigureAwait(false))
         {

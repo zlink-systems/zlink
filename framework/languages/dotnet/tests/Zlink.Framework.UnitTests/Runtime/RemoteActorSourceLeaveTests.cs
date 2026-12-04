@@ -156,6 +156,7 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
                 .Request(new BehaviorCreate(7))
                 .Async()
         );
+        var sourceState = source.Runtime.GetOrCreateActorState(actorId);
 
         var probe = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true)
         {
@@ -204,8 +205,9 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
 
         var registry = source.Runtime._actorSessionManager._actorSessions;
         using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
-        while (!sourceClock.ControlledTimers.HasTimerDueIn(sourceClock.Retention))
+        while (sourceState.Actor is not null)
             await poll.WaitForNextTickAsync(testDeadline.Token);
+        Assert.True(sourceClock.ControlledTimers.HasTimerDueIn(sourceClock.Retention));
         Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
 
         sourceClock.ControlledTimers.Advance(sourceClock.Retention);

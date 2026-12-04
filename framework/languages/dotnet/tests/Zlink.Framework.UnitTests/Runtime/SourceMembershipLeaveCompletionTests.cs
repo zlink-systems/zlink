@@ -117,6 +117,9 @@ public sealed partial class EntrySpotActorDispatchTests
 
     [Theory]
     [InlineData(ZLinkSpotCloseReason.RelocationOut, false, false)]
+    [InlineData(ZLinkSpotCloseReason.RelocationOut, false, false, "messageFollow")]
+    [InlineData(ZLinkSpotCloseReason.RelocationOut, false, false, "beforeConfirm")]
+    [InlineData(ZLinkSpotCloseReason.RelocationOut, false, true, "messageFollow")]
     [InlineData(ZLinkSpotCloseReason.RelocationOut, false, false, "closing")]
     [InlineData(ZLinkSpotCloseReason.RelocationOut, false, false, "beforeDispose")]
     [InlineData(ZLinkSpotCloseReason.RelocationOut, true, false, "closing")]
@@ -221,7 +224,8 @@ public sealed partial class EntrySpotActorDispatchTests
             2,
             TimeSpan.FromSeconds(1)
         );
-        await sessions.ConfirmSourceMembershipCommitAsync(notice);
+        if (arrival != "beforeConfirm")
+            await sessions.ConfirmSourceMembershipCommitAsync(notice);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var drained = activation.WaitForPerActorMembersDrainedAsync(timeout.Token);
@@ -250,6 +254,24 @@ public sealed partial class EntrySpotActorDispatchTests
                 .AsTask();
             Assert.False(closing.IsCompleted);
             Assert.False(spot.ClosingInvoked.Task.IsCompleted);
+            if (arrival is "messageFollow" or "beforeConfirm")
+            {
+                delivery = SubmitLeaveAsync();
+                if (arrival == "beforeConfirm")
+                {
+                    await delivery.WaitAsync(timeout.Token);
+                    await sessions
+                        .ConfirmSourceMembershipCommitAsync(notice)
+                        .AsTask()
+                        .WaitAsync(timeout.Token);
+                }
+                else
+                {
+                    Assert.False(delivery.IsCompleted);
+                }
+                Assert.False(spot.Probe.Started.Task.IsCompleted);
+                Assert.Empty(failures.Failures);
+            }
             await sessions.FinalizeMigratedSourceAsync(state, actorRef, timeout.Token);
             await drained;
             if (cancelDrain)
@@ -403,6 +425,8 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             clock.Advance(longerDeadline - retention);
             Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
+            clock.Advance(runtime.Registration.DefaultRequestTimeout);
+            Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
         }
         clock.Advance(TimeSpan.FromTicks(1));
         Assert.Equal(0, await registry.CountSourceMembershipNoticesAsync());
@@ -418,6 +442,45 @@ public sealed partial class EntrySpotActorDispatchTests
                 SourceCommand(notice)
             )
         );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnconfirmedSourceLeave_ExpiresWithoutSettlement(bool commandArrived)
+    {
+        var log = new SourceLeaveLogger();
+        await using var services = new ServiceCollection()
+            .AddLogging(builder => builder.AddProvider(log))
+            .BuildServiceProvider();
+        var clock = new ControllableTimeProvider();
+        var runtime = CreateSourceNoticeRuntime(services, clock);
+        var registry = runtime._actorSessionManager._actorSessions;
+        var notice = SourceNotice();
+        await registry.RegisterSourceMembershipNoticeAsync(notice);
+        if (commandArrived)
+            Assert.Equal(
+                (true, null),
+                await registry.ReceiveSourceMembershipNoticeAsync(
+                    notice.TargetNodeRid,
+                    notice.TargetNodeGeneration,
+                    SourceCommand(notice)
+                )
+            );
+
+        var retention =
+            runtime.Registration.Locations.Options.MessageFollowDuration
+            + runtime.Registration.DefaultRequestTimeout;
+        clock.Advance(retention - TimeSpan.FromTicks(1));
+        Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.Equal(0, await registry.CountSourceMembershipNoticesAsync());
+        Assert.Equal(0, clock.ActiveTimerCount);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var diagnostic = await log.Messages.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(LogLevel.Information, diagnostic.Level);
+        Assert.StartsWith("source_leave_expired ", diagnostic.Message);
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(notice));
     }
 
     [Fact]

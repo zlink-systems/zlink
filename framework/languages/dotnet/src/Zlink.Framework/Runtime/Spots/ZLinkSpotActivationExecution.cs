@@ -81,6 +81,7 @@ internal abstract partial class ZLinkSpotActivation
         if (_finalization is not null)
             return (_finalization, null);
 
+        _ = TryBeginClosing();
         Interlocked.CompareExchange(
             ref _disposed,
             (int)ZLinkObjectExecutionStatus.Stopped,
@@ -1291,36 +1292,41 @@ internal abstract partial class ZLinkSpotActivation
             .ConfigureAwait(false);
     }
 
-    private static readonly Task<bool> ClosingWithoutPerActorOutcome = Task.FromResult(false);
-
-    private bool TryBeginClosing(Task<bool>? outcome = null) =>
-        Interlocked.CompareExchange(
-            ref _closingOutcome,
-            outcome ?? ClosingWithoutPerActorOutcome,
-            null
-        )
-            is null;
-
-    private Task<bool>? PerActorRelocationClosingOutcome
+    private enum ClosingState
     {
-        get
-        {
-            var outcome = Volatile.Read(ref _closingOutcome);
-            return ReferenceEquals(outcome, ClosingWithoutPerActorOutcome) ? null : outcome;
-        }
+        Open,
+        Other,
+        PerActorRelocation,
     }
+
+    private bool TryBeginClosing(bool perActorDrained = false)
+    {
+        var state = perActorDrained ? ClosingState.PerActorRelocation : ClosingState.Other;
+        if (
+            Interlocked.CompareExchange(ref _closingState, (int)state, (int)ClosingState.Open)
+            != (int)ClosingState.Open
+        )
+            return false;
+
+        if (!perActorDrained)
+            Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.TrySetResult(false);
+        return true;
+    }
+
+    private Task<bool>? PerActorRelocationClosingOutcome =>
+        Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.Task;
 
     internal async ValueTask InvokeRelocationClosingAfterCommitAsync(
         DateTimeOffset deadline,
         bool perActorDrained = false
     )
     {
-        var outcome = perActorDrained
-            ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
-            : null;
-        if (!TryBeginClosing(outcome?.Task))
+        if (!TryBeginClosing(perActorDrained))
             return;
 
+        var outcome = perActorDrained
+            ? Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome
+            : null;
         var succeeded = false;
         try
         {

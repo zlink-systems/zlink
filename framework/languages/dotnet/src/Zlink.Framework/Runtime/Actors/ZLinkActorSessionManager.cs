@@ -17,9 +17,10 @@ internal sealed partial class ZLinkActorSessionManager(
         runtime.LogActorHandoff,
         runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout,
         timeProvider: runtime.Registration.TimeProvider,
-        // Leave may reach a PerActor shell after Message Follow and its closing callback.
-        sourceMembershipRetention: runtime.Registration.Locations.Options.MessageFollowDuration
-            + runtime.Registration.DefaultRequestTimeout
+        sourceMembershipTiming: (
+            runtime.Registration.Locations.Options.MessageFollowDuration,
+            runtime.Registration.DefaultRequestTimeout
+        )
     );
 
     private ZLinkLocationLifecycle? LocationLifecycle { get; } = locationLifecycle;
@@ -338,8 +339,9 @@ internal sealed partial class ZLinkActorSessionManager(
         var ready = await _actorSessions
             .ConfirmSourceMembershipCommitAsync(notice)
             .ConfigureAwait(false);
+        // The source must still retire the member before its shell can finish closing.
         if (ready is not null)
-            await SubmitSourceMembershipCallbackAsync(ready).ConfigureAwait(false);
+            _ = SubmitSourceMembershipCallbackAsync(ready);
     }
 
     internal async Task SubmitSourceMembershipLeaveAsync(
