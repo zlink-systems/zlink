@@ -50,7 +50,6 @@ async def main(argv=None):
                 )
                 poll_events = zlink.create_poll_events(1)
                 recv_storage = zlink.create_received()
-                auto_hwm_recalculated = False
                 replies = RoutedReplySender(poller, poll_events)
                 # Python 3.12 starts each reply task through its public
                 # coroutine immediately. Older runtimes retain create_task
@@ -75,9 +74,6 @@ async def main(argv=None):
                                     )
                                     if received is None:
                                         break
-                                    if not auto_hwm_recalculated:
-                                        ctx.recalculate_auto_hwm()
-                                        auto_hwm_recalculated = True
                                     recv_storage = enqueue_received_reply(
                                         replies, received
                                     )

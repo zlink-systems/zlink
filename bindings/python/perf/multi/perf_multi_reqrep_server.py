@@ -65,7 +65,6 @@ def run_reqrep_server(argv, *, endpoint_token, routed_server):
                 poller.add_socket(router, zlink.PollEventFlag.POLLIN, 0)
                 poll_events = zlink.create_poll_events(1)
                 received = zlink.create_received()
-                auto_hwm_recalculated = False
                 while not stop.is_set():
                     ready_count = safe_poll(
                         poller, poll_events, PERF_MULTI_AUX_POLL_WAIT_MS
@@ -81,9 +80,6 @@ def run_reqrep_server(argv, *, endpoint_token, routed_server):
                             if request is None:
                                 break
                             with request:
-                                if not auto_hwm_recalculated:
-                                    ctx.recalculate_auto_hwm()
-                                    auto_hwm_recalculated = True
                                 # The binding materializer clones native-backed
                                 # ReceivedMessage parts by zlink_msg reference;
                                 # raw reply submission is synchronous, so the
