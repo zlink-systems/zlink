@@ -220,6 +220,20 @@ int main(void)
     const char *const no_port[] = {"127.0.0.1"};
     const char *const zero_port[] = {"127.0.0.1:0"};
     const char *const bad_port[] = {"[::1]:65536"};
+    const char *const address_cases[][1] = {
+        {"[127.0.0.1]:4000"}, {"127.0.0.1"}, {"127.0.0.1:0"},
+        {"127.0.0.1:65536"}, {"127.0.0.1:4x"}, {" 127.0.0.1:4000"},
+        {"127.0.0.1:4000 "}, {"127.0.0.1:4000:extra"}, {"::1:4000"},
+        {"127.0.0.1:4000"}, {"[::1]:4000"}, {"[2001:db8::1]:65535"}
+    };
+    const zlink_udp_issue_result address_results[] = {
+        ZLINK_UDP_ISSUE_BAD_ADDRESS, ZLINK_UDP_ISSUE_BAD_ADDRESS,
+        ZLINK_UDP_ISSUE_BAD_ADDRESS, ZLINK_UDP_ISSUE_BAD_ADDRESS,
+        ZLINK_UDP_ISSUE_BAD_ADDRESS, ZLINK_UDP_ISSUE_BAD_ADDRESS,
+        ZLINK_UDP_ISSUE_BAD_ADDRESS, ZLINK_UDP_ISSUE_BAD_ADDRESS,
+        ZLINK_UDP_ISSUE_BAD_ADDRESS, ZLINK_UDP_ISSUE_OK,
+        ZLINK_UDP_ISSUE_OK, ZLINK_UDP_ISSUE_OK
+    };
     uint8_t data[ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES + 1];
     uint8_t key[ZLINK_UDP_TOKEN_KEY_BYTES + 1];
     uint8_t token[ZLINK_UDP_CONNECT_TOKEN_BYTES + 2];
@@ -232,6 +246,14 @@ int main(void)
         ZLINK_UDP_TOKEN_KEY_BYTES, token, ZLINK_UDP_CONNECT_TOKEN_BYTES, &length
     };
     check(zlink_udp_issuer_abi_version() == 1, "version", "ABI v1");
+
+    for (size_t i = 0; i < sizeof address_results / sizeof address_results[0]; ++i) {
+        char name[48];
+        snprintf(name, sizeof name, "address format case %zu", i);
+        struct issue_args args = valid;
+        args.addresses = address_cases[i];
+        run(name, args, address_results[i]);
+    }
 
 #define CASE(name, field, value, code) do { \
     struct issue_args args = valid; \
