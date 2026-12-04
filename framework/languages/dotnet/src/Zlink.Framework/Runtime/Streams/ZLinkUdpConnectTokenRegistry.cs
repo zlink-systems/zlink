@@ -52,6 +52,7 @@ internal sealed class ZLinkUdpConnectTokenRegistry
         }
     }
 
+    // Use only the authenticated issued-at value from user data; never pass the netcode public-header create_timestamp.
     // The caller authenticates the claims and supplies the same digest and canonical Spot address on every path.
     internal ZLinkUdpTokenValidation TryReserve(
         ReadOnlySpan<byte> hash,

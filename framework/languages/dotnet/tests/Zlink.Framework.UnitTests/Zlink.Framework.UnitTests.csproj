@@ -105,6 +105,7 @@
         <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
+        <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
         <Compile Include="TestCompletionPollerDriver.cs"/>
         <Compile Include="../../cross-language/Zlink.Framework.TestHost/TestHostMessageFlowListener.cs" Link="Support/TestHostMessageFlowListener.cs"/>
         <Compile Include="../../cross-language/Zlink.Framework.TestHost/TestHostEventSink.cs" Link="Support/TestHostEventSink.cs"/>
