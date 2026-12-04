@@ -142,7 +142,7 @@ jobs:
           if [ "${EVENT_NAME}" = schedule ]; then
             while IFS= read -r lang; do
               [ -n "${lang}" ] || continue
-              ref="$(REFS="${REFS}" LANG="${lang}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"])[os.environ["LANG"]])')"
+              ref="$(REFS="${REFS}" EXAMPLE_LANG="${lang}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"])[os.environ["EXAMPLE_LANG"]])')"
               python3 scripts/tutorial/export_examples.py .artifacts/examples "${ref}" --lang "${lang}"
             done < <(printf '%s' "${LANGUAGES}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))')
             engine_ref="$(REFS="${REFS}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); print(next(iter(r.values()), "HEAD"))')"
