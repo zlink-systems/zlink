@@ -36,10 +36,9 @@
 
 ## Release workflow
 
-게시가 활성화된 상태에서 `PYPI_API_TOKEN` 또는 `CRATES_IO_TOKEN`이 비어 있으면
-현재 workflow가 성공으로 게시를 건너뛰지 않고 실패하도록 바꿨다. 게시 요청이 없는
-수동 실행은 게시 단계를 실행하지 않는다. Go 게시 방식과 Python/Rust package 이름은
-결정 전이므로 workflow의 게시 구현은 추가하지 않았다.
+현재 workflow는 `PYPI_API_TOKEN` 또는 `CRATES_IO_TOKEN`이 없으면 해당 게시를 건너뛰고 성공으로 끝난다.
+토큰이 없을 때 실패로 바꿀지는 결정이 필요하다(릴리즈를 막을 수 있어 이 문서는 바꾸지 않았다).
+Go 게시 방식과 Python/Rust package 이름은 결정 전이므로 workflow의 게시 구현은 추가하지 않았다.
 
 ## 대표님 결정/준비 필요
 
