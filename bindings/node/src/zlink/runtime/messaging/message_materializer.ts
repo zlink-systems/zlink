@@ -16,7 +16,6 @@ import {
 } from '../../contracts/messaging/received';
 import {
   messageFromOwnedBuffer,
-  messageFromOwnedRoutedBuffer,
   messageFromNativeFrame,
   messageFromSnapshot,
   type MessageSnapshot
@@ -136,12 +135,9 @@ function materializeParts(parts: MessageSnapshot[]): Message[] {
 
 function materializeReceivedParts(raw: NativeReceivedRaw): Message[] {
   if (isNativeReceivedBufferParts(raw)) {
-    const routingId = (raw as NativeReceivedEnvelope).routingId;
     const messages = new Array<Message>(raw.length);
     for (let i = 0; i < raw.length; i += 1) {
-      messages[i] = routingId && routingId.length > 0
-        ? messageFromOwnedRoutedBuffer(raw[i], routingId)
-        : messageFromOwnedBuffer(raw[i]);
+      messages[i] = messageFromOwnedBuffer(raw[i]);
     }
     return messages;
   }
@@ -153,19 +149,10 @@ function materializeReceivedParts(raw: NativeReceivedRaw): Message[] {
     return [messageFromNativeFrame(raw)];
   }
   if (envelope.data !== undefined) {
-    return envelope.routingId && envelope.routingId.length > 0
-      ? [messageFromOwnedRoutedBuffer(envelope.data, envelope.routingId, envelope.nativeMessage)]
-      : [messageFromOwnedBuffer(envelope.data, envelope.nativeMessage)];
+    return [messageFromOwnedBuffer(envelope.data, envelope.nativeMessage)];
   }
   if (envelope.nativeMessage !== undefined) {
-    const identity = envelope.routingId && envelope.routingId.length > 0
-      ? envelope.routingId.toString()
-      : undefined;
-    return [messageFromNativeFrame(
-      envelope.nativeMessage,
-      identity === undefined ? undefined : { 'Routing-Id': identity, Identity: identity },
-      true
-    )];
+    return [messageFromNativeFrame(envelope.nativeMessage, true)];
   }
   return materializeParts(envelope.parts ?? []);
 }
