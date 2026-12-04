@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "zlink_udp_issuer.h"
-#include "netcode.h"
+#include "netcode_token.h"
 #include "secure_zero.h"
 #include "sodium.h"
 
@@ -10,10 +10,22 @@ _Static_assert(ZLINK_UDP_TOKEN_KEY_BYTES == NETCODE_KEY_BYTES,
                "netcode key size must match issuer ABI");
 _Static_assert(ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES == NETCODE_USER_DATA_BYTES,
                "netcode user data size must match issuer ABI");
+_Static_assert(sizeof(((zlink_udp_token_claims *)0)->spot_address) ==
+                   NETCODE_MAX_ADDRESS_STRING_LENGTH,
+               "netcode address size must match issuer ABI");
 
 #ifdef ZLINK_UDP_TEST_HOOKS
 static _Thread_local unsigned erased_key_sum;
 static _Thread_local int fail_after_key_copy;
+static _Thread_local unsigned open_erased_key_sum;
+
+static unsigned key_byte_sum(const volatile uint8_t *key)
+{
+    unsigned sum = 0;
+    for (size_t i = 0; i < ZLINK_UDP_TOKEN_KEY_BYTES; ++i)
+        sum += key[i];
+    return sum;
+}
 
 unsigned zlink_udp_issuer_test_erased_key_sum(void)
 {
@@ -23,6 +35,11 @@ unsigned zlink_udp_issuer_test_erased_key_sum(void)
 void zlink_udp_issuer_test_fail_after_key_copy(int enable)
 {
     fail_after_key_copy = enable;
+}
+
+unsigned zlink_udp_open_test_erased_key_sum(void)
+{
+    return open_erased_key_sum;
 }
 #endif
 
@@ -96,10 +113,7 @@ zlink_udp_issue_result zlink_udp_issue_connect_token(
 done:
     zlink_udp_secure_zero(local_key, sizeof local_key);
 #ifdef ZLINK_UDP_TEST_HOOKS
-    erased_key_sum = 0;
-    const volatile uint8_t *erased = local_key;
-    for (size_t i = 0; i < sizeof local_key; ++i)
-        erased_key_sum += erased[i];
+    erased_key_sum = key_byte_sum(local_key);
 #endif
     if (token_len)
         *token_len = length;
@@ -109,5 +123,62 @@ done:
                                        ? token_capacity : ZLINK_UDP_CONNECT_TOKEN_BYTES;
         memset(token_out, 0, clear_bytes);
     }
+    return result;
+}
+
+int32_t zlink_udp_open_connect_token(
+    uint64_t protocol_id, const uint8_t *token, size_t token_len,
+    const uint8_t *key, size_t key_len, zlink_udp_token_claims *out_claims)
+{
+    if (!out_claims)
+        return ZLINK_UDP_OPEN_INVALID_ARGUMENT;
+    memset(out_claims, 0, sizeof *out_claims);
+    if (!token || !key)
+        return ZLINK_UDP_OPEN_INVALID_ARGUMENT;
+    if (key_len != ZLINK_UDP_TOKEN_KEY_BYTES)
+        return ZLINK_UDP_OPEN_KEY_LENGTH;
+    if (token_len != ZLINK_UDP_CONNECT_TOKEN_BYTES)
+        return ZLINK_UDP_OPEN_INVALID_TOKEN;
+    if (sodium_init() < 0)
+        return ZLINK_UDP_OPEN_INTERNAL;
+
+    uint8_t local_token[ZLINK_UDP_CONNECT_TOKEN_BYTES];
+    uint8_t local_key[ZLINK_UDP_TOKEN_KEY_BYTES];
+    struct netcode_connect_token_t public_token;
+    struct netcode_connect_token_private_t private_token;
+    memcpy(local_token, token, sizeof local_token);
+    memcpy(local_key, key, sizeof local_key);
+
+    int32_t result = ZLINK_UDP_OPEN_INVALID_TOKEN;
+    if (netcode_read_connect_token(local_token, sizeof local_token, &public_token) != NETCODE_OK ||
+        public_token.protocol_id != protocol_id ||
+        public_token.num_server_addresses != ZLINK_UDP_TOKEN_SERVERS_MAX ||
+        netcode_decrypt_connect_token_private(public_token.private_data,
+                                             sizeof public_token.private_data,
+                                             public_token.version_info, protocol_id,
+                                             public_token.expire_timestamp, public_token.nonce,
+                                             local_key) != NETCODE_OK ||
+        netcode_read_connect_token_private(public_token.private_data,
+                                          sizeof public_token.private_data,
+                                          &private_token) != NETCODE_OK ||
+        private_token.num_server_addresses != ZLINK_UDP_TOKEN_SERVERS_MAX ||
+        private_token.server_addresses[0].port == 0)
+        goto done;
+
+    out_claims->client_id = private_token.client_id;
+    out_claims->create_timestamp = public_token.create_timestamp;
+    out_claims->expire_timestamp = public_token.expire_timestamp;
+    netcode_address_to_string(&private_token.server_addresses[0], out_claims->spot_address);
+    memcpy(out_claims->user_data, private_token.user_data, sizeof out_claims->user_data);
+    result = ZLINK_UDP_OPEN_OK;
+
+done:
+    zlink_udp_secure_zero(local_key, sizeof local_key);
+#ifdef ZLINK_UDP_TEST_HOOKS
+    open_erased_key_sum = key_byte_sum(local_key);
+#endif
+    zlink_udp_secure_zero(local_token, sizeof local_token);
+    zlink_udp_secure_zero(&public_token, sizeof public_token);
+    zlink_udp_secure_zero(&private_token, sizeof private_token);
     return result;
 }

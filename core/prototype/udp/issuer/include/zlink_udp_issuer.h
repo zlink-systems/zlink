@@ -65,11 +65,45 @@ ZLINK_UDP_ISSUER_API zlink_udp_issue_result zlink_udp_issue_connect_token(
     uint32_t lifetime_seconds, const uint8_t *key, size_t key_len,
     uint8_t *token_out, size_t token_capacity, size_t *token_len);
 
+typedef struct zlink_udp_token_claims {
+    uint64_t client_id;
+    uint64_t create_timestamp;
+    uint64_t expire_timestamp;
+    char spot_address[256];
+    uint8_t user_data[ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES];
+} zlink_udp_token_claims;
+
+#define ZLINK_UDP_OPEN_OK 0
+#define ZLINK_UDP_OPEN_INVALID_ARGUMENT (-1)
+#define ZLINK_UDP_OPEN_INVALID_TOKEN (-2)
+#define ZLINK_UDP_OPEN_KEY_LENGTH (-3)
+#define ZLINK_UDP_OPEN_INTERNAL (-4)
+
+/*
+ * Open a 2048-byte token using a 32-byte key. The function is stateless
+ * and does not consume the token. The caller applies time and reuse
+ * policy. Timestamps are in seconds. The public creation timestamp
+ * create_timestamp is NOT authenticated: informational only; do not use
+ * it for security decisions. expire_timestamp is authenticated by the seal.
+ *
+ * The Spot address is a NUL-terminated host:port from the sealed data.
+ * Netcode returns 256 bytes of zero-padded user data without a length.
+ * Keep out_claims separate from both inputs. If non-NULL, out_claims
+ * is cleared on entry and remains zero on failure.
+ *
+ * The function clears its local key copy. The caller must clear its own
+ * key buffer immediately after the call.
+ */
+ZLINK_UDP_ISSUER_API int32_t zlink_udp_open_connect_token(
+    uint64_t protocol_id, const uint8_t *token, size_t token_len,
+    const uint8_t *key, size_t key_len, zlink_udp_token_claims *out_claims);
+
 #ifdef ZLINK_UDP_TEST_HOOKS
 /* Observes the local key after cleanup in the most recent call on this thread. */
 unsigned zlink_udp_issuer_test_erased_key_sum(void);
 /* Fails token generation after the key copy while enabled on this thread. */
 void zlink_udp_issuer_test_fail_after_key_copy(int enable);
+unsigned zlink_udp_open_test_erased_key_sum(void);
 #endif
 
 #ifdef __cplusplus
