@@ -72,7 +72,7 @@ internal sealed class ZLinkUdpConnectTokenRegistry
             // With issuedAt truncated to whole seconds, a one-second token gets one second of startup allowance.
             var allowance = lifetime < StartupClockAllowance ? lifetime : StartupClockAllowance;
             if (hash.Length != SHA256.HashSizeInBytes || lifetime <= TimeSpan.Zero || lifetime > _maximumLifetime ||
-                expiresAt <= now || issuedAt < _startedAt - allowance)
+                expiresAt <= now || issuedAt < _startedAt - allowance || issuedAt > now + allowance)
             {
                 return ZLinkUdpTokenValidation.InvalidOrExpired;
             }

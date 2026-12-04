@@ -158,6 +158,24 @@ public sealed class UdpConnectTokenTests
         Assert.Equal(accepted, reservation is not null);
     }
 
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(6, false)]
+    public void token_issued_in_future_respects_startup_clock_allowance(int futureSeconds, bool accepted)
+    {
+        var now = IssuedAt;
+        var issued = now.AddSeconds(futureSeconds);
+        var expires = issued.AddSeconds(30);
+        var clock = new TestClock { Now = now };
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, clock);
+
+        var result = Reserve(registry, out var reservation, issuedAt: issued, expiresAt: expires);
+
+        Assert.Equal(accepted ? ZLinkUdpTokenValidation.Accepted : ZLinkUdpTokenValidation.InvalidOrExpired, result);
+        Assert.Equal(accepted, reservation is not null);
+        Assert.Equal(accepted ? 1 : 0, registry.Count);
+    }
+
     [Fact]
     public void token_invalid_hash()
     {
