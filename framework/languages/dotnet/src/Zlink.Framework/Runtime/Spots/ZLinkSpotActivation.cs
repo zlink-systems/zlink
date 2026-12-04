@@ -216,8 +216,10 @@ internal abstract partial class ZLinkSpotActivation
             if (relocation is null)
             {
                 relocation = new PerActorShellRelocation(plan);
-                Volatile.Write(ref _perActorShellRelocation, relocation);
-                if (Volatile.Read(ref _closingState) == (int)ClosingState.Other)
+                // Dekker ordering requires publishing the plan before reading the closing state.
+                // The closer changes the state with a CAS before reading the plan.
+                Interlocked.Exchange(ref _perActorShellRelocation, relocation);
+                if (Volatile.Read(ref _closingState) == (int)ClosingState.Other || IsDisposed)
                     relocation.ClosingOutcome.TrySetResult(false);
             }
             else if (relocation.Plan != plan)

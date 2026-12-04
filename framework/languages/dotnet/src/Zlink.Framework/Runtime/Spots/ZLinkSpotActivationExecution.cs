@@ -81,12 +81,14 @@ internal abstract partial class ZLinkSpotActivation
         if (_finalization is not null)
             return (_finalization, null);
 
-        _ = TryBeginClosing();
         Interlocked.CompareExchange(
             ref _disposed,
             (int)ZLinkObjectExecutionStatus.Stopped,
             (int)ZLinkObjectExecutionStatus.Allowed
         );
+        // Finalization resolves source-leave waiters. Detached relocation cleanup
+        // can still own the terminal callback while the shell is valid.
+        CompleteUnsuccessfulPerActorRelocationClosing();
         if (_serial.IsPreparing)
             _ = _serial.FinishActivationPreparation();
         var completion = new TaskCompletionSource(
@@ -1309,9 +1311,12 @@ internal abstract partial class ZLinkSpotActivation
             return false;
 
         if (!perActorDrained)
-            Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.TrySetResult(false);
+            CompleteUnsuccessfulPerActorRelocationClosing();
         return true;
     }
+
+    private void CompleteUnsuccessfulPerActorRelocationClosing() =>
+        Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.TrySetResult(false);
 
     private Task<bool>? PerActorRelocationClosingOutcome =>
         Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.Task;
@@ -1336,7 +1341,7 @@ internal abstract partial class ZLinkSpotActivation
         }
         finally
         {
-            outcome?.SetResult(succeeded);
+            outcome?.TrySetResult(succeeded);
         }
     }
 
