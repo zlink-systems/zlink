@@ -6,7 +6,7 @@
 
 `netcode_token.h`는 netcode.c 안에만 있는 구조체 두 개를 **복사**해 둔 것이다(`netcode.h`에 선언이 없어 열기 함수가 필요로 한다).
 
-| 복사본 (`netcode_token.h`) | 원본 (`core/prototype/udp/external/yojimbo/netcode/netcode.c`) |
+| 복사본 (`netcode_token.h`) | 원본 (`core/udp/external/yojimbo/netcode/netcode.c`) |
 |---|---|
 | `struct netcode_connect_token_t` | 2263행 근방 |
 | `struct netcode_connect_token_private_t` | 1151행 근방 |

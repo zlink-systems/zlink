@@ -246,10 +246,10 @@ jobs:
           }
           EOF
           cc -shared -fPIC -O0 -g0 -DNETCODE_ENABLE_TESTS=0 \
-            -Icore/prototype/udp/external/yojimbo/netcode \
+            -Icore/udp/external/yojimbo/netcode \
             -Icore/udp/crypto/openssl \
-            -Icore/prototype/udp/external \
-            -Icore/prototype/udp/external/yojimbo/sodium \
+            -Icore/udp/external \
+            -Icore/udp/external/yojimbo/sodium \
             "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" \
             "$ZLINK_UDP_NATIVE_DIR/build/libzlink_udp_crypto.a" -lcrypto -lpthread -lm \
             -o "$ZLINK_UDP_NATIVE_DIR/libzlink_udp_test_reader.so"

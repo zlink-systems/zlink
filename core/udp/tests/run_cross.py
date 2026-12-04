@@ -98,7 +98,7 @@ def main():
         temp_source = pathlib.Path(temp_source)
         mutated_source = temp_source / "source"
         shutil.copytree(source, mutated_source, ignore=shutil.ignore_patterns("build", "build-*", "cross", "CMakeFiles", "CMakeCache.txt"))
-        external_source = source.parent / "prototype/udp/external"
+        external_source = source / "external"
         mutated_external = temp_source / "external"
         shutil.copytree(external_source, mutated_external)
         netcode = mutated_external / "yojimbo/netcode/netcode.c"
