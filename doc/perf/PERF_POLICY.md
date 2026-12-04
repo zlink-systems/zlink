@@ -137,6 +137,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   조건을 다시 실행한다.
 - C 기준 벤치의 p50/p95/p99는 유효 수신된 모든 메시지를 고정 log-linear histogram에 기록해 계산한다.
   각 bucket 대표값의 상대 오차는 폭 1/128 이하이며, 평균은 전체 메시지의 정확한 합과 건수로 계산한다.
+- 비-C percentile은 nearest-rank(`rank = ceil(q × N)`, 1부터 시작)를 사용한다. bounded reservoir는 실행별 고정 cap을 유지하고, 병합 시 표본들을 합쳐 같은 cap으로 deterministic하게 축소한다. 평균은 reservoir가 아닌 전체 count/sum으로 계산한다.
 - public API 동작에 문제가 있으면 perf 코드에서 우회하지 않고 GitHub Issue로
   버그를 레포팅한다. 버그는 회귀테스트를 작성해서 재현을 확인하고 수정한다.
   버그를 우선 수정하고 이어서 perf 작업을 계속한다.
@@ -251,14 +252,14 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       binding multi는 async terminal을 사용한다.
   - send (single): **전용 thread + synchronous terminal**. raw send는 blocking
     terminal을 사용하며 HWM 도달 시 Core가 sender thread를 대기시킨다.
-    single suite에는 request/reply 패턴이 없다. 측정 구간에는 coroutine, async task,
+    single raw send 경로에는 request/reply가 없다. REQREP 패턴은 Single 정책의 전용 completion 모델을 따른다. 측정 구간에는 coroutine, async task,
     Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
     goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
     goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
     `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
     poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
     goroutine에 넘기지 않는다. Node는 `worker_threads`, Python은
-    `threading.Thread`에서 synchronous terminal을 호출한다.
+    `threading.Thread`에서 synchronous terminal을 호출한다. Single REQREP Python은 전용 worker thread 안에서 자체 asyncio loop를 구동할 수 있다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
     소켓은 계속 진행한다"는 같은 목표를 이루지만 **admission 처리 의미가 다르다.**
@@ -481,6 +482,11 @@ total: 29 bytes (고정)
 | `START,<msg_size>` | runner → server/client stdin | 일반 runner barrier에서는 해당 size active 실행 시작. `STREAM`에서는 server 준비 검증 요청과 client active 시작에 각각 사용 |
 | `SERVER_START_READY,<msg_size>` | server stdout → runner | `STREAM` server가 target `CONNECTION_READY` 확인, context auto-HWM 재계산, connected snapshot 수집을 완료 |
 | `PHASE_ACTIVE,<msg_size>` | runner stdin → client | C runner 호환용 one-way 보조 token. active gate가 아니며 benchmark process가 필수 조건으로 요구하면 안 됨 |
+| `PHASE_DRAINED,<msg_size>,<count>` | phase peer stdout/stdin (see Multi §5.1) | active drain 완료와 누적 수신 수 보고 |
+| `PHASE_PACED,<msg_size>,<count>` | phase peer stdout/stdin (see Multi §5.1) | paced latency 단계 시작과 기준 수 보고 |
+| `PHASE_COMPLETE,<msg_size>,<count>` | phase peer stdout/stdin (see Multi §5.1) | paced latency 단계 완료와 누적 수신 수 보고 |
+| `PHASE_CATCHUP,<msg_size>` | phase peer stdout/stdin (see Multi §5.1) | PUBSUB latency 수신 catch-up 시각 통지 |
+| `PHASE_DONE,<msg_size>,<phase>` | server stdout → runner | 해당 phase 종료 통지. phase 값은 C handshake가 정의한 값만 허용 |
 | `CLIENT_DONE,<msg_size>` | client stdout → runner | client가 해당 size RESULT 출력까지 완료 |
 | `STOP` | runner stdin → server/client | 실패, timeout, 정리 요청 |
 | `QUIT` | runner stdin → server/client | graceful shutdown 요청 (`STOP`과 동일) |

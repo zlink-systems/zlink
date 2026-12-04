@@ -78,9 +78,7 @@
     [§ 1.3.1](#131-poller-wait-timeout-정책)을 따른다.
   - 언어별 비동기 실행 모델은 C++ coroutine, .NET `Task`, Java
     `CompletionStage`, Node `Promise`, Go goroutine, Python `asyncio`, Rust Future다.
-    Go의 `Submit(ctx)`는 native 제출 한 번을 하고 즉시 결과 객체를 돌려주므로, 한 goroutine이
-    `Submit` → `Result()==BACKPRESSURED`면 `Admitted(ctx)` 대기 → 계속 제출하고, reply는 별도
-    goroutine이 `Reply(ctx)`로 모은다(C reference 모양).
+    Go의 `Submit(ctx)`는 native 제출 한 번을 하고 즉시 결과 객체를 돌려준다. 송신 goroutine은 `BACKPRESSURED`일 때만 `Admitted(ctx)`를 기다리고, reply는 별도 goroutine이 `Reply(ctx)`로 모은다. 이 goroutine 역할 분리는 async 실행 모델이며 C식 pending table/POLLOUT 재전송을 뜻하지 않는다.
   - C 이외의 binding이 sync `DONTWAIT`와 `POLLOUT` 재제출로 C reference를 복제하거나,
     active hot path를 전용 OS thread의 blocking loop로 실행하면 정책 위반이다.
   - **operation 계약 예외**: PUB/XPUB publish와 수신한 raw request에 대한 reply는
@@ -128,9 +126,8 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     binding-local pending deque와 `POLLOUT` 재전송은 사용하지 않는다.
 - **`STREAM` packet echo 서버**:
   - C server를 포함한 모든 binding은 packet handler callback마다 public async
-    terminal을 한 번 호출한다. C는 `zlink_send_async()`를 사용한다.
-  - Core가 immediate admission 또는 pending backpressure를 선택한다. server는
-    `DONTWAIT`, `POLLOUT`, pending deque, timer 재제출을 구현하지 않는다.
+    terminal을 한 번 호출한다. C는 `zlink_send_async()`를 사용한다. Core가 immediate admission 또는 pending backpressure를 선택한다.
+  - callback이 넘긴 packet 수명을 보존하기 위한 application FIFO는 허용한다. 기준 구현은 단일 dispatcher 소유 FIFO 하나이며 enqueue 순서대로 async terminal에 제출한다. 별도 route별 goroutine/queue는 추가하지 않고 route 간 전역 순서도 요구하지 않는다. `BACKPRESSURED`면 해당 async 제출의 admission completion을 기다린다. `DONTWAIT` 재제출, `POLLOUT`, timer retry는 금지한다. C++와 .NET의 단일 dispatcher FIFO가 기준이다.
   - operation id `0`은 callback 없이 즉시 끝나며 nonzero id의 completion만 결과를
     집계한다. completion은 재제출 신호가 아니다.
 - **zlink send/send echo 클라이언트** (per-socket):
@@ -178,9 +175,10 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     `POLLCOMPLETION` 단독으로 등록할 수 있다. 이 poller는 같은 Core reply callback의
     dispatch 위치만 event-loop thread로 옮긴다. public async terminal과 outstanding
     깊이를 application 상한으로 고정하지 않는 규칙은 그대로 유지해야 한다.
+  - **Replier reply backpressure**: C reference는 수신한 reply를 FIFO에 보존하고 `BACKPRESSURED`/`EAGAIN` 이후 writable 상태에서 최대 10초까지 재제출한다. 고정 횟수 재시도는 쓰지 않는다. 다른 binding은 해당 reply 작업의 async admission을 기다리며 timer retry를 추가하지 않는다. 10초 한도를 넘는 C reply는 case 실패다.
   - **유효 집계**: throughput과 latency는 **active 측정 구간 안에서 reply까지
     완료된 왕복만** 계산한다. 측정 종료 시점에 아직 응답이 오지 않은 outstanding
-    request는 완료 왕복이 아니므로 집계에서 제외한다(C reference와 동일).
+    request는 완료 왕복이 아니므로 집계에서 제외한다(C reference와 동일). `TimedOut` completion은 미완료로 제외하고, 그 밖의 request 오류는 해당 case를 `fail`로 끝낸다.
 - **one-way sender** (단일 흐름):
   - C reference는 `EAGAIN` 시 `bool send_pending` 플래그를 설정하고 poller
     `POLLOUT` readiness에서 같은 메시지를 재전송한다.
@@ -224,6 +222,7 @@ active loop에 일반화하지 않는다.
 | wire stop token으로 종료되는 recv/readiness loop | 기본은 **`-1`** (signal-driven wait). active drain에서 stop token을 소비했으면 active deadline의 남은 시간만 단일 bounded wait |
 | active duration/request timeout을 직접 닫는 sender/requester loop | C 기준 bounded wait |
 | event-loop request/reply completion-context alignment | completion-only poller에서 submit/progress turn마다 `wait(..., 0)` 최대 1회 후 zero-delay cooperative yield. 한 turn 안의 연속 wait drain 금지 |
+| echo/STREAM server idle wait | C 기준처럼 poller 유한 대기 또는 completion 신호 대기 사용. `poll(0)`와 yield 반복으로 active loop를 busy-poll하지 않음 |
 | `PUBSUB` receiver | `min(100ms, remaining)` bounded wait. PUB submit 성공은 subscriber 전달을 보장하지 않으므로 active deadline이 필수 종료 조건이다 |
 | routed relay runner teardown | stdin `STOP` watcher + C `perf_aux_poll_wait_ms()` auxiliary wait. runner 제어 전용이며 active metrics와 분리 |
 | 짧은 timer tick 기반 fallback (1–25 ms) | 금지. 과거 wakeup 누락 우회용으로 사용됐으나 core fix 이후 사용 금지. 단, C 기준 코드가 같은 위치에서 `perf_socket_poll(NULL, 0, N)`을 쓰는 idle wait는 `PERF_POLICY.md`의 empty-poll 예외를 따른다 |
@@ -753,7 +752,7 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 - p99: 샘플의 99th percentile
 - mean은 latency phase 유효 record 전체의 count와 합으로 정확히 계산한다.
 - C perf 엔진 외 구현의 p95/p99는 메모리가 처리량에 비례해 증가하지 않도록 bounded reservoir sample로
-  계산한다. C 기준은 전체 메시지를 histogram에 기록한다.
+  계산한다. C 기준은 전체 메시지를 histogram에 기록한다. reservoir 표본의 p95/p99는 상위 문서의 nearest-rank로 계산하고, 실행 간 병합은 표본 합집합을 같은 cap으로 deterministic 축소한다.
 - non-C 구현의 percentile 보간식과 reservoir 병합 규칙은
   [PERF_POLICY.md § 1.1](PERF_POLICY.md)의 공통 규칙을 따른다. C 기준은 histogram bucket 대표값을 보고한다.
 - RTT 샘플(echo): `sample_ns = (recv_ts_ns - sent_ts_ns) / 2`
@@ -974,7 +973,7 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
   중단하며 다음 size를 시작하지 않는다.
 - 연결별 unresolved 깊이 1은 고정 계약이며 CLI 옵션이나 환경 변수로 노출하지
   않는다. drain timeout은 raw client의 `--completion-wait-ms`를 사용한다. 기본값은
-  500ms이고 64 KiB 이상 case에는 최소 5000ms를 적용한다. 이 예외는 Core HWM
+  500ms이고 64 KiB 이상 case에는 최소 5000ms를 적용한다. CLI는 정수 인수 `--completion-wait-ms N`을 사용하며, C raw client가 64 KiB 이상에서 5000ms 하한을 적용한다. binding runner는 동일한 유효값을 전달한다. 이 예외는 Core HWM
   admission이 없는 외부 raw peer에만 적용하며, STREAM server와 일반 zlink
   send/send·request/reply에는 적용하지 않는다.
 - 위 모델을 위반한 구현은 정책 위반이므로 해당 코드를 삭제하고 정책 모델로 다시 구현해야 한다.
@@ -996,7 +995,7 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 
 | 패턴군 | transport |
 |--------|-----------|
-| DEALER_DEALER, DEALER_ROUTER_SENDSEND, ROUTER_ROUTER_SENDSEND, DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP, PUBSUB | tcp, tls, ws, wss (Python 엔진 기본값에 ipc 포함, 단 shell entrypoint 기본값은 tcp,tls,ws,wss; Windows: ipc 제외) |
+| DEALER_DEALER, DEALER_ROUTER_SENDSEND, ROUTER_ROUTER_SENDSEND, DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP, PUBSUB | tcp, tls, ws, wss (기본값은 tcp,tls,ws,wss; Rust runner의 ipc는 명시적 runner 확장으로 기본 비교 집합에 포함하지 않음) |
 | STREAM | tcp, tls, ws, wss |
 
 ---

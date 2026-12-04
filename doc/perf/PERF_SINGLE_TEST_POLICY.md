@@ -169,6 +169,7 @@ binding의 공개 request terminal이 admission 결과를 직접 돌려주지 �
   진행시킬 때. worker의 loop를 한 턴 넘기는 것은 그 thread가 자기 completion을
   진행시키는 유일한 수단이므로 여기서 말하는 "다른 thread의 event loop"가 아니다.
 - Rust `Future` — 러너가 직접 poll하거나 러너가 소유한 단일 thread executor일 때
+- Python `asyncio` — 전용 worker thread가 자체 event loop를 만들고 실행할 때. 공유 loop나 다른 thread의 loop는 금지한다.
 
 판정 기준은 하나다. **측정 구간에서 그 역할의 진행을 실제로 밀고 있는 것이 러너가 만든
 전용 OS thread인가.** 그렇다면 통과하고, 런타임이 관리하는 다른 주체라면 위반이다.
