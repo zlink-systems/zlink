@@ -96,6 +96,34 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task EntryJoinPlacement_MissingSourceNodeThrowsNotFound()
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            entrySpotType: typeof(AcceptingProbeEntrySpot)
+        );
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            await using var source = await AttachActorToUserSpotAsync(runtime, actor);
+            var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+            var missingNode = RoutingId.From("missing-source-node");
+            state.BindNativeActorRef(actorRef with { NodeRid = missingNode });
+
+            var exception = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.JoinActorEntrySpotAsync(actor, ZLinkMessage.Empty, null)
+            );
+
+            Assert.Equal(ZLinkFrameworkErrorKind.NotFound, exception.Kind);
+            Assert.Contains(missingNode.ToString(), exception.Message);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public void ActorEntryJoinCandidate_RequiresAnEntrySpotThatAcceptsTheActorType()
     {
         // Membership §4 applies the Entry acceptance requirement to target
@@ -157,6 +185,9 @@ public sealed partial class EntrySpotActorDispatchTests
             }
             var store = RequireLocationStore(runtime);
             var local = await ReadLocalEntryDescriptorAsync(store, node.RoutingId);
+            if (excludedCondition == "active-full")
+                Assert.Equal(1, local.Capacity.Actors.Active);
+
             if (excludedCondition == "empty")
             {
                 Assert.Equal(
