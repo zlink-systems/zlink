@@ -657,27 +657,46 @@ impl crate::internal::SocketStorage {
         &self,
         opt: ffi::zlink_pub_option_t,
     ) -> Result<crate::contracts::messaging::message::Message, ConfigError> {
-        // Two-step query: first probe the length with a null buffer, then
-        // allocate exactly what's needed. Previously this always allocated a
-        // 64 KiB scratch buffer up front; for the welcome-message case the
-        // payload is typically a few hundred bytes at most.
-        let mut len: usize = 0;
-        check_config_rc(unsafe {
-            ffi::zlink_get_pub_option(self.handle, opt, std::ptr::null_mut(), &mut len)
-        })?;
-        if len == 0 {
-            return crate::contracts::messaging::message::Message::try_from([]);
-        }
-        let mut buf = vec![0u8; len];
-        let mut filled = len;
-        check_config_rc(unsafe {
+        // Welcome messages normally fit in the default option buffer. Core
+        // reports the required length on a small buffer (as
+        // BUFFER_TOO_SMALL, or INVALID_ARGUMENT on older Core builds). Retry
+        // once only when the reported length exceeds this buffer, bounded to
+        // 64 KiB.
+        const MAX_MESSAGE_OPTION_SIZE: usize = 64 * 1024;
+        let mut buf = vec![0u8; DEFAULT_OPTION_BUFFER_SIZE];
+        let mut filled = buf.len();
+        let mut rc = unsafe {
             ffi::zlink_get_pub_option(
                 self.handle,
                 opt,
                 buf.as_mut_ptr() as *mut c_void,
                 &mut filled,
             )
-        })?;
+        };
+        let required_length_reported = filled > buf.len();
+        if rc == ffi::zlink_config_result_t::ZLINK_CONFIG_BUFFER_TOO_SMALL as i32
+            || (rc == ffi::zlink_config_result_t::ZLINK_CONFIG_INVALID_ARGUMENT as i32
+                && required_length_reported)
+        {
+            if filled > MAX_MESSAGE_OPTION_SIZE {
+                return Err(check_config_rc(rc).unwrap_err());
+            }
+            buf.resize(filled, 0);
+            let mut retry_len = buf.len();
+            rc = unsafe {
+                ffi::zlink_get_pub_option(
+                    self.handle,
+                    opt,
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut retry_len,
+                )
+            };
+            check_config_rc(rc)?;
+            filled = retry_len;
+        } else {
+            check_config_rc(rc)?;
+        }
+        buf.truncate(filled);
         crate::contracts::messaging::message::Message::try_from(&buf[..filled])
     }
 
