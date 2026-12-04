@@ -78,9 +78,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
-import systems.zlink.framework.spots.ZLinkSpotRequestCall;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import systems.zlink.framework.spots.ZLinkSpotRequestCall;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
@@ -2333,8 +2333,21 @@ final class ZLinkStreamRuntimeIngressTest {
                         (instance, method, args) -> {
                             assertEquals("status", method.getName());
                             return new MeshNodeStatus(
-                                    MeshNodeState.READY, PEER_A, "queue", "", 1, 1, 0, 0, 0,
-                                    0, 0, 0, 0, 0, 0);
+                                    MeshNodeState.READY,
+                                    PEER_A,
+                                    "queue",
+                                    "",
+                                    1,
+                                    1,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0);
                         });
         var runtime = runtimeWithScheduler(options, Map.of("queue", mesh), scheduler);
         runtimes.add(runtime);
@@ -2362,7 +2375,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 scheduler.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 var deliveries =
                         path == AdmissionLogPath.REPORT_COMPLETION
-                                ? Collections.<ZLinkAdmissionQueueMessages.Delivery>singletonList(null)
+                                ? Collections.<ZLinkAdmissionQueueMessages.Delivery>singletonList(
+                                        null)
                                 : List.of(
                                         new ZLinkAdmissionQueueMessages.Delivery(
                                                 "stream", "!", "position", 1, 1, null, null));
@@ -2500,7 +2514,8 @@ final class ZLinkStreamRuntimeIngressTest {
             try {
                 processing.get(10, TimeUnit.SECONDS);
             } catch (java.util.concurrent.TimeoutException timeout) {
-                throw new AssertionError("STREAM processing blocked by JUL on " + publisher, timeout);
+                throw new AssertionError(
+                        "STREAM processing blocked by JUL on " + publisher, timeout);
             }
             assertEquals("zlink-process-telemetry", publisher.getName());
         }

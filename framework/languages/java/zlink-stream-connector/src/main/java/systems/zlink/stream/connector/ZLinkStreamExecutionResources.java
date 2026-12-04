@@ -29,9 +29,15 @@ final class ZLinkStreamExecutionResources {
     }
 
     static <T> CompletableFuture<T> withTimeout(
-            ZLinkStreamConnector connector, CompletableFuture<T> result, long delay, TimeUnit unit) {
+            ZLinkStreamConnector connector,
+            CompletableFuture<T> result,
+            long delay,
+            TimeUnit unit) {
         scheduleTimeout(
-                connector, result, delay, unit,
+                connector,
+                result,
+                delay,
+                unit,
                 () -> result.completeExceptionally(new TimeoutException()));
         return result;
     }
@@ -45,9 +51,10 @@ final class ZLinkStreamExecutionResources {
         if (result.isDone()) {
             return;
         }
-        var scheduler = connector instanceof DefaultZLinkStreamConnector concrete
-                ? concrete.timeouts
-                : timeouts();
+        var scheduler =
+                connector instanceof DefaultZLinkStreamConnector concrete
+                        ? concrete.timeouts
+                        : timeouts();
         var deadline = scheduler.schedule(expire, delay, unit);
         result.whenComplete((value, error) -> deadline.cancel(false));
     }

@@ -4820,8 +4820,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     terminal.complete(reply);
                                 }
                             });
-            return terminal
-                    .exceptionally(
+            return terminal.exceptionally(
                             failure -> {
                                 if (failure instanceof TimeoutException) {
                                     throw new ZLinkFrameworkException(

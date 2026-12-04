@@ -656,7 +656,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                         flow.telemetryHost(),
                                                         LOGGER,
                                                         Level.FINE,
-                                                        () -> "STREAM admission queue report failed",
+                                                        () ->
+                                                                "STREAM admission queue report failed",
                                                         failure);
                                             }
                                         });
