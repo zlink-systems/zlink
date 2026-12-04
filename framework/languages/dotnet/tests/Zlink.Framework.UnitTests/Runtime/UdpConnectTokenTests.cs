@@ -48,6 +48,36 @@ public sealed class UdpConnectTokenTests
         Assert.Equal(ZLinkUdpTokenValidation.Spent, Reserve(registry, out _));
     }
 
+    [Theory]
+    [InlineData(59, true)]
+    [InlineData(60, true)]
+    [InlineData(61, false)]
+    public void token_default_maximum_lifetime(int lifetimeSeconds, bool accepted)
+    {
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
+
+        var result = Reserve(registry, out var reservation, expiresAt: IssuedAt.AddSeconds(lifetimeSeconds));
+
+        Assert.Equal(accepted ? ZLinkUdpTokenValidation.Accepted : ZLinkUdpTokenValidation.InvalidOrExpired, result);
+        Assert.Equal(accepted, reservation is not null);
+    }
+
+    [Theory]
+    [InlineData(10, 10, true)]
+    [InlineData(10, 11, false)]
+    [InlineData(90, 61, true)]
+    public void token_configured_maximum_lifetime(int maximumSeconds, int lifetimeSeconds, bool accepted)
+    {
+        var registry = new ZLinkUdpConnectTokenRegistry(
+            Spot, StartedAt, new TestClock(), maximumLifetime: TimeSpan.FromSeconds(maximumSeconds));
+
+        var result = Reserve(registry, out var reservation, expiresAt: IssuedAt.AddSeconds(lifetimeSeconds));
+
+        Assert.Equal(accepted ? ZLinkUdpTokenValidation.Accepted : ZLinkUdpTokenValidation.InvalidOrExpired, result);
+        Assert.Equal(accepted, reservation is not null);
+        Assert.Equal(accepted ? 1 : 0, registry.Count);
+    }
+
     [Fact]
     public void token_expiry()
     {
@@ -61,18 +91,38 @@ public sealed class UdpConnectTokenTests
         registry.Commit(Assert.IsType<ZLinkUdpConnectTokenRegistry.Reservation>(later));
         Assert.Equal(ZLinkUdpTokenValidation.Accepted,
             registry.TryReserve(otherHash, Client, Spot, IssuedAt, earlier, Client, out _));
+        Assert.Equal(2, registry.Count);
 
         clock.Now = earlier;
         Assert.Equal(1, registry.Prune());
+        Assert.Equal(1, registry.Count);
         Assert.Equal(ZLinkUdpTokenValidation.Spent, Reserve(registry, out _, expiresAt: expires));
         Assert.Equal(ZLinkUdpTokenValidation.InvalidOrExpired,
             registry.TryReserve(otherHash, Client, Spot, IssuedAt, earlier, Client, out _));
 
         clock.Now = expires;
         Assert.Equal(1, registry.Prune());
+        Assert.Equal(0, registry.Count);
         Assert.Equal(ZLinkUdpTokenValidation.InvalidOrExpired, Reserve(registry, out var expired, expiresAt: expires));
         Assert.Null(expired);
         Assert.Equal(0, registry.Prune());
+    }
+
+    [Fact]
+    public void token_expiry_is_pruned_on_next_validation()
+    {
+        var clock = new TestClock();
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, clock);
+        var expires = IssuedAt.AddSeconds(60);
+
+        Assert.Equal(ZLinkUdpTokenValidation.Accepted, Reserve(registry, out var reservation, expiresAt: expires));
+        registry.Commit(Assert.IsType<ZLinkUdpConnectTokenRegistry.Reservation>(reservation));
+        Assert.Equal(1, registry.Count);
+
+        clock.Now = expires;
+        Assert.Equal(ZLinkUdpTokenValidation.InvalidOrExpired, Reserve(registry, out var expired, expiresAt: expires));
+        Assert.Null(expired);
+        Assert.Equal(0, registry.Count);
     }
 
     [Fact]
@@ -94,6 +144,8 @@ public sealed class UdpConnectTokenTests
     [InlineData(-1, 30, true)]
     [InlineData(-4, 3, false)]
     [InlineData(-3, 3, true)]
+    [InlineData(-2, 1, false)]
+    [InlineData(-1, 1, true)]
     public void token_issued_before_server_start(int issuedOffset, int lifetime, bool accepted)
     {
         var issued = StartedAt.AddSeconds(issuedOffset);

@@ -14,10 +14,12 @@ internal enum ZLinkUdpTokenValidation
 internal sealed class ZLinkUdpConnectTokenRegistry
 {
     private static readonly TimeSpan StartupClockAllowance = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultMaximumLifetime = TimeSpan.FromSeconds(60);
 
     private readonly string _spotAddress;
     private readonly DateTimeOffset _startedAt;
     private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _maximumLifetime;
     private readonly object _sync = new();
     private readonly Dictionary<string, (Reservation Reservation, bool Committed)> _tokens = new(StringComparer.Ordinal);
     private readonly SortedSet<Reservation> _byExpiry = new(Comparer<Reservation>.Create(static (left, right) =>
@@ -26,12 +28,28 @@ internal sealed class ZLinkUdpConnectTokenRegistry
         return byExpiry != 0 ? byExpiry : StringComparer.Ordinal.Compare(left.Hash, right.Hash);
     }));
 
-    internal ZLinkUdpConnectTokenRegistry(string spotAddress, DateTimeOffset startedAt, TimeProvider? timeProvider = null)
+    internal ZLinkUdpConnectTokenRegistry(
+        string spotAddress,
+        DateTimeOffset startedAt,
+        TimeProvider? timeProvider = null,
+        TimeSpan? maximumLifetime = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(spotAddress);
         _spotAddress = spotAddress;
         _startedAt = startedAt;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _maximumLifetime = maximumLifetime ?? DefaultMaximumLifetime;
+    }
+
+    internal int Count
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _tokens.Count;
+            }
+        }
     }
 
     // The caller authenticates the claims and supplies the same digest and canonical Spot address on every path.
@@ -51,8 +69,9 @@ internal sealed class ZLinkUdpConnectTokenRegistry
             PruneExpired(now);
 
             var lifetime = expiresAt - issuedAt;
+            // With issuedAt truncated to whole seconds, a one-second token gets one second of startup allowance.
             var allowance = lifetime < StartupClockAllowance ? lifetime : StartupClockAllowance;
-            if (hash.Length != SHA256.HashSizeInBytes || lifetime <= TimeSpan.Zero ||
+            if (hash.Length != SHA256.HashSizeInBytes || lifetime <= TimeSpan.Zero || lifetime > _maximumLifetime ||
                 expiresAt <= now || issuedAt < _startedAt - allowance)
             {
                 return ZLinkUdpTokenValidation.InvalidOrExpired;
