@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <limits>
@@ -19,6 +20,13 @@
 #include <fstream>
 #include <iomanip>
 #include <boost/asio/signal_set.hpp>
+#ifdef ZLINK_UDP_SLOT_QUERY
+#include <cerrno>
+#include <dirent.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using boost::asio::ip::udp;
 namespace {
@@ -249,11 +257,20 @@ public:
         : acceptor_(io), path_(path), servers_(servers) {}
 
     ~SlotQuery() {
-        if (bound_) std::remove(path_.c_str());
+        if (bound_) ::unlink(path_.c_str());
     }
 
     void Listen() {
         const Local::endpoint endpoint(path_);
+        // Serialize probe, unlink, bind and listen across servers starting in this directory.
+        const auto slash = path_.rfind('/');
+        const auto parent = slash == std::string::npos ? "." : path_.substr(0, slash + 1);
+        const auto close_directory = [](DIR *dir) { ::closedir(dir); };
+        const std::unique_ptr<DIR, decltype(close_directory)> directory(::opendir(parent.c_str()), close_directory);
+        if (!directory || ::flock(::dirfd(directory.get()), LOCK_EX) == -1)
+            ThrowSocketError(errno, "lock slot socket directory");
+
+        RemoveStaleSocket(endpoint);
         acceptor_.open(endpoint.protocol());
         acceptor_.bind(endpoint);
         bound_ = true;
@@ -262,9 +279,41 @@ public:
     }
 
 private:
+    [[noreturn]] static void ThrowSocketError(int code, const char *operation) {
+        throw boost::system::system_error(code, boost::system::system_category(), operation);
+    }
+
+    void RemoveStaleSocket(const Local::endpoint &endpoint) {
+        Local::socket probe(acceptor_.get_executor(), endpoint.protocol());
+        probe.non_blocking(true);
+        if (::connect(probe.native_handle(), endpoint.data(), static_cast<socklen_t>(endpoint.size())) == 0)
+            ThrowSocketError(EADDRINUSE, "slot socket already in use by a running server");
+
+        const int error = errno;
+        if (error == ENOENT) return;
+        if (error == EAGAIN)
+            ThrowSocketError(EADDRINUSE, "slot socket already in use; listen queue is full");
+        if (error != ECONNREFUSED) ThrowSocketError(error, "probe slot socket");
+
+        struct stat entry {};
+        if (::lstat(path_.c_str(), &entry) == -1) {
+            if (errno == ENOENT) return;
+            ThrowSocketError(errno, "inspect slot socket path");
+        }
+        if (!S_ISSOCK(entry.st_mode))
+            ThrowSocketError(EADDRINUSE, "slot socket path exists and is not a socket");
+        if (::unlink(path_.c_str()) == -1 && errno != ENOENT)
+            ThrowSocketError(errno, "remove stale slot socket");
+    }
+
     void Accept() {
         acceptor_.async_accept([this](boost::system::error_code ec, Local::socket socket) {
-            if (ec == boost::asio::error::operation_aborted) return;
+            if (ec) {
+                if (ec == boost::asio::error::operation_aborted) return;
+                if (ec != boost::asio::error::try_again && ec != boost::asio::error::would_block &&
+                    ec != boost::asio::error::interrupted && ec != boost::asio::error::connection_aborted)
+                    throw boost::system::system_error(ec, "UDP slot query accept failed");
+            }
             Accept();
             if (ec) return;
 
@@ -344,16 +393,6 @@ int main(int argc,char **argv) {
     }
     if (ports.empty()) return 64;
     std::vector<std::unique_ptr<UdpServer>> servers;
-    for (const auto port : ports) {
-        servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, amplification_probe));
-        if (!servers.back()->Started()) {
-            std::fprintf(stderr, "server object failed to start on port %u\n", port);
-            for (auto &server : servers) server->Stop();
-            servers.clear();
-            ShutdownYojimbo();
-            return 2;
-        }
-    }
 #ifdef ZLINK_UDP_SLOT_QUERY
     SlotQuery slots(io, slots_path, servers);
     if (!slots_path.empty()) {
@@ -361,15 +400,25 @@ int main(int argc,char **argv) {
             slots.Listen();
         } catch (const boost::system::system_error &error) {
             std::fprintf(stderr, "UDP slot query listen failed: %s\n", error.what());
-            servers.clear();
             ShutdownYojimbo();
             return 2;
         }
     }
 #endif
-    signals.async_wait([&](const boost::system::error_code &, int) {
-        for (auto &server : servers) server->Stop();
-        io.stop();
-    });
-    io.run(); ShutdownYojimbo(); return 0;
+    int status = 0;
+    try {
+        for (const auto port : ports) {
+            servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, amplification_probe));
+            if (!servers.back()->Started())
+                throw std::runtime_error("server object failed to start on port " + std::to_string(port));
+        }
+        signals.async_wait([&](const boost::system::error_code &, int) { io.stop(); });
+        io.run();
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        status = 2;
+    }
+    servers.clear();
+    ShutdownYojimbo();
+    return status;
 }

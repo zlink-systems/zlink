@@ -151,6 +151,16 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
             COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_slot_selection.py"
                 "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>" "$<TARGET_FILE:udp_capacity_probe>")
         set_tests_properties(udp_server_slot_selection PROPERTIES TIMEOUT 60)
+        add_test(NAME udp_server_slot_socket_lifecycle
+            COMMAND "${Python3_EXECUTABLE}" -B -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_slot_socket.py"
+                lifecycle "$<TARGET_FILE:zlink_udp_server>")
+        set_tests_properties(udp_server_slot_socket_lifecycle PROPERTIES TIMEOUT 30)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME udp_server_slot_socket_accept_error
+                COMMAND "${Python3_EXECUTABLE}" -B -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_slot_socket.py"
+                    accept-error "$<TARGET_FILE:zlink_udp_server>")
+            set_tests_properties(udp_server_slot_socket_accept_error PROPERTIES TIMEOUT 20)
+        endif()
     endif()
     add_test(NAME udp_crypto_cross_and_yojimbo_interop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"

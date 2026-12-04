@@ -31,6 +31,7 @@ static FILE *open_slot_query(const char *path)
     return response;
 }
 
+// The snapshot does not reserve a slot. If connection is denied, the caller requests a new token.
 static int select_server(const char *path, char selected[IPV4_ENDPOINT_BYTES])
 {
     FILE *response = open_slot_query(path);
@@ -39,10 +40,11 @@ static int select_server(const char *path, char selected[IPV4_ENDPOINT_BYTES])
     // Rows contain the token address, connected count and capacity. A dot ends the snapshot.
     int status = SLOT_QUERY_FAILED;
     int have_rows = 0;
+    unsigned most_free = 0;
     char line[64];
     while (fgets(line, sizeof(line), response)) {
         if (strcmp(line, ".\n") == 0) {
-            if (have_rows) status = selected[0] ? 0 : NO_FREE_SLOTS;
+            if (have_rows) status = most_free ? 0 : NO_FREE_SLOTS;
             break;
         }
 
@@ -52,7 +54,11 @@ static int select_server(const char *path, char selected[IPV4_ENDPOINT_BYTES])
             !capacity || connected > capacity) break;
 
         have_rows = 1;
-        if (!selected[0] && connected < capacity) strcpy(selected, endpoint);
+        const unsigned free_slots = capacity - connected;
+        if (free_slots > most_free) {
+            most_free = free_slots;
+            strcpy(selected, endpoint);
+        }
     }
     fclose(response);
     return status;
@@ -60,6 +66,15 @@ static int select_server(const char *path, char selected[IPV4_ENDPOINT_BYTES])
 #endif
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--help") == 0) {
+        puts("Usage: udp_token_issuer <address[,address...]> <lifetime> <client-id> <protocol> <key> <output>");
+#ifdef ZLINK_UDP_SLOT_QUERY
+        puts("       udp_token_issuer --slots-socket <path> <lifetime> <client-id> <protocol> <key> <output>\n"
+             "The issuer selects the server object with the most free slots. Ties use server order.\n"
+             "The snapshot does not reserve a slot. If the connection is denied, request a new token.");
+#endif
+        return 0;
+    }
 #ifdef ZLINK_UDP_SLOT_QUERY
     const int use_slots = argc == 8 && strcmp(argv[1], "--slots-socket") == 0;
     if (use_slots) {

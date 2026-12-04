@@ -132,9 +132,17 @@ def exercise(server, issuer, probe, directory, baseline):
             first_group = fill(first, CAPACITY - 1)
             if not baseline:
                 assert snapshot(directory) == {first: (CAPACITY - 1, CAPACITY), second: (0, CAPACITY)}
+                selected = new_client()
+                issued(selected.issue(issuer, directory, selection))
+                selected.connect(probe)
+                wait_for(selected.echoed, "client echo on the less occupied object")
+                assert snapshot(directory) == {first: (CAPACITY - 1, CAPACITY), second: (1, CAPACITY)}
+                print(f"PASS issuer selected the object with more free slots on port={ports[1]}")
+                fill(second, CAPACITY - 2)
+                assert snapshot(directory) == {first: (CAPACITY - 1, CAPACITY), second: (CAPACITY - 1, CAPACITY)}
 
             contenders = [new_client(), new_client()]
-            # Both issuers finish before either contender connects, so the same last slot is visible to both.
+            # Equal free counts select the first object. Both issuers see its last slot before either connects.
             target = [first] if baseline else selection
             for process in [client.issue(issuer, directory, target) for client in contenders]:
                 issued(process)
@@ -153,15 +161,13 @@ def exercise(server, issuer, probe, directory, baseline):
                 print("FAIL baseline: 65th client rejected while the second object has free slots")
                 return 1
 
-            assert snapshot(directory) == {first: (CAPACITY, CAPACITY), second: (0, CAPACITY)}
+            assert snapshot(directory) == {first: (CAPACITY, CAPACITY), second: (CAPACITY - 1, CAPACITY)}
             issued(loser.issue(issuer, directory, selection))
             loser.connect(probe)
             wait_for(loser.echoed, "reissued client echo")
-            assert snapshot(directory) == {first: (CAPACITY, CAPACITY), second: (1, CAPACITY)}
+            assert snapshot(directory) == {first: (CAPACITY, CAPACITY), second: (CAPACITY, CAPACITY)}
             print(f"PASS reissued client={loser.id} connected and echoed on port={ports[1]}")
 
-            fill(second, CAPACITY - 1)
-            assert snapshot(directory) == {first: (CAPACITY, CAPACITY), second: (CAPACITY, CAPACITY)}
             overflow = new_client()
             error = issued(overflow.issue(issuer, directory, selection), expected=5)
             assert error == "all UDP server objects are full" and not overflow.token.exists(), error
