@@ -138,6 +138,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_connect_rid_alias_binding
   ${INTEGRATION_TEST_ROOT}/test_pubsub_filter_xpub
   ${INTEGRATION_TEST_ROOT}/test_xpub_nodrop
+  ${INTEGRATION_TEST_ROOT}/test_xpub_welcome_size
   ${INTEGRATION_TEST_ROOT}/test_timer_poller
   ${INTEGRATION_TEST_ROOT}/test_polling_contract
   ${INTEGRATION_TEST_ROOT}/test_poller_ctx_shutdown_contract
