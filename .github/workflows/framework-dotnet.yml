@@ -222,7 +222,7 @@ jobs:
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
             -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
             -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" -j3 --target zlink_udp_issuer
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" -j3 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
           cat > "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" <<'EOF'
           #include "netcode.c"
 
@@ -252,7 +252,7 @@ jobs:
             "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" \
             "$ZLINK_UDP_NATIVE_DIR/build/libzlink_udp_crypto.a" -lcrypto -lpthread -lm \
             -o "$ZLINK_UDP_NATIVE_DIR/libzlink_udp_test_reader.so"
-          cp "$ZLINK_UDP_NATIVE_DIR/build/libzlink_udp_issuer.so" "$ZLINK_UDP_NATIVE_DIR/"
+          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe} "$ZLINK_UDP_NATIVE_DIR/"
 
       - name: Run native UDP issuer tests (Debug, net8.0)
         if: ${{ matrix.target.name == 'linux-x64' }}

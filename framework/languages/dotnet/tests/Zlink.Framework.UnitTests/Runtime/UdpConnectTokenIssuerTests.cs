@@ -4,7 +4,7 @@ using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class UdpConnectTokenIssuerTests
+public sealed partial class UdpConnectTokenIssuerTests
 {
     private const string Spot = "127.0.0.1:4000";
     private const ulong Protocol = 0x11223344556677;
