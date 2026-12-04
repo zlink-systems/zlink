@@ -3061,6 +3061,20 @@ napi_value socket_getopt (napi_env env, napi_callback_info info)
     napi_value buf;
     napi_create_buffer (env, len, &data, &buf);
     int rc = get_socket_option (sock, opt, data, &len);
+    if (rc != 0 && opt == ZLINK_PUB_OPT_WELCOME_MSG && len > initial_getopt_buffer_len (opt)
+        && len <= 64 * 1024) {
+        const size_t required_len = len;
+        napi_value retry_buf;
+        void *retry_data = NULL;
+        napi_create_buffer (env, required_len, &retry_data, &retry_buf);
+        len = required_len;
+        rc = get_socket_option (sock, opt, retry_data, &len);
+        if (rc == 0) {
+            napi_value out;
+            napi_create_buffer_copy (env, len, retry_data, NULL, &out);
+            return out;
+        }
+    }
     if (rc != 0)
         return throw_result_error (env, "getsockopt failed", rc);
     if (len == initial_getopt_buffer_len (opt))
