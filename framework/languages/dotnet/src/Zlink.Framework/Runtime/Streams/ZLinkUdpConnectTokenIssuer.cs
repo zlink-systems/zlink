@@ -6,7 +6,8 @@ namespace Zlink.Framework.Runtime.Streams;
 internal static class ZLinkUdpConnectTokenIssuer
 {
     private const int TokenSize = 2048;
-    private const string AddressError = "The Spot address must be a numeric IPv4:port or [IPv6]:port endpoint.";
+    private const string AddressError =
+        "The Spot address must be a numeric IPv4:port or [IPv6]:port endpoint.";
 
     internal static byte[] Issue(
         ZLinkUdpConnectTokenKeys keys,
@@ -15,7 +16,8 @@ internal static class ZLinkUdpConnectTokenIssuer
         string spotAddress,
         ReadOnlySpan<byte> application,
         uint lifetimeSeconds,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null
+    )
     {
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(spotAddress);
@@ -33,7 +35,9 @@ internal static class ZLinkUdpConnectTokenIssuer
         catch (OverflowException exception)
         {
             throw new InvalidOperationException(
-                "Cannot issue a UDP connect token with a clock before the Unix epoch.", exception);
+                "Cannot issue a UDP connect token with a clock before the Unix epoch.",
+                exception
+            );
         }
 
         var address = IntPtr.Zero;
@@ -48,9 +52,20 @@ internal static class ZLinkUdpConnectTokenIssuer
             try
             {
                 issuanceKey.CopyTo(key);
-                result = NativeIssue(protocolId, clientId, in address, 1, userData, (nuint)userData.Length,
-                    lifetimeSeconds, in MemoryMarshal.GetReference(key), (nuint)key.Length, token, TokenSize,
-                    out tokenLength);
+                result = NativeIssue(
+                    protocolId,
+                    clientId,
+                    in address,
+                    1,
+                    userData,
+                    (nuint)userData.Length,
+                    lifetimeSeconds,
+                    in MemoryMarshal.GetReference(key),
+                    (nuint)key.Length,
+                    token,
+                    TokenSize,
+                    out tokenLength
+                );
             }
             finally
             {
@@ -60,15 +75,19 @@ internal static class ZLinkUdpConnectTokenIssuer
             switch (result)
             {
                 case IssueResult.InvalidArgument:
-                    throw new ArgumentOutOfRangeException(nameof(lifetimeSeconds),
-                        "UDP connect token lifetime must be between 1 and 3600 seconds.");
+                    throw new ArgumentOutOfRangeException(
+                        nameof(lifetimeSeconds),
+                        "UDP connect token lifetime must be between 1 and 3600 seconds."
+                    );
                 case IssueResult.BadAddress:
                     throw new ArgumentException(AddressError, nameof(spotAddress));
                 case IssueResult.Success when tokenLength == TokenSize:
                     return token;
                 default:
                     CryptographicOperations.ZeroMemory(token);
-                    throw new InvalidOperationException($"UDP connect token issuance failed (native result {(int)result}).");
+                    throw new InvalidOperationException(
+                        $"UDP connect token issuance failed (native result {(int)result})."
+                    );
             }
         }
         finally
@@ -85,9 +104,23 @@ internal static class ZLinkUdpConnectTokenIssuer
         BadAddress = -2,
     }
 
-    [DllImport("zlink_udp_issuer", EntryPoint = "zlink_udp_issue_connect_token", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport(
+        "zlink_udp_issuer",
+        EntryPoint = "zlink_udp_issue_connect_token",
+        CallingConvention = CallingConvention.Cdecl
+    )]
     private static extern IssueResult NativeIssue(
-        ulong protocolId, ulong clientId, in IntPtr spotAddresses, nuint spotAddressCount,
-        byte[] userData, nuint userDataLength, uint lifetimeSeconds,
-        in byte key, nuint keyLength, [Out] byte[] tokenOut, nuint tokenCapacity, out nuint tokenLength);
+        ulong protocolId,
+        ulong clientId,
+        in IntPtr spotAddresses,
+        nuint spotAddressCount,
+        byte[] userData,
+        nuint userDataLength,
+        uint lifetimeSeconds,
+        in byte key,
+        nuint keyLength,
+        [Out] byte[] tokenOut,
+        nuint tokenCapacity,
+        out nuint tokenLength
+    );
 }

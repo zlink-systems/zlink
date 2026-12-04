@@ -21,18 +21,27 @@ internal sealed class ZLinkUdpConnectTokenRegistry
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _maximumLifetime;
     private readonly object _sync = new();
-    private readonly Dictionary<string, (Reservation Reservation, bool Committed)> _tokens = new(StringComparer.Ordinal);
-    private readonly SortedSet<Reservation> _byExpiry = new(Comparer<Reservation>.Create(static (left, right) =>
-    {
-        var byExpiry = left.ExpiresAt.CompareTo(right.ExpiresAt);
-        return byExpiry != 0 ? byExpiry : StringComparer.Ordinal.Compare(left.Hash, right.Hash);
-    }));
+    private readonly Dictionary<string, (Reservation Reservation, bool Committed)> _tokens = new(
+        StringComparer.Ordinal
+    );
+    private readonly SortedSet<Reservation> _byExpiry = new(
+        Comparer<Reservation>.Create(
+            static (left, right) =>
+            {
+                var byExpiry = left.ExpiresAt.CompareTo(right.ExpiresAt);
+                return byExpiry != 0
+                    ? byExpiry
+                    : StringComparer.Ordinal.Compare(left.Hash, right.Hash);
+            }
+        )
+    );
 
     internal ZLinkUdpConnectTokenRegistry(
         string spotAddress,
         DateTimeOffset startedAt,
         TimeProvider? timeProvider = null,
-        TimeSpan? maximumLifetime = null)
+        TimeSpan? maximumLifetime = null
+    )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(spotAddress);
         _spotAddress = spotAddress;
@@ -61,7 +70,8 @@ internal sealed class ZLinkUdpConnectTokenRegistry
         DateTimeOffset issuedAt,
         DateTimeOffset expiresAt,
         ulong clientId,
-        out Reservation? reservation)
+        out Reservation? reservation
+    )
     {
         reservation = null;
         lock (_sync)
@@ -72,8 +82,14 @@ internal sealed class ZLinkUdpConnectTokenRegistry
             var lifetime = expiresAt - issuedAt;
             // With issuedAt truncated to whole seconds, a one-second token gets one second of startup allowance.
             var allowance = lifetime < StartupClockAllowance ? lifetime : StartupClockAllowance;
-            if (hash.Length != SHA256.HashSizeInBytes || lifetime <= TimeSpan.Zero || lifetime > _maximumLifetime ||
-                expiresAt <= now || issuedAt < _startedAt - allowance || issuedAt > now + allowance)
+            if (
+                hash.Length != SHA256.HashSizeInBytes
+                || lifetime <= TimeSpan.Zero
+                || lifetime > _maximumLifetime
+                || expiresAt <= now
+                || issuedAt < _startedAt - allowance
+                || issuedAt > now + allowance
+            )
             {
                 return ZLinkUdpTokenValidation.InvalidOrExpired;
             }
@@ -118,8 +134,11 @@ internal sealed class ZLinkUdpConnectTokenRegistry
     {
         lock (_sync)
         {
-            if (!_tokens.TryGetValue(reservation.Hash, out var entry) ||
-                !ReferenceEquals(entry.Reservation, reservation) || entry.Committed)
+            if (
+                !_tokens.TryGetValue(reservation.Hash, out var entry)
+                || !ReferenceEquals(entry.Reservation, reservation)
+                || entry.Committed
+            )
             {
                 return;
             }

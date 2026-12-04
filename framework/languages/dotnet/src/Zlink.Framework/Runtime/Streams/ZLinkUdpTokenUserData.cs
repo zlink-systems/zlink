@@ -15,13 +15,22 @@ internal static class ZLinkUdpTokenUserData
     {
         if (application.Length > MaximumApplicationLength)
         {
-            throw new ArgumentOutOfRangeException(nameof(application), application.Length,
-                $"Application user data cannot exceed {MaximumApplicationLength} bytes.");
+            throw new ArgumentOutOfRangeException(
+                nameof(application),
+                application.Length,
+                $"Application user data cannot exceed {MaximumApplicationLength} bytes."
+            );
         }
 
         var userData = new byte[Length];
-        BinaryPrimitives.WriteUInt64LittleEndian(userData.AsSpan(IssuedAtOffset), checked((ulong)issuedAt.ToUnixTimeSeconds()));
-        BinaryPrimitives.WriteUInt16LittleEndian(userData.AsSpan(ApplicationLengthOffset), checked((ushort)application.Length));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            userData.AsSpan(IssuedAtOffset),
+            checked((ulong)issuedAt.ToUnixTimeSeconds())
+        );
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            userData.AsSpan(ApplicationLengthOffset),
+            checked((ushort)application.Length)
+        );
         application.CopyTo(userData.AsSpan(ApplicationOffset));
         return userData;
     }
@@ -29,7 +38,8 @@ internal static class ZLinkUdpTokenUserData
     internal static bool TryParse(
         ReadOnlySpan<byte> userData,
         out DateTimeOffset issuedAt,
-        out ReadOnlyMemory<byte> application)
+        out ReadOnlyMemory<byte> application
+    )
     {
         issuedAt = default;
         application = ReadOnlyMemory<byte>.Empty;
@@ -38,7 +48,9 @@ internal static class ZLinkUdpTokenUserData
             return false;
         }
 
-        var applicationLength = BinaryPrimitives.ReadUInt16LittleEndian(userData[ApplicationLengthOffset..]);
+        var applicationLength = BinaryPrimitives.ReadUInt16LittleEndian(
+            userData[ApplicationLengthOffset..]
+        );
         if (applicationLength > MaximumApplicationLength)
         {
             return false;

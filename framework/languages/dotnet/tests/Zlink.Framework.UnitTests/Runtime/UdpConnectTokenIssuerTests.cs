@@ -10,7 +10,9 @@ public sealed partial class UdpConnectTokenIssuerTests
     private const ulong Protocol = 0x11223344556677;
     private const ulong Client = 42;
     private const uint Lifetime = 60;
-    private static readonly DateTimeOffset IssuedAt = DateTimeOffset.FromUnixTimeSeconds(1_700_000_123);
+    private static readonly DateTimeOffset IssuedAt = DateTimeOffset.FromUnixTimeSeconds(
+        1_700_000_123
+    );
     private static readonly byte[] Key = "test-only UDP issuer fixture key"u8.ToArray();
     private static readonly Lazy<ReadUserData> NativeReader = new(LoadNative);
 
@@ -25,7 +27,11 @@ public sealed partial class UdpConnectTokenIssuerTests
     [InlineData(0, 1, Spot)]
     [InlineData(246, 3600, "[::1]:4000")]
     [Trait("native", "true")]
-    public void issues_netcode_token_at_supported_boundaries(int applicationLength, uint lifetime, string spot)
+    public void issues_netcode_token_at_supported_boundaries(
+        int applicationLength,
+        uint lifetime,
+        string spot
+    )
     {
         _ = NativeReader.Value;
 
@@ -45,34 +51,52 @@ public sealed partial class UdpConnectTokenIssuerTests
         var userData = new byte[ZLinkUdpTokenUserData.Length];
 
         Assert.Equal(1, read(token, Key, userData));
-        Assert.True(ZLinkUdpTokenUserData.TryParse(userData, out var issuedAt, out var parsedApplication));
+        Assert.True(
+            ZLinkUdpTokenUserData.TryParse(userData, out var issuedAt, out var parsedApplication)
+        );
         Assert.Equal(IssuedAt, issuedAt);
         Assert.Equal(application, parsedApplication.ToArray());
 
         var digest = SHA256.HashData(token);
         var expiresAt = IssuedAt.AddSeconds(Lifetime);
         var registry = new ZLinkUdpConnectTokenRegistry(Spot, IssuedAt, new TestClock(IssuedAt));
-        var rejected = registry.TryReserve(digest, Client, Spot, issuedAt.AddSeconds(-6), expiresAt, Client, out _);
+        var rejected = registry.TryReserve(
+            digest,
+            Client,
+            Spot,
+            issuedAt.AddSeconds(-6),
+            expiresAt,
+            Client,
+            out _
+        );
         Assert.Equal(ZLinkUdpTokenValidation.InvalidOrExpired, rejected);
 
-        Assert.Equal(ZLinkUdpTokenValidation.Accepted,
-            registry.TryReserve(digest, Client, Spot, issuedAt, expiresAt, Client, out var pending));
+        Assert.Equal(
+            ZLinkUdpTokenValidation.Accepted,
+            registry.TryReserve(digest, Client, Spot, issuedAt, expiresAt, Client, out var pending)
+        );
         var reservation = Assert.IsType<ZLinkUdpConnectTokenRegistry.Reservation>(pending);
-        Assert.Throws<InvalidOperationException>((Action)(() =>
-        {
-            try
-            {
-                throw new InvalidOperationException("Simulated admission failure.");
-            }
-            finally
-            {
-                registry.Release(reservation);
-            }
-        }));
+        Assert.Throws<InvalidOperationException>(
+            (Action)(
+                () =>
+                {
+                    try
+                    {
+                        throw new InvalidOperationException("Simulated admission failure.");
+                    }
+                    finally
+                    {
+                        registry.Release(reservation);
+                    }
+                }
+            )
+        );
         Assert.Equal(0, registry.Count);
 
-        Assert.Equal(ZLinkUdpTokenValidation.Accepted,
-            registry.TryReserve(digest, Client, Spot, issuedAt, expiresAt, Client, out var retry));
+        Assert.Equal(
+            ZLinkUdpTokenValidation.Accepted,
+            registry.TryReserve(digest, Client, Spot, issuedAt, expiresAt, Client, out var retry)
+        );
         var accepted = Assert.IsType<ZLinkUdpConnectTokenRegistry.Reservation>(retry);
         try
         {
@@ -83,8 +107,10 @@ public sealed partial class UdpConnectTokenIssuerTests
             registry.Release(accepted);
         }
 
-        Assert.Equal(ZLinkUdpTokenValidation.Spent,
-            registry.TryReserve(digest, Client, Spot, issuedAt, expiresAt, Client, out _));
+        Assert.Equal(
+            ZLinkUdpTokenValidation.Spent,
+            registry.TryReserve(digest, Client, Spot, issuedAt, expiresAt, Client, out _)
+        );
     }
 
     [Theory]
@@ -120,7 +146,10 @@ public sealed partial class UdpConnectTokenIssuerTests
     [Fact]
     public void rejects_invalid_key_length()
     {
-        Assert.Throws<ArgumentException>("current", () => new ZLinkUdpConnectTokenKeys(Key.AsSpan(1)));
+        Assert.Throws<ArgumentException>(
+            "current",
+            () => new ZLinkUdpConnectTokenKeys(Key.AsSpan(1))
+        );
     }
 
     [Fact]
@@ -128,7 +157,16 @@ public sealed partial class UdpConnectTokenIssuerTests
     {
         var clock = new TestClock(DateTimeOffset.UnixEpoch.AddTicks(-1));
         Assert.Throws<InvalidOperationException>(() =>
-            ZLinkUdpConnectTokenIssuer.Issue(new ZLinkUdpConnectTokenKeys(Key), Protocol, Client, Spot, [], Lifetime, clock));
+            ZLinkUdpConnectTokenIssuer.Issue(
+                new ZLinkUdpConnectTokenKeys(Key),
+                Protocol,
+                Client,
+                Spot,
+                [],
+                Lifetime,
+                clock
+            )
+        );
     }
 
     [Fact]
@@ -139,25 +177,56 @@ public sealed partial class UdpConnectTokenIssuerTests
         var token = Issue([]);
         var encodedKey = Convert.ToBase64String(Key);
         var encodedTokenPrefix = Convert.ToHexString(token.AsSpan(0, 16));
-        var error = Assert.Throws<ArgumentException>(() => Issue([], spot: $"{encodedKey}:{encodedTokenPrefix}"));
+        var error = Assert.Throws<ArgumentException>(() =>
+            Issue([], spot: $"{encodedKey}:{encodedTokenPrefix}")
+        );
 
         Assert.DoesNotContain(encodedKey, error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(encodedTokenPrefix, error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(Convert.ToHexString(Key), error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(Convert.ToBase64String(token), error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("test-only UDP issuer fixture key", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            encodedTokenPrefix,
+            error.Message,
+            StringComparison.OrdinalIgnoreCase
+        );
+        Assert.DoesNotContain(
+            Convert.ToHexString(Key),
+            error.Message,
+            StringComparison.OrdinalIgnoreCase
+        );
+        Assert.DoesNotContain(
+            Convert.ToBase64String(token),
+            error.Message,
+            StringComparison.Ordinal
+        );
+        Assert.DoesNotContain(
+            "test-only UDP issuer fixture key",
+            error.Message,
+            StringComparison.Ordinal
+        );
         Assert.DoesNotContain("NETCODE", error.Message, StringComparison.Ordinal);
     }
 
-    private static byte[] Issue(ReadOnlySpan<byte> application, uint lifetime = Lifetime, string spot = Spot) =>
-        ZLinkUdpConnectTokenIssuer.Issue(new ZLinkUdpConnectTokenKeys(Key), Protocol, Client, spot, application,
-            lifetime, new TestClock(IssuedAt));
+    private static byte[] Issue(
+        ReadOnlySpan<byte> application,
+        uint lifetime = Lifetime,
+        string spot = Spot
+    ) =>
+        ZLinkUdpConnectTokenIssuer.Issue(
+            new ZLinkUdpConnectTokenKeys(Key),
+            Protocol,
+            Client,
+            spot,
+            application,
+            lifetime,
+            new TestClock(IssuedAt)
+        );
 
     private static ReadUserData LoadNative()
     {
         var directory = Environment.GetEnvironmentVariable("ZLINK_UDP_NATIVE_DIR");
-        Assert.True(!string.IsNullOrWhiteSpace(directory),
-            "Set ZLINK_UDP_NATIVE_DIR to the directory containing the native UDP issuer and test reader.");
+        Assert.True(
+            !string.IsNullOrWhiteSpace(directory),
+            "Set ZLINK_UDP_NATIVE_DIR to the directory containing the native UDP issuer and test reader."
+        );
         var issuerPath = Path.GetFullPath(Path.Combine(directory, "libzlink_udp_issuer.so"));
         var readerPath = Path.GetFullPath(Path.Combine(directory, "libzlink_udp_test_reader.so"));
         Assert.True(File.Exists(issuerPath), "The native UDP issuer is required.");
@@ -165,9 +234,13 @@ public sealed partial class UdpConnectTokenIssuerTests
 
         var issuer = NativeLibrary.Load(issuerPath);
         var reader = NativeLibrary.Load(readerPath);
-        NativeLibrary.SetDllImportResolver(typeof(ZLinkUdpConnectTokenIssuer).Assembly,
-            (name, _, _) => name == "zlink_udp_issuer" ? issuer : IntPtr.Zero);
-        return Marshal.GetDelegateForFunctionPointer<ReadUserData>(NativeLibrary.GetExport(reader, "read_fixture_user_data"));
+        NativeLibrary.SetDllImportResolver(
+            typeof(ZLinkUdpConnectTokenIssuer).Assembly,
+            (name, _, _) => name == "zlink_udp_issuer" ? issuer : IntPtr.Zero
+        );
+        return Marshal.GetDelegateForFunctionPointer<ReadUserData>(
+            NativeLibrary.GetExport(reader, "read_fixture_user_data")
+        );
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
