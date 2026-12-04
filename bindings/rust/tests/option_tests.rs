@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use zlink::{AutoHwmProfile, Context, RidDuplicatePolicy, RoutingId, StreamSocket};
+use zlink::{AutoHwmProfile, Context, Message, RidDuplicatePolicy, RoutingId, StreamSocket};
 
 #[test]
 fn context_option_auto_hwm_profile() {
@@ -189,6 +189,21 @@ fn pub_option_verboser() {
     let ctx = Context::new().unwrap();
     let sock = ctx.create_pub_socket().unwrap();
     sock.pub_options().set_verboser(true).unwrap();
+}
+
+#[test]
+fn pub_option_welcome_message_lengths() {
+    let ctx = Context::new().unwrap();
+    let sock = ctx.create_pub_socket().unwrap();
+    let options = sock.pub_options();
+
+    for size in [16, 255, 256, 257, 1024] {
+        let bytes = vec![size as u8; size];
+        options
+            .set_welcome_message(&Message::try_from(bytes.clone()).unwrap())
+            .unwrap();
+        assert_eq!(options.welcome_message().unwrap().as_bytes(), bytes);
+    }
 }
 
 #[test]
