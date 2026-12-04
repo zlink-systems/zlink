@@ -36,15 +36,17 @@ TOPIC = b"bench"
 def _publish_stop_token(publisher):
     """PERF_SINGLE_TEST_POLICY § 1.4 wire-level shutdown signal."""
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             publisher.publish(TOPIC).message(STOP_TOKEN).submit()
             return
         except zlink.SubmitError as exc:
             if exc.result != zlink.SubmitResult.BACKPRESSURED:
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("pubsub stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("pubsub stop token backpressure retry exhausted")
 
 
 def main(argv=None):

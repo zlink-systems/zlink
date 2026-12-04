@@ -3,6 +3,6 @@
 #define ZLINK_UDP_OPENSSL_SODIUM_H
 
 /* Keep the upstream declarations and constants, while resolving this header first. */
-#include "../../external/yojimbo/sodium/sodium.h"
+#include <yojimbo/sodium/sodium.h>
 
 #endif

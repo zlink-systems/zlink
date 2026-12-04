@@ -41,6 +41,7 @@ from perf_metrics import (
     print_result_lines,
     resolve_multi_connect_ready_timeout_ms,
     render_effective_options,
+    resolve_auto_hwm_profile,
     render_markdown_summary,
     result_metrics,
     rows_by_case,
@@ -284,6 +285,10 @@ def _perf_context(primary_env):
     )
     if io_threads > 0:
         ctx.options.io_threads = io_threads
+    profile = os.environ.get("PERF_MULTI_CTX_AUTO_HWM_PROFILE") or os.environ.get(
+        "PERF_CTX_AUTO_HWM_PROFILE", "balanced"
+    )
+    ctx.options.core_hwm_profile = resolve_auto_hwm_profile(zlink_mod, profile)
     return ctx
 
 

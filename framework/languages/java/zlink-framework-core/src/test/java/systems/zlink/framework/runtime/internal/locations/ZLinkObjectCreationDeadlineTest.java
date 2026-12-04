@@ -65,8 +65,7 @@ final class ZLinkObjectCreationDeadlineTest {
                 ZLinkLocationWriteStatus.STORED,
                 await(
                                 repository.updateMeshNode(
-                                        ZLinkActorCreationCoordinatorTargetSelectionTest.descriptor(
-                                                NODE, 100),
+                                        ActorPlacementFixture.descriptor(NODE, 100),
                                         ZLinkLocationWriteIntent.NEW_CLAIM))
                         .status());
 
@@ -160,7 +159,7 @@ final class ZLinkObjectCreationDeadlineTest {
         await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
         await(
                 repository.updateMeshNode(
-                        ZLinkActorCreationCoordinatorTargetSelectionTest.descriptor(NODE, 100),
+                        ActorPlacementFixture.descriptor(NODE, 100),
                         ZLinkLocationWriteIntent.NEW_CLAIM));
 
         var mesh = new LocalActorCreateTransport();
@@ -259,8 +258,8 @@ final class ZLinkObjectCreationDeadlineTest {
                                 (proxy, method, args) ->
                                         switch (method.getName()) {
                                             case "status" ->
-                                                    ZLinkActorCreationCoordinatorTargetSelectionTest
-                                                            .status(NODE, MeshNodeState.READY, 1);
+                                                    ActorPlacementFixture.status(
+                                                            NODE, MeshNodeState.READY, 1);
                                             case "peers" -> List.of();
                                             case "requestActorCreate" -> {
                                                 assertEquals(NODE, args[0]);

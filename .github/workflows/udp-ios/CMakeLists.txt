@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: MPL-2.0
 # Workflow-only build of the UDP prototype C-ABI client as a STATIC library for iOS (issue #3816 criterion 2, iOS part).
-# Mirrors core/prototype/udp/unity/native/CMakeLists.txt (which is SHARED-only) without modifying prototype files.
-# Pass -DZLINK_UDP_DIR=<path to core/prototype/udp or core/udp>.
+# Mirrors core/udp/unity/native/CMakeLists.txt (which is SHARED-only).
+# Pass -DZLINK_UDP_DIR=<path to core/udp>.
 cmake_minimum_required(VERSION 3.20)
 project(zlink_udp_client_ios LANGUAGES C CXX)
 set(UDP_DIR "${ZLINK_UDP_DIR}" CACHE PATH "UDP prototype directory")
-set(YJ "${UDP_DIR}/external/yojimbo")
+include("${UDP_DIR}/cmake/paths.cmake")
+set(YJ "${ZLINK_UDP_EXTERNAL_DIR}/yojimbo")
 file(GLOB YJ_CPP "${YJ}/source/*.cpp")
 add_library(zlink_udp_client STATIC
     "${UDP_DIR}/client/client.cpp" ${YJ_CPP}
     "${YJ}/tlsf/tlsf.c" "${YJ}/netcode/netcode.c" "${YJ}/reliable/reliable.c" "${YJ}/sodium/sodium.c")
 target_include_directories(zlink_udp_client PRIVATE
-    "${UDP_DIR}/client/include" "${UDP_DIR}/server" "${UDP_DIR}/../../external/boost"
+    "${UDP_DIR}/client/include" "${UDP_DIR}/server" "${ZLINK_UDP_BOOST_DIR}"
     "${YJ}" "${YJ}/include" "${YJ}/netcode" "${YJ}/reliable" "${YJ}/serialize" "${YJ}/tlsf" "${YJ}/sodium")
 target_compile_features(zlink_udp_client PRIVATE cxx_std_17)
 target_compile_definitions(zlink_udp_client PRIVATE NETCODE_ENABLE_TESTS=0 RELIABLE_ENABLE_TESTS=0)

@@ -40,6 +40,7 @@ from perf_metrics import (
     pin_current_process_cpu0,
     render_effective_options,
     render_markdown_summary,
+    resolve_auto_hwm_profile,
     result_metrics,
     resolve_single_connect_ready_timeout_ms,
     resolve_single_timeout_seconds,
@@ -130,6 +131,10 @@ def perf_context():
     io_threads = _env_int("PERF_IO_THREADS", 1)
     if io_threads > 0:
         ctx.options.io_threads = io_threads
+    profile = os.environ.get("PERF_SINGLE_CTX_AUTO_HWM_PROFILE") or os.environ.get(
+        "PERF_CTX_AUTO_HWM_PROFILE", "balanced"
+    )
+    ctx.options.core_hwm_profile = resolve_auto_hwm_profile(zlink_mod, profile)
     return ctx
 
 
@@ -176,7 +181,7 @@ def resolve_single_recv_hwm():
 
 
 def resolve_single_send_timeout_ms():
-    return _env_int("PERF_SINGLE_SNDTIMEO_MS", -1)
+    return _env_int("PERF_SINGLE_SNDTIMEO_MS", 200)
 
 
 def resolve_single_recv_timeout_ms():

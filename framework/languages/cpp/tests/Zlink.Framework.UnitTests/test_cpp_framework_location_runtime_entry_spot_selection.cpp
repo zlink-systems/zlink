@@ -1,53 +1,44 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/location_runtime_mesh_host_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
-#include "../support/location_runtime_test_access.hpp"
-#include "../support/location_reclaim_clock.hpp"
 
-#include "../support/runtime_metric_contract.hpp"
-#include "../support/manual_deadlines.hpp"
-#include "../support/allocation_counter.hpp"
-#include "../support/manual_internal_scheduler.hpp"
-
-#include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/utils/available_processor_count.hpp"
-#include <runtime/locations/location_repository.hpp>
-#include "runtime/locations/location_runtime.hpp"
-#include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/execution/serial_handler_participant.hpp"
-#include "runtime/stateful/public_store_adapters.hpp"
-#include "runtime/locations/location_auto_connect_host_service.hpp"
+#include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
-#include "runtime/spots/spot_runtime.hpp"
-#include "runtime/timers/timer_runtime.hpp"
-#include "runtime/actors/actor_gateway_runtime.hpp"
-#include "runtime/dispatch/coroutine_executor.hpp"
-#include "runtime/dispatch/completion_turn.hpp"
-#include <zlink/framework/contracts/configuration/detail/framework_options_validation.hpp>
-
-#include <zlink/framework/contracts/configuration/app.hpp>
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <array>
 #include <atomic>
-#include <cstdio>
-#include <future>
-#include <latch>
-#include <stop_token>
-#include <thread>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace zlink::framework::runtime
 {
 namespace
 {
 using namespace std::chrono_literals;
-using lease_access = location_runtime_test_access_t;
 using monotonic_time = std::chrono::steady_clock::time_point;
+
+class entry_selection_repository_t : public in_memory_location_repository_t
+{
+  public:
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_mesh_nodes_core (std::string mesh_name, location_page_request_t page) override
+    {
+        ++listings;
+        return in_memory_location_repository_t::list_mesh_nodes_core (std::move (mesh_name),
+                                                                      std::move (page));
+    }
+
+    std::atomic<int> listings{0};
+};
 
 class EntrySpotTargetSelection : public ::testing::TestWithParam<int>
 {
@@ -61,13 +52,13 @@ class EntrySpotTargetSelection : public ::testing::TestWithParam<int>
         state->channels.emplace ("selection",
                                  detail::mesh_channel_registration_t{100, {}, true, true});
         state->core_context = std::make_shared<zlink::context_t> ();
-        store = std::make_shared<in_memory_location_repository_t> ();
+        store = std::make_shared<entry_selection_repository_t> ();
         const auto claimed =
           store->claim_owner_lease ("entry-owner", std::chrono::hours (1)).result ().value ();
         const auto lease = std::get<owner_lease_claimed_t> (claimed).token;
         service_collection_t services;
-        services.add_singleton<store_location_resolvers_t> (
-          std::make_unique<store_location_resolvers_t> (*store));
+        services.add_singleton<live_location_reader_t> (
+          std::make_unique<live_location_reader_t> (*store));
         provider = services.build_provider ();
         host = std::make_unique<mesh_node_host_service_t> (
           std::make_shared<runtime_failure_collector_t> (),
@@ -76,7 +67,7 @@ class EntrySpotTargetSelection : public ::testing::TestWithParam<int>
         host->nodes ().front ()->start ().result ().value ();
         local.mesh_name = "entry-selection";
         local.rid = *state->routing_id;
-        local.lifecycle_generation = 1;
+        local.lifecycle_generation = host->nodes ().front ()->status ().lifecycle_generation ();
         local.descriptor_revision = 1;
         local.owner_id = lease.owner_id;
         local.lease_generation = lease.lease_generation;
@@ -143,16 +134,50 @@ class EntrySpotTargetSelection : public ::testing::TestWithParam<int>
         EXPECT_EQ (reserved, descriptors.items.front ().capacity.actors.reserved);
     }
 
+    task_t<mesh_node_descriptor_t> select_async (monotonic_time deadline, std::string id = "actor")
+    {
+        return host->select_actor_entry_spot (
+          detail::actor_ref_access_t::make (node_rid_t::from_string ("local"), "player",
+                                            std::move (id), 1),
+          deadline);
+    }
+
     result_t<mesh_node_descriptor_t> select (std::string id = "actor")
     {
-        return host
-          ->select_actor_entry_spot (detail::actor_ref_access_t::make (
-            node_rid_t::from_string ("local"), "player", std::move (id), 1))
-          .result ();
+        return select_async (std::chrono::steady_clock::now () + 5s, std::move (id)).result ();
+    }
+
+    live_location_reader_t &discovery ()
+    {
+        return provider.get_required<live_location_reader_t> ();
+    }
+
+    void update_discovery ()
+    {
+        discovery ().poll_mesh_sources (local.mesh_name).result ().value ();
+    }
+
+    auto remote_descriptor () const
+    {
+        auto remote = local;
+        remote.rid = zlink::routing_id_t::from ("remote");
+        remote.entry_spot_id = "entry-remote";
+        return remote;
+    }
+
+    void admit (const mesh_node_descriptor_t &remote)
+    {
+        auto &topology = host->nodes ().front ()->native_node ().transport ().topology ();
+        auto peer = topology.local_descriptor ();
+        peer.node_routing_id = remote.rid.to_bytes ();
+        peer.lifecycle_generation = remote.lifecycle_generation;
+        peer.advertised_endpoint = "inproc://entry-selection-remote";
+        peer.state = mesh::service_node_state_t::serving;
+        topology.admit (peer, peer.node_routing_id);
     }
 
     std::shared_ptr<detail::mesh_node_builder_state_t> state;
-    std::shared_ptr<in_memory_location_repository_t> store;
+    std::shared_ptr<entry_selection_repository_t> store;
     serializer_registry_t serializers;
     service_provider_t provider;
     std::unique_ptr<mesh_node_host_service_t> host;
@@ -172,6 +197,72 @@ TEST_F (EntrySpotTargetSelection, NoCandidatesIsUnavailable)
     const auto selected = select ();
     ASSERT_FALSE (selected);
     EXPECT_EQ (framework_error_kind_t::unavailable, selected.error_kind ());
+}
+
+TEST_F (EntrySpotTargetSelection, WaitsForDiscoveryOfExactAdmission)
+{
+    const auto remote = remote_descriptor ();
+    publish (remote);
+    update_discovery ();
+    ASSERT_FALSE (
+      host->nodes ().front ()->has_admitted_peer (remote.rid, remote.lifecycle_generation));
+
+    auto selection = select_async (std::chrono::steady_clock::now () + 5s);
+    EXPECT_FALSE (selection.result_for (20ms).has_value ());
+    admit (remote);
+    ASSERT_TRUE (
+      host->nodes ().front ()->has_admitted_peer (remote.rid, remote.lifecycle_generation));
+    update_discovery ();
+
+    const auto selected = selection.result_for (5s);
+    ASSERT_TRUE (selected.has_value ());
+    ASSERT_TRUE (*selected);
+    EXPECT_EQ (remote.rid, selected->value ().rid);
+    EXPECT_EQ (remote.lifecycle_generation, selected->value ().lifecycle_generation);
+    EXPECT_EQ (2, store->listings.load ());
+}
+
+TEST_F (EntrySpotTargetSelection, PendingAdmissionExpiresAtDeadline)
+{
+    const auto remote = remote_descriptor ();
+    publish (remote);
+    update_discovery ();
+    ASSERT_FALSE (
+      host->nodes ().front ()->has_admitted_peer (remote.rid, remote.lifecycle_generation));
+
+    const auto deadline = std::chrono::steady_clock::now () + 50ms;
+    auto selection = select_async (deadline);
+    const auto selected = selection.result_for (5s);
+    ASSERT_TRUE (selected.has_value ());
+    ASSERT_FALSE (*selected);
+    EXPECT_EQ (framework_error_kind_t::deadline_exceeded, selected->error_kind ());
+    EXPECT_GE (std::chrono::steady_clock::now (), deadline);
+    EXPECT_EQ (1, store->listings.load ());
+}
+
+TEST_F (EntrySpotTargetSelection, RefreshesDiscoveryOnceBeforeUnavailable)
+{
+    update_discovery ();
+    const auto original = discovery ().mesh_observation (local.mesh_name);
+    const auto selected = select ();
+    ASSERT_FALSE (selected);
+    EXPECT_EQ (framework_error_kind_t::unavailable, selected.error_kind ());
+    EXPECT_EQ (2, store->listings.load ());
+    EXPECT_NE (original, discovery ().mesh_observation (local.mesh_name));
+}
+
+TEST_F (EntrySpotTargetSelection, SelectsTargetFoundByStoreRefresh)
+{
+    update_discovery ();
+    publish (local);
+
+    const auto selected = select ();
+    ASSERT_TRUE (selected);
+    EXPECT_EQ (local.rid, selected.value ().rid);
+    EXPECT_EQ (2, store->listings.load ());
+    const auto observation = discovery ().mesh_observation (local.mesh_name);
+    ASSERT_EQ (1u, observation->sources.size ());
+    EXPECT_EQ (local.rid, observation->sources.front ().descriptor.rid);
 }
 
 TEST_P (EntrySpotTargetSelection, RejectsIneligibleDescriptors)
@@ -233,18 +324,10 @@ TEST_F (EntrySpotTargetSelection, RemainingCapacityIsEligible)
 TEST_F (EntrySpotTargetSelection, WeightDoesNotPreferCurrentNode)
 {
     publish (local);
-    auto remote = local;
-    remote.rid = zlink::routing_id_t::from ("remote");
-    remote.entry_spot_id = "entry-remote";
+    auto remote = remote_descriptor ();
     remote.placement_weight = 9;
     publish (remote);
-    auto &topology = host->nodes ().front ()->native_node ().transport ().topology ();
-    auto peer = topology.local_descriptor ();
-    peer.node_routing_id = remote.rid.to_bytes ();
-    peer.lifecycle_generation = remote.lifecycle_generation;
-    peer.advertised_endpoint = "inproc://entry-selection-remote";
-    peer.state = mesh::service_node_state_t::serving;
-    topology.admit (peer, peer.node_routing_id);
+    admit (remote);
     ASSERT_TRUE (
       host->nodes ().front ()->has_admitted_peer (remote.rid, remote.lifecycle_generation));
     // Exercise identities that select each of the weighted targets.

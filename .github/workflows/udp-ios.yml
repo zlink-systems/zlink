@@ -7,8 +7,8 @@ name: UDP iOS (simulator and static library)
 on:
   pull_request:
     paths:
-      - 'core/prototype/udp/**'
       - 'core/udp/**'
+      - 'core/udp/external/**'
       - '.github/workflows/udp-ios.yml'
       - '.github/workflows/udp-ios/**'
   workflow_dispatch:
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UDP_DIR_CANDIDATES: "core/udp core/prototype/udp"
+  UDP_DIR_CANDIDATES: "core/udp"
 
 jobs:
   ios-static:
