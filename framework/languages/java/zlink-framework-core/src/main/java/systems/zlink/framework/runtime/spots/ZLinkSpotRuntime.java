@@ -2010,7 +2010,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 meshName,
                 ZLinkPlacementObjectKind.USER_SPOT,
                 stableType,
-                false,
                 routeMeshNodesByName.get(meshName),
                 excludedTargets,
                 terminal,
