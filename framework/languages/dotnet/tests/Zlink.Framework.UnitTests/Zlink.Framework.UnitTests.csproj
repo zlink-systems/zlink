@@ -353,6 +353,7 @@
         <Compile Include="Runtime/AdmissionQueueConfigurationTests.cs"/>
         <Compile Include="Runtime/StreamAuthenticationAdmissionTests.cs"/>
         <Compile Include="Runtime/UdpConnectTokenTests.cs"/>
+        <Compile Include="Runtime/UdpConnectTokenIssuerTests.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
         <Compile Include="Runtime/StreamFlowEndToEndTests.cs"/>
         <Compile Include="Runtime/StreamRequestRoundTripLatencyTests.cs"/>
