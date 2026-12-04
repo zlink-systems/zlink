@@ -319,6 +319,11 @@ class _BaseSocket:
         buf = ctypes.create_string_buffer(size)
         out_size = ctypes.c_size_t(size)
         rc = getter(self._handle, int(option), buf, ctypes.byref(out_size))
+        if rc != 0 and out_size.value > size:
+            size = out_size.value
+            buf = ctypes.create_string_buffer(size)
+            out_size = ctypes.c_size_t(size)
+            rc = getter(self._handle, int(option), buf, ctypes.byref(out_size))
         if rc != 0:
             _raise_result_error(ConfigError, ConfigResult, rc, lib().zlink_errno())
         return buf.raw[: out_size.value]
