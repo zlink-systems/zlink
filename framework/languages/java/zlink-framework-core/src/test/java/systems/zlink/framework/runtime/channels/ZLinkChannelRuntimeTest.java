@@ -2956,8 +2956,7 @@ final class ZLinkChannelRuntimeTest {
                 new java.util.concurrent.ConcurrentLinkedQueue<>();
         long maxMessageSize;
         int peerWeight = 100;
-        final CompletableFuture<ZLinkChannelEnvelope.Header> firstReply =
-                new CompletableFuture<>();
+        final CompletableFuture<ZLinkChannelEnvelope.Header> firstReply = new CompletableFuture<>();
         int replyCount;
         int requestAttempts;
         int requestFailuresRemaining;

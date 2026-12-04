@@ -91,7 +91,10 @@ final class DefaultZLinkStreamExpectNoneCall implements ZLinkStreamExpectNoneCal
                         });
         result.whenComplete((ignored, error) -> ZLinkStreamCleanup.close(subscription));
         ZLinkStreamExecutionResources.scheduleTimeout(
-                connector, result, window.toMillis(), TimeUnit.MILLISECONDS,
+                connector,
+                result,
+                window.toMillis(),
+                TimeUnit.MILLISECONDS,
                 () -> result.complete(null));
         return result;
     }

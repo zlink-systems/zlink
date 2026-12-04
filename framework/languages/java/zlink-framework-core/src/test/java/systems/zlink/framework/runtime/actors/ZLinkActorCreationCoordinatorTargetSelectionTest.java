@@ -5,6 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.actors.ActorPlacementFixture.descriptor;
+import static systems.zlink.framework.runtime.actors.ActorPlacementFixture.peer;
+import static systems.zlink.framework.runtime.actors.ActorPlacementFixture.status;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -14,46 +18,29 @@ import org.junit.jupiter.params.provider.EnumSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.locations.ZLinkActivationConcurrency;
-import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkLocationPage;
-import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
-import systems.zlink.framework.locations.ZLinkObjectCapability;
-import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPageRequest;
-import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerSource;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
-import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
-import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
-import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 final class ZLinkActorCreationCoordinatorTargetSelectionTest {
-    private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
-
     private final ZLinkServiceOperationRegistry operations = new ZLinkServiceOperationRegistry();
 
     @AfterEach
@@ -128,12 +115,9 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
     }
 
     private static java.util.concurrent.CompletionStage<ZLinkMeshNodeDescriptor> creationTarget(
-            Fixture fixture) {
-        return fixture.coordinator().selectTarget("player", java.util.Set.of(), true, null);
+            ActorPlacementFixture fixture) {
+        return fixture.coordinator().selectTarget("player", java.util.Set.of(), null);
     }
-
-    private record Fixture(
-            ZLinkActorCreationCoordinator coordinator, ZLinkStoreLocationResolvers discovery) {}
 
     private static ZLinkMeshNodeDescriptor withState(
             ZLinkMeshNodeDescriptor d, ZLinkFrameworkRuntimeState state) {
@@ -161,11 +145,14 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
 
     @Test
     void targetSelectionConsumesEmptyAndTrailingDescriptorPages() throws Exception {
-        AtomicInteger pages = new AtomicInteger();
+        AtomicInteger pages = new AtomicInteger(-1);
         var fixture =
                 fixture(
                         request -> {
                             int page = pages.getAndIncrement();
+                            if (page < 0)
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkLocationPage<>(List.of(), null));
                             assertEquals(
                                     page == 0 ? null : "page-" + page, request.continuationToken());
                             return CompletableFuture.completedFuture(
@@ -178,6 +165,15 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                                     : List.of(),
                                             page < 2 ? "page-" + (page + 1) : null));
                         });
+
+        fixture.discovery()
+                .listPeers(
+                        systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType
+                                .ROUTE_MESH,
+                        "mesh",
+                        null)
+                .toCompletableFuture()
+                .join();
 
         var selected =
                 fixture.coordinator()
@@ -300,7 +296,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
         }
     }
 
-    private Fixture fixture(
+    private ActorPlacementFixture fixture(
             Function<
                             ZLinkPageRequest,
                             CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
@@ -308,7 +304,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
         return fixture(pages, Lease.LIVE);
     }
 
-    private Fixture fixture(
+    private ActorPlacementFixture fixture(
             Function<
                             ZLinkPageRequest,
                             CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
@@ -317,78 +313,14 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
         return fixture(pages, lease, new AtomicInteger());
     }
 
-    private Fixture fixture(
+    private ActorPlacementFixture fixture(
             Function<
                             ZLinkPageRequest,
                             CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
                     pages,
             Lease lease,
             AtomicInteger sideEffects) {
-        var local = RoutingId.from("local-node");
-        var node =
-                (ZLinkInternalMeshNode)
-                        Proxy.newProxyInstance(
-                                ZLinkInternalMeshNode.class.getClassLoader(),
-                                new Class<?>[] {ZLinkInternalMeshNode.class},
-                                (proxy, method, arguments) ->
-                                        switch (method.getName()) {
-                                            case "status" -> status(local, MeshNodeState.READY, 1);
-                                            case "peers" -> List.of();
-                                            default -> {
-                                                sideEffects.incrementAndGet();
-                                                throw new AssertionError(
-                                                        "Unexpected mesh call: " + method);
-                                            }
-                                        });
-        var repository =
-                (ZLinkLocationRepository)
-                        Proxy.newProxyInstance(
-                                ZLinkLocationRepository.class.getClassLoader(),
-                                new Class<?>[] {ZLinkLocationRepository.class},
-                                (proxy, method, arguments) -> {
-                                    if (method.getName().equals("readCreationTerminal"))
-                                        return CompletableFuture.completedFuture(
-                                                new systems.zlink.framework.runtime.internal
-                                                        .locations.ZLinkCreationTerminalMissing());
-                                    if (method.getName().equals("readOwnerLease"))
-                                        return ZLinkCandidateLeaseFixture.read(
-                                                lease, (String) arguments[0], 1);
-                                    if (!method.getName().equals("listMeshNodes"))
-                                        sideEffects.incrementAndGet();
-                                    assertEquals("listMeshNodes", method.getName());
-                                    assertEquals("mesh", arguments[0]);
-                                    return pages.apply((ZLinkPageRequest) arguments[1]);
-                                });
-        var spot =
-                (ZLinkInternalSpotNode)
-                        Proxy.newProxyInstance(
-                                ZLinkInternalSpotNode.class.getClassLoader(),
-                                new Class<?>[] {ZLinkInternalSpotNode.class},
-                                (proxy, method, arguments) -> {
-                                    if (!method.getName().equals("routingId"))
-                                        sideEffects.incrementAndGet();
-                                    assertEquals("routingId", method.getName());
-                                    return local;
-                                });
-        var serializer = new ZLinkJsonMessageSerializer();
-        var actors = new ZLinkActorRuntime(spot, Map.of(), Duration.ofSeconds(1), serializer);
-        var discovery =
-                new ZLinkStoreLocationResolvers(
-                        systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores
-                                .fromUnified(repository),
-                        new systems.zlink.framework.locations.ZLinkLocationOptions());
-        var coordinator =
-                new ZLinkActorCreationCoordinator(
-                        "mesh",
-                        node,
-                        operations,
-                        repository,
-                        discovery,
-                        actors,
-                        serializer,
-                        new ZLinkActivationAdmission(1),
-                        stableType -> true);
-        return new Fixture(coordinator, discovery);
+        return ActorPlacementFixture.create(pages, lease, sideEffects, List::of, operations);
     }
 
     @Test
@@ -401,7 +333,6 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                 List.of(descriptor(local, 0), descriptor(remote, 100)),
                                 ZLinkPlacementObjectKind.ACTOR,
                                 "player",
-                                true,
                                 source(
                                         status(local, MeshNodeState.READY, 1),
                                         List.of(peer(remote, MeshPeerState.ADMITTED, 1))),
@@ -449,7 +380,6 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                         List.of(descriptor),
                         ZLinkPlacementObjectKind.ACTOR,
                         "player",
-                        false,
                         source(status, peers),
                         java.util.Set.of())
                 .candidates()
@@ -467,78 +397,5 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                     case "peers" -> peers;
                                     default -> throw new AssertionError(method.getName());
                                 });
-    }
-
-    static MeshNodeStatus status(
-            RoutingId routingId, MeshNodeState state, long lifecycleGeneration) {
-        return new MeshNodeStatus(
-                state,
-                routingId,
-                "mesh",
-                "tcp://127.0.0.1:1",
-                lifecycleGeneration,
-                1,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0);
-    }
-
-    private static MeshPeerEntry peer(
-            RoutingId routingId, MeshPeerState state, long lifecycleGeneration) {
-        return new MeshPeerEntry(
-                routingId,
-                "tcp://127.0.0.1:2",
-                1,
-                MeshPeerSource.MANUAL,
-                state,
-                lifecycleGeneration,
-                1,
-                0,
-                0,
-                0);
-    }
-
-    static ZLinkMeshNodeDescriptor descriptor(RoutingId rid, int placementWeight) {
-        return descriptor(rid, placementWeight, 1);
-    }
-
-    private static ZLinkMeshNodeDescriptor descriptor(
-            RoutingId rid, int placementWeight, long lifecycleGeneration) {
-        return new ZLinkMeshNodeDescriptor(
-                "mesh",
-                rid,
-                lifecycleGeneration,
-                1,
-                "tcp://127.0.0.1:1",
-                Map.of(),
-                1,
-                List.of(
-                        new ZLinkObjectCapability(
-                                ZLinkPlacementObjectKind.ACTOR,
-                                "player",
-                                ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
-                                true,
-                                0,
-                                true)),
-                ZLinkMeshNodeObjectRole.SERVER,
-                Optional.of("entry-00000000-0000-4000-8000-000000000001"),
-                placementWeight,
-                new ZLinkPlacementCapacity(
-                        new ZLinkCapacityUsage(0, 0, 8),
-                        new ZLinkCapacityUsage(0, 0, 0),
-                        List.of()),
-                new ZLinkActivationConcurrency(0, 8),
-                Optional.empty(),
-                ZLinkFrameworkRuntimeState.SERVING,
-                "security",
-                "owner",
-                1,
-                NOW);
     }
 }

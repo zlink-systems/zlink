@@ -7,6 +7,7 @@ import systems.zlink.internal.sockets.SocketOption;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.CommonSocketOptions;
 import systems.zlink.contracts.sockets.PairSocket;
 import systems.zlink.contracts.sockets.PubSocketOptions;
@@ -19,6 +20,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -130,6 +132,28 @@ public class SocketOptionsTypeMapTest {
             assertTrue(xpub.options() instanceof PubSocketOptions);
             xpub.options().manualLastValue(true);
             assertTrue(xpub.options().manualLastValue());
+        }
+    }
+
+    @Test
+    public void welcomeMessageRoundTripsValuesAroundCoreOptionBufferSize() {
+        TestSupport.assumeNative();
+        try (Context ctx = Zlink.createContext();
+             XPubSocket xpub = ctx.createXPubSocket()) {
+            for (int size : new int[] {16, 255, 256, 257, 1024}) {
+                byte[] value = new byte[size];
+                for (int i = 0; i < size; i++) {
+                    value[i] = (byte) (i * 31 + size);
+                }
+                try (Message configured = Message.from(value)) {
+                    assertArrayEquals(value, configured.toByteArray());
+                    xpub.options().welcomeMessage(configured);
+                }
+                try (Message actual = xpub.options().welcomeMessage()) {
+                    assertArrayEquals(value, actual.toByteArray(),
+                        "welcome message length " + size);
+                }
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Run: bash core/prototype/udp/tests/compare/run_compare.sh OUTPUT_DIR
+# Run: bash core/udp/tests/compare/run_compare.sh OUTPUT_DIR
 # Set ZLINK_COMPARE_UDP_ONLY=1 to measure only UDP.
 set -euo pipefail
 if [[ ${ZLINK_COMPARE_IN_DOCKER:-0} != 1 ]]; then
@@ -31,12 +31,12 @@ if [[ ${ZLINK_COMPARE_IN_DOCKER:-0} != 1 ]]; then
         -e ZLINK_COMPARE_UDP_ONLY="${ZLINK_COMPARE_UDP_ONLY:-0}" \
         -e ZLINK_COMPARE_RTT_MS="${ZLINK_COMPARE_RTT_MS:-}" \
         -e ZLINK_COMPARE_LOSS_PERCENT="${ZLINK_COMPARE_LOSS_PERCENT:-}" \
-        -v "$WT:/src" -v "$JOB:/out" ubuntu:24.04 bash /src/core/prototype/udp/tests/compare/run_compare.sh
+        -v "$WT:/src" -v "$JOB:/out" ubuntu:24.04 bash /src/core/udp/tests/compare/run_compare.sh
     exit $?
 fi
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake python3 iproute2 iputils-ping libssl-dev
-SRC=/src/core/prototype/udp
+SRC=/src/core/udp
 BUILD=/tmp/zlink-udp-build
 cmake -S "$SRC" -B "$BUILD" -DZLINK_UDP_CRYPTO=sodium -DZLINK_UDP_CROSS_CHILD=ON -DCMAKE_BUILD_TYPE=Release >/out/build-configure.log
 cmake --build "$BUILD" --target zlink_udp_server udp_load_client -j8 >/out/build.log

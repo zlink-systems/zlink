@@ -19,7 +19,7 @@ newer than the required v1.4.5 token-reuse fix.
 ## Vendored yojimbo file selection
 
 The retained tree contains the translation units selected by
-`core/prototype/udp/CMakeLists.txt`, their recursive local `#include` closure
+`core/udp/CMakeLists.txt`, their recursive local `#include` closure
 for both crypto backends, and every license file. This retains
 `source/*.cpp`, the reachable headers in `include/`, `source/`, `netcode/`,
 `reliable/`, `serialize/`, `sodium/`, and `tlsf/`, the compiled

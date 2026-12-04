@@ -56,7 +56,6 @@ final class ZLinkPlacementDiscoveryTest {
                                             "mesh",
                                             kind,
                                             initial.equals("incompatible") ? "other" : "type",
-                                            kind == ZLinkPlacementObjectKind.ACTOR,
                                             runtime.source,
                                             Set.of(),
                                             null)
@@ -401,7 +400,6 @@ final class ZLinkPlacementDiscoveryTest {
                                             "mesh",
                                             kind,
                                             input.equals("unknown") ? "unknown" : "type",
-                                            kind == ZLinkPlacementObjectKind.ACTOR,
                                             fixture.source,
                                             input.equals("excluded")
                                                     ? Set.of(
@@ -511,29 +509,6 @@ final class ZLinkPlacementDiscoveryTest {
                 assertEquals(fixture.rid, fixture.select().join().rid());
                 assertEquals(2, fixture.lists.get());
             }
-        }
-    }
-
-    @RepeatedTest(40)
-    void existingActorEntryRouteDoesNotConsumeNewActorCapacity() {
-        try (var fixture = new Fixture(ZLinkPlacementObjectKind.ACTOR)) {
-            fixture.state = ZLinkFrameworkRuntimeState.SERVING;
-            fixture.full = true;
-            fixture.refresh();
-            var existing =
-                    fixture.resolver
-                            .selectPlacement(
-                                    "mesh",
-                                    ZLinkPlacementObjectKind.ACTOR,
-                                    "type",
-                                    false,
-                                    fixture.source,
-                                    Set.of(),
-                                    null)
-                            .toCompletableFuture();
-            assertEquals(fixture.rid, existing.join().rid());
-            assertFailure(fixture.select(), ZLinkFrameworkErrorKind.UNAVAILABLE);
-            assertEquals(2, fixture.lists.get());
         }
     }
 
@@ -750,14 +725,7 @@ final class ZLinkPlacementDiscoveryTest {
         }
 
         CompletableFuture<ZLinkMeshNodeDescriptor> select(CompletableFuture<?> terminal) {
-            return resolver.selectPlacement(
-                            "mesh",
-                            kind,
-                            "type",
-                            kind == ZLinkPlacementObjectKind.ACTOR,
-                            source,
-                            Set.of(),
-                            terminal)
+            return resolver.selectPlacement("mesh", kind, "type", source, Set.of(), terminal)
                     .toCompletableFuture();
         }
 

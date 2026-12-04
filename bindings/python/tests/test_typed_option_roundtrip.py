@@ -92,12 +92,14 @@ def test_context_option_round_trip():
 
 
 @pytest.mark.parametrize("factory", [zlink.create_pub_socket, zlink.create_xpub_socket])
-def test_publisher_message_option_round_trip(factory):
+@pytest.mark.parametrize("size", [16, 255, 256, 257, 1024])
+def test_publisher_message_option_round_trip(factory, size):
     with zlink.create_context() as context, factory(context) as publisher:
-        with zlink.Message.from_(b"welcome") as source:
+        expected = b"w" * size
+        with zlink.Message.from_(expected) as source:
             publisher.pub_options.welcome_message = source
         with publisher.pub_options.welcome_message as message:
-            assert message.to_bytes() == b"welcome"
+            assert message.to_bytes() == expected
         assert publisher.pub_options.topics_count == 0
         with pytest.raises(AttributeError):
             publisher.pub_options.topics_count = 1
