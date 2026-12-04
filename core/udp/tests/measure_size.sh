@@ -6,12 +6,13 @@ build="${1:?pass output directory}"
 mkdir -p "$build"
 cc=${CC:-cc}
 common=(-Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -DNDEBUG -DNETCODE_ENABLE_TESTS=0 -DNETCODE_RELEASE)
-inc=(-I"$src/external/yojimbo/netcode" -I"$src/external/yojimbo/sodium")
-"$cc" "${common[@]}" "${inc[@]}" -c "$src/external/yojimbo/netcode/netcode.c" -o "$build/netcode.o"
+external="$src/../prototype/udp/external"
+inc=(-I"$external/yojimbo/netcode" -I"$external/yojimbo/sodium")
+"$cc" "${common[@]}" "${inc[@]}" -c "$external/yojimbo/netcode/netcode.c" -o "$build/netcode.o"
 "$cc" "${common[@]}" "${inc[@]}" -c "$src/tests/size_probe.c" -o "$build/size_probe.o"
 "$cc" "${common[@]}" "${inc[@]}" -c "$src/tests/crypto_stubs.c" -o "$build/stubs.o"
 "$cc" -static -Wl,--gc-sections "$build/netcode.o" "$build/size_probe.o" "$build/stubs.o" -lm -o "$build/baseline"
-"$cc" "${common[@]}" "${inc[@]}" -c "$src/external/yojimbo/sodium/sodium.c" -o "$build/sodium.o"
+"$cc" "${common[@]}" "${inc[@]}" -c "$external/yojimbo/sodium/sodium.c" -o "$build/sodium.o"
 "$cc" -static -Wl,--gc-sections "$build/netcode.o" "$build/size_probe.o" "$build/sodium.o" -lm -o "$build/sodium"
 openssl_inc=(-I"$src/crypto/openssl")
 "$cc" "${common[@]}" "${inc[@]}" "${openssl_inc[@]}" -c "$src/crypto/openssl/crypto.c" -o "$build/openssl_crypto.o"

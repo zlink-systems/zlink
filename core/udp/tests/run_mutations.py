@@ -16,10 +16,12 @@ def copy_source(name):
     target=root/name/"source"
     shutil.rmtree(target.parent,ignore_errors=True)
     shutil.copytree(source,target,ignore=shutil.ignore_patterns("build","build-*","cross","CMakeFiles","CMakeCache.txt"))
-    cmake=target/"CMakeLists.txt"
-    cmake.write_text(cmake.read_text().replace(
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/external/boost",
-        str(source.parents[1]/"external/boost")))
+    external=source.parent/"prototype/udp/external"
+    copied_external=target.parent/"external"
+    shutil.copytree(external,copied_external)
+    (target/"cmake/paths.cmake").write_text(
+        f'set(ZLINK_UDP_EXTERNAL_DIR "{copied_external}")'+chr(10)+
+        f'set(ZLINK_UDP_BOOST_DIR "{source.parents[0]/"external/boost"}")'+chr(10))
     return target
 
 def build(source_dir, build_dir, extra=()):
@@ -44,7 +46,7 @@ b1=root/"receive-zero-build"; build(mut1,b1)
 expect_failure("receive-packet-zero",[sys.executable,str(mut1/"tests/test_auth.py"),str(b1/"zlink_udp_server"),str(b1/"udp_token_issuer"),str(b1/"udp_auth_probe"),str(b1/"udp_client_lifecycle_tests")])
 
 mut2=copy_source("address-check")
-netcode=mut2/"external/yojimbo/netcode/netcode.c"
+netcode=mut2.parent/"external/yojimbo/netcode/netcode.c"
 body=netcode.read_text(); needle="if ( !found_server_address )"; assert body.count(needle)==1
 netcode.write_text(body.replace(needle,"if ( 0 && !found_server_address )"))
 b2=root/"address-check-build"; build(mut2,b2)
