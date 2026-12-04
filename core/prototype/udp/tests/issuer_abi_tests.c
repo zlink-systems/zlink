@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "zlink_udp_issuer.h"
+#include "netcode.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 _Static_assert(_Generic(zlink_udp_issue_connect_token(0, 0, NULL, 0, NULL, 0,
                             0, NULL, 0, NULL, 0, NULL), int32_t: 1, default: 0),
@@ -12,6 +14,11 @@ _Static_assert(ZLINK_UDP_ISSUE_OK == 0 && ZLINK_UDP_ISSUE_INVALID_ARGUMENT == -1
                ZLINK_UDP_ISSUE_USER_DATA_TOO_LARGE == -4 &&
                ZLINK_UDP_ISSUE_BUFFER_TOO_SMALL == -5 && ZLINK_UDP_ISSUE_INTERNAL == -6,
                "issuer error values are part of the ABI");
+_Static_assert(_Generic(zlink_udp_open_connect_token(0, NULL, 0, NULL, 0, NULL),
+                        int32_t: 1, default: 0), "open result must be int32_t");
+_Static_assert(ZLINK_UDP_OPEN_OK == 0 && ZLINK_UDP_OPEN_INVALID_ARGUMENT == -1 &&
+               ZLINK_UDP_OPEN_INVALID_TOKEN == -2 && ZLINK_UDP_OPEN_KEY_LENGTH == -3 &&
+               ZLINK_UDP_OPEN_INTERNAL == -4, "open error values are part of the ABI");
 
 _Static_assert(ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS == 3600,
                "issuer maximum lifetime is part of the ABI");
@@ -86,6 +93,123 @@ static void run(const char *name, struct issue_args args, zlink_udp_issue_result
     printf("PASS %s\n", name);
 }
 
+static void expect_open_failure(const char *name, uint64_t protocol,
+                                const uint8_t *token, size_t token_len,
+                                const uint8_t *key, size_t key_len, int32_t expected)
+{
+    zlink_udp_token_claims claims;
+    memset(&claims, 0xa5, sizeof claims);
+    check(zlink_udp_open_connect_token(protocol, token, token_len, key, key_len, &claims)
+              == expected, name, "result");
+    const unsigned char *bytes = (const unsigned char *)&claims;
+    for (size_t i = 0; i < sizeof claims; ++i)
+        check(bytes[i] == 0, name, "zeroed output");
+    check(zlink_udp_open_test_erased_key_sum() == 0, name, "erased local key byte sum");
+}
+
+static void test_open(void)
+{
+    const uint64_t protocol = UINT64_C(0x11223344556677);
+    const uint64_t client = UINT64_C(0x1020304050607080);
+    const uint32_t lifetime = 30;
+    const char *ipv4 = "127.0.0.1:40100";
+    const char *ipv6 = "[::1]:40100";
+    uint8_t key[ZLINK_UDP_TOKEN_KEY_BYTES + 1];
+    uint8_t wrong_key[ZLINK_UDP_TOKEN_KEY_BYTES];
+    uint8_t data[ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES];
+    uint8_t token[ZLINK_UDP_CONNECT_TOKEN_BYTES + 1];
+    uint8_t original[ZLINK_UDP_CONNECT_TOKEN_BYTES];
+    size_t token_len;
+    zlink_udp_token_claims claims;
+    memset(key, 0x8c, sizeof key);
+    memset(wrong_key, 0x34, sizeof wrong_key);
+    for (size_t i = 0; i < sizeof data; ++i)
+        data[i] = (uint8_t)(0x80 | (i & 0x7f));
+
+    const size_t data_lengths[] = {0, sizeof data};
+    for (size_t i = 0; i < sizeof data_lengths / sizeof data_lengths[0]; ++i) {
+        const char *address = i == 0 ? ipv4 : ipv6;
+        const size_t data_len = data_lengths[i];
+        const uint64_t before = (uint64_t)time(NULL);
+        check(zlink_udp_issue_connect_token(protocol, client, &address, 1, data, data_len,
+                                           lifetime, key, ZLINK_UDP_TOKEN_KEY_BYTES,
+                                           token, sizeof token, &token_len) == ZLINK_UDP_ISSUE_OK,
+              "open round trip", "issue");
+        const uint64_t after = (uint64_t)time(NULL);
+        memcpy(original, token, sizeof original);
+        for (int open = 0; open < 2; ++open) {
+            memset(&claims, 0xa5, sizeof claims);
+            check(zlink_udp_open_connect_token(protocol, token, token_len, key,
+                                               ZLINK_UDP_TOKEN_KEY_BYTES, &claims)
+                      == ZLINK_UDP_OPEN_OK, "open round trip", "open without consuming token");
+            check(claims.client_id == client, "open round trip", "client id");
+            check(claims.create_timestamp >= before && claims.create_timestamp <= after,
+                  "open round trip", "creation timestamp");
+            check(claims.expire_timestamp == claims.create_timestamp + lifetime,
+                  "open round trip", "expiry timestamp");
+            check(strcmp(claims.spot_address, address) == 0, "open round trip", "Spot address");
+            uint8_t expected[sizeof data] = {0};
+            memcpy(expected, data, data_len);
+            check(memcmp(claims.user_data, expected, sizeof expected) == 0,
+                  "open round trip", "user data");
+            check(zlink_udp_open_test_erased_key_sum() == 0, "open round trip", "erased key");
+            check(memcmp(original, token, sizeof original) == 0, "open round trip", "caller token");
+        }
+    }
+
+#define OPEN_FAILURE(name, proto, buf, len, secret, secret_len, code) \
+    expect_open_failure(name, proto, buf, len, secret, secret_len, ZLINK_UDP_OPEN_##code)
+    OPEN_FAILURE("wrong key", protocol, token, token_len, wrong_key, 32, INVALID_TOKEN);
+    OPEN_FAILURE("wrong protocol", protocol + 1, token, token_len, key, 32, INVALID_TOKEN);
+    OPEN_FAILURE("open key length 31", protocol, token, token_len, key, 31, KEY_LENGTH);
+    OPEN_FAILURE("open key length 33", protocol, token, token_len, key, 33, KEY_LENGTH);
+    OPEN_FAILURE("open token length 2047", protocol, token, 2047, key, 32, INVALID_TOKEN);
+    OPEN_FAILURE("open token length 2049", protocol, token, 2049, key, 32, INVALID_TOKEN);
+    OPEN_FAILURE("NULL token", protocol, NULL, token_len, key, 32, INVALID_ARGUMENT);
+    OPEN_FAILURE("NULL open key", protocol, token, token_len, NULL, 32, INVALID_ARGUMENT);
+    check(zlink_udp_open_connect_token(protocol, token, token_len, key, 32, NULL)
+              == ZLINK_UDP_OPEN_INVALID_ARGUMENT, "NULL claims", "result");
+    check(zlink_udp_open_test_erased_key_sum() == 0, "NULL claims", "erased key");
+
+    /* The version occupies 13 bytes. Expiry follows protocol and creation time. */
+    const size_t expiry_offset = sizeof "NETCODE 1.02" + 2 * sizeof(uint64_t);
+    const size_t sealed_offset = expiry_offset + sizeof(uint64_t) + 24;
+    const size_t create_offset = sizeof "NETCODE 1.02" + sizeof(uint64_t);
+    zlink_udp_token_claims untampered_claims;
+    check(zlink_udp_open_connect_token(protocol, token, token_len, key, 32,
+                                       &untampered_claims) == ZLINK_UDP_OPEN_OK,
+          "tampered public creation", "baseline open");
+    token[create_offset] ^= 0x01;
+    check(zlink_udp_open_connect_token(protocol, token, token_len, key, 32, &claims) ==
+              ZLINK_UDP_OPEN_OK, "tampered public creation", "open succeeds");
+    check(claims.create_timestamp != untampered_claims.create_timestamp,
+          "tampered public creation", "creation timestamp changes");
+    claims.create_timestamp = untampered_claims.create_timestamp;
+    check(memcmp(&claims, &untampered_claims, sizeof claims) == 0,
+          "tampered public creation", "other claims remain unchanged");
+    token[create_offset] ^= 0x01;
+    token[expiry_offset] ^= 0x80;
+    OPEN_FAILURE("tampered public expiry", protocol, token, token_len, key, 32, INVALID_TOKEN);
+    token[expiry_offset] ^= 0x80;
+    token[sealed_offset] ^= 1;
+    OPEN_FAILURE("tampered seal", protocol, token, token_len, key, 32, INVALID_TOKEN);
+    token[sealed_offset] ^= 1;
+    token[0] ^= 1;
+    OPEN_FAILURE("invalid token version", protocol, token, token_len, key, 32, INVALID_TOKEN);
+
+    const char *addresses[] = {ipv4, ipv6};
+    check(netcode_generate_connect_token(2, addresses, addresses, (int)lifetime, 10,
+                                         client, protocol, key, data, token) == NETCODE_OK,
+          "two addresses", "netcode generated token");
+    OPEN_FAILURE("two addresses", protocol, token, token_len, key, 32, INVALID_TOKEN);
+    /* The unsealed address count follows 1024 sealed bytes and a 4-byte timeout. */
+    token[sealed_offset + 1024 + sizeof(uint32_t)] = 1;
+    OPEN_FAILURE("two sealed addresses", protocol, token, token_len, key, 32, INVALID_TOKEN);
+#undef OPEN_FAILURE
+    for (size_t i = 0; i < sizeof key; ++i)
+        check(key[i] == 0x8c, "open", "caller key");
+}
+
 int main(void)
 {
     const char *const ipv4[] = {"127.0.0.1:40100"};
@@ -150,5 +274,6 @@ int main(void)
     CASE("injected failure after copying the key", capacity, sizeof token - 1, INTERNAL);
     zlink_udp_issuer_test_fail_after_key_copy(0);
 #undef CASE
+    test_open();
     return key_erasure_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
