@@ -16,7 +16,7 @@ def copy_source(name):
     target=root/name/"source"
     shutil.rmtree(target.parent,ignore_errors=True)
     shutil.copytree(source,target,ignore=shutil.ignore_patterns("build","build-*","cross","CMakeFiles","CMakeCache.txt"))
-    external=source.parent/"prototype/udp/external"
+    external=source/"external"
     copied_external=target.parent/"external"
     shutil.copytree(external,copied_external)
     (target/"cmake/paths.cmake").write_text(

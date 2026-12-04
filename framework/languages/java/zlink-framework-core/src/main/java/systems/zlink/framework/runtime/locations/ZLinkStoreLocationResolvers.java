@@ -295,19 +295,16 @@ public final class ZLinkStoreLocationResolvers
             String meshName,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded,
             CompletableFuture<?> terminal) {
-        return selectPlacement(
-                meshName, kind, stableType, newActor, source, excluded, terminal, false);
+        return selectPlacement(meshName, kind, stableType, source, excluded, terminal, false);
     }
 
     public CompletionStage<ZLinkMeshNodeDescriptor> selectPlacement(
             String meshName,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded,
             CompletableFuture<?> terminal,
@@ -316,7 +313,6 @@ public final class ZLinkStoreLocationResolvers
                 meshName,
                 kind,
                 stableType,
-                newActor,
                 source,
                 excluded,
                 terminal,
@@ -333,7 +329,6 @@ public final class ZLinkStoreLocationResolvers
             String meshName,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded,
             CompletableFuture<?> terminal,
@@ -353,14 +348,14 @@ public final class ZLinkStoreLocationResolvers
             PlacementDecision decision =
                     observation.nodes() == null
                             ? new PlacementDecision(List.of(), true)
-                            : classifyPlacement(live, kind, stableType, newActor, source, excluded);
+                            : classifyPlacement(live, kind, stableType, source, excluded);
             boolean changed;
             synchronized (placement) {
                 changed = closed || observation != placement.get(meshName);
             }
             if (changed)
                 return selectPlacement(
-                        meshName, kind, stableType, newActor, source, excluded, terminal, refresh);
+                        meshName, kind, stableType, source, excluded, terminal, refresh);
             if (!decision.candidates().isEmpty()) {
                 return CompletableFuture.completedFuture(weightedPlacement(decision.candidates()));
             }
@@ -385,7 +380,6 @@ public final class ZLinkStoreLocationResolvers
                                         meshName,
                                         kind,
                                         stableType,
-                                        newActor,
                                         source,
                                         excluded,
                                         terminal,
@@ -487,7 +481,6 @@ public final class ZLinkStoreLocationResolvers
                                                         node,
                                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                                         selectedType,
-                                                        false,
                                                         Set.of()))
                                 .toList()
                         : List.<ZLinkMeshNodeDescriptor>of();
@@ -543,13 +536,12 @@ public final class ZLinkStoreLocationResolvers
             List<ZLinkMeshNodeDescriptor> nodes,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            boolean newActor,
             ZLinkInternalMeshNode source,
             Set<ZLinkMeshNodeDescriptorKey> excluded) {
         List<ZLinkMeshNodeDescriptor> candidates = new ArrayList<>();
         boolean waiting = false;
         for (var node : nodes) {
-            if (!isPlacementCandidate(node, kind, stableType, newActor, excluded)) continue;
+            if (!isPlacementCandidate(node, kind, stableType, excluded)) continue;
             if (node.state() == ZLinkFrameworkRuntimeState.SERVING && exactReady(node, source))
                 candidates.add(node);
             else waiting = true;
@@ -561,7 +553,6 @@ public final class ZLinkStoreLocationResolvers
             ZLinkMeshNodeDescriptor node,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            boolean newActor,
             Set<ZLinkMeshNodeDescriptorKey> excluded) {
         return node.objectRole() == ZLinkMeshNodeObjectRole.SERVER
                 && (node.state() == ZLinkFrameworkRuntimeState.SERVING
@@ -573,10 +564,9 @@ public final class ZLinkStoreLocationResolvers
                                 capability ->
                                         capability.objectKind() == kind
                                                 && capability.stableType().equals(stableType)
-                                                && (!newActor || capability.entryAccepted())
-                                                && ((kind == ZLinkPlacementObjectKind.ACTOR
-                                                                && !newActor)
-                                                        || hasPlacementCapacity(node, capability)));
+                                                && (kind != ZLinkPlacementObjectKind.ACTOR
+                                                        || capability.entryAccepted())
+                                                && hasPlacementCapacity(node, capability));
     }
 
     public static boolean hasPlacementCapacity(
