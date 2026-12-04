@@ -229,14 +229,14 @@ class actor_transfer_coordinator_t
       std::string actor_key,
       zlink::routing_id_t node,
       runtime::protocol::actor_route_fence_t source_fence = {}) const;
-    struct source_remote_transfer_t
+    struct remote_source_transfer_t
     {
         std::string transfer_id;
         std::uint64_t previous_owner_generation;
     };
-    task_t<std::optional<source_remote_transfer_t>>
-    source_remote_transfer_async (std::string actor_key) const;
-    task_t<bool> matches_source_remote_transfer_async (std::string actor_key,
+    task_t<std::optional<remote_source_transfer_t>>
+    remote_source_transfer_async (std::string actor_key) const;
+    task_t<bool> matches_remote_source_transfer_async (std::string actor_key,
                                                        std::string transfer_id) const;
     task_t<std::optional<pending_actor_admission_t>>
     admission_async (std::string transfer_id) const;
@@ -308,7 +308,7 @@ class actor_transfer_coordinator_t
     std::optional<actor_move_phase_t> phase (const std::string &actor_key) const;
     std::optional<std::string> transfer_id (const std::string &actor_key) const;
     bool reserved_with_pending_relocation_request (const std::string &actor_key) const;
-    bool matches_source_remote_transfer (const std::string &actor_key,
+    bool matches_remote_source_transfer (const std::string &actor_key,
                                          const std::string &transfer_id) const;
 
     // In-flight handoff (spot-actor spec §10). Packets are preserved in arrival
@@ -478,7 +478,7 @@ class actor_transfer_coordinator_t
       const std::string &actor_key,
       const zlink::routing_id_t &node,
       const runtime::protocol::actor_route_fence_t &source_fence) const;
-    bool matches_source_remote_transfer_on_lane (const std::string &actor_key,
+    bool matches_remote_source_transfer_on_lane (const std::string &actor_key,
                                                  const std::string &transfer_id) const;
     std::optional<pending_actor_admission_t>
     admission_on_lane (const std::string &transfer_id) const;
@@ -519,9 +519,9 @@ class actor_transfer_coordinator_t
         std::uint64_t previous_owner_generation = 0;
     };
 
-    static bool is_source_remote (const move_state_t &move) noexcept
+    static bool is_remote_source_transfer (const move_state_t &move) noexcept
     {
-        return move.phase == actor_move_phase_t::source_remote;
+        return is_source_move (move) && move.phase != actor_move_phase_t::source_reserved;
     }
     static bool is_source_move (const move_state_t &move) noexcept;
     static std::shared_ptr<lane_completion_waiter_t> close_completion_on_lane (move_state_t &move);

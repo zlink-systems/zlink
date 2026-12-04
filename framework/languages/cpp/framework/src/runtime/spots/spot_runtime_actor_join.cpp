@@ -1254,7 +1254,7 @@ task_t<std::size_t> spot_node_runtime_t::sweep_abandoned_actor_leaves_async (
         return result;
     });
     std::erase_if (identities, [state] (const auto &identity) {
-        return state->actor_transfer_coordinator->matches_source_remote_transfer (
+        return state->actor_transfer_coordinator->matches_remote_source_transfer (
           identity.key, identity.transfer_id);
     });
     const auto identity_key = [] (const auto &identity) {
@@ -3106,7 +3106,7 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
             }
             const auto key = actor_key (*actor);
             const auto transfer =
-              co_await state->actor_transfer_coordinator->source_remote_transfer_async (key);
+              co_await state->actor_transfer_coordinator->remote_source_transfer_async (key);
             const auto same_leave = [&] (const pending_t &entry) {
                 return entry.transfer_id == transfer->transfer_id && entry.target_spot_id.empty ()
                        && actor_left_key (entry) == notice;
@@ -3144,7 +3144,7 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
             });
             if (parked) {
                 if (co_await state->actor_transfer_coordinator
-                      ->matches_source_remote_transfer_async (key, transfer->transfer_id))
+                      ->matches_remote_source_transfer_async (key, transfer->transfer_id))
                     co_return;
                 const auto committed = co_await state->lane.run_task ([&] {
                     if (cleanup_published ())
@@ -3303,7 +3303,7 @@ task_t<result_t<bool>> spot_node_runtime_t::submit_remote_actor_leave_async (
         if (!projection_result) {
             const auto matches_transfer =
               co_await self._state->actor_transfer_coordinator
-                ->matches_source_remote_transfer_async (key, transfer_id);
+                ->matches_remote_source_transfer_async (key, transfer_id);
             projection_result =
               co_await self._state->lane.run_task ([&] { return project (matches_transfer); });
         }
@@ -3592,7 +3592,10 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                   .not_before = now,
                   .leave_submitted = false,
                   .leave_completed = false,
-                  .leave_deadline = now + _state->message_follow_duration,
+                  // OnLeave can arrive after settlement even when Message Follow is disabled.
+                  .leave_deadline =
+                    now
+                    + std::max (_state->message_follow_duration, std::chrono::milliseconds (1000)),
                   .close_completion = close_completion,
                   .source_instance = source_instance == _state->actor_instances.end ()
                                        ? nullptr

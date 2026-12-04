@@ -6,6 +6,7 @@
 #include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -14,11 +15,13 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 
 namespace zlink::framework::test::actor_maintenance_join
@@ -29,6 +32,7 @@ enum class previous_source_t
 {
     held_slot,
     unresolved_previous_spot,
+    unresolved_previous_spot_without_flow,
     outbound_leave,
     close_during_restore
 };
@@ -37,8 +41,11 @@ void verify_entry_return (previous_source_t previous_source)
 {
     const auto hold_source_slot = previous_source != previous_source_t::outbound_leave;
     const auto close_during_restore = previous_source == previous_source_t::close_during_restore;
-    const auto unresolved_previous_spot =
+    const auto trace_lookup_failure =
       previous_source == previous_source_t::unresolved_previous_spot;
+    const auto unresolved_previous_spot =
+      trace_lookup_failure
+      || previous_source == previous_source_t::unresolved_previous_spot_without_flow;
     using join_result_t = fw::runtime::protocol::actor_join_result_t;
     struct wire_observation_t
     {
@@ -215,15 +222,30 @@ void verify_entry_return (previous_source_t previous_source)
     }
 
     auto unresolved_diagnostics = std::make_shared<std::atomic_int> (0);
+    auto unresolved_runtime_errors = std::make_shared<std::atomic_int> (0);
     auto unresolved_submissions = std::make_shared<std::atomic_int> (0);
     if (unresolved_previous_spot) {
-        state->dispatch.message_flow (fw::message_flow_log_mode_t::errors);
+        const auto flow_mode = trace_lookup_failure ? fw::message_flow_log_mode_t::errors
+                                                    : fw::message_flow_log_mode_t::off;
+        fw::detail::dispatch_options_access_t::set_live_mode (
+          state->dispatch, std::make_shared<std::atomic<fw::message_flow_log_mode_t>> (flow_mode));
         fw::detail::dispatch_options_access_t::set_observer_for_tests (
           state->dispatch, [unresolved_diagnostics] (const fw::message_flow_event_t &event) {
               if (event.packet_name == "spot_actor_leave"
                   && event.detail_result == "source_spot_generation_unavailable"
                   && event.result == fw::message_flow_result_t::failed && event.exception)
                   ++*unresolved_diagnostics;
+          });
+        state->runtime_failures ()->bind_runtime_reporter (
+          [unresolved_runtime_errors] (std::exception_ptr failure) {
+              try {
+                  std::rethrow_exception (failure);
+              }
+              catch (const fw::framework_exception_t &error) {
+                  if (std::string_view (error.what ()).find ("previous Spot generation")
+                      != std::string_view::npos)
+                      ++*unresolved_runtime_errors;
+              }
           });
         first_spots.bind_spot_location_resolver ({});
         first_spots.on_actor_leave_notification (
@@ -333,7 +355,8 @@ void verify_entry_return (previous_source_t previous_source)
     EXPECT_TRUE (wire->prepare_seen.load ());
     if (unresolved_previous_spot) {
         acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
-        EXPECT_EQ (unresolved_diagnostics->load (), 1);
+        EXPECT_EQ (unresolved_diagnostics->load (), trace_lookup_failure ? 1 : 0);
+        EXPECT_EQ (unresolved_runtime_errors->load (), 1);
         EXPECT_EQ (unresolved_submissions->load (), 0);
     }
     const auto location = first_services.get_required<fw::location_runtime_query_t> ()
@@ -357,6 +380,11 @@ TEST (RemoteEntryJoinReturn, RestoresBeforePriorMembershipLeaveDelivery)
 TEST (RemoteEntryJoinReturn, CompletesJoinWhenPreviousSpotGenerationIsUnavailable)
 {
     verify_entry_return (previous_source_t::unresolved_previous_spot);
+}
+
+TEST (RemoteEntryJoinReturn, ReportsPreviousSpotLookupFailureWithFlowTracingDisabled)
+{
+    verify_entry_return (previous_source_t::unresolved_previous_spot_without_flow);
 }
 
 TEST (RemoteEntryJoinReturn, RejectsWhenTargetClosesDuringRestoreWait)

@@ -665,7 +665,8 @@ static std::uint64_t owner_generation_after_v11_conversion ()
 
 int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
                                                            std::uint64_t owner_generation_step,
-                                                           bool source_lease_expired)
+                                                           bool source_lease_expired,
+                                                           actor_left_timing_t timing)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -686,7 +687,12 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
               && event.detail_result == "source_leave_unmatched")
               ++*unmatched;
       });
-    node->message_follow_duration = std::chrono::milliseconds (0);
+    const auto after_settlement = timing == actor_left_timing_t::after_settlement_sweep;
+    const auto during_reconcile = timing == actor_left_timing_t::during_reconcile;
+    node->message_follow_duration =
+      during_reconcile ? std::chrono::seconds (60) : std::chrono::milliseconds (0);
+    if (during_reconcile)
+        node->root_services = service_collection_t{}.build_provider ();
     node->worker_executor = std::make_shared<runtime::offload_executor_t> (1, "early-actor-leave");
     std::mutex blocker_mutex;
     std::condition_variable blocker_changed;
@@ -890,48 +896,63 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
         return finish (12);
     }
 
-    const auto early = dispatch_leave (2);
-    const auto early_state =
-      node->lane
-        .run ([&] {
-            return node->pending_remote_source_cleanups.empty ()
-                   && node->pending_remote_actor_leaves.size () == 1
-                   && node->pending_remote_actor_leaves.front ().target_fence
-                        == (runtime::protocol::actor_route_fence_t{
-                          "early-leave-actor", 7, target_fence.target_node_routing_id, 2,
-                          committed_owner, 0});
-        })
-        .get ();
-    if (!early || !early_state || leave_calls.load (std::memory_order_acquire) != 0)
-        return finish (2);
+    const auto target_route =
+      spot_route_t{node_rid_t::from_string ("actor-b"), spot_id_t ("spot-b-target"), "game"};
+    auto reconcile_due = std::chrono::steady_clock::time_point{};
+    if (during_reconcile) {
+        authority->record = committed_record;
+        spots.fail_remote_actor_transfer (actor, true,
+                                          reconcile_target_context_t{target_route, target_actor,
+                                                                     source_fence, target_fence,
+                                                                     transfer_id});
+        if (node->actor_transfer_coordinator->phase (key) != actor_move_phase_t::reconcile)
+            return finish (30);
+        reconcile_due = std::chrono::steady_clock::now () + node->message_follow_duration;
+    }
+    if (!after_settlement) {
+        const auto early = dispatch_leave (2);
+        const auto early_state =
+          node->lane
+            .run ([&] {
+                return node->pending_remote_source_cleanups.empty ()
+                       && node->pending_remote_actor_leaves.size () == 1
+                       && node->pending_remote_actor_leaves.front ().target_fence
+                            == (runtime::protocol::actor_route_fence_t{
+                              "early-leave-actor", 7, target_fence.target_node_routing_id, 2,
+                              committed_owner, 0});
+            })
+            .get ();
+        if (!early || !early_state || leave_calls.load (std::memory_order_acquire) != 0)
+            return finish (2);
 
-    if (!dispatch_leave () || !dispatch_leave ())
-        return finish (8);
-    const auto exact_retained =
-      node->lane
-        .run ([&] {
-            return node->pending_remote_actor_leaves.size () == 2
-                   && std::ranges::count_if (node->pending_remote_actor_leaves,
-                                             [] (const auto &entry) {
-                                                 return entry.target_fence.target_node_generation
-                                                        == 1;
-                                             })
-                        == 1;
-        })
-        .get ();
-    if (!exact_retained || leave_calls.load (std::memory_order_acquire) != 0)
-        return finish (13);
+        if (!dispatch_leave () || !dispatch_leave ())
+            return finish (8);
+        const auto exact_retained =
+          node->lane
+            .run ([&] {
+                return node->pending_remote_actor_leaves.size () == 2
+                       && std::ranges::count_if (
+                            node->pending_remote_actor_leaves,
+                            [] (const auto &entry) {
+                                return entry.target_fence.target_node_generation == 1;
+                            })
+                            == 1;
+            })
+            .get ();
+        if (!exact_retained || leave_calls.load (std::memory_order_acquire) != 0)
+            return finish (13);
 
-    const auto swept_active = spots.cleanup_expired_actor_admissions_at (
-      std::chrono::steady_clock::now () + std::chrono::seconds (31));
-    const auto pending_after_active_sweep =
-      node->lane.run ([&] { return node->pending_remote_actor_leaves.size (); }).get ();
-    if (swept_active != 0 || pending_after_active_sweep != 2)
-        return finish (9);
+        const auto swept_active = spots.cleanup_expired_actor_admissions_at (
+          std::chrono::steady_clock::now () + std::chrono::seconds (31));
+        const auto pending_after_active_sweep =
+          node->lane.run ([&] { return node->pending_remote_actor_leaves.size (); }).get ();
+        if (swept_active != 0 || pending_after_active_sweep != 2)
+            return finish (9);
 
-    if (!dispatch_leave (1, previous_owner - 1) || !dispatch_leave (1, previous_owner)
-        || !dispatch_leave (1, committed_owner + 1))
-        return finish (18);
+        if (!dispatch_leave (1, previous_owner - 1) || !dispatch_leave (1, previous_owner)
+            || !dispatch_leave (1, committed_owner + 1))
+            return finish (18);
+    }
     if (entry_spot->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle) != 2)
         return finish (28);
 
@@ -959,20 +980,27 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
         return leave_calls.load (std::memory_order_acquire) == 0 ? 0 : 27;
     }
 
-    authority->record = committed_record;
-    const auto completed = finite_task_result (spots.complete_remote_actor_transfer (
-      actor, target_actor,
-      spot_route_t{node_rid_t::from_string ("actor-b"), spot_id_t ("spot-b-target"), "game"},
-      source_fence,
-      {target_fence.target_node_routing_id,
-       target_fence.target_node_generation,
-       {},
-       target_fence.owner_lease_generation},
-      no_follow ? std::nullopt
-                : std::optional<std::uint64_t>{target_fence.authority_owner_generation},
-      transfer_id));
-    if (!completed || !*completed)
-        return finish (3);
+    if (during_reconcile) {
+        auto retired = node->actor_transfer_coordinator->wait_for_source_completion (key);
+        if (spots.cleanup_expired_actor_admissions_at (reconcile_due) != 1)
+            return finish (31);
+        const auto completed = finite_task_result (std::move (retired));
+        if (!completed || !*completed)
+            return finish (32);
+    } else {
+        authority->record = committed_record;
+        const auto completed = finite_task_result (spots.complete_remote_actor_transfer (
+          actor, target_actor, target_route, source_fence,
+          {target_fence.target_node_routing_id,
+           target_fence.target_node_generation,
+           {},
+           target_fence.owner_lease_generation},
+          no_follow ? std::nullopt
+                    : std::optional<std::uint64_t>{target_fence.authority_owner_generation},
+          transfer_id));
+        if (!completed || !*completed)
+            return finish (3);
+    }
 
     if (no_follow) {
         service_collection_t services;
@@ -986,6 +1014,19 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
             || source_handler_calls.load () != 0
             || node->actor_transfer_coordinator->phase (key).has_value ())
             return finish (22);
+    }
+    if (after_settlement) {
+        // Sweep at the first opportunity before the target's one-way command arrives.
+        spots.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ());
+        if (!dispatch_leave ())
+            return finish (29);
+    }
+    const auto unmatched_before_duplicate = after_settlement ? 0 : 4;
+    if (during_reconcile) {
+        const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
+        while (entry_spot->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle) != 3
+               && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::yield ();
     }
     const auto admitted_leave_state =
       node->lane
@@ -1007,12 +1048,12 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
         return finish (14);
     }
     acknowledge_delivery ();
-    if (unmatched->load () != 4)
+    if (unmatched->load () != unmatched_before_duplicate)
         return finish (15);
     if (!dispatch_leave ())
         return finish (16);
     acknowledge_delivery ();
-    if (unmatched->load () != 5)
+    if (unmatched->load () != unmatched_before_duplicate + 1)
         return finish (17);
     release_blocker ();
 
@@ -1061,7 +1102,8 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
         return finish (5);
     node->worker_executor->drain ();
     acknowledge_delivery ();
-    if (leave_calls.load (std::memory_order_acquire) != 1 || unmatched->load () != 6)
+    if (leave_calls.load (std::memory_order_acquire) != 1
+        || unmatched->load () != unmatched_before_duplicate + 2)
         return finish (6);
 
     (void) spots.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ()

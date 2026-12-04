@@ -84,9 +84,17 @@ int reconcile_deadline_fast_fails_when_store_shows_source ();
 int reconcile_deadline_fast_fails_when_store_has_no_commit ();
 int reconcile_deadline_fast_fails_when_store_is_indeterminate ();
 int known_generation_source_leave_claims_transfer ();
-int early_actor_left_waits_for_source_transfer_completion (bool no_follow = false,
-                                                           std::uint64_t owner_generation_step = 1,
-                                                           bool source_lease_expired = false);
+enum class actor_left_timing_t
+{
+    before_settlement,
+    after_settlement_sweep,
+    during_reconcile
+};
+int early_actor_left_waits_for_source_transfer_completion (
+  bool no_follow = false,
+  std::uint64_t owner_generation_step = 1,
+  bool source_lease_expired = false,
+  actor_left_timing_t timing = actor_left_timing_t::before_settlement);
 int relocation_barrier_fences_late_actor_fifo_admission (bool commit_before_post = false);
 int relocation_barrier_fences_late_actor_request_without_deadlock ();
 int rebound_session_keeps_prior_ingress_exact_fence ();

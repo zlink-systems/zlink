@@ -1167,14 +1167,14 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
                   .second;
             });
             if (installed) {
-                if (prior_spot_generation == 0
-                    && detail::message_flow_tracer_t (state->dispatch)
-                         .enabled (message_flow_log_mode_t::errors)) {
+                if (prior_spot_generation == 0) {
                     if (!source_leave_resolution_failure)
                         source_leave_resolution_failure =
                           std::make_exception_ptr (framework_exception_t (
                             framework_error_kind_t::unavailable,
                             "Actor Join could not resolve the previous Spot generation"));
+                    // ActorLeft requires the previous membership generation.
+                    state->runtime_failures ()->report_diagnostic (source_leave_resolution_failure);
                     report_spot_dispatch_trace (
                       state, message_flow_outcome_t::completed,
                       dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::control,

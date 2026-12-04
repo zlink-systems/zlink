@@ -1089,44 +1089,44 @@ bool actor_transfer_coordinator_t::reserved_with_pending_relocation_request (
       .get ();
 }
 
-bool actor_transfer_coordinator_t::matches_source_remote_transfer (
+bool actor_transfer_coordinator_t::matches_remote_source_transfer (
   const std::string &actor_key, const std::string &transfer_id) const
 {
     return _lane
-      .run ([&] { return matches_source_remote_transfer_on_lane (actor_key, transfer_id); })
+      .run ([&] { return matches_remote_source_transfer_on_lane (actor_key, transfer_id); })
       .get ();
 }
 
-task_t<std::optional<actor_transfer_coordinator_t::source_remote_transfer_t>>
-actor_transfer_coordinator_t::source_remote_transfer_async (std::string actor_key) const
+task_t<std::optional<actor_transfer_coordinator_t::remote_source_transfer_t>>
+actor_transfer_coordinator_t::remote_source_transfer_async (std::string actor_key) const
 {
     return _lane.run_task ([this, actor_key = std::move (actor_key)] {
         const auto found = _moves.find (actor_key);
-        return found != _moves.end () && is_source_remote (found->second)
+        return found != _moves.end () && is_remote_source_transfer (found->second)
                    && !found->second.transfer_id.empty ()
                    && found->second.previous_owner_generation != 0
-                 ? std::make_optional (source_remote_transfer_t{
+                 ? std::make_optional (remote_source_transfer_t{
                      found->second.transfer_id, found->second.previous_owner_generation})
                  : std::nullopt;
     });
 }
 
 task_t<bool>
-actor_transfer_coordinator_t::matches_source_remote_transfer_async (std::string actor_key,
+actor_transfer_coordinator_t::matches_remote_source_transfer_async (std::string actor_key,
                                                                     std::string transfer_id) const
 {
     return _lane.run_task (
       [this, actor_key = std::move (actor_key), transfer_id = std::move (transfer_id)] {
-          return matches_source_remote_transfer_on_lane (actor_key, transfer_id);
+          return matches_remote_source_transfer_on_lane (actor_key, transfer_id);
       });
 }
 
-bool actor_transfer_coordinator_t::matches_source_remote_transfer_on_lane (
+bool actor_transfer_coordinator_t::matches_remote_source_transfer_on_lane (
   const std::string &actor_key, const std::string &transfer_id) const
 {
     assert (_lane.is_on_lane ());
     const auto found = _moves.find (actor_key);
-    return found != _moves.end () && is_source_remote (found->second)
+    return found != _moves.end () && is_remote_source_transfer (found->second)
            && found->second.transfer_id == transfer_id;
 }
 

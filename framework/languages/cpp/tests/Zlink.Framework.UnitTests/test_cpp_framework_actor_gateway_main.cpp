@@ -36,6 +36,16 @@ int main (int argc, char **argv)
         std::cerr << "throwing source cleanup diagnostic result: " << result << '\n';
         return result;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-left-settlement-timing") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto after_sweep = early_actor_left_waits_for_source_transfer_completion (
+          true, 1, false, actor_left_timing_t::after_settlement_sweep);
+        const auto reconcile = early_actor_left_waits_for_source_transfer_completion (
+          false, 1, false, actor_left_timing_t::during_reconcile);
+        std::cerr << "ActorLeft after settlement sweep result: " << after_sweep
+                  << ", ActorLeft during reconcile result: " << reconcile << '\n';
+        return after_sweep || reconcile ? 1 : 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--actor-left-owner-gap") {
         zlink::framework::completion_owner_t completion_owner;
         const auto adjacent = early_actor_left_waits_for_source_transfer_completion ();
