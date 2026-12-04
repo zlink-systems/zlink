@@ -20,7 +20,6 @@ from perf_common import (
     result_metrics,
     resolve_single_endpoint,
     resolve_single_connect_ready_timeout_ms,
-    single_routing_probe,
     stamp_single_payload,
     send_one_way_sync,
     wait_monitor_event,
@@ -44,8 +43,53 @@ def _send_router_stop_token(router, dest_routing_id):
                 zlink.SubmitResult.NOT_CONNECTED,
             ):
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("router-router stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("router-router stop token retry exhausted")
+
+
+def _router_router_handshake(client, server, *, timeout_ms):
+    deadline = time.perf_counter() + timeout_ms / 1000
+    poller, events = zlink.create_poller(), zlink.create_poll_events(1)
+    poller.add_socket(server, zlink.PollEventFlag.POLLIN, 0)
+    try:
+        while time.perf_counter() < deadline:
+            try:
+                client.send(b"SERVER").message(b"PING").submit_sync()
+            except zlink.SubmitError as exc:
+                if exc.result not in (
+                    zlink.SubmitResult.BACKPRESSURED,
+                    zlink.SubmitResult.NOT_CONNECTED,
+                ):
+                    raise
+            if not poller.wait(events, 10):
+                continue
+            request = zlink.create_received()
+            try:
+                if not server.recv_into(request, flags=zlink.RecvFlags.DONT_WAIT):
+                    continue
+                if (
+                    request.routing_id is None
+                    or len(request.parts) != 1
+                    or request.parts[0].data != b"PING"
+                ):
+                    continue
+                server.send(request.routing_id).message(b"PONG").submit_sync()
+                response = zlink.create_received()
+                try:
+                    if client.recv_into(response, flags=zlink.RecvFlags.NONE):
+                        if (
+                            len(response.parts) == 1
+                            and response.parts[0].data == b"PONG"
+                        ):
+                            return
+                finally:
+                    response.close()
+            finally:
+                request.close()
+        raise RuntimeError("router-router PING/PONG readiness handshake timed out")
+    finally:
+        poller.close()
 
 
 def main(argv=None):
@@ -74,6 +118,8 @@ def main(argv=None):
                 server.set_routing_id(b"SERVER")
                 client.set_routing_id(b"CLIENT")
                 client.router_options.connect_routing_id = b"SERVER"
+                client.router_options.mandatory = True
+                server.router_options.mandatory = True
                 endpoint = resolve_single_endpoint(args.transport, "router-router")
                 apply_single_socket_options(server, client)
                 configure_single_tls_server(server, args.transport)
@@ -87,20 +133,11 @@ def main(argv=None):
                         timeout_ms=resolve_single_connect_ready_timeout_ms(),
                     )
 
-                # C perf_router_router.cpp wait_for_router_router_ready:
-                # one-shot routed probe (addressed to the peer routing id)
-                # before phase=active.
-                if not single_routing_probe(
+                _router_router_handshake(
                     client,
                     server,
-                    payload,
-                    run_id=run_id,
-                    msg_size=args.msg_size,
-                    routing_id=b"SERVER",
-                ):
-                    raise RuntimeError(
-                        "router-router routing probe did not establish route"
-                    )
+                    timeout_ms=resolve_single_connect_ready_timeout_ms(),
+                )
 
                 active_end = time.perf_counter() + args.duration
                 sender = threading.Thread(
