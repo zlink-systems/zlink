@@ -550,6 +550,14 @@ internal abstract partial class ZLinkSpotActivation
 
     internal void SubmitMigratedActorLeft(IZLinkActor actor)
     {
+        if (IsNormallyClosedPerActorRelocation)
+        {
+            _runtime.LogActorHandoff(
+                $"source_leave_relocation_closed actor={actor.Context.ActorId} spot={SpotId}"
+            );
+            return;
+        }
+
         if (
             !_serial.QueueLifecycle(
                 (activation, ct) =>

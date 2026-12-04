@@ -74,7 +74,7 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         Assert.StartsWith(
             "source_leave_unmatched ",
-            await log.Messages.Reader.ReadAsync(timeout.Token)
+            (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
         );
 
         var command = SourceCommand(notice);
@@ -115,7 +115,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.StartsWith(
                 "source_leave_unmatched ",
-                await log.Messages.Reader.ReadAsync(timeout.Token)
+                (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
             );
         }
 
@@ -127,7 +127,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 CurrentAuthorityOwnerGeneration = new(currentGeneration),
             }
         );
-        var missingSpot = await log.Messages.Reader.ReadAsync(timeout.Token);
+        var missingSpot = (await log.Messages.Reader.ReadAsync(timeout.Token)).Message;
         Assert.StartsWith("source_leave_spot_missing ", missingSpot);
     }
 
@@ -211,13 +211,14 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         Assert.StartsWith(
             "source_leave_unmatched ",
-            await log.Messages.Reader.ReadAsync(timeout.Token)
+            (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
         );
     }
 
     private sealed class SourceLeaveLogger : ILoggerProvider, ILogger
     {
-        internal Channel<string> Messages { get; } = Channel.CreateUnbounded<string>();
+        internal Channel<(LogLevel Level, string Message)> Messages { get; } =
+            Channel.CreateUnbounded<(LogLevel, string)>();
 
         public ILogger CreateLogger(string categoryName) => this;
 
@@ -236,7 +237,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var message = formatter(state, exception);
             if (message.StartsWith("source_leave_", StringComparison.Ordinal))
-                Messages.Writer.TryWrite(message);
+                Messages.Writer.TryWrite((logLevel, message));
         }
 
         public void Dispose() => Messages.Writer.TryComplete();
@@ -532,7 +533,7 @@ public sealed partial class EntrySpotActorDispatchTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         Assert.StartsWith(
             "source_leave_unmatched ",
-            await log.Messages.Reader.ReadAsync(timeout.Token)
+            (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
         );
         var lifecycleDrained = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously

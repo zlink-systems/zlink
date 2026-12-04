@@ -45,7 +45,7 @@ internal abstract partial class ZLinkSpotActivation
     private bool _configurationOpen = true;
     private int _nativeDispatchAttached;
     private int _disposed;
-    private int _closingInvoked;
+    private int _closingState;
     private ZLinkSpotHandlerInvoker? _handlerInvoker;
     private Task? _finalization;
     private Task<AggregateException?> _localResourceRelease = Task.FromResult<AggregateException?>(

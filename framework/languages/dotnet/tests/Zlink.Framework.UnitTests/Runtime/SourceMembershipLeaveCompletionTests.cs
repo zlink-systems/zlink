@@ -1,11 +1,195 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    [Theory]
+    [InlineData(ZLinkSpotCloseReason.RelocationOut, false, false)]
+    [InlineData(ZLinkSpotCloseReason.RelocationOut, true, false)]
+    [InlineData(ZLinkSpotCloseReason.RelocationOut, false, true)]
+    [InlineData(ZLinkSpotCloseReason.HostShutdown, false, false)]
+    [InlineData(null, false, false)]
+    public async Task CommittedSourceLeave_AfterPerActorShellClosed(
+        ZLinkSpotCloseReason? closeReason,
+        bool closingFails,
+        bool cancelDrain
+    )
+    {
+        var log = new SourceLeaveLogger();
+        await using var services = new ServiceCollection()
+            .AddLogging(builder => builder.AddProvider(log))
+            .BuildServiceProvider();
+        var runtime = CreateSourceNoticeRuntime(services);
+        await using var activation = new ZLinkUserSpotActivation(
+            runtime,
+            services.CreateAsyncScope(),
+            new CapturingSpot(),
+            "source-spot",
+            RoutingId.From("source-node"),
+            "source-node",
+            "channel",
+            TimeSpan.FromSeconds(1),
+            ZLinkUserSpotExecutionMode.PerActor
+        );
+        var closingFailure = closingFails ? new InvalidOperationException("closing failed") : null;
+        var spot = new OneWayLeaveUserSpot(activation) { ClosingFailure = closingFailure };
+        activation.AttachSpot(spot);
+        await activation.BindDescriptorsAsync(CancellationToken.None);
+        var actorRef = new ZLinkBackendActorRef(RoutingId.From("source-node"), "actor-a", 1);
+        var actor = RegisterProbeActor(runtime, actorRef);
+        var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+        activation.StageRelocatedPerActorMember(actor, state);
+        activation.PublishRelocatedPerActorMember(actor, state);
+
+        var notice = SourceNotice() with
+        {
+            ActorRef = new(new(actorRef.ActorId), new(actorRef.Generation)),
+            PreviousMembership = new(new(new(activation.SpotId), new(activation.ObjectGeneration))),
+            Actor = actor,
+            UserSpot = activation,
+        };
+        await activation.PublishPerActorShellRelocationPlanAsync(
+            new ZLinkPerActorShellRelocationPlan(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                new ZLinkLocationOwnerToken("target-owner", 2),
+                3,
+                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+            )
+        );
+        if (closeReason == ZLinkSpotCloseReason.RelocationOut)
+        {
+            var shellSeal = await activation.TrySealPerActorShellRelocationAsync();
+            Assert.NotNull(shellSeal);
+            var (committed, held) = await activation.CommitRelocationAsync(
+                shellSeal,
+                preserveActorExecution: true
+            );
+            Assert.True(committed);
+            Assert.Empty(held);
+        }
+
+        var sessions = runtime._actorSessionManager;
+        state.Handoff.BeginCapture();
+        var releaseNotice = await sessions.RegisterSourceMembershipNoticeAsync(notice);
+        state.Handoff.SealCapture(new SourceRetirementReservation(), releaseNotice);
+        _ = state.Handoff.FreezeCaptureCommitBoundary();
+        var target = new ZLinkBackendActorRef(
+            notice.TargetNodeRid,
+            actorRef.ActorId,
+            actorRef.Generation
+        );
+        _ = state.Handoff.CutoverCaptureToMessageFollow(
+            0,
+            actorRef,
+            target,
+            "mesh",
+            1,
+            notice.TargetNodeGeneration,
+            1,
+            2,
+            1,
+            2,
+            TimeSpan.FromSeconds(1)
+        );
+        await sessions.ConfirmSourceMembershipCommitAsync(notice);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var drained = activation.WaitForPerActorMembersDrainedAsync(timeout.Token);
+        Assert.Equal(1, activation.JoinedActorCount);
+        Assert.False(drained.IsCompleted);
+
+        if (closeReason == ZLinkSpotCloseReason.RelocationOut)
+        {
+            using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            var messageFollow = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var closing = activation
+                .InvokePerActorRelocationClosingAfterDrainAsync(messageFollow.Task, cleanup.Token)
+                .AsTask();
+            Assert.False(closing.IsCompleted);
+            Assert.False(spot.ClosingInvoked.Task.IsCompleted);
+            await sessions.FinalizeMigratedSourceAsync(state, actorRef, timeout.Token);
+            await drained;
+            if (cancelDrain)
+                cleanup.Cancel();
+            else
+                messageFollow.SetResult();
+            if (closingFailure is null)
+                await closing.WaitAsync(timeout.Token);
+            else
+                Assert.Same(
+                    closingFailure,
+                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        closing.WaitAsync(timeout.Token)
+                    )
+                );
+        }
+        else
+        {
+            await sessions.FinalizeMigratedSourceAsync(state, actorRef, timeout.Token);
+            await drained;
+            if (closeReason is { } reason)
+                await activation.CloseAsync(
+                    reason,
+                    DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5),
+                    timeout.Token
+                );
+        }
+
+        await activation.DisposeAsync();
+        Assert.True(activation.IsDisposed);
+        Assert.Null(state.Actor);
+        Assert.Equal(0, activation.JoinedActorCount);
+        if (closeReason is { } expectedReason)
+            Assert.Equal(expectedReason, await spot.ClosingInvoked.Task.WaitAsync(timeout.Token));
+        else
+            Assert.False(spot.ClosingInvoked.Task.IsCompleted);
+
+        var failures = new AuditRuntimeFailureReporter();
+        runtime.ErrorSink.UnhandledCallbackException += failures.ReportHandlerException;
+        await sessions.SubmitSourceMembershipLeaveAsync(
+            notice.TargetNodeRid,
+            notice.TargetNodeGeneration,
+            SourceCommand(notice)
+        );
+
+        Assert.False(spot.Probe.Started.Task.IsCompleted);
+        if (closeReason == ZLinkSpotCloseReason.RelocationOut && !closingFails && !cancelDrain)
+        {
+            Assert.Empty(failures.Failures);
+            var diagnostic = await log.Messages.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(LogLevel.Information, diagnostic.Level);
+            Assert.StartsWith("source_leave_relocation_closed ", diagnostic.Message);
+
+            await sessions.SubmitSourceMembershipLeaveAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                SourceCommand(notice)
+            );
+            var unmatched = await log.Messages.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(LogLevel.Information, unmatched.Level);
+            Assert.StartsWith("source_leave_unmatched ", unmatched.Message);
+            Assert.Empty(failures.Failures);
+        }
+        else
+        {
+            var failure = Assert.IsType<ZLinkFrameworkException>(Assert.Single(failures.Failures));
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        }
+        const string deliveryBoundary = "source_leave_test_complete";
+        runtime.LogActorHandoff(deliveryBoundary);
+        var terminal = await log.Messages.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(deliveryBoundary, terminal.Message);
+    }
+
     [Fact]
     public async Task CommittedSourceLeave_ClosedEntryQueueReportsOnce()
     {
@@ -190,6 +374,20 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public IZLinkSpotContext Context { get; } = context;
         public OneWayLeaveProbe Probe { get; } = new();
+        public Exception? ClosingFailure { get; init; }
+        public TaskCompletionSource<ZLinkSpotCloseReason> ClosingInvoked { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask OnClosingAsync(
+            ZLinkSpotClosingContext closing,
+            CancellationToken cancellationToken
+        )
+        {
+            ClosingInvoked.SetResult(closing.Reason);
+            return ClosingFailure is { } failure
+                ? ValueTask.FromException(failure)
+                : ValueTask.CompletedTask;
+        }
 
         public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,
