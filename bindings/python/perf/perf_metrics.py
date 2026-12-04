@@ -40,6 +40,19 @@ def env_int(name, default):
     return _env_int(name, default)
 
 
+def resolve_auto_hwm_profile(zlink_mod, value):
+    profiles = {
+        "compact": zlink_mod.AutoHwmProfile.COMPACT,
+        "low_latency": zlink_mod.AutoHwmProfile.LOW_LATENCY,
+        "balanced": zlink_mod.AutoHwmProfile.BALANCED,
+        "throughput": zlink_mod.AutoHwmProfile.THROUGHPUT,
+    }
+    try:
+        return profiles[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"unsupported auto-HWM profile: {value}") from None
+
+
 def resolve_multi_latency_duration(duration, *, cli_value=None):
     latency = cli_value
     if latency is None:

@@ -552,8 +552,8 @@ void configure_app_actor_gateway (
           const auto gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
           const auto deadline = std::chrono::steady_clock::now () + timeout;
-          const auto target =
-            co_await runtime::await_result (mesh_node_service->select_actor_entry_spot (actor));
+          const auto target = co_await runtime::await_result (
+            mesh_node_service->select_actor_entry_spot (actor, deadline));
           if (!target)
               co_return detail::propagate_failure<detail::actor_join_reply_t> (
                 target, "Entry Spot target selection failed");

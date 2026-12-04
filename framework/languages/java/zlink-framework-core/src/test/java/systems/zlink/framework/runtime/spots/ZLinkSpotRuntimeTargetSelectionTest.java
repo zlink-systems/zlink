@@ -236,12 +236,7 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
             Set<ZLinkMeshNodeDescriptorKey> excluded) {
         var decision =
                 ZLinkStoreLocationResolvers.classifyPlacement(
-                        nodes,
-                        ZLinkPlacementObjectKind.USER_SPOT,
-                        stableType,
-                        false,
-                        source,
-                        excluded);
+                        nodes, ZLinkPlacementObjectKind.USER_SPOT, stableType, source, excluded);
         return !decision.candidates().isEmpty()
                 ? Verdict.SELECT
                 : decision.waitForDiscovery() ? Verdict.RETRY : Verdict.TERMINAL;

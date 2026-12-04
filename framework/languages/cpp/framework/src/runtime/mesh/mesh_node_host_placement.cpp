@@ -5,8 +5,6 @@
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/location_runtime.hpp"
-#include "runtime/locations/store_location_resolvers.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -139,25 +137,19 @@ placement_candidates (live_location_reader_t &discovery,
 }
 } // namespace mesh_node_host_service_detail
 
-task_t<mesh_node_descriptor_t> mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor)
+task_t<mesh_node_descriptor_t>
+mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
+                                                   std::chrono::steady_clock::time_point deadline)
 {
     const auto source = co_await find_local_actor_node_async (actor.node_rid ());
     if (!source)
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");
     const auto identity = co_await source->identity_async ();
-    auto candidates =
-      co_await _services->get_required<store_location_resolvers_t> ().list_live_mesh_nodes (
-        identity.first);
-    const auto stable_type = detail::actor_ref_access_t::actor_type (actor);
-    const auto source_rid = source->status ().routing_id ();
-    std::erase_if (candidates, [&] (const auto &descriptor) {
-        return descriptor.state != framework_runtime_state_t::serving
-               || !supports_placement (descriptor, placement_object_kind_t::actor, stable_type)
-               || (descriptor.rid != source_rid
-                   && !source->has_admitted_peer (descriptor.rid, descriptor.lifecycle_generation))
-               || descriptor.lifecycle_generation == 0 || descriptor.lease_generation <= 0;
-    });
+    const auto candidates = co_await mesh_node_host_service_detail::placement_candidates (
+      _services->get_required<live_location_reader_t> (), identity.first,
+      placement_object_kind_t::actor, std::string (detail::actor_ref_access_t::actor_type (actor)),
+      source, deadline, [] (const mesh_node_descriptor_t &) { return false; });
     if (candidates.empty ())
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "No compatible Entry Spot target is available");

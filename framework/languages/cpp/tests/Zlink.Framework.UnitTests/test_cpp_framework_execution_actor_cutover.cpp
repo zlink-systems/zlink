@@ -35,6 +35,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -1021,8 +1022,13 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         bool relocation_failure_recorded = false;
         if (unknown_at_teardown) {
             const auto reported = relocation_failure->task ().result_for (join_timeout);
-            relocation_failure_recorded = reported && *reported && reported->value ()
-                                          && reported->value () == joined_result.exception ();
+            // Coroutine exception capture may copy the exception.
+            const auto diagnostic =
+              reported && *reported ? detail::framework_error (reported->value ()) : nullptr;
+            const auto *join_error = joined_result.error ();
+            relocation_failure_recorded =
+              diagnostic && join_error && diagnostic->kind () == join_error->kind ()
+              && std::string_view (diagnostic->what ()) == join_error->what ();
             const auto backlog = source_transfers->take_backlog (actor_key);
             backlog_retained =
               backlog_staged && std::ranges::any_of (backlog, [&] (const auto &packet) {
