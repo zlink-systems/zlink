@@ -33,7 +33,8 @@ def _send_router_stop_token(router, dest_routing_id):
     single payload frame addressed to the peer.
     """
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             router.send(dest_routing_id).message(STOP_TOKEN).submit_sync()
             return
