@@ -16973,6 +16973,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public int MeshPeerSnapshotReads { get; private set; }
 
+        public Action? OnMeshPeerSnapshot { get; set; }
+
         public ZLinkRouteMeshTargetClassification ClassifyLiveRouterTarget(RoutingId targetRid)
         {
             var peer = AdmittedMeshPeers.FirstOrDefault(peer => peer.RoutingId == targetRid);
@@ -16988,7 +16990,11 @@ public sealed partial class EntrySpotActorDispatchTests
         public IReadOnlyList<MeshNodePeer> MeshPeers()
         {
             MeshPeerSnapshotReads++;
-            return AdmittedMeshPeers;
+            if (OnMeshPeerSnapshot is not { } observe)
+                return AdmittedMeshPeers;
+            var snapshot = AdmittedMeshPeers.ToArray();
+            observe();
+            return snapshot;
         }
 
         public IReadOnlyList<MeshPeerChannel> MeshPeerChannels(

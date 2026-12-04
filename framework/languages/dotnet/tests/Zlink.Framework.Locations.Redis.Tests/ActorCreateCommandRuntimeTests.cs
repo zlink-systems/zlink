@@ -3,6 +3,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
@@ -56,7 +57,13 @@ public sealed class ActorCreateCommandRuntimeTests
             ),
         };
 
-        Assert.True(ZLinkActorManagerService.IsEligibleCandidate(descriptor, "player"));
+        Assert.True(
+            ZLinkStoreLocationResolvers.HasPlacementCapacity(
+                descriptor,
+                ZLinkPlacementObjectKind.Actor,
+                "player"
+            )
+        );
         Assert.True(ZLinkSpotRuntimeManager.IsEligibleCandidate(descriptor, "room"));
     }
 

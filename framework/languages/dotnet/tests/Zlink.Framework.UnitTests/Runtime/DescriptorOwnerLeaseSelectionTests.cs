@@ -343,6 +343,9 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var store = RequireLocationStore(runtime);
+            var local = await ReadLocalEntryDescriptorAsync(store, node.RoutingId);
+            await RenewEntryDescriptorAsync(store, local with { PlacementWeight = 0 });
+            await ObserveEntryDiscoveryAsync(runtime);
             _ = await PublishCandidateAsync(
                 store,
                 corruptOwnerId,
