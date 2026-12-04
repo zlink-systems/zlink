@@ -6,7 +6,7 @@ build="${1:?pass output directory}"
 mkdir -p "$build"
 cc=${CC:-cc}
 common=(-Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -DNDEBUG -DNETCODE_ENABLE_TESTS=0 -DNETCODE_RELEASE)
-external="$src/../prototype/udp/external"
+external="$src/external"
 inc=(-I"$external/yojimbo/netcode" -I"$external/yojimbo/sodium")
 "$cc" "${common[@]}" "${inc[@]}" -c "$external/yojimbo/netcode/netcode.c" -o "$build/netcode.o"
 "$cc" "${common[@]}" "${inc[@]}" -c "$src/tests/size_probe.c" -o "$build/size_probe.o"

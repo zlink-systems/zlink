@@ -8,7 +8,7 @@ on:
   pull_request:
     paths:
       - 'core/udp/**'
-      - 'core/prototype/udp/external/**'
+      - 'core/udp/external/**'
       - '.github/workflows/udp-ios.yml'
       - '.github/workflows/udp-ios/**'
   workflow_dispatch:
