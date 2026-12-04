@@ -16,5 +16,5 @@ yojimbo를 갱신할 때 두 구조체의 필드 순서·크기·상수(`NETCODE
 어긋남을 잡는 시험:
 
 - `udp_issuer_abi`(ctest, `tests/issuer_abi_tests.c`의 `test_open`): 발급(원본 netcode 생성기)한 토큰을 열기 함수로 열어 `client_id`·`create_timestamp`·`expire_timestamp`·`spot_address`·`user_data` 필드를 대조한다. 앞쪽 필드가 어긋나면 값이 달라져 실패한다.
-- ASan 구성의 같은 시험: 복사본이 원본보다 작아지면 netcode가 복사본 뒤를 쓰므로 스택 오버플로로 실패한다. **ASan이 아닌 구성에서는 이 경우를 놓칠 수 있다.**
+- ASan 구성의 같은 시험: 복사본이 원본보다 작아지면 netcode가 복사본 뒤를 쓰므로 스택 오버플로로 실패할 것으로 본다(실제 어긋난 구조체로 확인하지 않은 추정). **ASan이 아닌 구성에서는 이 경우를 놓칠 수 있다.**
 - 아직 없는 것(후속, #6477): 복사본과 원본의 `sizeof`·`offsetof` 직접 대조 시험.
