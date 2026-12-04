@@ -126,14 +126,25 @@ public sealed partial class UdpConnectTokenIssuerTests(ITestOutputHelper output)
         }
     }
 
+    // Called from finally blocks: never throw here, so the original test failure stays visible.
     private static void StopProcess(Process process)
     {
-        if (!process.HasExited)
+        try
         {
-            process.Kill();
+            if (!process.HasExited)
+            {
+                process.Kill();
+            }
         }
-        Assert.True(process.WaitForExit((int)ProcessTimeout.TotalMilliseconds),
-            $"UDP test process {process.Id} did not exit.");
+        catch (InvalidOperationException)
+        {
+            // The process exited between the check and Kill.
+        }
+
+        if (!process.WaitForExit((int)ProcessTimeout.TotalMilliseconds))
+        {
+            Console.Error.WriteLine($"UDP test process {process.Id} did not exit within {ProcessTimeout.TotalSeconds} seconds.");
+        }
     }
 
     private static string FindLoopbackPort()
