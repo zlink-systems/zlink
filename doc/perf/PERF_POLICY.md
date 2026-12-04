@@ -137,14 +137,12 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   조건을 다시 실행한다.
 - C single/multi socket bench는 유효 latency record를 고정 log-linear histogram에
   기록한다. `ceil(q × count)`가 속한 bucket의 대표값으로 percentile을 보고하고
-  평균은 전체 record의 합과 건수로 계산한다. 공용 raw STREAM client는 정렬한
-  표본에 선형 보간을 적용한다.
+  각 bucket 대표값의 상대 오차는 1/128 이하이며 평균은 전체 record의 합과 건수로
+  계산한다. 이는 C histogram 예외다.
 - C++·Go·Rust·Node·Java·.NET의 표본 계산은 정렬된 표본에서 `pos = (N - 1) × q`의
-  양쪽 값을 선형 보간한다. Python도 `LatencySampler`를 전달한 경우 선형 보간하고,
-  `latencies_ns` 목록을 직접 전달한 경우 `ceil(q × N)`번째 값을 사용한다.
-  Python의 sampler 경로는 표본이 비어 있으면 평균을, 목록 경로는 0을 보고한다.
-- binding별 표본 병합과 빈 표본 처리의 공통 정책은
-  [Multi 정책의 승인 대기 항목](PERF_MULTI_TEST_POLICY.md#정책-결정-대기pm-승인-필요)을 참조한다.
+  양쪽 값을 선형 보간한다. 공용 raw STREAM client도 정렬 표본에서 선형 보간한다.
+  Python의 `LatencySampler`와 `latencies_ns` 목록 경로 모두 선형 보간을 사용한다.
+  빈 표본과 thread별 표본 병합은 현행 동작을 유지하며 변경은 결과 비교 뒤 결정한다.
 
 - public API 동작에 문제가 있으면 perf 코드에서 우회하지 않고 GitHub Issue로
   버그를 레포팅한다. 버그는 회귀테스트를 작성해서 재현을 확인하고 수정한다.

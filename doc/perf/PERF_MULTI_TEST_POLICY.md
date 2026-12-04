@@ -72,8 +72,7 @@
     [§ 1.3.1](#131-poller-wait-timeout-정책)을 따른다.
   - 언어별 비동기 실행 모델은 C++ coroutine, .NET `Task`, Java
     `CompletionStage`, Node `Promise`, Go goroutine, Python `asyncio`, Rust Future다.
-    Go multi REQREP는 같은 active loop에서 `Submit(ctx)`의 제출 결과를 확인한다.
-    이 loop는 pending request 목록에서 admission과 reply를 각각 확인한다.
+    Go multi REQREP는 제출 완료 추적과 제출 전 payload 재전송 보관을 구분한다.
   - C 이외의 binding이 sync `DONTWAIT`와 `POLLOUT` 재제출로 C reference를 복제하거나,
     active hot path를 전용 OS thread의 blocking loop로 실행하면 정책 위반이다.
   - **operation 계약 예외**: PUB/XPUB publish와 수신한 raw request에 대한 reply는
@@ -120,10 +119,11 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     `BACKPRESSURED`를 받으면 packet 한 개를 보존하고 새 packet 수신을 멈춘다.
     `POLLOUT` 또는 `POLLCOMPLETION`에서 completion queue를 비우고 해당
     `WRITABLE`을 확인한 뒤 보존한 packet을 재제출한다.
-  - C++와 .NET은 dispatcher에 FIFO를 두고 echo 제출을 진행한다. Go는 route별
-    queue와 송신 goroutine을 둔다. Rust와 Node는 public async terminal을
-    사용하고 Java는 `submit_sync()`로 제출한다. Python은 nonblocking packet
-    수신 후 public send 작업을 예약한다.
+  - dispatcher FIFO와 route별 FIFO를 모두 허용한다. queue는 유계여야 하며
+    수락 전까지 packet 소유권을 보존한다. 현재 코드에서는 C++와 .NET이
+    dispatcher FIFO를, Go가 route별 queue와 송신 goroutine을 사용한다. Rust와
+    Node는 public async terminal을 사용하고 Java는 `submit_sync()`로 제출한다.
+    Python은 nonblocking packet 수신 후 public send 작업을 예약한다.
 - **zlink send/send echo 클라이언트** (per-socket):
   - inflight 깊이를 인위적으로 고정하지 않는다. backpressure를 만날 때까지
     연속 제출하고, 막히면 재개 신호에서 이어간다. HWM은 send admission queue를
@@ -169,14 +169,20 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     `POLLCOMPLETION` 단독으로 등록할 수 있다. 이 poller는 같은 Core reply callback의
     dispatch 위치만 event-loop thread로 옮긴다. public async terminal과 outstanding
     깊이를 application 상한으로 고정하지 않는 규칙은 그대로 유지해야 한다.
-  - **C replier**는 `zlink_reply()`가 `BACKPRESSURED`와 `EAGAIN` 또는
+  - **replier backpressure 정책**은 reply별 시간 제한 없이 readiness 기반
+    재제출을 유지한다. 10초 한도는 종료 drain에만 적용한다.
+  - **C replier 현재 코드**는 `zlink_reply()`가 `BACKPRESSURED`와 `EAGAIN` 또는
     `EWOULDBLOCK`을 반환하면 reply를 보존하고 `POLLOUT`에서 재제출한다.
     재제출도 막히면 해당 reply를 deque 뒤로 옮긴다. 루프는 STOP을 확인하며
     reply별 재제출 타이머를 두지 않는다.
-  - **유효 집계**는 active 구간 내 유효 완료만 포함한다. C는 성공 이외의
+  - **유효 집계 정책**은 timeout과 종료 중 오류를 제외하고 active 중 발생한
+    다른 request 오류는 case 실패로 처리한다. 현재 코드는 C가 성공 이외의
     request completion을 실패 건수로 기록하고 throughput과 latency에서 제외한다.
     C++·Go·Node·Java·.NET은 `TimedOut`을 제외하고 다른 오류를 전파한다. Python과
     Rust는 request-domain completion 오류를 집계에서 제외한다.
+  - **현재 구현 차이**는 C가 비성공 completion을 실패 건수로 기록하고,
+    C++·Go·Node·Java·.NET이 `TimedOut` 이외 오류를 전파하며 Python·Rust가
+    request-domain completion 오류를 집계에서 제외하는 점이다.
 - **one-way sender** (단일 흐름):
   - C reference는 `EAGAIN` 시 `bool send_pending` 플래그를 설정하고 poller
     `POLLOUT` readiness에서 같은 메시지를 재전송한다.
@@ -220,7 +226,7 @@ active loop에 일반화하지 않는다.
 | wire stop token으로 종료되는 recv/readiness loop | 기본은 **`-1`** (signal-driven wait). active drain에서 stop token을 소비했으면 active deadline의 남은 시간만 단일 bounded wait |
 | active duration/request timeout을 직접 닫는 sender/requester loop | C 기준 bounded wait |
 | event-loop request/reply completion-context alignment | completion-only poller에서 submit/progress turn마다 `wait(..., 0)` 최대 1회 후 zero-delay cooperative yield. 한 turn 안의 연속 wait drain 금지 |
-| echo/STREAM server idle wait | C와 Node routed echo는 유한 poller wait를 사용한다. Node STREAM은 nonblocking 수신 뒤 event loop에 제어를 돌려주고, Python STREAM은 completion poll(0)과 yield를 반복한다. 허용 범위는 [정책 결정 대기](#정책-결정-대기pm-승인-필요) 참조 |
+| echo/STREAM server idle wait | C와 Node routed echo는 유한 poller wait를 사용한다. Node STREAM은 nonblocking 수신 뒤 event loop에 제어를 돌려주고, Python STREAM은 completion poll(0)과 yield를 반복한다. 정책상 기본은 유한 readiness 대기이며 poll(0)+yield는 Node·Python의 nonblocking 진행에만 허용한다. 허용 범위는 [정책 결정](#정책-결정pm-승인-12-04) 참조 |
 | `PUBSUB` receiver | `min(100ms, remaining)` bounded wait. PUB submit 성공은 subscriber 전달을 보장하지 않으므로 active deadline이 필수 종료 조건이다 |
 | routed relay runner teardown | stdin `STOP` watcher + C `perf_aux_poll_wait_ms()` auxiliary wait. runner 제어 전용이며 active metrics와 분리 |
 | 짧은 timer tick 기반 fallback (1–25 ms) | 금지. 과거 wakeup 누락 우회용으로 사용됐으나 core fix 이후 사용 금지. 단, C 기준 코드가 같은 위치에서 `perf_socket_poll(NULL, 0, N)`을 쓰는 idle wait는 `PERF_POLICY.md`의 empty-poll 예외를 따른다 |
@@ -963,11 +969,9 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
   중단하며 다음 size를 시작하지 않는다.
 - 연결별 unresolved 깊이 1은 고정 계약이며 CLI 옵션이나 환경 변수로 노출하지
   않는다. 공용 raw client는 `--completion-wait-ms N`을 밀리초 단위의
-  정수 인자로 받는다. 옵션을 생략하면 바이너리 기본값은 500 ms다. C runner는
-  옵션을 생략한다. C++·Go·Rust·Node·Java·.NET·Python runner는 서버 종료 timeout
-  또는 STREAM 전용 override에서 정한 값을 전달한다. C++는 서버 종료 timeout에
-  1000 ms 하한을 적용한다. raw client는 64 KiB 이상에서 이 drain 한도를
-  최소 5000 ms로 조정한다.
+  정수 인자로 받는다. 모든 runner는 teardown timeout과 독립된 명시값을 전달한다.
+  바이너리 기본값은 500 ms이고, 64 KiB 이상에서 최소 5000 ms를 적용하는 규칙은
+  바이너리가 소유한다.
 - 위 모델을 위반한 구현은 정책 위반이므로 해당 코드를 삭제하고 정책 모델로 다시 구현해야 한다.
 - 위반 구현에서 나온 실행 결과는 정책 산출물로 인정하지 않는다.
 - raw `STREAM` callback mode는 perf에서 별도 테스트하지 않는다.
@@ -985,14 +989,14 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 
 ### 8.3 transport
 
-| 실행 경로 | multi 기본 transport |
+| 실행 경로 | 현재 multi 기본 transport |
 |-----------|----------------------|
 | C·C++·Go·Java·.NET·Node runner, Python shell entrypoint | `tcp,tls,ws,wss` |
 | Python 엔진 직접 실행 | `tcp,tls,ws,wss,ipc`(Windows에서는 `ipc` 제외) |
 | Rust runner | Linux·macOS에서 `tcp,tls,ws,wss,ipc`, 다른 플랫폼에서 `tcp,tls,ws,wss` |
 | STREAM | `tcp,tls,ws,wss` |
 
-Node는 ROUTER_ROUTER 계열에서 `ipc`를 명시 선택할 수 있다.
+승인 정책상 기본 집합은 `tcp`, `tls`, `ws`, `wss`이며 `ipc`는 명시 선택한다.
 
 ---
 
@@ -1486,16 +1490,16 @@ def latency_oneway_ns(elapsed_ns, count):
     return elapsed_ns / max(1, count)
 ```
 
-## 정책 결정 대기(PM 승인 필요)
+## 정책 결정(PM 승인 12-04)
 
-| 항목 | 현재 코드 | 제안 | 영향 binding |
-|------|-----------|------|--------------|
-| Percentile과 표본 병합 | C socket bench는 histogram을, 공용 raw client와 대부분의 binding은 선형 보간을 사용한다. Python은 입력 경로별로 두 산식을 사용한다. Java는 thread별 reservoir를 연결해 정렬한다. | 선형 보간을 표본 경로 공통 산식으로 검토한다. 빈 표본 보고 및 thread별 표본 병합 규칙은 결과 변화를 비교한 뒤 결정한다. | C 공용 raw client 및 C++·Go·Rust·Node·Java·.NET·Python |
-| STREAM 제출과 queue 단위 | C는 packet 하나를 보존하고 writable completion 후 재제출한다. C++·.NET은 dispatcher FIFO, Go는 route별 queue, Java는 sync 제출을 사용한다. | packet 소유권을 보존할 queue와 재제출 queue를 구분한다. dispatcher FIFO와 route별 FIFO의 route 간 진행을 비교한 뒤 허용 범위를 결정한다. public terminal 변경이 필요한 binding은 계약 검토를 선행한다. | C·C++·Go·Rust·Node·Java·.NET·Python |
-| Go multi 진행과 pending | REQREP active loop는 제출된 request의 admission과 reply를 pending 목록에서 확인한다. STREAM은 route별 송신 goroutine을 사용한다. | 이미 제출한 completion 추적과 제출 전 payload 재전송 보관을 구분해 pending 규칙을 결정한다. | Go 및 같은 규칙을 적용받는 multi binding |
-| REQREP replier backpressure | C는 writable에서 재제출하며 reply별 시간 제한을 적용하지 않는다. STREAM의 종료 drain에는 별도의 10초 한도가 있다. | 현재 readiness 기반 재제출을 유지할지, terminal 실패 또는 명시적 기한의 재제출을 적용할지 결정한다. | C 및 C의 replier 의미에 맞출 binding |
-| Request completion 오류 | C는 실패 건수를 따로 기록한다. C++·Go·Node·Java·.NET은 timeout을 제외하고 다른 오류를 전파하며 Python·Rust는 request-domain 오류를 집계에서 제외한다. | timeout, 종료 중 오류, active 중 그 외 오류를 각각 어떤 경우에 case 실패로 처리할지 결정한다. | C·C++·Go·Rust·Node·Java·.NET·Python |
-| Echo 및 STREAM idle polling | C와 Node routed echo는 유한 대기를 사용한다. Node·Python STREAM은 idle에서 nonblocking 진행과 yield를 반복한다. | requester completion 예외의 범위를 유지하고 echo idle에서 readiness 대기와 cooperative polling을 허용할 조건을 결정한다. | Node·Python 및 공통 multi runner |
-| Send/send echo reply FIFO | C relay와 Java routed relay는 blocked reply를 보존한다. Java는 writable token을 받아 FIFO를 재개한다. | public API가 ownership을 넘겨받기 전의 보존과 이미 수락한 작업의 중복 queue를 구분해 FIFO 허용 조건을 결정한다. | C·Java 및 routed echo binding |
-| STREAM completion-wait 기본값 | C는 raw client 기본값을 사용하고 다른 runner는 명시적으로 값을 전달한다. raw client는 큰 메시지에 5000 ms 하한을 적용한다. | 바이너리 기본값을 공통으로 사용할지, runner에서 teardown과 독립적인 기본값을 전달할지 결정한다. | C·C++·Go·Rust·Node·Java·.NET·Python |
-| Multi transport 기본 집합 | Python 엔진과 Rust runner에서 운영체제에 따라 `ipc`가 기본 집합에 포함된다. | 공통 비교 실행의 기본값을 `tcp,tls,ws,wss`로 맞추고 `ipc`를 명시 선택으로 둘지 결정한다. | Python·Rust |
+| 항목 | 현재 코드 | 승인(12-04 PM) | 코드 정렬 담당 이슈 |
+|------|-----------|-----------------|---------------------|
+| Percentile과 표본 병합 | C socket bench는 histogram을, 공용 raw client와 대부분의 binding은 선형 보간을 사용한다. Python은 입력 경로별로 두 산식을 사용한다. Java는 thread별 reservoir를 연결해 정렬한다. | 표본 경로 공통 산식은 선형 보간이다. C histogram은 상대 오차 1/128 이하를 유지한다. Python의 두 산식은 보간으로 통일한다. 빈 표본과 thread 병합은 현행을 유지하며, 변경은 결과 비교 뒤 결정한다. | #5753 Python; 별도 이슈 필요: C histogram, C 공용 raw client, C++·Go(#5750 Go)·Rust(#5747 Rust)·Node·Java·.NET |
+| STREAM 제출과 queue 단위 | C는 packet 하나를 보존하고 writable completion 후 재제출한다. C++·.NET은 dispatcher FIFO, Go는 route별 queue, Java는 sync 제출을 사용한다. | dispatcher FIFO와 route별 FIFO를 모두 허용한다. queue는 유계여야 하며 수락 전까지 packet 소유권을 보존한다. | #5750 Go, #5747 Rust; 별도 이슈 필요: C·C++·Node·Java·.NET·Python |
+| Go multi 진행과 pending | REQREP active loop는 제출된 request의 admission과 reply를 pending 목록에서 확인한다. STREAM은 route별 송신 goroutine을 사용한다. | 제출 완료 추적과 제출 전 payload 재전송 보관을 구분한다. | #5750 Go |
+| REQREP replier backpressure | C는 writable에서 재제출하며 reply별 시간 제한을 적용하지 않는다. STREAM의 종료 drain에는 별도의 10초 한도가 있다. | 현행 readiness 기반 재제출을 유지하며 reply별 시간 제한은 두지 않는다. 10초는 종료 drain에만 적용한다. | 별도 이슈 필요: C·C++·Go(#5750 Go)·Rust(#5747 Rust)·Node·Java·.NET·Python |
+| Request completion 오류 | C는 실패 건수를 따로 기록한다. C++·Go·Node·Java·.NET은 timeout을 제외하고 다른 오류를 전파하며 Python·Rust는 request-domain 오류를 집계에서 제외한다. | timeout과 종료 중 오류는 집계에서 제외한다. active 중 발생한 그 밖의 오류는 case 실패로 처리한다. | #5750 Go, #5747 Rust, #5753 Python; 별도 이슈 필요: C·C++·Node·Java·.NET |
+| Echo 및 STREAM idle polling | C와 Node routed echo는 유한 대기를 사용한다. Node·Python STREAM은 idle에서 nonblocking 진행과 yield를 반복한다. | 유한 readiness 대기를 기본으로 한다. poll(0)+yield는 이벤트 루프 언어(Node·Python)의 nonblocking 진행에만 허용하고 나머지에서는 금지한다. | #5753 Python; 별도 이슈 필요: C·C++·Go(#5750 Go)·Rust(#5747 Rust)·Java·.NET |
+| Send/send echo reply FIFO | C relay와 Java routed relay는 blocked reply를 보존한다. Java는 writable token을 받아 FIFO를 재개한다. | route별 순서를 보존하면 blocked reply 보존을 허용한다. 이미 수락한 작업을 중복 queue하지 않는다. | 별도 이슈 필요: C·C++·Go(#5750 Go)·Rust(#5747 Rust)·Node·Java·.NET·Python |
+| STREAM completion-wait 기본값 | C는 raw client 기본값을 사용하고 다른 runner는 명시적으로 값을 전달한다. raw client는 큰 메시지에 5000 ms 하한을 적용한다. | 모든 runner가 teardown과 독립적으로 명시값을 전달한다. 기본값은 500 ms이며 64 KiB 이상은 바이너리 규칙으로 5000 ms 하한을 적용한다. | #5750 Go, #5747 Rust, #5753 Python; 별도 이슈 필요: C·C++·Node·Java·.NET |
+| Multi transport 기본 집합 | Python 엔진과 Rust runner에서 운영체제에 따라 `ipc`가 기본 집합에 포함된다. | 기본 집합은 `tcp`, `tls`, `ws`, `wss`다. `ipc`는 명시 선택으로 둔다. | #5747 Rust, #5753 Python |
