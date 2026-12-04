@@ -1,5 +1,6 @@
 #include "message.hpp"
 #include "../channel/channel.hpp"
+#include "receive_buffer_warning.hpp"
 #include "netcode.h"
 #include <boost/asio.hpp>
 #include <array>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <limits>
@@ -18,6 +20,13 @@
 #include <fstream>
 #include <iomanip>
 #include <boost/asio/signal_set.hpp>
+#ifdef ZLINK_UDP_SLOT_QUERY
+#include <cerrno>
+#include <dirent.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using boost::asio::ip::udp;
 namespace {
@@ -66,10 +75,15 @@ public:
         boost::system::error_code query_error;
         socket_.get_option(actual_option, query_error);
         const int actual = query_error ? -1 : actual_option.value();
-        std::fprintf(stderr, "SO_RCVBUF port=%u requested=%d actual=%d set_error=%d get_error=%d%s\n",
-                     port_, RequestedReceiveBufferBytes, actual, buffer_error.value(), query_error.value(),
-                     actual >= 0 && actual < RequestedReceiveBufferBytes ? " capped" : "");
-        started_ = server_.Start(yojimbo::MaxClients); if(started_){if(SimulatorLatencyMs()>0.0 || SimulatorLossPercent()>0.0){server_.SetLatency(static_cast<float>(SimulatorLatencyMs())); server_.SetPacketLoss(static_cast<float>(SimulatorLossPercent()));} Receive(); Tick();}
+        std::fprintf(stderr, "SO_RCVBUF port=%u requested=%d actual=%d set_error=%d get_error=%d\n",
+                     port_, RequestedReceiveBufferBytes, actual, buffer_error.value(), query_error.value());
+        const std::string warning = zlink_udp::ReceiveBufferWarning(RequestedReceiveBufferBytes, actual);
+        if (!warning.empty())
+            std::fprintf(stderr, "%s", warning.c_str());
+        started_ = server_.Start(yojimbo::MaxClients); if(started_){
+            std::fprintf(stderr, "SERVER_OBJECT port=%u slots=%d reliable_bytes=%zu incoming_bytes=%zu outgoing_bytes=%zu latest_state_bytes=%zu\n",
+                         port_, yojimbo::MaxClients, sizeof(reliable_), sizeof(incoming_), sizeof(outgoing_), sizeof(latest_state_sent_us_));
+            if(SimulatorLatencyMs()>0.0 || SimulatorLossPercent()>0.0){server_.SetLatency(static_cast<float>(SimulatorLatencyMs())); server_.SetPacketLoss(static_cast<float>(SimulatorLossPercent()));} Receive(); Tick();}
 #ifdef ZLINK_UDP_AUTH_MUTATION_INFLATE
         if(amplification_probe){ traffic_[MakeTrafficKey(std::array<uint8_t,4>{127,0,0,1}.data(),9)].first=1; const uint8_t byte=0; Send(yojimbo::Address(127,0,0,1,9),&byte,1); }
 #endif
@@ -86,6 +100,17 @@ public:
         std::fflush(stderr);
     }
     bool Started() const { return started_; }
+#ifdef ZLINK_UDP_SLOT_QUERY
+    void AppendSlotUsage(std::string &snapshot) const {
+        char address[yojimbo::MaxAddressLength];
+        snapshot += server_.GetAddress().ToString(address, sizeof(address));
+        snapshot += ' ';
+        snapshot += std::to_string(server_.GetNumConnectedClients());
+        snapshot += ' ';
+        snapshot += std::to_string(server_.GetMaxClients());
+        snapshot += '\n';
+    }
+#endif
 private:
     void ProcessReceived(boost::system::error_code ec, size_t n) {
         if (!ec || ec == boost::asio::error::message_size) {
@@ -220,6 +245,93 @@ private:
     bool amplification_probe_=false;
     std::unordered_map<TrafficKey,std::pair<uint64_t,uint64_t>,TrafficKeyHash> traffic_; uint64_t rx_packets_=0,tx_packets_=0,request_packets_rx_=0,response_packets_rx_=0,challenge_packets_tx_=0,receive_errors_=0,send_errors_=0;
 };
+
+#ifdef ZLINK_UDP_SLOT_QUERY
+// A connection receives one snapshot through the same io_context that drives netcode.
+class SlotQuery {
+public:
+    using Local = boost::asio::local::stream_protocol;
+
+    SlotQuery(boost::asio::io_context &io, const std::string &path,
+              const std::vector<std::unique_ptr<UdpServer>> &servers)
+        : acceptor_(io), path_(path), servers_(servers) {}
+
+    ~SlotQuery() {
+        if (bound_) ::unlink(path_.c_str());
+    }
+
+    void Listen() {
+        const Local::endpoint endpoint(path_);
+        // Serialize probe, unlink, bind and listen across servers starting in this directory.
+        const auto slash = path_.rfind('/');
+        const auto parent = slash == std::string::npos ? "." : path_.substr(0, slash + 1);
+        const auto close_directory = [](DIR *dir) { ::closedir(dir); };
+        const std::unique_ptr<DIR, decltype(close_directory)> directory(::opendir(parent.c_str()), close_directory);
+        if (!directory || ::flock(::dirfd(directory.get()), LOCK_EX) == -1)
+            ThrowSocketError(errno, "lock slot socket directory");
+
+        RemoveStaleSocket(endpoint);
+        acceptor_.open(endpoint.protocol());
+        acceptor_.bind(endpoint);
+        bound_ = true;
+        acceptor_.listen();
+        Accept();
+    }
+
+private:
+    [[noreturn]] static void ThrowSocketError(int code, const char *operation) {
+        throw boost::system::system_error(code, boost::system::system_category(), operation);
+    }
+
+    void RemoveStaleSocket(const Local::endpoint &endpoint) {
+        Local::socket probe(acceptor_.get_executor(), endpoint.protocol());
+        probe.non_blocking(true);
+        if (::connect(probe.native_handle(), endpoint.data(), static_cast<socklen_t>(endpoint.size())) == 0)
+            ThrowSocketError(EADDRINUSE, "slot socket already in use by a running server");
+
+        const int error = errno;
+        if (error == ENOENT) return;
+        if (error == EAGAIN)
+            ThrowSocketError(EADDRINUSE, "slot socket already in use; listen queue is full");
+        if (error != ECONNREFUSED) ThrowSocketError(error, "probe slot socket");
+
+        struct stat entry {};
+        if (::lstat(path_.c_str(), &entry) == -1) {
+            if (errno == ENOENT) return;
+            ThrowSocketError(errno, "inspect slot socket path");
+        }
+        if (!S_ISSOCK(entry.st_mode))
+            ThrowSocketError(EADDRINUSE, "slot socket path exists and is not a socket");
+        if (::unlink(path_.c_str()) == -1 && errno != ENOENT)
+            ThrowSocketError(errno, "remove stale slot socket");
+    }
+
+    void Accept() {
+        acceptor_.async_accept([this](boost::system::error_code ec, Local::socket socket) {
+            if (ec) {
+                if (ec == boost::asio::error::operation_aborted) return;
+                if (ec != boost::asio::error::try_again && ec != boost::asio::error::would_block &&
+                    ec != boost::asio::error::interrupted && ec != boost::asio::error::connection_aborted)
+                    throw boost::system::system_error(ec, "UDP slot query accept failed");
+            }
+            Accept();
+            if (ec) return;
+
+            auto client = std::make_shared<Local::socket>(std::move(socket));
+            auto snapshot = std::make_shared<std::string>();
+            for (const auto &server : servers_) server->AppendSlotUsage(*snapshot);
+            snapshot->append(".\n");
+            boost::asio::async_write(*client, boost::asio::buffer(*snapshot),
+                [client, snapshot](boost::system::error_code, std::size_t) {});
+        });
+    }
+
+    Local::acceptor acceptor_;
+    const std::string &path_;
+    const std::vector<std::unique_ptr<UdpServer>> &servers_;
+    bool bound_ = false;
+};
+#endif
 }
 int main(int argc,char **argv) {
     // Optional `--public-host <ipv4>` (anywhere after the key): the address netcode checks connect
@@ -227,10 +339,20 @@ int main(int argc,char **argv) {
     // Optional `--bind-host <ipv4>`: local interface for the UDP socket (default 0.0.0.0). Needed only
     // when replies must leave from the public address itself, e.g. a loopback alias in tests.
     std::string public_host="127.0.0.1", bind_host="0.0.0.0";
+#ifdef ZLINK_UDP_SLOT_QUERY
+    std::string slots_path;
+#endif
     std::vector<char *> args;
     for(int i=0;i<argc;i++) {
         if(i>=4 && std::strcmp(argv[i],"--public-host")==0) { if(i+1>=argc)return 64; public_host=argv[++i]; }
         else if(i>=4 && std::strcmp(argv[i],"--bind-host")==0) { if(i+1>=argc)return 64; bind_host=argv[++i]; }
+#ifdef ZLINK_UDP_SLOT_QUERY
+        // The filesystem socket belongs in a directory accessible only to the server and issuers.
+        else if (i >= 4 && std::strcmp(argv[i], "--slots-socket") == 0) {
+            if (i + 1 >= argc || !argv[i + 1][0]) return 64;
+            slots_path = argv[++i];
+        }
+#endif
         else args.push_back(argv[i]);
     }
     if(!yojimbo::Address(public_host.c_str(),1).IsValid() || yojimbo::Address(public_host.c_str(),1).GetType()!=yojimbo::ADDRESS_IPV4) {
@@ -271,19 +393,32 @@ int main(int argc,char **argv) {
     }
     if (ports.empty()) return 64;
     std::vector<std::unique_ptr<UdpServer>> servers;
-    for (const auto port : ports) {
-        servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, amplification_probe));
-        if (!servers.back()->Started()) {
-            std::fprintf(stderr, "server object failed to start on port %u\n", port);
-            for (auto &server : servers) server->Stop();
-            servers.clear();
+#ifdef ZLINK_UDP_SLOT_QUERY
+    SlotQuery slots(io, slots_path, servers);
+    if (!slots_path.empty()) {
+        try {
+            slots.Listen();
+        } catch (const boost::system::system_error &error) {
+            std::fprintf(stderr, "UDP slot query listen failed: %s\n", error.what());
             ShutdownYojimbo();
             return 2;
         }
     }
-    signals.async_wait([&](const boost::system::error_code &, int) {
-        for (auto &server : servers) server->Stop();
-        io.stop();
-    });
-    io.run(); ShutdownYojimbo(); return 0;
+#endif
+    int status = 0;
+    try {
+        for (const auto port : ports) {
+            servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, amplification_probe));
+            if (!servers.back()->Started())
+                throw std::runtime_error("server object failed to start on port " + std::to_string(port));
+        }
+        signals.async_wait([&](const boost::system::error_code &, int) { io.stop(); });
+        io.run();
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        status = 2;
+    }
+    servers.clear();
+    ShutdownYojimbo();
+    return status;
 }

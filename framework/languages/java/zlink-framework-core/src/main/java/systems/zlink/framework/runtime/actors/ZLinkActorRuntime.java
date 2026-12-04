@@ -62,6 +62,7 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
@@ -3468,7 +3469,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         parts.get(0).close();
 
         Consumer<Throwable> onFailure = failure == null ? ignored -> {} : failure;
-        if (header.messageFollowHopCount() + 1 > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+        int nextHop = header.messageFollowHopCount() + 1;
+        if (nextHop > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
             onFailure.accept(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -3505,7 +3507,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                             streamHeader,
                                                             payload,
                                                             followSource.targetAddress(),
-                                                            acceptedJournalRecord))
+                                                            ZLinkServiceFrozenRecordCodec
+                                                                    .withActorMessageFollowHopCount(
+                                                                            acceptedJournalRecord,
+                                                                            nextHop)))
                                     .thenApply(
                                             follow ->
                                                     new MessageFollowRelayResult(

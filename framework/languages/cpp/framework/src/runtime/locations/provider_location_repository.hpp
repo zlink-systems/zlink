@@ -279,6 +279,24 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_relocation_inventory (aggregate_fence_t fence, std::string digest) override;
 
+    struct inventory_rejection_t
+    {
+        enum class reason_t
+        {
+            missing_record,
+            page_checksum,
+            participant_checksum,
+            entry_order,
+            page_order,
+            invalid_record
+        };
+        reason_t reason = reason_t::invalid_record;
+        store_key_t key;
+    };
+
+    task_t<std::optional<std::vector<aggregate_participant_t>>> read_relocation_inventory (
+      aggregate_fence_t fence, std::string digest, inventory_rejection_t &rejection);
+
     task_t<bool> delete_relocation_inventory (aggregate_fence_t fence) override;
 
     task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) override;
@@ -328,7 +346,9 @@ class provider_location_repository_t final : public location_repository_t
                                   const aggregate_inventory::tree_t &inventory);
 
     task_t<std::optional<std::vector<aggregate_participant_t>>>
-    read_inventory (const aggregate_fence_t &fence, const std::string &digest);
+    read_inventory (const aggregate_fence_t &fence,
+                    const std::string &digest,
+                    inventory_rejection_t *rejection = nullptr);
 
     task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
                                                                          store_read_result_t &read);

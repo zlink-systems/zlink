@@ -261,4 +261,12 @@ tasks.named<ProcessResources>("processTestResources") {
 
 tasks.named<Test>("integrationTest") {
     inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
+    val matrixMode = providers.environmentVariable("ZLINK_INVENTORY_MATRIX_MODE")
+    inputs.property("inventoryMatrixMode", matrixMode.orElse(""))
+    if (matrixMode.isPresent) {
+        include("**/ZLinkRedisAggregateInventoryMatrixTest.class")
+    }
+    // Redis is external state and can differ even for the same matrix namespace.
+    outputs.upToDateWhen { !matrixMode.isPresent }
+    outputs.doNotCacheIf("Inventory matrix reads and writes external Redis") { matrixMode.isPresent }
 }

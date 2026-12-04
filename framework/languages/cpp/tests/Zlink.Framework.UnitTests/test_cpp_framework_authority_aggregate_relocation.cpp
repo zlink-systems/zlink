@@ -6,6 +6,7 @@
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
+#include "../support/aggregate_inventory_golden_fixture.hpp"
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 
@@ -113,27 +114,9 @@ TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
         const auto &record = item.at ("aggregate").at ("decoded");
         const auto &root = item.at ("root");
         const auto digest = root.at ("decoded").at ("digestSha256").get<std::string> ();
-        const auto &hash_inputs = item.at ("participantHashInputs");
-        const auto payload = zlink::framework::tests::from_hex (
-          hash_inputs.at ("authorityPayloadHex").get<std::string> ());
-        const auto membership = zlink::framework::tests::from_hex (
-          hash_inputs.at ("membershipMutationHex").get<std::string> ());
-        aggregate_fence_t fence;
-        const auto id = zlink::framework::tests::from_hex ("0123456789abcdef0123456789abcdef");
-        std::ranges::copy (id, fence.aggregate_id.value.begin ());
-        fence.aggregate_generation = 9007199254740993;
-        std::vector<aggregate_participant_t> participants;
-        for (const auto &page : item.at ("pages")) {
-            for (const auto &entry : page.at ("decoded").at ("entries")) {
-                participants.push_back ({{entry.at ("authorityKey").get<std::string> ()},
-                                         entry.at ("expectedStoreVersion").get<std::string> (),
-                                         entry.at ("ownerTransition") == "preserve"
-                                           ? authority_generation_transition_t::preserve
-                                           : authority_generation_transition_t::new_owner,
-                                         payload,
-                                         membership});
-            }
-        }
+        auto fence = zlink::framework::test::aggregate_inventory_golden_fence (item);
+        const auto participants =
+          zlink::framework::test::aggregate_inventory_golden_participants (item);
         ASSERT_EQ (participants.size (), record.at ("participantCount").get<std::size_t> ());
         ASSERT_TRUE (
           repository.seal_relocation_inventory (fence, digest, participants).result ().value ());

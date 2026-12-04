@@ -91,6 +91,10 @@ add_executable(udp_token_issuer tools/token_issuer.c)
 target_link_libraries(udp_token_issuer PRIVATE zlink_udp_issuer)
 target_compile_definitions(udp_token_issuer PRIVATE
     $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
+if(UNIX)
+    target_compile_definitions(zlink_udp_server PRIVATE ZLINK_UDP_SLOT_QUERY)
+    target_compile_definitions(udp_token_issuer PRIVATE ZLINK_UDP_SLOT_QUERY)
+endif()
 add_executable(udp_load_client tools/load_client.cpp)
 target_include_directories(udp_load_client PRIVATE server "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/external/boost")
 target_link_libraries(udp_load_client PRIVATE yojimbo Threads::Threads)
@@ -100,6 +104,8 @@ add_executable(udp_client_lifecycle_tests tests/client_lifecycle.cpp)
 target_link_libraries(udp_client_lifecycle_tests PRIVATE zlink_udp_client_test)
 add_executable(udp_client_backpressure_tests tests/client_backpressure.cpp)
 target_link_libraries(udp_client_backpressure_tests PRIVATE zlink_udp_client_test)
+add_executable(udp_capacity_probe tests/capacity_probe.cpp)
+target_link_libraries(udp_capacity_probe PRIVATE zlink_udp_client_test)
 
 add_executable(udp_crypto_tests tests/crypto_tests.c)
 target_link_libraries(udp_crypto_tests PRIVATE zlink_udp_crypto)
@@ -120,6 +126,8 @@ add_executable(udp_crypto_probe tests/crypto_probe.c)
 target_link_libraries(udp_crypto_probe PRIVATE zlink_udp_crypto)
 add_executable(udp_channel_tests tests/channel_tests.cpp)
 target_include_directories(udp_channel_tests PRIVATE server)
+add_executable(udp_receive_buffer_warning_tests tests/receive_buffer_warning.cpp)
+add_test(NAME udp_receive_buffer_warning COMMAND udp_receive_buffer_warning_tests)
 add_executable(udp_adapter_tests tests/adapter_tests.cpp)
 target_include_directories(udp_adapter_tests PRIVATE server)
 target_link_libraries(udp_adapter_tests PRIVATE yojimbo)
@@ -161,6 +169,26 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
                 "$<TARGET_FILE:udp_client_timeout_probe>" "$<TARGET_FILE:udp_auth_probe>")
         set_tests_properties(udp_client_${scenario} PROPERTIES TIMEOUT 20)
     endforeach()
+    add_test(NAME udp_server_capacity
+        COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_capacity_128.py"
+            "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>" "$<TARGET_FILE:udp_capacity_probe>")
+    set_tests_properties(udp_server_capacity PROPERTIES TIMEOUT 90)
+    if(UNIX)
+        add_test(NAME udp_server_slot_selection
+            COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_slot_selection.py"
+                "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>" "$<TARGET_FILE:udp_capacity_probe>")
+        set_tests_properties(udp_server_slot_selection PROPERTIES TIMEOUT 60)
+        add_test(NAME udp_server_slot_socket_lifecycle
+            COMMAND "${Python3_EXECUTABLE}" -B -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_slot_socket.py"
+                lifecycle "$<TARGET_FILE:zlink_udp_server>")
+        set_tests_properties(udp_server_slot_socket_lifecycle PROPERTIES TIMEOUT 30)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME udp_server_slot_socket_accept_error
+                COMMAND "${Python3_EXECUTABLE}" -B -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_slot_socket.py"
+                    accept-error "$<TARGET_FILE:zlink_udp_server>")
+            set_tests_properties(udp_server_slot_socket_accept_error PROPERTIES TIMEOUT 20)
+        endif()
+    endif()
     add_test(NAME udp_crypto_cross_and_yojimbo_interop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cross.py"
             "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cross"

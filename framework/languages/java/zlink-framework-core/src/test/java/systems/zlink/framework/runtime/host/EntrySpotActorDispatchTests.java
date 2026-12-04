@@ -1515,7 +1515,7 @@ final class EntrySpotActorDispatchTests {
                 owner,
                 owner,
                 operation,
-                new byte[0],
+                Map.of(),
                 wire.encodeApplicationPayload(
                         new ZLinkServiceM6AWireCodec.ApplicationPayload(
                                 packetName, "application/zlink-framework-json-v1", payload)));
