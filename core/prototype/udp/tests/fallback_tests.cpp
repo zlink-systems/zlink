@@ -453,7 +453,9 @@ void run(const std::string &name) {
         // Fails if an expired token authenticates or a rejected TLS attempt creates UDP failure memory.
         Fixture f;
         Coordinator coordinator(f.client_context);
-        auto result = coordinator.connect(f.target(), [&] { return f.issue(0); });
+        auto expired_token = f.issue(1);
+        std::this_thread::sleep_for(1100ms);
+        auto result = coordinator.connect(f.target(), [&] { return expired_token; });
         check_tls_trigger(result);
         require(result.winner == Path::tls && result.outcome == Outcome::auth_denied &&
             !result.udp.connected && !result.memory_updated && f.udp_auth == 0 && f.tls_auth == 1 && f.binds == 0,

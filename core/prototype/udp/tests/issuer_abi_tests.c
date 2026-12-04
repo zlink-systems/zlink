@@ -69,6 +69,9 @@ static void run(const char *name, struct issue_args args, zlink_udp_issue_result
             check(memcmp(args.out, "NETCODE", 7) == 0, name, "netcode token prefix");
             for (size_t i = ZLINK_UDP_CONNECT_TOKEN_BYTES; i < args.capacity; ++i)
                 check(args.out[i] == 0xa5, name, "unused output capacity on success");
+        } else if (expected == ZLINK_UDP_ISSUE_BUFFER_TOO_SMALL) {
+            for (size_t i = 0; i < args.capacity; ++i)
+                check(args.out[i] == 0xa5, name, "buffer-too-small leaves output unchanged");
         } else {
             for (size_t i = 0; i < args.capacity; ++i)
                 check(args.out[i] == (i < ZLINK_UDP_CONNECT_TOKEN_BYTES ? 0 : 0xa5),
@@ -136,7 +139,7 @@ int main(void)
     CASE("key length 31", key_len, 31, KEY_LENGTH);
     CASE("key length 33", key_len, 33, KEY_LENGTH);
     CASE("user data length 257", data_len, 257, USER_DATA_TOO_LARGE);
-    CASE("lifetime 0", lifetime, 0, OK);
+    CASE("lifetime 0", lifetime, 0, INVALID_ARGUMENT);
     CASE("lifetime 1", lifetime, 1, OK);
     CASE("lifetime 3600", lifetime, 3600, OK);
     CASE("lifetime 3601", lifetime, 3601, INVALID_ARGUMENT);

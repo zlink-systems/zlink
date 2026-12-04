@@ -44,7 +44,7 @@ zlink_udp_issue_result zlink_udp_issue_connect_token(
 
     if (!spot_addresses || spot_address_count != ZLINK_UDP_TOKEN_SERVERS_MAX ||
         !spot_addresses[0] || (!user_data && user_data_len != 0) ||
-        !key || !token_out || !token_len ||
+        !key || !token_out || !token_len || lifetime_seconds == 0 ||
         lifetime_seconds > ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS)
         goto done;
 
@@ -103,7 +103,8 @@ done:
 #endif
     if (token_len)
         *token_len = length;
-    if (result != ZLINK_UDP_ISSUE_OK && token_out) {
+    if (result != ZLINK_UDP_ISSUE_OK &&
+        result != ZLINK_UDP_ISSUE_BUFFER_TOO_SMALL && token_out) {
         const size_t clear_bytes = token_capacity < ZLINK_UDP_CONNECT_TOKEN_BYTES
                                        ? token_capacity : ZLINK_UDP_CONNECT_TOKEN_BYTES;
         memset(token_out, 0, clear_bytes);
