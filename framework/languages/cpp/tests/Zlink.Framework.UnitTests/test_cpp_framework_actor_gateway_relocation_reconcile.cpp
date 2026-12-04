@@ -5,8 +5,12 @@
 #include "../support/actor_gateway_task_result.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -598,7 +602,70 @@ int known_generation_source_leave_claims_transfer ()
     return passed;
 }
 
-int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
+static std::uint64_t owner_generation_after_v11_conversion ()
+{
+    runtime::in_memory_location_store_t store;
+    const auto seed =
+      store
+        .write (
+          {{},
+           {store_put_t{{"zlink:v11:authority-owner-counter"}, {std::byte{'6'}}, std::nullopt}}})
+        .result ()
+        .value ();
+    if (!std::holds_alternative<store_write_applied_t> (seed))
+        return 0;
+
+    runtime::provider_location_repository_t repository (store);
+    repository.ensure_store_format ({}).result ().value ();
+    const auto lease =
+      repository.claim_owner_lease ("owner-b", std::chrono::seconds (30)).result ().value ();
+    const auto *claimed = std::get_if<owner_lease_claimed_t> (&lease);
+    if (!claimed)
+        return 0;
+    mesh_node_descriptor_t descriptor{
+      .mesh_name = "test",
+      .rid = zlink::routing_id_t::from ("actor-b"),
+      .lifecycle_generation = 1,
+      .descriptor_revision = 1,
+      .endpoint = "tcp://127.0.0.1:1",
+      .application_version = 1,
+      .object_capabilities = {{.object_kind = placement_object_kind_t::actor,
+                               .stable_type = "player",
+                               .policy = maintenance_policy_kind_t::recreate}},
+      .object_role = object_role_t::server,
+      .capacity = {.actors = {.limit = 1}},
+      .activation_concurrency = {.limit = 1},
+      .state = framework_runtime_state_t::serving,
+      .security_identity = "test",
+      .owner_id = claimed->token.owner_id,
+      .lease_generation = claimed->token.lease_generation};
+    if (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+          .result ()
+          .value ()
+          .status
+        != location_write_status_t::stored)
+        return 0;
+    const auto reserved =
+      repository
+        .reserve ({
+          .key = {placement_object_kind_t::actor, "early-leave-actor"},
+          .intent = {.stable_type = "player"},
+          .target = {.mesh_name = descriptor.mesh_name,
+                     .node_rid = node_rid_t::from_string ("actor-b"),
+                     .node_lifecycle_generation = descriptor.lifecycle_generation,
+                     .owner = claimed->token},
+          .creating_payload = {std::byte{1}},
+          .capacity_bundle = {.actor_slots = 1},
+        })
+        .result ()
+        .value ();
+    const auto *creating = std::get_if<object_reserved_t> (&reserved);
+    return creating ? creating->creating.authority_owner_generation : 0;
+}
+
+int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
+                                                           std::uint64_t owner_generation_step,
+                                                           bool source_lease_expired)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -612,6 +679,13 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
       zlink::framework::detail::spot_node_builder_state_t> ("actor-a");
     // Message Follow may be disabled independently of membership lifecycle.
     // The early OnLeave must still survive until the source transfer completes.
+    const auto unmatched = std::make_shared<std::atomic_int> (0);
+    dispatch_options_access_t::set_observer_for_tests (
+      node->dispatch, [unmatched] (const message_flow_event_t &event) {
+          if (event.result == message_flow_result_t::failed
+              && event.detail_result == "source_leave_unmatched")
+              ++*unmatched;
+      });
     node->message_follow_duration = std::chrono::milliseconds (0);
     node->worker_executor = std::make_shared<runtime::offload_executor_t> (1, "early-actor-leave");
     std::mutex blocker_mutex;
@@ -722,6 +796,7 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
                  != stateful::stateful_error_t::none)
             return finish (21);
     }
+    constexpr std::uint64_t previous_owner = 4;
     constexpr auto transfer_id = "transfer-early-leave";
     const auto actor = test_actor_ref ("actor-a", "player", "early-leave-actor", 7);
     const auto target_actor = test_actor_ref ("actor-b", "player", "early-leave-actor", 7);
@@ -730,66 +805,41 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
     node->actor_spot_ids.emplace (key, entry_spot->spot_id);
     node->actor_generations.emplace (key, 7);
     node->actor_types_by_id.emplace ("early-leave-actor", "player");
-    if (!node->actor_transfer_coordinator->try_reserve_source (key, transfer_id)
-        || !node->actor_transfer_coordinator->try_begin_source_remote (key, transfer_id)) {
-        return finish (1);
+    spot_node_runtime_t spots (node);
+    const auto target_node = zlink::routing_id_t::from ("actor-b");
+    if (source_lease_expired) {
+        // The Actor returned to the same source Spot before this Join.
+        node->pending_remote_source_cleanups.push_back (
+          {.source_actor = actor,
+           .source_fence = {"early-leave-actor", 7,
+                            zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 2, 1},
+           .transfer_id = "prior-transfer-early-leave",
+           .source_spot_id = entry_spot->spot_id,
+           .source_spot_generation = 7,
+           .target_spot_id = spot_id_t ("spot-b-target"),
+           .target_identity = {target_node.to_bytes (), 1, {}, 9},
+           .not_before = std::chrono::steady_clock::now (),
+           .leave_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (30),
+           .source_instance = std::make_shared<int> (1),
+           .source_context = entry_spot});
     }
+    if (!node->actor_transfer_coordinator->try_reserve_source (key, transfer_id))
+        return finish (1);
+    const auto armed = finite_task_result (spots.transfer_actor_out (
+      actor, transfer_id, previous_owner, entry_spot->spot_id, 7, target_node, 1));
+    if (!armed || !*armed || !armed->value ())
+        return finish (1);
 
-    class fixed_authority_store_t final : public stateful::authority_relocation_port_t
-    {
-      public:
-        zlink::framework::runtime::stateful::source_relocation_settlement_t
-        settle_source_relocation (
-          const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
-          const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
-          bool preserve) override
-        {
-            namespace sf = zlink::framework::runtime::stateful;
-            (void) preserve;
-            sf::source_relocation_settlement_t settled{observe_relocation (fence), {}};
-            if (settled.outcome == sf::relocation_authority_t::target_committed) {
-                for (const auto &participant : participants) {
-                    if (const auto current = read (participant.kind, participant.key))
-                        settled.follow_generations.emplace (
-                          std::pair{participant.kind, participant.key},
-                          current->target.authority_owner_generation);
-                }
-            }
-            return settled;
-        }
-
-        std::optional<stateful::authority_relocation_reference_t> record;
-
-        stateful::authority_publish_result_t publish (
-          const stateful::object_ref_t &,
-          const stateful::object_ref_t &,
-          location_owner_token_t,
-          object_creation_target_t,
-          std::string,
-          std::uint32_t,
-          stateful::inventory_digest_t,
-          std::string = {},
-          zlink::framework::runtime::protocol::relocation_id_t = {},
-          location_owner_token_t = {},
-          const zlink::framework::runtime::protocol::relocation_prepare_t * = nullptr,
-          const std::optional<zlink::framework::runtime::stateful::actor_relocation_spot_t> & = {},
-          std::vector<std::byte> = {},
-          std::span<const zlink::framework::store_put_t> = {}) override
-        {
-            return {};
-        }
-        std::optional<stateful::authority_relocation_reference_t>
-        read (stateful::object_kind_t, const std::string &) override
-        {
-            return record;
-        }
-    };
-    auto authority = std::make_shared<fixed_authority_store_t> ();
-    authority->record = stateful::authority_relocation_reference_t{
+    const auto committed_owner =
+      owner_generation_step == 2 ? owner_generation_after_v11_conversion () : previous_owner + 1;
+    if (committed_owner != previous_owner + owner_generation_step)
+        return finish (19);
+    auto authority = std::make_shared<fixed_reconcile_authority_store_t> ();
+    const stateful::authority_relocation_reference_t committed_record{
       .source = stateful::object_ref_t{stateful::object_kind_t::actor, "early-leave-actor", 7, 0,
                                        "", "actor-a"},
-      .target = stateful::object_ref_t{stateful::object_kind_t::actor, "early-leave-actor", 7, 5,
-                                       "", "actor-b"},
+      .target = stateful::object_ref_t{stateful::object_kind_t::actor, "early-leave-actor", 7,
+                                       committed_owner, "", "actor-b"},
       .relocation_reference = transfer_id,
       .checksum_crc32c = 0,
       .inventory_digest = {},
@@ -798,15 +848,19 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
     node->relocation_authority = authority;
 
     const auto source_fence = runtime::protocol::actor_route_fence_t{
-      "early-leave-actor", 7, zlink::routing_id_t::from ("actor-a").to_bytes (), 1, 4, 1};
+      "early-leave-actor", 7, zlink::routing_id_t::from ("actor-a").to_bytes (), 1,
+      previous_owner,      1};
     const auto target_fence = runtime::protocol::actor_route_fence_t{
-      "early-leave-actor", 7, zlink::routing_id_t::from ("actor-b").to_bytes (), 1, 5, 9};
-    const runtime::protocol::actor_left_command_t leave_command{"early-leave-actor", 7,
-                                                                "actor-a-entry", 7, 5};
-    spot_node_runtime_t spots (node);
-    const auto dispatch_leave = [&] (std::uint64_t sender_generation = 1) {
+      "early-leave-actor", 7, zlink::routing_id_t::from ("actor-b").to_bytes (), 1,
+      committed_owner,     9};
+    const runtime::protocol::actor_left_command_t leave_command{
+      "early-leave-actor", 7, "actor-a-entry", 7, committed_owner};
+    const auto dispatch_leave = [&] (std::uint64_t sender_generation = 1,
+                                     std::optional<std::uint64_t> owner = std::nullopt) {
+        auto command = leave_command;
+        command.current_authority_owner_generation = owner.value_or (committed_owner);
         const auto terminal = finite_task_result (spots.receive_actor_left (
-          leave_command, target_fence.target_node_routing_id, sender_generation));
+          command, target_fence.target_node_routing_id, sender_generation));
         return terminal && *terminal;
     };
 
@@ -844,7 +898,8 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
                    && node->pending_remote_actor_leaves.size () == 1
                    && node->pending_remote_actor_leaves.front ().target_fence
                         == (runtime::protocol::actor_route_fence_t{
-                          "early-leave-actor", 7, target_fence.target_node_routing_id, 2, 5, 0});
+                          "early-leave-actor", 7, target_fence.target_node_routing_id, 2,
+                          committed_owner, 0});
         })
         .get ();
     if (!early || !early_state || leave_calls.load (std::memory_order_acquire) != 0)
@@ -874,6 +929,37 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
     if (swept_active != 0 || pending_after_active_sweep != 2)
         return finish (9);
 
+    if (!dispatch_leave (1, previous_owner - 1) || !dispatch_leave (1, previous_owner)
+        || !dispatch_leave (1, committed_owner + 1))
+        return finish (18);
+    if (entry_spot->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle) != 2)
+        return finish (28);
+
+    if (source_lease_expired) {
+        const auto expired =
+          finite_task_result (spots.fast_fail_reconcile_backlog (actor, key, source_fence));
+        if (!expired || !*expired || node->actor_transfer_coordinator->phase (key).has_value ())
+            return finish (23);
+        if (!node->lane
+               .run ([&] {
+                   return node->pending_remote_actor_leaves.empty ()
+                          && node->pending_remote_source_cleanups.empty ();
+               })
+               .get ())
+            return finish (24);
+        // A valid command after the target commits cannot reach an expired source attempt.
+        authority->record = committed_record;
+        if (!dispatch_leave ())
+            return finish (25);
+        acknowledge_delivery ();
+        if (unmatched->load () != 5 || leave_calls.load (std::memory_order_acquire) != 0)
+            return finish (26);
+        finish (0);
+        spots.release_native_handles ();
+        return leave_calls.load (std::memory_order_acquire) == 0 ? 0 : 27;
+    }
+
+    authority->record = committed_record;
     const auto completed = finite_task_result (spots.complete_remote_actor_transfer (
       actor, target_actor,
       spot_route_t{node_rid_t::from_string ("actor-b"), spot_id_t ("spot-b-target"), "game"},
@@ -920,6 +1006,14 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
         || std::get<2> (admitted_leave_state) != 0) {
         return finish (14);
     }
+    acknowledge_delivery ();
+    if (unmatched->load () != 4)
+        return finish (15);
+    if (!dispatch_leave ())
+        return finish (16);
+    acknowledge_delivery ();
+    if (unmatched->load () != 5)
+        return finish (17);
     release_blocker ();
 
     const auto leave_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
@@ -966,7 +1060,8 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow)
     if (!duplicate)
         return finish (5);
     node->worker_executor->drain ();
-    if (leave_calls.load (std::memory_order_acquire) != 1)
+    acknowledge_delivery ();
+    if (leave_calls.load (std::memory_order_acquire) != 1 || unmatched->load () != 6)
         return finish (6);
 
     (void) spots.cleanup_expired_actor_admissions_at (std::chrono::steady_clock::now ()

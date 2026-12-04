@@ -276,7 +276,7 @@ TEST (ZLinkStateLane, ActorLeftYieldsCallerLaneWhileCoordinatorIsContended)
     node->actor_types_by_id.emplace ("member", "member");
     node->actor_spot_ids.emplace ("member:member", spot_id_t ("source"));
     ASSERT_TRUE (
-      node->actor_transfer_coordinator->try_begin_source_remote ("member:member", "handoff"));
+      node->actor_transfer_coordinator->try_begin_source_remote ("member:member", "handoff", 1));
     const runtime::protocol::actor_left_command_t command{"member", 1, "source", 1, 2};
     offload_executor_t caller (1);
     state_lane_t caller_lane (caller);
@@ -328,7 +328,7 @@ TEST (ZLinkStateLane, ActorLeftDoesNotRetainAClosedMoveBetweenLaneTurns)
     node->actor_types_by_id.emplace ("member", "member");
     node->actor_spot_ids.emplace (key, spot_id_t ("source"));
     auto &moves = *node->actor_transfer_coordinator;
-    ASSERT_TRUE (moves.try_begin_source_remote (key, "handoff"));
+    ASSERT_TRUE (moves.try_begin_source_remote (key, "handoff", 1));
     auto &coordinator_lane = actor_transfer_coordinator_test_access_t::lane (moves);
     std::promise<void> coordinator_entered, release_coordinator;
     auto coordinator_release = release_coordinator.get_future ().share ();

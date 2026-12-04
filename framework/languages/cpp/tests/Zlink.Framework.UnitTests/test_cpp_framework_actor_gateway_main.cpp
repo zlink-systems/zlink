@@ -36,6 +36,16 @@ int main (int argc, char **argv)
         std::cerr << "throwing source cleanup diagnostic result: " << result << '\n';
         return result;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-left-owner-gap") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto adjacent = early_actor_left_waits_for_source_transfer_completion ();
+        const auto gap = early_actor_left_waits_for_source_transfer_completion (false, 2);
+        const auto expired = early_actor_left_waits_for_source_transfer_completion (false, 2, true);
+        std::cerr << "early +1 ActorLeft result: " << adjacent
+                  << ", early +2 ActorLeft result: " << gap
+                  << ", expired source lease ActorLeft result: " << expired << '\n';
+        return adjacent || gap || expired ? 1 : 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--actor-left-matching") {
         zlink::framework::completion_owner_t completion_owner;
         const auto retirement =

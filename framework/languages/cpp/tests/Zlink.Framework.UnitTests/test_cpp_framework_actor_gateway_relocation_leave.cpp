@@ -399,7 +399,7 @@ int cancelled_source_transfer_sweeps_early_actor_left ()
     const auto spot = spot_id_t ("source-spot");
     node->actor_types_by_id.emplace ("early-actor", "player");
     node->actor_spot_ids.emplace (key, spot);
-    if (!node->actor_transfer_coordinator->try_begin_source_remote (key, transfer))
+    if (!node->actor_transfer_coordinator->try_begin_source_remote (key, transfer, 1))
         return 1;
     spot_node_runtime_t spots (node);
     const auto deliver = [&] (const char *sender, std::uint64_t generation,
@@ -678,7 +678,7 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     stale.previous_spot_generation = 0;
     deliver (stale, 1);
     stale = leave_command;
-    stale.current_authority_owner_generation = 6;
+    stale.current_authority_owner_generation = 0;
     deliver (stale, 1);
     stale.current_authority_owner_generation = source_fence.authority_owner_generation;
     deliver (stale, 1);
@@ -758,7 +758,8 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     if (!duplicate_result || !*duplicate_result)
         return 5;
     std::this_thread::sleep_for (std::chrono::milliseconds (50));
-    if (leave_calls.load (std::memory_order_acquire) != 1)
+    acknowledge_delivery ();
+    if (leave_calls.load (std::memory_order_acquire) != 1 || unmatched->load () != 8)
         return 6;
     const auto passed = 0;
     zlink::framework::detail::spot_node_runtime_t (source_node).release_native_handles ();

@@ -229,7 +229,13 @@ class actor_transfer_coordinator_t
       std::string actor_key,
       zlink::routing_id_t node,
       runtime::protocol::actor_route_fence_t source_fence = {}) const;
-    task_t<std::optional<std::string>> source_remote_transfer_async (std::string actor_key) const;
+    struct source_remote_transfer_t
+    {
+        std::string transfer_id;
+        std::uint64_t previous_owner_generation;
+    };
+    task_t<std::optional<source_remote_transfer_t>>
+    source_remote_transfer_async (std::string actor_key) const;
     task_t<bool> matches_source_remote_transfer_async (std::string actor_key,
                                                        std::string transfer_id) const;
     task_t<std::optional<pending_actor_admission_t>>
@@ -265,7 +271,8 @@ class actor_transfer_coordinator_t
                                                           std::string committed_handoff_id = {});
     task_t<void> retire_remote_join_seal_async (std::string actor_key);
     result_t<void> try_begin_source_remote (const std::string &actor_key,
-                                            std::string transfer_id = {});
+                                            std::string transfer_id = {},
+                                            std::uint64_t previous_owner_generation = 0);
     std::vector<handoff_packet_t>
     cancel_move (const std::string &actor_key,
                  std::string expected_source_transfer = {},
@@ -509,6 +516,7 @@ class actor_transfer_coordinator_t
         std::optional<reconcile_target_context_t> reconcile_context;
         bool pending_relocation_request_at_reservation = false;
         std::chrono::steady_clock::time_point join_completion_sealed_at;
+        std::uint64_t previous_owner_generation = 0;
     };
 
     static bool is_source_remote (const move_state_t &move) noexcept

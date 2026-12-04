@@ -291,23 +291,27 @@ task_t<void> actor_transfer_coordinator_t::retire_remote_join_seal_async (std::s
     });
 }
 
-result_t<void> actor_transfer_coordinator_t::try_begin_source_remote (const std::string &actor_key,
-                                                                      std::string transfer_id)
+result_t<void> actor_transfer_coordinator_t::try_begin_source_remote (
+  const std::string &actor_key, std::string transfer_id, std::uint64_t previous_owner_generation)
 {
     return _lane
       .run ([&, this] {
+          const auto started_at = std::chrono::steady_clock::now ();
           if (auto found = _moves.find (actor_key); found != _moves.end ()) {
               if (found->second.phase != actor_move_phase_t::source_reserved)
                   return result_t<void>::failure (framework_error_kind_t::rejected,
                                                   "Actor move is already in progress");
               found->second.phase = actor_move_phase_t::source_remote;
               found->second.transfer_id = std::move (transfer_id);
-              found->second.transfer_started_at = std::chrono::steady_clock::now ();
+              found->second.transfer_started_at = started_at;
+              found->second.previous_owner_generation = previous_owner_generation;
               return result_t<void>::success ();
           }
-          return try_claim_source_on_lane (actor_key, {actor_move_phase_t::source_remote,
-                                                       std::move (transfer_id),
-                                                       std::chrono::steady_clock::now ()});
+          return try_claim_source_on_lane (
+            actor_key, {.phase = actor_move_phase_t::source_remote,
+                        .transfer_id = std::move (transfer_id),
+                        .transfer_started_at = started_at,
+                        .previous_owner_generation = previous_owner_generation});
       })
       .get ();
 }
@@ -1093,14 +1097,16 @@ bool actor_transfer_coordinator_t::matches_source_remote_transfer (
       .get ();
 }
 
-task_t<std::optional<std::string>>
+task_t<std::optional<actor_transfer_coordinator_t::source_remote_transfer_t>>
 actor_transfer_coordinator_t::source_remote_transfer_async (std::string actor_key) const
 {
     return _lane.run_task ([this, actor_key = std::move (actor_key)] {
         const auto found = _moves.find (actor_key);
         return found != _moves.end () && is_source_remote (found->second)
                    && !found->second.transfer_id.empty ()
-                 ? std::make_optional (found->second.transfer_id)
+                   && found->second.previous_owner_generation != 0
+                 ? std::make_optional (source_remote_transfer_t{
+                     found->second.transfer_id, found->second.previous_owner_generation})
                  : std::nullopt;
     });
 }

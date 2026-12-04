@@ -705,7 +705,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
     /* The canonical relocation unit captures the Actor while sealing its
      * immutable envelope.  Only start the source move here; capturing now
      * would create a stale, unused snapshot and invoke Capture twice. */
-    const auto prepared = co_await spot.transfer_actor_out (s->actor, s->transfer_id);
+    const auto prepared = co_await spot.transfer_actor_out (
+      s->actor, s->transfer_id, s->actor_authority_owner_generation, *s->source_spot,
+      s->source_spot_generation, s->target.node_rid, s->target.node_generation);
     if (!prepared) {
         const auto failed =
           detail::propagate_failure<actor_join_reply_t> (prepared, "Actor transfer-out failed");

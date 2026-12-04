@@ -296,6 +296,7 @@ class spot_node_builder_state_t
         // The retired instance is retained solely for the one-way membership callback.
         bool leave_submitted = false;
         bool leave_completed = false;
+        std::optional<runtime::protocol::actor_route_fence_t> settled_leave;
         std::chrono::steady_clock::time_point leave_deadline;
         std::shared_ptr<lane_completion_waiter_t> close_completion;
         std::shared_ptr<void> source_instance;
@@ -2469,12 +2470,17 @@ class spot_node_runtime_t
     task_t<void>
     retire_relocation_source (const std::vector<runtime::stateful::object_ref_t> &sources);
     task_t<result_t<std::string>> transfer_actor_out (const actor_ref_t &actor_ref,
-                                                      std::string transfer_id);
+                                                      std::string transfer_id,
+                                                      std::uint64_t previous_owner_generation,
+                                                      const spot_id_t &source_spot_id,
+                                                      std::uint64_t source_spot_generation,
+                                                      const zlink::routing_id_t &target_node,
+                                                      std::uint64_t target_node_generation);
     task_t<void> receive_actor_left (runtime::protocol::actor_left_command_t command,
                                      std::vector<std::uint8_t> sender,
                                      std::uint64_t sender_generation);
 
-    task_t<result_t<void>>
+    task_t<result_t<bool>>
     submit_remote_actor_leave_async (std::string transfer_id,
                                      actor_ref_t source_actor,
                                      spot_id_t source_spot_id,
