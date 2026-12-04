@@ -26,7 +26,8 @@ internal sealed class ZLinkUdpConnectTokenKeys
 
     internal ReadOnlySpan<byte> IssuanceKey => _current;
 
-    internal bool Verify(VerifyWithKey verify) => verify(_current) || (_previous is not null && verify(_previous));
+    internal bool Verify(VerifyWithKey verify) =>
+        verify(_current) || (_previous is not null && verify(_previous));
 
     public override string ToString() => nameof(ZLinkUdpConnectTokenKeys);
 }

@@ -122,7 +122,8 @@ public sealed class CanonicalActorJoinIngressReplyTests
         )
         {
             ZLinkServiceWireCodec.SessionRelocationSealedRecord? response =
-                seal.Actor.Actor.ActorId == "lost-actor" && Interlocked.Increment(ref _submissions) == 1
+                seal.Actor.Actor.ActorId == "lost-actor"
+                && Interlocked.Increment(ref _submissions) == 1
                     ? null
                     : new(seal.RelocationId, seal.Coordinator, seal.Actor, seal.Session);
             return ValueTask.FromResult(response);
