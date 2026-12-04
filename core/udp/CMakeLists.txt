@@ -64,7 +64,6 @@ include(CheckSymbolExists)
 check_symbol_exists(explicit_bzero "string.h" ZLINK_UDP_HAVE_EXPLICIT_BZERO)
 add_library(zlink_udp_issuer issuer/issuer.c)
 target_include_directories(zlink_udp_issuer PUBLIC issuer/include)
-target_include_directories(zlink_udp_issuer PRIVATE "${YOJIMBO_DIR}/netcode")
 target_compile_features(zlink_udp_issuer PRIVATE c_std_11)
 target_link_libraries(zlink_udp_issuer PRIVATE yojimbo Threads::Threads)
 target_compile_definitions(zlink_udp_issuer PRIVATE
