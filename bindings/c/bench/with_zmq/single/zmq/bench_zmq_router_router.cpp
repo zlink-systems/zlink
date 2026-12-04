@@ -368,7 +368,7 @@ inline bool run_oneway_phase (void *router1,
 bool run_router_router (const std::string &transport, size_t msg_size, const std::string &lib_name)
 {
     if (!transport_available (transport))
-        return true;
+        return false;
 
     auto print_fail_no_queue = [&] () {
         print_fail_result (lib_name, "ROUTER_ROUTER", transport, msg_size);

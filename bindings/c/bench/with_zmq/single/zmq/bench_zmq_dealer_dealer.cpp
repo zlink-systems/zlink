@@ -241,7 +241,7 @@ inline bool run_oneway_phase (void *sender,
 bool run_dealer_dealer (const std::string &transport, size_t msg_size, const std::string &lib_name)
 {
     if (!transport_available (transport))
-        return true;
+        return false;
 
     auto print_fail_no_queue = [&] () {
         print_fail_result (lib_name, "DEALER_DEALER", transport, msg_size);
