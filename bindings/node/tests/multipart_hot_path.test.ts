@@ -7,7 +7,7 @@ const zlink = require('@zlink-systems/zlink');
 import { CompletionPollerDriver } from './completion_poller';
 
 for (const count of [2, 17]) {
-  test(`routed ${count}-part reply preserves bytes, properties and consumption`, async () => {
+  test(`routed ${count}-part reply preserves bytes and consumption`, async () => {
     const context = zlink.createContext();
     const router = zlink.createRouterSocket(context);
     const dealer = zlink.createDealerSocket(context);
@@ -35,8 +35,6 @@ for (const count of [2, 17]) {
       for (let index = 0; index < count; ++index) {
         const part = received.parts[index];
         assert.equal(part.size(), payloads[index].length);
-        assert.equal(part.getProperty('Routing-Id'), 'multipart-relay');
-        assert.equal(part.getProperty('Identity'), 'multipart-relay');
         reply = reply.message(part);
       }
       reply.submit();
@@ -82,7 +80,7 @@ test('observed multipart data survives receive reuse and reply consumption', asy
   }
 });
 
-test('observed routed multipart data preserves metadata on the next refill', async () => {
+test('observed routed multipart data preserves routing id on the next refill', async () => {
   const context = zlink.createContext();
   const router = zlink.createRouterSocket(context);
   const dealer = zlink.createDealerSocket(context);
@@ -103,10 +101,6 @@ test('observed routed multipart data preserves metadata on the next refill', asy
       [Buffer.from('second'), Buffer.from('tail')]);
     assert.equal(received.routingId?.toString(), 'multipart-reader');
     assert.equal(received.replyToken, null);
-    for (const part of received.parts) {
-      assert.equal(part.getProperty('Routing-Id'), 'multipart-reader');
-      assert.equal(part.getProperty('Identity'), 'multipart-reader');
-    }
   } finally {
     received.close(); dealer.close(); router.close(); context.close();
   }

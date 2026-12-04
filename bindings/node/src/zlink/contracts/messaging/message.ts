@@ -2,12 +2,6 @@
 
 import type { BufferLike } from '../core/buffer_like';
 
-/** Reserved native metadata key range; metadata lookup is not implemented yet. */
-export const METADATA_KEY_USER_MIN = 0x0100;
-/** Reserved native metadata value limit; metadata lookup is not implemented yet. */
-export const METADATA_VALUE_MAX = 65535;
-
-const EMPTY_PROPERTIES: Readonly<Record<string, string>> = Object.freeze({});
 const EMPTY_METADATA: Readonly<Map<number, Buffer>> = Object.freeze(new Map<number, Buffer>());
 const EMPTY_BUFFER = Buffer.alloc(0);
 const MESSAGE_WRAPPER_POOL_CAPACITY = 64;
@@ -18,7 +12,6 @@ type MessageLifecycle = 'open' | 'consumed' | 'released';
 type MutableMessageState = {
   _buffer: Buffer | undefined;
   _refCount: number;
-  _properties: Readonly<Record<string, string>>;
   _metadata: Readonly<Map<number, Buffer>>;
   _nativeMessage?: unknown;
   _nativeReadOnly: boolean;
@@ -57,15 +50,6 @@ function requireMessageNativeOperations(): MessageNativeOperations {
   return nativeOperations;
 }
 
-function normalizeMessageProperties(
-  properties?: Readonly<Record<string, string>>
-): Readonly<Record<string, string>> {
-  if (!properties) {
-    return EMPTY_PROPERTIES;
-  }
-  return Object.isFrozen(properties) ? properties : Object.freeze(properties);
-}
-
 function normalizeBufferLike(value: BufferLike, label = 'value'): Buffer {
   if (Buffer.isBuffer(value)) {
     return value;
@@ -90,7 +74,6 @@ function normalizeBufferLike(value: BufferLike, label = 'value'): Buffer {
 export class Message {
   private _buffer!: Buffer | undefined;
   private _refCount!: number;
-  private _properties!: Readonly<Record<string, string>>;
   /** Opaque owner when this message uses native storage. */
   private _nativeMessage?: unknown;
   /** True when a received frame remains movable until data() exposes it. */
@@ -110,7 +93,6 @@ export class Message {
     return acquireMessageWrapper(
       nativeMessage.data,
       1,
-      undefined,
       nativeMessage.nativeMessage
     );
   }
@@ -124,7 +106,6 @@ export class Message {
     return acquireMessageWrapper(
       nativeMessage.data,
       1,
-      undefined,
       nativeMessage.nativeMessage
     );
   }
@@ -150,7 +131,6 @@ export class Message {
     return acquireMessageWrapper(
       nativeMessage.data,
       operations.refCount(nativeMessage.nativeMessage),
-      state._properties,
       nativeMessage.nativeMessage,
       state._metadata
     );
@@ -187,12 +167,10 @@ export class Message {
 
     destinationState._buffer = undefined;
     destinationState._refCount = operations.refCount(destinationNative);
-    destinationState._properties = sourceState._properties;
     destinationState._metadata = sourceState._metadata;
     destinationState._nativeReadOnly = false;
     sourceState._buffer = undefined;
     sourceState._refCount = operations.refCount(sourceNative);
-    sourceState._properties = EMPTY_PROPERTIES;
     sourceState._metadata = EMPTY_METADATA;
     sourceState._nativeReadOnly = false;
   }
@@ -272,20 +250,6 @@ export class Message {
     return this.ensureBuffer().toString(encoding);
   }
 
-  /**
-   * Return the native message property `name`, or null when it is absent.
-   * Native message metadata is reserved in the current binding and is not
-   * populated yet, so public factory and receive paths currently return null.
-   */
-  getProperty(name: string): string | null {
-    if (typeof name !== 'string') {
-      throw new TypeError('property name must be a string');
-    }
-    return Object.prototype.hasOwnProperty.call(this._properties, name)
-      ? this._properties[name]
-      : null;
-  }
-
   /** Return the native payload reference count (a diagnostic only). */
   refCount(): number {
     return this._nativeMessage === undefined
@@ -351,7 +315,6 @@ export class Message {
 export function acquireMessageWrapper(
   buffer: Buffer | undefined,
   refCount = 1,
-  properties?: Readonly<Record<string, string>>,
   nativeMessage?: unknown,
   metadata?: Readonly<Map<number, Buffer>>,
   nativeReadOnly = false
@@ -361,7 +324,6 @@ export function acquireMessageWrapper(
   const state = message as unknown as MutableMessageState;
   state._buffer = buffer;
   state._refCount = refCount | 0;
-  state._properties = normalizeMessageProperties(properties);
   state._metadata = metadata ?? EMPTY_METADATA;
   state._nativeMessage = nativeMessage;
   state._nativeReadOnly = nativeReadOnly;
@@ -383,7 +345,6 @@ export function refillMessageWrapper(
   }
   state._buffer = buffer;
   state._refCount = 1;
-  state._properties = EMPTY_PROPERTIES;
   state._metadata = EMPTY_METADATA;
   state._nativeMessage = undefined;
   state._nativeReadOnly = false;
@@ -397,7 +358,6 @@ function endMessageOwnership(message: Message, lifecycle: 'consumed' | 'released
   }
   state._buffer = EMPTY_BUFFER;
   state._refCount = 0;
-  state._properties = EMPTY_PROPERTIES;
   state._metadata = EMPTY_METADATA;
   state._nativeMessage = undefined;
   state._nativeReadOnly = false;
