@@ -27,7 +27,7 @@
 > - direct message callback 경로의 동기화 비용(TSFN, GIL, mutex 등)은 언어별
 >   런타임 메커니즘이 달라 일관된 비교 기준이 불가능하므로 기본 perf 비교 surface에서
 >   제외한다. callback 정합성 검증은 `core/tests/integration`에서 수행한다.
-> - `STREAM`은 raw callback이 아니라 packet handler surface를 기준으로 테스트한다.
+> - `STREAM`은 완성된 packet 단위로 수신과 echo를 측정한다.
 > - Spot 성능 시험은 Framework 성능 시험이 소유하며 binding perf suite에는 포함하지 않는다.
 
 ---
@@ -135,8 +135,15 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   메시지가 회수되지 않거나, Core가 backpressure를 반환하지 않아 OOM이 발생하면
   성능 시험 조건을 낮추지 않는다. 재현 test를 추가하고 Core 버그로 수정한 뒤 같은
   조건을 다시 실행한다.
-- C 기준 벤치의 p50/p95/p99는 유효 수신된 모든 메시지를 고정 log-linear histogram에 기록해 계산한다.
-  각 bucket 대표값의 상대 오차는 폭 1/128 이하이며, 평균은 전체 메시지의 정확한 합과 건수로 계산한다.
+- C single/multi socket bench는 유효 latency record를 고정 log-linear histogram에
+  기록한다. `ceil(q × count)`가 속한 bucket의 대표값으로 percentile을 보고하고
+  각 bucket 대표값의 상대 오차는 1/128 이하이며 평균은 전체 record의 합과 건수로
+  계산한다. 이는 C histogram 예외다.
+- C++·Go·Rust·Node·Java·.NET의 표본 계산은 정렬된 표본에서 `pos = (N - 1) × q`의
+  양쪽 값을 선형 보간한다. 공용 raw STREAM client도 정렬 표본에서 선형 보간한다.
+  Python의 `LatencySampler`와 `latencies_ns` 목록 경로 모두 선형 보간을 사용한다.
+  빈 표본과 thread별 표본 병합은 현행 동작을 유지하며 변경은 결과 비교 뒤 결정한다.
+
 - public API 동작에 문제가 있으면 perf 코드에서 우회하지 않고 GitHub Issue로
   버그를 레포팅한다. 버그는 회귀테스트를 작성해서 재현을 확인하고 수정한다.
   버그를 우선 수정하고 이어서 perf 작업을 계속한다.
@@ -223,7 +230,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     `bindings/c/perf/common/streamclient/perf_stream_client.cpp`에서 만든
     `perf_stream_client` 공용 바이너리를 그대로 사용할 수 있다. 이 예외는
     `STREAM` client에만 적용하며, `STREAM` server는 각 binding의
-    public STREAM server/packet handler surface를 통해 측정해야 한다.
+    public STREAM server의 packet 수신 API를 통해 측정해야 한다.
 - managed runtime 바인딩(Java, .NET 등)은 size마다 프로세스를 재시작하므로,
   런타임 옵션으로 시작 비용을 최소화해야 한다.
   - Java: `-server`, `-XX:TieredStopAtLevel=4`(C2 fully tiered) 등. 5초 이상 측정 윈도우에서는 C1 한정(`=1`)이 hot path JIT 최적화를 막아 routed 패턴 64B 같은 wrapper-bound 조합에서 큰 ratio 손실을 만들었기 때문에 fully tiered를 권장한다. 짧은 startup만 필요한 임베디드/배포용 옵션은 별도이다.
@@ -251,7 +258,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       binding multi는 async terminal을 사용한다.
   - send (single): **전용 thread + synchronous terminal**. raw send는 blocking
     terminal을 사용하며 HWM 도달 시 Core가 sender thread를 대기시킨다.
-    single suite에는 request/reply 패턴이 없다. 측정 구간에는 coroutine, async task,
+    Single REQREP는 [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의
+    전용 completion 모델을 따른다. raw send 측정 구간에는 coroutine, async task,
     Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
     goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
     goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
@@ -267,12 +275,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       (호출자 소유 유지). runner가 그 소켓을 pending으로 표시했다가 poller
       `POLLOUT` readiness에서 **같은 메시지를 재제출**한다. 즉 backpressure를
       runner가 수동으로 관리한다.
-      C `STREAM` server는 이 경로의 예외다. packet handler가 전달한 echo마다
-      public `zlink_send_async()`를 한 번 호출한다. `DONTWAIT` 선행 제출과
-      `POLLOUT` pending 재제출은 사용하지 않는다. Core가 packet callback의 현재
-      pipe에서 FIFO-safe한 즉시 admission을 선택하거나, pending operation으로
-      backpressure와 전송 순서를 처리한다. operation id `0`은 즉시 완료이며 callback이
-      없고, nonzero id만 completion callback으로 한 번 완료된다.
+      C STREAM의 packet 수신과 재제출은
+      [Multi 정책 § 1.2](PERF_MULTI_TEST_POLICY.md#12-backpressure-전략)를 참조한다.
     - **C 이외의 binding (async admission 경로)**: HWM-managed send/request는 각
       언어의 async terminal 결과 객체로 제출한다. 종결자는 제출 시점 `result`
       (`OK`|`BACKPRESSURED`)를 돌려주며, `result == OK`면 기다릴 것 없이 즉시 다음을
@@ -339,13 +343,9 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   사용하는 zero-delay cooperative yield도 sleep fallback이 아니다. 한 event-loop
   turn 안에서 `wait(..., 0)`을 연속 호출하는 tight loop, socket별 poller/progress OS
   thread, timer, pipe/eventfd wake, `setInterval`, 양수 sleep fallback은 금지한다.
-  그 밖의 busy polling도 hot path에 두면 C perf와 같은 측정 의미가 아니므로 금지한다.
-- `STREAM`은 raw callback을 제외하지만 packet handler를 정식 수신 경로로 본다.
-- `STREAM` server는 packet handler callback마다 public async terminal을 한 번
-  호출한다. C는 `zlink_send_async()`를 사용한다. Core가 immediate admission 또는
-  pending backpressure를 선택하므로 server는 `DONTWAIT`, `POLLOUT`, pending deque,
-  timer 재제출을 구현하지 않는다. operation id `0`은 callback 없이 즉시 끝나며,
-  nonzero id의 completion은 결과만 집계하고 재제출을 시작하지 않는다.
+  echo 및 STREAM 서버의 idle wait는 [Multi 정책 § 1.3.1](PERF_MULTI_TEST_POLICY.md#131-poller-wait-timeout-정책)을 참조한다.
+- STREAM은 framing이 완료된 packet 단위로 echo를 측정한다. 서버별 수신과
+  backpressure 처리는 [Multi 정책 § 1.2](PERF_MULTI_TEST_POLICY.md#12-backpressure-전략)를 참조한다.
 
 ### 1.1.1 Metric Header Wire Format
 
@@ -471,8 +471,7 @@ total: 29 bytes (고정)
 ### 1.1.3 Runner Handshake Wire Contract
 
 아래 stdout/stdin token은 `bindings/c/perf`가 사용하는 benchmark orchestration
-계약이다. 모든 binding perf runner와 benchmark process는 같은 token과 방향을
-사용한다.
+계약이다. 아래 방향은 C runner 기준이다.
 
 | token | 방향 | 의미 |
 |-------|------|------|
@@ -481,6 +480,11 @@ total: 29 bytes (고정)
 | `START,<msg_size>` | runner → server/client stdin | 일반 runner barrier에서는 해당 size active 실행 시작. `STREAM`에서는 server 준비 검증 요청과 client active 시작에 각각 사용 |
 | `SERVER_START_READY,<msg_size>` | server stdout → runner | `STREAM` server가 target `CONNECTION_READY` 확인, context auto-HWM 재계산, connected snapshot 수집을 완료 |
 | `PHASE_ACTIVE,<msg_size>` | runner stdin → client | C runner 호환용 one-way 보조 token. active gate가 아니며 benchmark process가 필수 조건으로 요구하면 안 됨 |
+| `PHASE_DRAINED,<msg_size>,<count>` | receiver stdout → runner | DEALER_DEALER/PUBSUB active drain 완료와 수신 건수 보고 |
+| `PHASE_PACED,<msg_size>,<count>` | runner → sender stdin | DEALER_DEALER/PUBSUB의 `PHASE_DRAINED`를 변환해 paced latency 단계와 기준 수신 건수 전달 |
+| `PHASE_COMPLETE,<msg_size>,<count>` | receiver stdout → runner → sender stdin | DEALER_DEALER/PUBSUB paced latency 완료와 수신 건수 전달 |
+| `PHASE_CATCHUP,<msg_size>` | subscriber stdout → runner → publisher stdin | PUBSUB latency 수신자가 기준에 도달했음을 통지 |
+| `PHASE_DONE,<msg_size>,<phase>` | publisher stdout → runner → subscriber stdin | PUBSUB publisher의 phase 종료 통지. `1`은 active, `3`은 latency |
 | `CLIENT_DONE,<msg_size>` | client stdout → runner | client가 해당 size RESULT 출력까지 완료 |
 | `STOP` | runner stdin → server/client | 실패, timeout, 정리 요청 |
 | `QUIT` | runner stdin → server/client | graceful shutdown 요청 (`STOP`과 동일) |
@@ -832,22 +836,21 @@ perf/                                       # bindings/<lang>/perf/
 - unresolved 깊이 1은 고정값이며 CLI 옵션이나 환경 변수로 조절하지 않는다.
   active 종료 시 raw client는 새 packet 제출 경로가 닫혔음을 확인한 뒤 연결마다
   남을 수 있는 최대 1개의 echo를 bounded timeout까지 drain한다. drain timeout은
-  raw client의 기존 `--completion-wait-ms`를 사용하며 기본값은 500ms, 64 KiB 이상
-  case의 최솟값은 5000ms다. 새 제출 경로 닫힘 확인 또는 residual drain이 timeout
-  안에 완료되지 않으면 해당 case를 `fail`로 끝내고 shared-client run을 즉시
+  raw client의 `--completion-wait-ms`를 사용한다. 바이너리 기본값과 runner가
+  전달하는 값은 [Multi 정책 § 8.1](PERF_MULTI_TEST_POLICY.md#81-지원-패턴)을 참조한다.
+  새 제출 경로 닫힘 확인 또는 residual drain이 timeout 안에 완료되지 않으면
+  해당 case를 `fail`로 끝내고 shared-client run을 즉시
   중단한다. drain 중 완료는 active 측정 구간을 연장하거나 RESULT 집계에 추가하지
   않는다.
 - 이 예외는 일반 zlink send/send echo와 request/reply에 적용하지 않는다. 해당
   패턴은 Core HWM admission backpressure까지 연속 제출하는 기존 정책을 유지한다.
-- `STREAM`은 **packet semantics**를 측정한다. server는 `zlink_stream_packet_handler()`
-  를 사용해 packet 단위로 수신해야 하며, raw recv chunk 경계를 결과 의미로
-  노출하면 안 된다.
+- STREAM server는 framing이 완료된 packet을 수신한다. C 서버는
+  `zlink_stream_recv_packet()`으로 헤더와 본문을 읽는다.
 - 다만 packet semantics를 보존하는 범위의 fast path는 허용한다. 예를 들어 idle connection에서 단일 transport chunk가 이미 정확히 1개의 완전한 packet framing을 포함하면, 내부 조립 단계를 모두 반복할 필요는 없다.
 
 #### Wire Protocol
 
-STREAM 계열 벤치마크는 `zlink_stream_packet_handler()`가 해석하는 packet framing
-프로토콜로 통일한다.
+STREAM 계열 벤치마크는 다음 packet framing을 사용한다.
 
 ```text
 ┌──────────────┬──────────────┬──────────────┬──────────────┐
@@ -861,7 +864,7 @@ STREAM 계열 벤치마크는 `zlink_stream_packet_handler()`가 해석하는 pa
   `[2B header size][4B body size][header][body]` 형식으로 송신한다.
   수신(echo)도 동일한 framing으로 읽는다.
 - **server**: zlink STREAM 소켓으로 bind한 뒤,
-  `zlink_stream_packet_handler()`로 packet 단위 수신을 처리한다.
+  public packet 수신 API로 완성된 packet을 읽는다.
 - perf는 raw `STREAM` callback mode를 별도 테스트하지 않는다.
 - metric header는 `body`의 선두에 둔다. 즉 perf의 `msg_size`는 `body` 크기를
   뜻하며, `header`는 STREAM packet framing 검증이나 protocol 보조 정보에만
@@ -869,27 +872,25 @@ STREAM 계열 벤치마크는 `zlink_stream_packet_handler()`가 해석하는 pa
 
 #### Server Packet Delivery
 
-STREAM 소켓은 raw TCP 데이터를 수신하므로, 하나의 transport read가 packet
-경계와 일치하지 않을 수 있다. perf server는 이 내부 조립을 직접 구현하는 대신,
-`zlink_stream_packet_handler()`가 완성한 packet delivery를 기준으로 echo해야
-한다.
+하나의 transport read에 여러 packet이 포함되거나 packet 하나가 여러 read에
+나뉠 수 있다. Core가 packet을 조립하고 서버는 완성된 packet을 echo한다.
 
 ```text
-packet handler delivery:
+packet 수신:
   1. transport fragment 수신
   2. core가 packet framing 해석
-  3. packet handler callback(source_rid, header, body) 호출
-  4. server는 callback에서 동일 source_rid로 echo send
+  3. 서버에 source_rid, header, body 전달
+  4. 서버가 동일 source_rid로 echo 제출
 ```
 
 | 항목 | 규칙 |
 |------|------|
 | packet 전달 단위 | `source_rid`별 완성 packet delivery |
 | framing | `[2B header size][4B body size][header][body]` |
-| echo 시점 | packet handler가 완성 packet 1개를 전달하면 즉시 해당 `source_rid`로 echo send |
-| partial 처리 | transport fragment 경계와 packet 경계 불일치는 core packet handler 구현이 흡수 |
+| echo 시점 | 완성된 packet을 수신한 뒤 해당 `source_rid`로 echo 제출 |
+| partial 처리 | Core가 transport fragment에서 완성된 packet을 조립 |
 | connection 정리 | connection 종료 시 해당 `source_rid` state는 core가 정리 |
-| 테스트 대상 | raw callback이 아니라 packet handler delivery |
+| 테스트 대상 | 완성된 packet 단위 수신 및 echo |
 
 - client의 wire protocol을 packet framing으로 통일하는 이유:
   `STREAM` 테스트는 raw fragment가 아니라 packet receive surface를 측정하려는
@@ -1518,7 +1519,7 @@ client는 zlink socket client가 아니라 외부 raw TCP/TLS/WS/WSS peer 역할
   이것은 C perf 결과를 중계하는 우회가 아니라 STREAM server 측 binding surface를
   동일한 raw peer 조건으로 검증하기 위한 정책상 허용된 구조다.
 - STREAM server는 이 예외에 포함되지 않는다. 각 binding의 STREAM server
-  benchmark는 해당 binding의 public server/packet handler surface를 사용해야 한다.
+  benchmark는 해당 binding의 public STREAM server의 packet 수신 API를 사용해야 한다.
 - raw peer에는 Core HWM admission이 없으므로 공용 client는 연결당 unresolved
   echo를 최대 1개로 고정한다. 이 transport 비교 조건은 설정 가능한 inflight
   옵션이 아니며 STREAM server나 다른 zlink 패턴의 flow control로 재사용하지
