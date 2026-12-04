@@ -209,8 +209,59 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         uses: ./.github/actions/test-redis
 
+      - name: Build native UDP issuer and test reader
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        shell: bash
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          cmake -S core/prototype/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
+            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" -j3 --target zlink_udp_issuer
+          cat > "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" <<'EOF'
+          #include "netcode.c"
+
+          int read_fixture_user_data(uint8_t *bytes, uint8_t *key, uint8_t *user_data)
+          {
+              struct netcode_connect_token_t token;
+              struct netcode_connect_token_private_t claims;
+              if (netcode_init() != NETCODE_OK)
+                  return 0;
+              const int read_ok =
+                  netcode_read_connect_token(bytes, NETCODE_CONNECT_TOKEN_BYTES, &token) == NETCODE_OK &&
+                  netcode_decrypt_connect_token_private(token.private_data, sizeof token.private_data,
+                      token.version_info, token.protocol_id, token.expire_timestamp, token.nonce, key) == NETCODE_OK &&
+                  netcode_read_connect_token_private(token.private_data, sizeof token.private_data, &claims) == NETCODE_OK;
+              if (read_ok)
+                  memcpy(user_data, claims.user_data, sizeof claims.user_data);
+              sodium_memzero(&claims, sizeof claims);
+              sodium_memzero(&token, sizeof token);
+              netcode_term();
+              return read_ok;
+          }
+          EOF
+          cc -shared -fPIC -O0 -g0 -DNETCODE_ENABLE_TESTS=0 \
+            -Icore/prototype/udp/external/yojimbo/netcode \
+            -Icore/prototype/udp/crypto/openssl \
+            -Icore/prototype/udp/external/yojimbo/sodium \
+            "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" \
+            "$ZLINK_UDP_NATIVE_DIR/build/libzlink_udp_crypto.a" -lcrypto -lpthread -lm \
+            -o "$ZLINK_UDP_NATIVE_DIR/libzlink_udp_test_reader.so"
+          cp "$ZLINK_UDP_NATIVE_DIR/build/libzlink_udp_issuer.so" "$ZLINK_UDP_NATIVE_DIR/"
+
+      - name: Run native UDP issuer tests (Debug, net8.0)
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
+
       - name: Run framework unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
 
       - name: Run framework contract tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
@@ -236,7 +287,7 @@ jobs:
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
 
       - name: Run framework unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
 
       - name: Run framework contract tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
