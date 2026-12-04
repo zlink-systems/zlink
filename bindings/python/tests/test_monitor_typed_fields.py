@@ -68,14 +68,12 @@ def test_unknown_core_values_stay_raw_integers():
     assert not isinstance(_known_or_raw(MonitorSourceKind, 99), MonitorSourceKind)
 
 
-def test_welcome_message_getter_failure_names_the_cause():
-    import pytest
+def test_welcome_message_getter_reads_values_larger_than_default_buffer():
     import zlink
 
     with zlink.create_context() as context:
         with zlink.create_xpub_socket(context) as sock:
-            sock.pub_options.welcome_message = b"x" * 300
-            with pytest.raises(zlink.ConfigError) as info:
-                sock.pub_options.welcome_message
-            notes = getattr(info.value, "__notes__", [])
-            assert not hasattr(info.value, "add_note") or any("256 bytes" in n for n in notes)
+            expected = b"x" * 300
+            sock.pub_options.welcome_message = expected
+            with sock.pub_options.welcome_message as message:
+                assert message.to_bytes() == expected
