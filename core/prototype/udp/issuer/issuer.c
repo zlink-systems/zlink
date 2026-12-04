@@ -31,6 +31,44 @@ uint32_t zlink_udp_issuer_abi_version(void)
     return ZLINK_UDP_ISSUER_ABI_VERSION;
 }
 
+static int valid_spot_address(const char *address,
+                              struct netcode_address_t *parsed_address)
+{
+    const size_t length = strlen(address);
+    const char *port;
+    if (length >= NETCODE_MAX_ADDRESS_STRING_LENGTH || length == 0)
+        return 0;
+
+    if (address[0] == '[') {
+        const char *close = strchr(address + 1, ']');
+        if (!close || close[1] != ':' || close == address + 1)
+            return 0;
+        port = close + 2;
+    } else {
+        const char *colon = strchr(address, ':');
+        if (!colon || colon == address || strchr(colon + 1, ':'))
+            return 0;
+        port = colon + 1;
+    }
+
+    if (*port == '\0')
+        return 0;
+    unsigned port_value = 0;
+    for (const char *digit = port; *digit; ++digit) {
+        if (*digit < '0' || *digit > '9')
+            return 0;
+        const unsigned value = (unsigned) (*digit - '0');
+        if (port_value > (UINT16_MAX - value) / 10u)
+            return 0;
+        port_value = port_value * 10u + value;
+    }
+    if (port_value == 0 || netcode_parse_address(address, parsed_address) != NETCODE_OK ||
+        parsed_address->port != port_value)
+        return 0;
+    return address[0] == '[' ? parsed_address->type == NETCODE_ADDRESS_IPV6
+                             : parsed_address->type == NETCODE_ADDRESS_IPV4;
+}
+
 zlink_udp_issue_result zlink_udp_issue_connect_token(
     uint64_t protocol_id, uint64_t client_id,
     const char *const *spot_addresses, size_t spot_address_count,
@@ -64,9 +102,7 @@ zlink_udp_issue_result zlink_udp_issue_connect_token(
 
     const char *address = spot_addresses[0];
     struct netcode_address_t parsed_address;
-    if (strlen(address) >= NETCODE_MAX_ADDRESS_STRING_LENGTH ||
-        netcode_parse_address(address, &parsed_address) != NETCODE_OK ||
-        parsed_address.port == 0) {
+    if (!valid_spot_address(address, &parsed_address)) {
         result = ZLINK_UDP_ISSUE_BAD_ADDRESS;
         goto done;
     }
