@@ -178,12 +178,11 @@ public:
 
     Token issue(uint32_t lifetime = 30, uint64_t client = client_id) {
         Token token;
-        const uint8_t empty_user_data = 0;
         const auto *address = udp_address_.c_str();
         auto issuer_key = key_;
         size_t length;
         const auto result = zlink_udp_issue_connect_token(protocol, client, &address, 1,
-            &empty_user_data, 0, lifetime, issuer_key.data(), issuer_key.size(), token.data(),
+            nullptr, 0, lifetime, issuer_key.data(), issuer_key.size(), token.data(),
             token.size(), &length);
         OPENSSL_cleanse(issuer_key.data(), issuer_key.size());
         require(result == ZLINK_UDP_ISSUE_OK && length == token.size(), "fixture token issuance failed");
@@ -454,9 +453,7 @@ void run(const std::string &name) {
         // Fails if an expired token authenticates or a rejected TLS attempt creates UDP failure memory.
         Fixture f;
         Coordinator coordinator(f.client_context);
-        const auto expired = f.issue(1);
-        std::this_thread::sleep_until(std::chrono::system_clock::from_time_t(token_expiry(expired)));
-        auto result = coordinator.connect(f.target(), [&] { return expired; });
+        auto result = coordinator.connect(f.target(), [&] { return f.issue(0); });
         check_tls_trigger(result);
         require(result.winner == Path::tls && result.outcome == Outcome::auth_denied &&
             !result.udp.connected && !result.memory_updated && f.udp_auth == 0 && f.tls_auth == 1 && f.binds == 0,

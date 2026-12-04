@@ -14,7 +14,7 @@ int main(int argc, char **argv)
     errno = 0;
     unsigned long lifetime = strtoul(argv[2], &end, 10);
     if (errno || end == argv[2] || *end || argv[2][0] == '-' ||
-        lifetime == 0 || lifetime > UINT32_MAX)
+        lifetime > UINT32_MAX)
         return 64;
 
     uint64_t client_id = strtoull(argv[3], NULL, 0);
@@ -32,11 +32,10 @@ int main(int argc, char **argv)
     }
 
     const char *address = argv[1];
-    const uint8_t empty_user_data = 0;
     uint8_t token[ZLINK_UDP_CONNECT_TOKEN_BYTES];
     size_t length;
     zlink_udp_issue_result result = zlink_udp_issue_connect_token(
-        protocol_id, client_id, &address, 1, &empty_user_data, 0,
+        protocol_id, client_id, &address, 1, NULL, 0,
         (uint32_t)lifetime, key, sizeof key, token, sizeof token, &length);
     zlink_udp_secure_zero(key, sizeof key);
     if (result != ZLINK_UDP_ISSUE_OK)

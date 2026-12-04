@@ -4,8 +4,6 @@
 #include "secure_zero.h"
 #include "sodium.h"
 
-#include <limits.h>
-
 _Static_assert(ZLINK_UDP_CONNECT_TOKEN_BYTES == NETCODE_CONNECT_TOKEN_BYTES,
                "netcode token size must match issuer ABI");
 _Static_assert(ZLINK_UDP_TOKEN_KEY_BYTES == NETCODE_KEY_BYTES,
@@ -15,10 +13,16 @@ _Static_assert(ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES == NETCODE_USER_DATA_BYTES,
 
 #ifdef ZLINK_UDP_TEST_HOOKS
 static _Thread_local unsigned erased_key_sum;
+static _Thread_local int fail_after_key_copy;
 
 unsigned zlink_udp_issuer_test_erased_key_sum(void)
 {
     return erased_key_sum;
+}
+
+void zlink_udp_issuer_test_fail_after_key_copy(int enable)
+{
+    fail_after_key_copy = enable;
 }
 #endif
 
@@ -39,8 +43,9 @@ zlink_udp_issue_result zlink_udp_issue_connect_token(
     zlink_udp_issue_result result = ZLINK_UDP_ISSUE_INVALID_ARGUMENT;
 
     if (!spot_addresses || spot_address_count != ZLINK_UDP_TOKEN_SERVERS_MAX ||
-        !spot_addresses[0] || !user_data || !key || !token_out || !token_len ||
-        lifetime_seconds == 0)
+        !spot_addresses[0] || (!user_data && user_data_len != 0) ||
+        !key || !token_out || !token_len ||
+        lifetime_seconds > ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS)
         goto done;
 
     if (token_capacity < ZLINK_UDP_CONNECT_TOKEN_BYTES) {
@@ -67,19 +72,26 @@ zlink_udp_issue_result zlink_udp_issue_connect_token(
     }
 
     result = ZLINK_UDP_ISSUE_INTERNAL;
-    /* Netcode treats negative lifetimes as tokens that never expire. */
-    if (lifetime_seconds > INT_MAX || sodium_init() < 0)
+    if (sodium_init() < 0)
         goto done;
 
     uint8_t padded_user_data[ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES] = {0};
-    memcpy(padded_user_data, user_data, user_data_len);
+    if (user_data_len != 0)
+        memcpy(padded_user_data, user_data, user_data_len);
     memcpy(local_key, key, sizeof local_key);
+#ifdef ZLINK_UDP_TEST_HOOKS
+    if (fail_after_key_copy) {
+        /* Simulate a generator that modifies the output before it fails. */
+        token_out[0] = 0xff;
+    } else
+#endif
     if (netcode_generate_connect_token(1, &address, &address, (int)lifetime_seconds,
                                        10, client_id, protocol_id, local_key,
                                        padded_user_data, token_out) == NETCODE_OK) {
         length = ZLINK_UDP_CONNECT_TOKEN_BYTES;
         result = ZLINK_UDP_ISSUE_OK;
     }
+    zlink_udp_secure_zero(padded_user_data, sizeof padded_user_data);
 
 done:
     zlink_udp_secure_zero(local_key, sizeof local_key);
@@ -91,8 +103,10 @@ done:
 #endif
     if (token_len)
         *token_len = length;
-    if (result != ZLINK_UDP_ISSUE_OK && token_out &&
-        token_capacity >= ZLINK_UDP_CONNECT_TOKEN_BYTES)
-        memset(token_out, 0, token_capacity);
+    if (result != ZLINK_UDP_ISSUE_OK && token_out) {
+        const size_t clear_bytes = token_capacity < ZLINK_UDP_CONNECT_TOKEN_BYTES
+                                       ? token_capacity : ZLINK_UDP_CONNECT_TOKEN_BYTES;
+        memset(token_out, 0, clear_bytes);
+    }
     return result;
 }

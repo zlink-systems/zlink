@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "zlink_udp_issuer.h"
-#include "netcode.h"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,26 +13,10 @@ _Static_assert(ZLINK_UDP_ISSUE_OK == 0 && ZLINK_UDP_ISSUE_INVALID_ARGUMENT == -1
                ZLINK_UDP_ISSUE_BUFFER_TOO_SMALL == -5 && ZLINK_UDP_ISSUE_INTERNAL == -6,
                "issuer error values are part of the ABI");
 
-#ifdef ZLINK_UDP_TEST_WRAP_NETCODE
-static int fail_generation;
-int __real_netcode_generate_connect_token(int, const char **, const char **, int, int,
-                                          uint64_t, uint64_t, const uint8_t *,
-                                          uint8_t *, uint8_t *);
+_Static_assert(ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS == 3600,
+               "issuer maximum lifetime is part of the ABI");
 
-int __wrap_netcode_generate_connect_token(int count, const char **public_addresses,
-                                         const char **internal_addresses, int lifetime,
-                                         int timeout, uint64_t client, uint64_t protocol,
-                                         const uint8_t *key, uint8_t *user_data, uint8_t *output)
-{
-    if (fail_generation) {
-        output[0] = 0xff;
-        return NETCODE_ERROR;
-    }
-    return __real_netcode_generate_connect_token(count, public_addresses, internal_addresses,
-                                                 lifetime, timeout, client, protocol, key,
-                                                 user_data, output);
-}
-#endif
+static int key_erasure_failed;
 
 static void check(int condition, const char *name, const char *assertion)
 {
@@ -73,7 +55,6 @@ static void run(const char *name, struct issue_args args, zlink_udp_issue_result
         args.key, args.key_len, args.out, args.capacity, args.len);
 
     check(result == expected, name, "result");
-    check(zlink_udp_issuer_test_erased_key_sum() == 0, name, "erased local key byte sum");
     if (args.key)
         check(memcmp(original_key, args.key, sizeof original_key) == 0, name, "caller key");
     if (args.len) {
@@ -86,11 +67,18 @@ static void run(const char *name, struct issue_args args, zlink_udp_issue_result
         check(args.out[args.capacity] == 0xa5, name, "guard byte after capacity");
         if (expected == ZLINK_UDP_ISSUE_OK) {
             check(memcmp(args.out, "NETCODE", 7) == 0, name, "netcode token prefix");
+            for (size_t i = ZLINK_UDP_CONNECT_TOKEN_BYTES; i < args.capacity; ++i)
+                check(args.out[i] == 0xa5, name, "unused output capacity on success");
         } else {
-            uint8_t fill = args.capacity < ZLINK_UDP_CONNECT_TOKEN_BYTES ? 0xa5 : 0;
             for (size_t i = 0; i < args.capacity; ++i)
-                check(args.out[i] == fill, name, "failure buffer contents");
+                check(args.out[i] == (i < ZLINK_UDP_CONNECT_TOKEN_BYTES ? 0 : 0xa5),
+                      name, "failure buffer contents");
         }
+    }
+    if (zlink_udp_issuer_test_erased_key_sum() != 0) {
+        fprintf(stderr, "FAIL %s: erased local key byte sum\n", name);
+        key_erasure_failed = 1;
+        return;
     }
     printf("PASS %s\n", name);
 }
@@ -129,7 +117,11 @@ int main(void)
     CASE("capacity greater than 2048 on success", capacity, sizeof token - 1, OK);
     CASE("NULL addresses", addresses, NULL, INVALID_ARGUMENT);
     CASE("NULL address entry", addresses, null_addr, INVALID_ARGUMENT);
-    CASE("NULL user data", data, NULL, INVALID_ARGUMENT);
+    struct issue_args empty_data = valid;
+    empty_data.data = NULL;
+    empty_data.data_len = 0;
+    run("NULL user data with length 0", empty_data, ZLINK_UDP_ISSUE_OK);
+    CASE("NULL user data with nonzero length", data, NULL, INVALID_ARGUMENT);
     CASE("NULL key", key, NULL, INVALID_ARGUMENT);
     CASE("NULL output", out, NULL, INVALID_ARGUMENT);
     CASE("NULL output length", len, NULL, INVALID_ARGUMENT);
@@ -144,15 +136,16 @@ int main(void)
     CASE("key length 31", key_len, 31, KEY_LENGTH);
     CASE("key length 33", key_len, 33, KEY_LENGTH);
     CASE("user data length 257", data_len, 257, USER_DATA_TOO_LARGE);
-    CASE("lifetime 0", lifetime, 0, INVALID_ARGUMENT);
+    CASE("lifetime 0", lifetime, 0, OK);
     CASE("lifetime 1", lifetime, 1, OK);
-    CASE("lifetime exceeds netcode signed range", lifetime, UINT32_MAX, INTERNAL);
+    CASE("lifetime 3600", lifetime, 3600, OK);
+    CASE("lifetime 3601", lifetime, 3601, INVALID_ARGUMENT);
+    CASE("lifetime UINT32_MAX", lifetime, UINT32_MAX, INVALID_ARGUMENT);
     CASE("capacity 2047", capacity, 2047, BUFFER_TOO_SMALL);
     CASE("capacity 0", capacity, 0, BUFFER_TOO_SMALL);
-#ifdef ZLINK_UDP_TEST_WRAP_NETCODE
-    fail_generation = 1;
-    CASE("netcode failure after copying the key", capacity, sizeof token - 1, INTERNAL);
-#endif
+    zlink_udp_issuer_test_fail_after_key_copy(1);
+    CASE("injected failure after copying the key", capacity, sizeof token - 1, INTERNAL);
+    zlink_udp_issuer_test_fail_after_key_copy(0);
 #undef CASE
-    return EXIT_SUCCESS;
+    return key_erasure_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
