@@ -8158,88 +8158,6 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task CommittedSourceLeaveClaimsUserSpotMembershipOnceBeforeActorRetirement()
-    {
-        var services = new ServiceCollection().BuildServiceProvider();
-        var registration = new ZLinkFrameworkRegistration();
-        var runtime = new ZLinkFrameworkRuntime(
-            services,
-            new ThrowingBackendAdapterFactory(),
-            registration,
-            new ZLinkHandlerRegistry([]),
-            new ZLinkHandlerDispatcher(
-                services.GetRequiredService<IServiceScopeFactory>(),
-                registration
-            )
-        );
-        var activation = new ZLinkUserSpotActivation(
-            runtime,
-            services.CreateAsyncScope(),
-            new CapturingSpot(),
-            "retired-source-membership",
-            RoutingId.From("source-node"),
-            "source-node",
-            "channel",
-            TimeSpan.FromSeconds(1),
-            ZLinkUserSpotExecutionMode.PerActor
-        );
-        var spot = new SourceLeaveProbeSpot(activation);
-        activation.AttachSpot(spot);
-        await activation.BindDescriptorsAsync(CancellationToken.None);
-        var sourceRef = new ZLinkBackendActorRef(
-            RoutingId.From("source-node"),
-            "retired-source-actor",
-            1
-        );
-        var actor = RegisterProbeActor(runtime, sourceRef);
-        var actorState = runtime.GetOrCreateActorState(sourceRef.ActorId);
-        activation.StageRelocatedPerActorMember(actor, actorState);
-        activation.PublishRelocatedPerActorMember(actor, actorState);
-
-        await activation.TryNotifyActorLeftAfterCommittedMembershipAsync(
-            actor,
-            CancellationToken.None
-        );
-        await activation.TryNotifyActorLeftAfterCommittedMembershipAsync(
-            actor,
-            CancellationToken.None
-        );
-
-        Assert.Equal(0, activation.JoinedActorCount);
-        Assert.Equal(1, spot.LeaveCount);
-        Assert.Same(activation, actorState.LiveActivation);
-
-        var targetRef = new ZLinkBackendActorRef(
-            RoutingId.From("target-node"),
-            sourceRef.ActorId,
-            sourceRef.Generation
-        );
-        actorState.BindNativeActorRef(targetRef);
-        actorState.Handoff.BeginCapture();
-        _ = actorState.Handoff.CutoverCaptureToMessageFollow(
-            0,
-            sourceRef,
-            targetRef,
-            "entry",
-            sourceNodeGeneration: 1,
-            targetNodeGeneration: 2,
-            sourceAuthorityOwnerGeneration: 1,
-            targetAuthorityOwnerGeneration: 2,
-            sourceOwnerLeaseGeneration: 1,
-            targetOwnerLeaseGeneration: 2,
-            TimeSpan.FromSeconds(1)
-        );
-
-        actorState.RetireMigratedActorInstance(sourceRef);
-
-        Assert.Null(actorState.Actor);
-        Assert.Null(actorState.LiveActivation);
-        Assert.Equal(0, activation.JoinedActorCount);
-        Assert.Equal(1, spot.LeaveCount);
-        await activation.DisposeAsync();
-    }
-
-    [Fact]
     public async Task PerActor_source_closing_waits_for_message_follow_and_last_member()
     {
         var services = new ServiceCollection().BuildServiceProvider();
@@ -15079,6 +14997,8 @@ public sealed partial class EntrySpotActorDispatchTests
         public IZLinkSpotContext Context { get; } = context;
 
         internal int LeaveCount { get; private set; }
+        internal TaskCompletionSource FirstLeave { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,
@@ -15094,6 +15014,7 @@ public sealed partial class EntrySpotActorDispatchTests
         public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken)
         {
             LeaveCount++;
+            FirstLeave.TrySetResult();
             return ValueTask.CompletedTask;
         }
     }

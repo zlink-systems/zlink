@@ -9,7 +9,9 @@ internal sealed class ZLinkActorSessionRegistry(
     IServiceProvider? services = null,
     Action<string>? handoffDiagnostic = null,
     TimeSpan? sessionBindingTombstoneRetention = null,
-    ZLinkStateLane? lane = null
+    ZLinkStateLane? lane = null,
+    TimeProvider? timeProvider = null,
+    TimeSpan? sourceMembershipRetention = null
 )
 {
     private readonly ZLinkStateLane _lane = lane ?? new();
@@ -27,7 +29,8 @@ internal sealed class ZLinkActorSessionRegistry(
         ulong TargetNodeGeneration,
         IZLinkActor Actor,
         ZLinkSpotActivation? UserSpot,
-        ZLinkEntrySpotActivation? EntrySpot
+        ZLinkEntrySpotActivation? EntrySpot,
+        TimeSpan JoinDeadline = default
     )
     {
         internal SourceMembershipKey Key =>
@@ -43,7 +46,8 @@ internal sealed class ZLinkActorSessionRegistry(
 
     private readonly record struct SourceMembershipEntry(
         SourceMembershipNotice Notice,
-        SourceMembershipPhase Phase
+        SourceMembershipPhase Phase,
+        ITimer? Expiration = null
     );
 
     private enum SourceMembershipPhase
@@ -61,6 +65,7 @@ internal sealed class ZLinkActorSessionRegistry(
         await _lane
             .RunAsync(() =>
             {
+                RemoveSourceMembershipNotice(key);
                 _sourceMembershipNotices[key] = new(
                     notice,
                     SourceMembershipPhase.AwaitingSettlement
@@ -76,7 +81,7 @@ internal sealed class ZLinkActorSessionRegistry(
                     && registered.TryGetTarget(out var expected)
                     && ReferenceEquals(current.Notice, expected)
                 )
-                    _sourceMembershipNotices.Remove(key);
+                    RemoveSourceMembershipNotice(key);
             });
     }
 
@@ -131,12 +136,58 @@ internal sealed class ZLinkActorSessionRegistry(
             return (false, null);
         if (entry.Phase == SourceMembershipPhase.AwaitingSettlement)
         {
-            _sourceMembershipNotices[key] = entry with { Phase = observed };
+            ITimer? expiration = null;
+            if (
+                observed == SourceMembershipPhase.Committed
+                && sourceMembershipRetention is { } retention
+            )
+            {
+                var clock = timeProvider ?? TimeProvider.System;
+                var joinRemaining = entry.Notice.JoinDeadline - clock.GetElapsedTime(0);
+                expiration = clock.CreateTimer(
+                    _ => ExpireSourceMembershipNotice(key, entry.Notice),
+                    null,
+                    retention >= joinRemaining ? retention : joinRemaining,
+                    Timeout.InfiniteTimeSpan
+                );
+            }
+            _sourceMembershipNotices[key] = entry with
+            {
+                Phase = observed,
+                Expiration = expiration,
+            };
             return (true, null);
         }
 
-        _sourceMembershipNotices.Remove(key);
+        RemoveSourceMembershipNotice(key);
         return (true, entry.Notice);
+    }
+
+    internal ValueTask<int> CountSourceMembershipNoticesAsync() =>
+        _lane.RunAsync(() => _sourceMembershipNotices.Count);
+
+    private void ExpireSourceMembershipNotice(
+        SourceMembershipKey key,
+        SourceMembershipNotice expected
+    ) =>
+        _lane.TryPost(() =>
+        {
+            if (
+                _sourceMembershipNotices.TryGetValue(key, out var entry)
+                && ReferenceEquals(entry.Notice, expected)
+            )
+            {
+                RemoveSourceMembershipNotice(key);
+                handoffDiagnostic?.Invoke(
+                    $"source_leave_expired actor={key.Actor.ActorId.Value} sender={key.Sender} generation={key.Generation}"
+                );
+            }
+        });
+
+    private void RemoveSourceMembershipNotice(SourceMembershipKey key)
+    {
+        if (_sourceMembershipNotices.Remove(key, out var entry))
+            entry.Expiration?.Dispose();
     }
 
     internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
@@ -144,7 +195,7 @@ internal sealed class ZLinkActorSessionRegistry(
         {
             foreach (var key in _sourceMembershipNotices.Keys)
                 if (key.Sender == sender && key.Generation == senderGeneration)
-                    _sourceMembershipNotices.Remove(key);
+                    RemoveSourceMembershipNotice(key);
         });
 
     public ZLinkActorRuntimeState GetOrCreate(ZLinkActorId actorId) =>
@@ -227,6 +278,8 @@ internal sealed class ZLinkActorSessionRegistry(
                 foreach (var state in snapshot)
                     state.FenceRuntimeGeneration(ZLinkObjectExecutionStatus.Stopped);
                 _states.Clear();
+                foreach (var entry in _sourceMembershipNotices.Values)
+                    entry.Expiration?.Dispose();
                 _sourceMembershipNotices.Clear();
                 return snapshot;
             })

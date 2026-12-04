@@ -389,7 +389,8 @@ internal sealed partial class ZLinkEntrySpotActivation
                         .InvokeAsync(
                             activation.EntrySpot.OnClosingAsync,
                             ZLinkSpotCloseReason.HostShutdown,
-                            deadline
+                            deadline,
+                            activation._runtime.Registration.TimeProvider
                         )
                         .ConfigureAwait(false);
                 },

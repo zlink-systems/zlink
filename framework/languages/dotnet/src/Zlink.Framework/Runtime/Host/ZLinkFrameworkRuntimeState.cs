@@ -194,7 +194,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() =>
-        DisposeAsync(DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline);
+        DisposeAsync(
+            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+        );
 
     internal ValueTask DisposeAsync(DateTimeOffset deadline) =>
         BeginDispose(CancellationToken.None, deadline, deadline);
@@ -206,7 +208,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         BeginDispose(
             cancellationToken,
             listenerCloseDeadline,
-            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
         );
 
     private ValueTask BeginDispose(

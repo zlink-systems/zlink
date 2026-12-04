@@ -504,7 +504,10 @@ internal sealed class ZLinkSpotNodeCatalog(
     }
 
     public ValueTask DisposeAsync() =>
-        DisposeAsync(DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline);
+        DisposeAsync(
+            frameworkRegistration.TimeProvider.GetUtcNow()
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+        );
 
     internal ValueTask DisposeAsync(DateTimeOffset deadline)
     {
@@ -1911,7 +1914,9 @@ internal sealed class ZLinkSpotNodeCatalog(
                 closed = await activation
                     .TryCloseIfNoActorsAsync(
                         reason,
-                        deadline ?? DateTimeOffset.UtcNow + activation.DefaultRequestTimeout,
+                        deadline
+                            ?? frameworkRegistration.TimeProvider.GetUtcNow()
+                                + activation.DefaultRequestTimeout,
                         requireNoActors,
                         CancellationToken.None
                     )
@@ -2047,7 +2052,9 @@ internal sealed class ZLinkSpotNodeCatalog(
             await activation.AwaitStartedCloseCallsAsync(cancellationToken).ConfigureAwait(false);
             await activation
                 .InvokeExplicitClosingAsync(
-                    deadline ?? DateTimeOffset.UtcNow + activation.DefaultRequestTimeout
+                    deadline
+                        ?? frameworkRegistration.TimeProvider.GetUtcNow()
+                            + activation.DefaultRequestTimeout
                 )
                 .ConfigureAwait(false);
             var releaseFailure = await turn.YieldFrameworkCallAsync(

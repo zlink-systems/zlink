@@ -115,4 +115,116 @@ public sealed class RemoteActorSourceLeaveTests(ITestOutputHelper output)
         Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, failure.Result);
         output.WriteLine($"Source-leave acceptance failed once: {failure.Result}.");
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingSourceLeaveDoesNotRetainCommittedJoin(bool lifecycleFails)
+    {
+        var sourceClock = new SourceLeaveRetentionClock();
+        using var canceledSubmission = new CancellationTokenSource();
+        canceledSubmission.Cancel();
+        var lifecycleFailure = new InvalidOperationException("Target OnJoinedActor failed.");
+        var trace = new RelocationBehaviorTrace
+        {
+            ExpectedJoinAccepted = lifecycleFails ? null : true,
+        };
+        if (lifecycleFails)
+            trace.OnTargetJoined = _ => ValueTask.FromException(lifecycleFailure);
+        trace.ReleaseJoinHandler.SetResult();
+        trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            timeProvider: sourceClock
+        );
+        sourceClock.Retention =
+            source.Runtime.Registration.Locations.Options.MessageFollowDuration
+            + source.Runtime.Registration.DefaultRequestTimeout;
+        var actorId = $"missing-source-leave-{Guid.NewGuid():N}";
+        Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(7))
+                .Async()
+        );
+
+        var probe = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true)
+        {
+            BeforeSourceLeaveSubmission = _ => Task.FromCanceled(canceledSubmission.Token),
+        };
+        probe.ReleaseTargetReadySend.SetResult();
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: true,
+            canonicalTransportProbe: probe
+        );
+        var failures = new AuditRuntimeFailureReporter();
+        target.Runtime.ErrorSink.UnhandledCallbackException += failures.ReportHandlerException;
+        var spot = await target
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(
+                $"missing-source-leave-spot-{Guid.NewGuid():N}",
+                RelocationBehaviorHost.SpotType
+            )
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
+            .Async<BehaviorAck>();
+        using var testDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.Null(await probe.TargetCutoverFailure.Task.WaitAsync(testDeadline.Token));
+        await probe.TargetCutoverCompleted.Task.WaitAsync(testDeadline.Token);
+        Assert.Equal(1, trace.TargetLifecycleAttemptCount);
+        if (!lifecycleFails)
+        {
+            await trace.WaitAsync("publicJoinCompleted");
+            var completion = Assert.Single(trace.JoinCompletions);
+            Assert.Equal("target", completion.Node);
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
+            var failure = Assert.IsAssignableFrom<OperationCanceledException>(
+                Assert.Single(failures.Failures)
+            );
+            Assert.Equal(canceledSubmission.Token, failure.CancellationToken);
+        }
+        Assert.False(probe.SourceLeaveSubmitted.Task.IsCompleted);
+        Assert.DoesNotContain("sourceMembershipLeaveStarted", trace.Events);
+
+        var registry = source.Runtime._actorSessionManager._actorSessions;
+        using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
+        while (!sourceClock.ControlledTimers.HasTimerDueIn(sourceClock.Retention))
+            await poll.WaitForNextTickAsync(testDeadline.Token);
+        Assert.Equal(1, await registry.CountSourceMembershipNoticesAsync());
+
+        sourceClock.ControlledTimers.Advance(sourceClock.Retention);
+        Assert.Equal(0, await registry.CountSourceMembershipNoticesAsync());
+    }
+
+    private sealed class SourceLeaveRetentionClock : TimeProvider
+    {
+        internal ControllableTimeProvider ControlledTimers { get; } = new();
+        internal TimeSpan Retention { get; set; }
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        ) =>
+            dueTime == Retention && period == Timeout.InfiniteTimeSpan
+                ? ControlledTimers.CreateTimer(callback, state, dueTime, period)
+                : TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+    }
 }

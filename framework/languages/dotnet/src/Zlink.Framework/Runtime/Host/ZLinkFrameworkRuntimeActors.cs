@@ -966,11 +966,33 @@ internal sealed partial class ZLinkFrameworkRuntime
                 .ConfigureAwait(false);
             return false;
         }
+        await SubmitCanonicalSourceMembershipLeaveAsync(
+                actorRef.NodeRid,
+                request,
+                previousMembership,
+                committedAuthorityOwnerGeneration,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        await _actorHandoffAdmissions
+            .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    internal async ValueTask SubmitCanonicalSourceMembershipLeaveAsync(
+        RoutingId targetNodeRid,
+        ZLinkRemoteActorJoinRequest request,
+        ServiceWireCodec.SpotMembership? previousMembership,
+        ulong committedAuthorityOwnerGeneration,
+        CancellationToken cancellationToken
+    )
+    {
         try
         {
             if (
                 previousMembership is not { } membership
-                || GetSpotNodeRuntime(actorRef.NodeRid).Node
+                || GetSpotNodeRuntime(targetNodeRid).Node
                     is not IZLinkBackendCanonicalRelocation transport
             )
                 throw new InvalidOperationException(
@@ -996,10 +1018,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                 failure
             );
         }
-        await _actorHandoffAdmissions
-            .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
-            .ConfigureAwait(false);
-        return true;
     }
 
     internal void SubmitSourceMembershipLeave(

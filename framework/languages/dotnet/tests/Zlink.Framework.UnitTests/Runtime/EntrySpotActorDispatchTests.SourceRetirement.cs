@@ -35,9 +35,15 @@ public sealed partial class EntrySpotActorDispatchTests
         ulong currentGeneration = 2
     ) => new(0, notice.ActorRef, notice.PreviousMembership, new(currentGeneration));
 
-    private static ZLinkFrameworkRuntime CreateSourceNoticeRuntime(IServiceProvider services)
+    private static ZLinkFrameworkRuntime CreateSourceNoticeRuntime(
+        IServiceProvider services,
+        TimeProvider? timeProvider = null
+    )
     {
-        var registration = new ZLinkFrameworkRegistration();
+        var registration = new ZLinkFrameworkRegistration
+        {
+            TimeProvider = timeProvider ?? TimeProvider.System,
+        };
         return new ZLinkFrameworkRuntime(
             services,
             new CapturingBackendAdapterFactory(new CapturingSpotNode()),

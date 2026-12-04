@@ -3829,6 +3829,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 iteration + 1,
                 trace.Events.Count(value => value == "sourceMembershipLeaveStarted")
             );
+            Assert.Equal(
+                0,
+                await source.Runtime._actorSessionManager._actorSessions.CountSourceMembershipNoticesAsync()
+            );
         }
         Assert.Equal(iterations, trace.Events.Count(value => value == "publicJoinCompleted"));
     }

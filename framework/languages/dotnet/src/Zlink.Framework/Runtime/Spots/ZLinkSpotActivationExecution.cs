@@ -1264,7 +1264,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         await CloseAsync(
                 ZLinkSpotCloseReason.ExplicitClose,
-                DateTimeOffset.UtcNow + DefaultRequestTimeout,
+                RuntimeTimeProvider.GetUtcNow() + DefaultRequestTimeout,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1291,35 +1291,47 @@ internal abstract partial class ZLinkSpotActivation
             .ConfigureAwait(false);
     }
 
-    private enum ClosingState
-    {
-        Pending,
-        Invoked,
-        PerActorRelocationCompleted,
-    }
+    private static readonly Task<bool> ClosingWithoutPerActorOutcome = Task.FromResult(false);
 
-    private bool TryBeginClosing() =>
+    private bool TryBeginClosing(Task<bool>? outcome = null) =>
         Interlocked.CompareExchange(
-            ref _closingState,
-            (int)ClosingState.Invoked,
-            (int)ClosingState.Pending
-        ) == (int)ClosingState.Pending;
+            ref _closingOutcome,
+            outcome ?? ClosingWithoutPerActorOutcome,
+            null
+        )
+            is null;
 
-    private bool IsNormallyClosedPerActorRelocation =>
-        Volatile.Read(ref _finalization) is { IsCompletedSuccessfully: true }
-        && Volatile.Read(ref _closingState) == (int)ClosingState.PerActorRelocationCompleted;
+    private Task<bool>? PerActorRelocationClosingOutcome
+    {
+        get
+        {
+            var outcome = Volatile.Read(ref _closingOutcome);
+            return ReferenceEquals(outcome, ClosingWithoutPerActorOutcome) ? null : outcome;
+        }
+    }
 
     internal async ValueTask InvokeRelocationClosingAfterCommitAsync(
         DateTimeOffset deadline,
         bool perActorDrained = false
     )
     {
-        if (!TryBeginClosing())
+        var outcome = perActorDrained
+            ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
+            : null;
+        if (!TryBeginClosing(outcome?.Task))
             return;
-        await InvokeClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline)
-            .ConfigureAwait(false);
-        if (perActorDrained)
-            Volatile.Write(ref _closingState, (int)ClosingState.PerActorRelocationCompleted);
+
+        var succeeded = false;
+        try
+        {
+            await InvokeClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline)
+                .ConfigureAwait(false);
+            succeeded = true;
+        }
+        finally
+        {
+            outcome?.SetResult(succeeded);
+        }
     }
 
     internal async ValueTask InvokePerActorRelocationClosingAfterDrainAsync(

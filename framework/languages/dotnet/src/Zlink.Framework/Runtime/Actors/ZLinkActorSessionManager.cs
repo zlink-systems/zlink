@@ -15,7 +15,11 @@ internal sealed partial class ZLinkActorSessionManager(
     internal readonly ZLinkActorSessionRegistry _actorSessions = new(
         services,
         runtime.LogActorHandoff,
-        runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout
+        runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout,
+        timeProvider: runtime.Registration.TimeProvider,
+        // Leave may reach a PerActor shell after Message Follow and its closing callback.
+        sourceMembershipRetention: runtime.Registration.Locations.Options.MessageFollowDuration
+            + runtime.Registration.DefaultRequestTimeout
     );
 
     private ZLinkLocationLifecycle? LocationLifecycle { get; } = locationLifecycle;
@@ -335,7 +339,7 @@ internal sealed partial class ZLinkActorSessionManager(
             .ConfirmSourceMembershipCommitAsync(notice)
             .ConfigureAwait(false);
         if (ready is not null)
-            SubmitSourceMembershipCallback(ready);
+            await SubmitSourceMembershipCallbackAsync(ready).ConfigureAwait(false);
     }
 
     internal async Task SubmitSourceMembershipLeaveAsync(
@@ -350,10 +354,10 @@ internal sealed partial class ZLinkActorSessionManager(
                 .ReceiveSourceMembershipNoticeAsync(sender, senderGeneration, command)
                 .ConfigureAwait(false);
             if (ready is not null)
-                SubmitSourceMembershipCallback(ready);
+                await SubmitSourceMembershipCallbackAsync(ready).ConfigureAwait(false);
             else if (!matched)
                 runtime.LogActorHandoff(
-                    $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration}"
+                    $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration} reason=no_pending_match_or_already_received"
                 );
         }
         catch (Exception failure)
@@ -365,14 +369,14 @@ internal sealed partial class ZLinkActorSessionManager(
         }
     }
 
-    private void SubmitSourceMembershipCallback(
+    private async ValueTask SubmitSourceMembershipCallbackAsync(
         ZLinkActorSessionRegistry.SourceMembershipNotice notice
     )
     {
         try
         {
             if (notice.UserSpot is { } spot)
-                spot.SubmitMigratedActorLeft(notice.Actor);
+                await spot.SubmitMigratedActorLeftAsync(notice.Actor).ConfigureAwait(false);
             else if (notice.EntrySpot is { } entry)
                 entry.SubmitMigratedActorLeft(notice.Actor);
             else

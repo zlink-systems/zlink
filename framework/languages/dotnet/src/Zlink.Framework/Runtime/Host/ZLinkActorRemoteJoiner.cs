@@ -841,6 +841,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  token in the same locked call as the seal itself closes the
             //  window where a status read could observe the seal without the
             //  obligation counted, or an abort could race the attach.
+            var sourceUserSpot = actorState.LiveActivation;
             var leave = new ZLinkActorSessionRegistry.SourceMembershipNotice(
                 new(new(actorRef.ActorId), new(actorRef.Generation)),
                 new(
@@ -853,8 +854,11 @@ internal sealed class ZLinkActorRemoteJoiner(
                 targetNodeRid,
                 targetReservation.TargetNodeGeneration,
                 actor,
-                actorState.LiveActivation,
-                runtime.GetSpotNodeRuntime(actorRef.NodeRid).EntrySpotActivation
+                sourceUserSpot,
+                sourceUserSpot is null
+                    ? runtime.GetSpotNodeRuntime(actorRef.NodeRid).EntrySpotActivation
+                    : null,
+                deadline.Monotonic
             );
             var releaseMembershipNotice = await actorSessionManager
                 .RegisterSourceMembershipNoticeAsync(leave)

@@ -521,45 +521,12 @@ internal abstract partial class ZLinkSpotActivation
             );
     }
 
-    internal ValueTask TryNotifyActorLeftAfterCommittedMembershipAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
+    internal async ValueTask SubmitMigratedActorLeftAsync(IZLinkActor actor)
     {
-        ArgumentNullException.ThrowIfNull(actor);
+        var outcome = PerActorRelocationClosingOutcome;
         if (
-            ExecutionMode == ZLinkUserSpotExecutionMode.PerActor
-            && PerActorShellRelocationPlan is not null
-        )
-            return _serial.ExecuteActorAsync(
-                actor.Context.ActorId,
-                static (activation, state, ct) =>
-                    activation.TryNotifyActorLeftAfterCommittedMembershipCoreAsync(state, ct),
-                actor,
-                cancellationToken
-            );
-        return ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this)
-            ? TryNotifyActorLeftAfterCommittedMembershipCoreAsync(actor, cancellationToken)
-            : ExecuteSerializedAsync(
-                static (activation, state, ct) =>
-                    activation.TryNotifyActorLeftAfterCommittedMembershipCoreAsync(state, ct),
-                actor,
-                cancellationToken
-            );
-    }
-
-    internal void SubmitMigratedActorLeft(IZLinkActor actor)
-    {
-        if (IsNormallyClosedPerActorRelocation)
-        {
-            _runtime.LogActorHandoff(
-                $"source_leave_relocation_closed actor={actor.Context.ActorId} spot={SpotId}"
-            );
-            return;
-        }
-
-        if (
-            !_serial.QueueLifecycle(
+            outcome is null
+            && _serial.QueueLifecycle(
                 (activation, ct) =>
                     activation.CompleteActorLeftAfterCommittedMembershipCoreAsync(
                         actor,
@@ -568,13 +535,26 @@ internal abstract partial class ZLinkSpotActivation
                     )
             )
         )
-            ErrorSink.ReportRuntimeTaskException(
-                nameof(SubmitMigratedActorLeft),
-                new ZLinkFrameworkException(
-                    ZLinkAcceptedWorkAdmission.Closed.ErrorKind(),
-                    "The User Spot source leave notification queue closed before admission."
-                )
+            return;
+
+        // The committed shell's gate rejects lifecycle work before closing
+        // starts. Resolve a concurrent closing claim after that rejection.
+        outcome ??= PerActorRelocationClosingOutcome;
+        if (outcome is not null && await outcome.ConfigureAwait(false))
+        {
+            _runtime.LogActorHandoff(
+                $"source_leave_relocation_closed actor={actor.Context.ActorId} spot={SpotId}"
             );
+            return;
+        }
+
+        ErrorSink.ReportRuntimeTaskException(
+            nameof(SubmitMigratedActorLeftAsync),
+            new ZLinkFrameworkException(
+                ZLinkAcceptedWorkAdmission.Closed.ErrorKind(),
+                "The User Spot source leave notification queue closed before admission."
+            )
+        );
     }
 
     private async ValueTask CommitActorJoinCoreAsync(
@@ -893,28 +873,6 @@ internal abstract partial class ZLinkSpotActivation
         );
         SignalPerActorMembersDrainedIfNeeded();
         return ValueTask.CompletedTask;
-    }
-
-    private async ValueTask TryNotifyActorLeftAfterCommittedMembershipCoreAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!_actors.RemoveIfCurrent(actor))
-            return;
-        // Cross-node source leave races source retirement. Keep the source
-        // activation/context attached through the callback so a duplicate
-        // one-way delivery still resolves to this User Spot; the committed
-        // source cleanup clears both atomically when it retires the actor.
-        SignalPerActorMembersDrainedIfNeeded();
-        if (
-            _actorHandlers is not null
-            && _actorHandlers.TryResolveLeft(actor.GetType(), out var descriptor)
-            && descriptor is not null
-        )
-            await HandlerInvoker
-                .InvokeActorLifecycleAsync(descriptor, actor, cancellationToken)
-                .ConfigureAwait(false);
     }
 
     private async ValueTask CompleteActorLeftAfterCommittedMembershipCoreAsync(

@@ -45,7 +45,7 @@ internal abstract partial class ZLinkSpotActivation
     private bool _configurationOpen = true;
     private int _nativeDispatchAttached;
     private int _disposed;
-    private int _closingState;
+    private Task<bool>? _closingOutcome;
     private ZLinkSpotHandlerInvoker? _handlerInvoker;
     private Task? _finalization;
     private Task<AggregateException?> _localResourceRelease = Task.FromResult<AggregateException?>(
@@ -238,7 +238,9 @@ internal abstract partial class ZLinkSpotActivation
 
     public ZLinkCodecRegistryBuilder Codecs => _runtime.Registration.Codecs;
 
-    TimeProvider IZLinkCurrentSpotActivation.TimeProvider => _runtime.Registration.TimeProvider;
+    protected TimeProvider RuntimeTimeProvider => _runtime.Registration.TimeProvider;
+
+    TimeProvider IZLinkCurrentSpotActivation.TimeProvider => RuntimeTimeProvider;
 
     ZLinkMessageFlowTracer IZLinkCurrentSpotActivation.Flow => _runtime.Flow;
 
@@ -355,7 +357,13 @@ internal sealed class ZLinkUserSpotActivation
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline
-    ) => ZLinkSpotClosingInvocation.InvokeAsync(UserSpot.OnClosingAsync, reason, deadline);
+    ) =>
+        ZLinkSpotClosingInvocation.InvokeAsync(
+            UserSpot.OnClosingAsync,
+            reason,
+            deadline,
+            RuntimeTimeProvider
+        );
 
     public IZLinkSpotHandlerRegistry Handlers { get; }
 
@@ -447,7 +455,13 @@ internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkI
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline
-    ) => ZLinkSpotClosingInvocation.InvokeAsync(InstanceSpot.OnClosingAsync, reason, deadline);
+    ) =>
+        ZLinkSpotClosingInvocation.InvokeAsync(
+            InstanceSpot.OnClosingAsync,
+            reason,
+            deadline,
+            RuntimeTimeProvider
+        );
 
     internal ValueTask InitializeAsync(CancellationToken cancellationToken) =>
         InitializeInstanceCoreAsync(cancellationToken);
