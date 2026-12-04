@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/aggregate_inventory_golden_fixture.hpp"
 #include "../support/redis_location_options.hpp"
@@ -12,6 +13,11 @@ namespace
 {
 using namespace zlink::framework;
 using namespace zlink::framework::redis;
+
+std::string provider_key (const nlohmann::json &key)
+{
+    return "zlink:v11:" + key.get<std::string> ().substr (std::string_view ("golden:").size ());
+}
 
 class redis_aggregate_inventory_matrix_t : public testing::TestWithParam<const char *>
 {
@@ -49,8 +55,13 @@ TEST_P (redis_aggregate_inventory_matrix_t, shared_inventory)
     ASSERT_TRUE (base == "direct-join-1" || accepted != golden.at ("cases").end ());
     const auto &vector = base == "direct-join-1" ? golden.at ("directJoin") : *accepted;
     const auto fence = zlink::framework::test::aggregate_inventory_golden_fence (vector);
-    const auto participants =
-      zlink::framework::test::aggregate_inventory_golden_participants (vector);
+    auto participants = zlink::framework::test::aggregate_inventory_golden_participants (vector);
+    // The C++ repository represents stored [] as an empty mutation at its boundary.
+    for (auto &participant : participants) {
+        if (std::ranges::equal (participant.membership_mutation,
+                                runtime::aggregate_inventory::membership_bytes ({})))
+            participant.membership_mutation.clear ();
+    }
     const auto &root = vector.at ("root");
     const auto digest = root.at ("decoded").at ("digestSha256").get<std::string> ();
     redis_location_store_t store (*options);
@@ -61,10 +72,8 @@ TEST_P (redis_aggregate_inventory_matrix_t, shared_inventory)
         ASSERT_TRUE (
           repository.seal_relocation_inventory (fence, digest, participants).result ().value ());
         const auto assert_record = [&provider] (const nlohmann::json &record) {
-            const auto key = record.at ("key").get<std::string> ();
-            const auto provider_key =
-              "zlink:v11:" + key.substr (std::string_view ("golden:").size ());
-            const auto row = provider.read ({provider_key}).result ().value ();
+            const auto key = provider_key (record.at ("key"));
+            const auto row = provider.read ({key}).result ().value ();
             const auto *found = std::get_if<store_found_t> (&row);
             ASSERT_NE (found, nullptr) << key;
             EXPECT_EQ (zlink::framework::tests::from_hex (record.at ("jcsHex").get<std::string> ()),
@@ -80,12 +89,29 @@ TEST_P (redis_aggregate_inventory_matrix_t, shared_inventory)
     const auto expected_digest = negative && rejection->contains ("rootDigestSha256")
                                    ? rejection->at ("rootDigestSha256").get<std::string> ()
                                    : digest;
-    const auto restored =
-      repository.read_relocation_inventory (fence, expected_digest).result ().value ();
     if (negative) {
-        EXPECT_FALSE (restored);
+        runtime::provider_location_repository_t::inventory_rejection_t failure;
+        EXPECT_FALSE (repository.read_relocation_inventory (fence, expected_digest, failure)
+                        .result ()
+                        .value ());
+        using reason_t = decltype (failure.reason);
+        if (rejection->contains ("removeKeys")) {
+            EXPECT_EQ (failure.reason, reason_t::missing_record);
+            EXPECT_EQ (failure.key.value, provider_key (rejection->at ("removeKeys").at (0)));
+        } else if (name == "reordered-page-index") {
+            EXPECT_EQ (failure.reason, reason_t::page_order);
+        } else {
+            const auto reason = name == "reordered-leaf-entries" ? reason_t::entry_order
+                                : name == "damaged-participant"  ? reason_t::participant_checksum
+                                                                 : reason_t::page_checksum;
+            EXPECT_EQ (failure.reason, reason);
+            EXPECT_EQ (failure.key.value,
+                       provider_key (rejection->at ("replaceRecords").back ().at ("key")));
+        }
         return;
     }
+    const auto restored =
+      repository.read_relocation_inventory (fence, expected_digest).result ().value ();
     ASSERT_TRUE (restored);
     ASSERT_EQ (participants.size (), restored->size ());
     for (std::size_t index = 0; index < restored->size (); ++index) {
@@ -104,6 +130,8 @@ INSTANTIATE_TEST_SUITE_P (redis,
                           testing::Values ("small_3",
                                            "two_level_1025",
                                            "direct_join_1",
+                                           "byte_limited_256",
+                                           "no_membership_change_1",
                                            "missing_page",
                                            "missing_participant",
                                            "damaged_participant",
@@ -113,5 +141,4 @@ INSTANTIATE_TEST_SUITE_P (redis,
                           [] (const testing::TestParamInfo<const char *> &info) {
                               return std::string (info.param);
                           });
-
 }

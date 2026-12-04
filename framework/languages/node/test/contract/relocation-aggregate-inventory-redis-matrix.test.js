@@ -30,11 +30,7 @@ if (!matrixMode) {
   assert(['write', 'mutate', 'read'].includes(matrixMode));
   assert(process.env.ZLINK_REDIS_TEST_ENDPOINT);
   const golden = require(process.env.ZLINK_INVENTORY_MATRIX_GOLDEN);
-  const accepted = [
-    golden.cases.find(({ name }) => name === 'small-3'),
-    golden.cases.find(({ name }) => name === 'two-level-1025'),
-    golden.directJoin
-  ];
+  const accepted = [...golden.cases.filter(({ name }) => name !== 'empty-0'), golden.directJoin];
   const vectors = matrixMode === 'mutate' ? golden.rejected : [...accepted, ...golden.rejected];
   for (const vector of vectors) {
     test(`Redis inventory matrix: ${vector.name}`, async () => {
@@ -82,11 +78,13 @@ if (!matrixMode) {
           });
           assert.equal(reply.kind, 'applied');
         } else {
-          const read = inventory.read(fence, Buffer.from(vector.rootDigestSha256 ?? digest, 'hex'));
+          const expectedDigest = Buffer.from(vector.rootDigestSha256 ?? digest, 'hex');
           if (vector.base) {
-            await assert.rejects(read, rejectedInventoryErrors[vector.name]);
+            const error = rejectedInventoryErrors[vector.name];
+            assert(error instanceof RegExp, `Missing expected error for ${vector.name}`);
+            await assert.rejects(() => inventory.read(fence, expectedDigest), error);
           } else {
-            const restored = await read;
+            const restored = await inventory.read(fence, expectedDigest);
             assert.equal(restored.length, entries.length);
             for (const [
               index,

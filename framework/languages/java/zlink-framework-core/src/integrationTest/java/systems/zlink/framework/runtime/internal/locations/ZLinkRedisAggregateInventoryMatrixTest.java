@@ -33,6 +33,8 @@ final class ZLinkRedisAggregateInventoryMatrixTest {
                 "small-3",
                 "two-level-1025",
                 "direct-join-1",
+                "byte-limited-256",
+                "no-membership-change-1",
                 "missing-page",
                 "missing-participant",
                 "damaged-participant",
@@ -93,9 +95,12 @@ final class ZLinkRedisAggregateInventoryMatrixTest {
                                                         () -> false)
                                                 .toCompletableFuture()
                                                 .join());
-                assertInstanceOf(
-                        ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
-                        failure.getCause());
+                var dataLost =
+                        assertInstanceOf(
+                                ZLinkAggregateRelocationCoordinator.RelocationDataLostException
+                                        .class,
+                                failure.getCause());
+                assertEquals(expectedRejection(name, rejection), dataLost.getMessage());
             } else {
                 var actual =
                         store.load(fence, participants.size(), digest, () -> false)
@@ -113,6 +118,30 @@ final class ZLinkRedisAggregateInventoryMatrixTest {
                 }
             }
         }
+    }
+
+    private static String expectedRejection(String name, JsonNode rejection) {
+        return switch (name) {
+            case "missing-page", "missing-participant" ->
+                    "aggregate inventory value is missing: "
+                            + ZLinkLocationGolden.providerKey(
+                                            rejection.get("removeKeys").get(0).asText())
+                                    .value();
+            case "damaged-participant" ->
+                    "aggregate participant checksum is invalid: " + replacementKey(rejection);
+            case "damaged-page" ->
+                    "aggregate inventory page checksum is invalid: " + replacementKey(rejection);
+            case "reordered-leaf-entries" ->
+                    "aggregate inventory entries are invalid or out of order";
+            case "reordered-page-index" -> "aggregate inventory pages are out of order";
+            default -> throw new AssertionError("Missing expected error for " + name);
+        };
+    }
+
+    private static String replacementKey(JsonNode rejection) {
+        return ZLinkLocationGolden.providerKey(
+                        rejection.get("replaceRecords").get(0).get("key").asText())
+                .value();
     }
 
     private static JsonNode named(JsonNode cases, String name) {

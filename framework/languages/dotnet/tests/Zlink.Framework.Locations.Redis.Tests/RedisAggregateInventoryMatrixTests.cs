@@ -13,6 +13,8 @@ public sealed class RedisAggregateInventoryMatrixTests
     [InlineData("small-3")]
     [InlineData("two-level-1025")]
     [InlineData("direct-join-1")]
+    [InlineData("byte-limited-256")]
+    [InlineData("no-membership-change-1")]
     [InlineData("missing-page")]
     [InlineData("missing-participant")]
     [InlineData("damaged-participant")]
@@ -43,7 +45,10 @@ public sealed class RedisAggregateInventoryMatrixTests
                 .EnumerateArray()
                 .Single(item => item.GetProperty("name").GetString() == baseName);
         var fence = direct
-            ? new ZLinkAggregateFence(vector.GetProperty("relocationId").GetGuid(), 1)
+            ? new ZLinkAggregateFence(
+                vector.GetProperty("relocationId").GetGuid(),
+                ulong.Parse(vector.GetProperty("aggregateGeneration").GetString()!)
+            )
             : AggregateFence(vector.GetProperty("aggregate").GetProperty("decoded"));
         var root = vector.GetProperty("root");
         var digest = root.GetProperty("decoded").GetProperty("digestSha256").GetString()!;
@@ -86,7 +91,7 @@ public sealed class RedisAggregateInventoryMatrixTests
             );
             foreach (var record in vector.GetProperty("pages").EnumerateArray().Prepend(root))
             {
-                var key = Prefix + record.GetProperty("key").GetString()!["golden:".Length..];
+                var key = ProviderKey(record.GetProperty("key"));
                 var found = Assert.IsType<ZLinkStoreReadResult.Found>(
                     await store.ReadAsync(new ZLinkStoreKey(key))
                 );
@@ -100,8 +105,20 @@ public sealed class RedisAggregateInventoryMatrixTests
             var expected = rejected.TryGetProperty("rootDigestSha256", out var replacement)
                 ? replacement.GetString()!
                 : digest;
-            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
                 ZLinkAggregateInventory.ReadAsync(store, Prefix, fence, expected, default).AsTask()
+            );
+            // Order mutations replace the root digest and the page that violates the order.
+            var key = rejected.TryGetProperty("removeKeys", out var removed)
+                ? removed.EnumerateArray().Single()
+                : rejected
+                    .GetProperty("replaceRecords")
+                    .EnumerateArray()
+                    .Select(record => record.GetProperty("key"))
+                    .Single(key => key.GetString() != root.GetProperty("key").GetString());
+            Assert.Equal(
+                $"Aggregate inventory record '{ProviderKey(key)}' is missing or invalid.",
+                failure.Message
             );
             return;
         }
@@ -123,6 +140,9 @@ public sealed class RedisAggregateInventoryMatrixTests
             aggregate.GetProperty("aggregateId").GetGuid(),
             ulong.Parse(aggregate.GetProperty("aggregateGeneration").GetString()!)
         );
+
+    private static string ProviderKey(JsonElement key) =>
+        Prefix + key.GetString()!["golden:".Length..];
 
     private static byte[] Hex(JsonElement element, string field) =>
         Convert.FromHexString(element.GetProperty(field).GetString()!);
