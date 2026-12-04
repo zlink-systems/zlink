@@ -34,7 +34,8 @@ def _send_router_stop_token(router, dest_routing_id):
     single payload frame addressed to the peer.
     """
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             router.send(dest_routing_id).message(STOP_TOKEN).submit_sync()
             return
@@ -44,8 +45,9 @@ def _send_router_stop_token(router, dest_routing_id):
                 zlink.SubmitResult.NOT_CONNECTED,
             ):
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("router-router stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("router-router stop token retry exhausted")
 
 
 def main(argv=None):
@@ -74,6 +76,8 @@ def main(argv=None):
                 server.set_routing_id(b"SERVER")
                 client.set_routing_id(b"CLIENT")
                 client.router_options.connect_routing_id = b"SERVER"
+                client.router_options.mandatory = True
+                server.router_options.mandatory = True
                 endpoint = resolve_single_endpoint(args.transport, "router-router")
                 apply_single_socket_options(server, client)
                 configure_single_tls_server(server, args.transport)
@@ -88,8 +92,7 @@ def main(argv=None):
                     )
 
                 # C perf_router_router.cpp wait_for_router_router_ready:
-                # one-shot routed probe (addressed to the peer routing id)
-                # before phase=active.
+                # one-shot routed probe before phase=active.
                 if not single_routing_probe(
                     client,
                     server,
