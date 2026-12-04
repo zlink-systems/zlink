@@ -661,9 +661,16 @@ public sealed partial class LocationRuntimeTests
         ZLinkUserSpotExecutionMode mode,
         int target,
         bool discard,
-        int boundary
+        int boundary,
+        bool forceRecoveryPublication = false
     )
     {
+        using var flow = Environment.GetEnvironmentVariable("ZLINK_RELOCATION_TEST_FLOW_PATH")
+            is { } path
+            ? new TestHostMessageFlowListener(
+                $"{path}.recovery-boundary-{mode}-{target}-{discard}-{boundary}-{forceRecoveryPublication}"
+            )
+            : null;
         var time = new ControllableTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var flaky = new OutageLeaseStore(store);
@@ -676,6 +683,8 @@ public sealed partial class LocationRuntimeTests
             builder.UseTestLocationStore();
             builder.AddRelocationStore(new InMemoryRelocationStore());
             builder.UseTestTimeProvider(time);
+            if (flow is not null)
+                builder.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options = builder.ConfigureLocations();
             options.StoreOutageRetention = true;
             var server = builder
@@ -710,6 +719,7 @@ public sealed partial class LocationRuntimeTests
                 : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renewal = new OwnerLeaseRenewalProbe(locations);
+        RecoveryPublicationOrder? publicationOrder = null;
         try
         {
             await servicesProvider
@@ -802,6 +812,8 @@ public sealed partial class LocationRuntimeTests
                         Interlocked.Increment(ref calls);
                         return ValueTask.CompletedTask;
                     });
+            if (forceRecoveryPublication)
+                publicationOrder = new RecoveryPublicationOrder(locations, time, actor);
             if (boundary != 1)
                 BeginRecovery();
             await flaky.RecoveryCasHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -843,6 +855,11 @@ public sealed partial class LocationRuntimeTests
                 Assert.Equal(0, calls);
             }
             flaky.ReleaseRecoveryDescriptor.TrySetResult();
+            if (publicationOrder is not null)
+            {
+                await pending.WaitAsync(TimeSpan.FromSeconds(5));
+                publicationOrder.Release();
+            }
             if (discard)
                 OwnerLeaseRenewalProbe.MakeHeartbeatDue(time, options);
             await renewal.RenewedAsync();
@@ -869,6 +886,7 @@ public sealed partial class LocationRuntimeTests
         }
         finally
         {
+            publicationOrder?.Release();
             release.TrySetResult();
             flaky.ReleaseRecoveryCas.TrySetResult();
             flaky.ReleaseRecoveryDescriptor.TrySetResult();
