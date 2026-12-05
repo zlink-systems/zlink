@@ -87,15 +87,17 @@ internal sealed partial class ZLinkLocationRuntime
     private bool IsBeforeRecoveryDeadline(
         ZLinkStoreOutageEpisode episode,
         TimeSpan allowance = default
-    ) =>
-        GetHealthSnapshot().StoreOutage is { Discarded: false } current
-        && current.ObservedAt == episode.ObservedAt
-        && (
-            allowance == TimeSpan.Zero
-                ? _time.GetElapsedTime(episode.LeaseOperationStartedAt) < episode.Lifetime
-                : _time.GetElapsedTime(episode.LeaseOperationStartedAt) + allowance
-                    <= episode.Lifetime
-        );
+    )
+    {
+        if (
+            GetHealthSnapshot().StoreOutage is not { Discarded: false } current
+            || current.ObservedAt != episode.ObservedAt
+        )
+            return false;
+
+        var remaining = episode.RemainingTime(_time);
+        return allowance == TimeSpan.Zero ? remaining > TimeSpan.Zero : remaining >= allowance;
+    }
 
     private void FinishRecoveryOnLane()
     {
