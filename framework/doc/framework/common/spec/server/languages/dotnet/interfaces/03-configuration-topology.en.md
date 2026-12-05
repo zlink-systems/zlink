@@ -273,6 +273,7 @@ public interface IZLinkStreamNodeBuilder
  string? AdmissionQueueMeshName { get; set; }
  TimeSpan AuthenticationRetryDelay { get; set; }
  IZLinkStreamSocketConfig ConfigureSocket();
+ ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; }
  IZLinkStreamNodeBuilder EnableActorDispatch();
  IZLinkStreamNodeBuilder SetTlsServer(
  string certificatePath,
@@ -280,6 +281,16 @@ public interface IZLinkStreamNodeBuilder
  bool requireClientCertificate = false);
  IZLinkStreamNodeBuilder AddSession<TSession>()
  where TSession : class, IZLinkSession;
+}
+
+public sealed record ZLinkConnectTokenVerificationOptions(
+ bool Enabled = false,
+ byte[]? Key = null,
+ byte[]? PreviousKey = null,
+ ulong? ProtocolId = null,
+ string? SpotAddress = null)
+{
+ public override string ToString() => nameof(ZLinkConnectTokenVerificationOptions);
 }
 
 public interface IZLinkStreamCompressionBuilder
@@ -297,6 +308,10 @@ public interface IZLinkMetadataPolicyBuilder
 }
 
 ```
+
+`ConnectTokenVerification` is disabled by default. Enabling it requires a 32-byte key. `PreviousKey` is optional and must be 32 bytes
+when specified. A protocol ID, a normalized Spot address, and the authentication packet name are also required. An invalid value is a
+configuration error at startup.
 
 The defaults, validation, and idle closing rule of the heartbeat interval, heartbeat timeout, and idle timeout are owned by [STREAM session §7](../../../04-session/01-stream-session.en.md#7-error-boundary).
 

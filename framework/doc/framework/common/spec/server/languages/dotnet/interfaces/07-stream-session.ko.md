@@ -58,7 +58,8 @@ public readonly record struct ZLinkConnectTokenClaims(
  ReadOnlyMemory<byte> ApplicationData);
 ```
 
-`TryVerify`는 인증 dispatch에서 토큰을 검증하고 성공하면 claims를 돌려줍니다. `ConnectTokens`는
+`TryVerify`는 인증 dispatch에서 토큰을 검증하고 성공하면 claims를 돌려줍니다. 등록에서 검증을 켜지
+않았거나, 인증 dispatch 밖에서 부르거나, 연결이 이미 닫혔으면 항상 `false`입니다. `ConnectTokens`는
 default interface 구현에서 비활성 검증기를 반환합니다. 검증을 설정하지 않은 기존 구현체의
 `TryVerify`는 항상 `false`를 돌려주므로 호환성이 유지됩니다. 검증 결과 5종은 응답에 나타나지
 않고 로그와 지표로만 남습니다. 확정과 해제는 Framework가 수행합니다.

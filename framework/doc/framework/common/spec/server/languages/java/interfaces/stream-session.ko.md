@@ -74,6 +74,10 @@ public interface systems.zlink.framework.streams.ZLinkSessionClient {
  public abstract systems.zlink.framework.streams.ZLinkSessionSendCall send(java.lang.Object);
  public abstract systems.zlink.framework.streams.ZLinkSessionReplyCall reply(java.lang.Object);
 }
+public record systems.zlink.framework.streams.ZLinkConnectTokenClaims(long clientId, java.lang.String spotAddress, java.time.Instant issuedAt, byte[] applicationData);
+public interface systems.zlink.framework.streams.ZLinkConnectTokens {
+ public abstract java.util.Optional<systems.zlink.framework.streams.ZLinkConnectTokenClaims> tryVerify(byte[], long);
+}
 public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.lang.String sessionId();
  public abstract java.util.Optional<systems.zlink.contracts.core.RoutingId> routingId();
@@ -81,6 +85,7 @@ public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.util.Optional<java.lang.String> remoteAddr();
  public abstract systems.zlink.framework.streams.ZLinkSessionClient client();
  public abstract systems.zlink.framework.streams.ZLinkSessionActors actors();
+ public default systems.zlink.framework.streams.ZLinkConnectTokens connectTokens();
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> close();
 }
 public interface systems.zlink.framework.streams.ZLinkSessionPacketDispatcher<TSessionContext extends systems.zlink.framework.streams.ZLinkSessionContext> {
@@ -152,6 +157,13 @@ capability가 없으므로 admission만 반환한다. Handshake failure는 sessi
 
 Send·reply call의 대기 종료는 [Submit과 completion §7](../../../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)을, 반환한 stage의 `cancel(false)`는
 [Cancellation과 shutdown §1](../../../01-execution/03-cancellation-and-shutdown.ko.md#1-협력적-cancellation)을 따른다.
+
+`ZLinkSessionContext.connectTokens()`와 `ZLinkConnectTokens.tryVerify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
+같은 계약의 Java 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+Java 관례에 맞춘 차이만 정한다. 성공하면 claims를 담은 `Optional`을, 실패하면 `Optional.empty()`를 돌려준다.
+`connectTokens()`는 default 구현이 항상 `Optional.empty()`를 돌려주는 검증기를 반환하므로 기존 `ZLinkSessionContext` 구현체는
+깨지지 않는다. `clientId`와 `protocolId`는 uint64 전체 비트를 `long`에 그대로 담는다(부호 없는 값으로 해석한다).
+`byte[]` 키와 응용 데이터는 호출 경계에서 복사한다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
 
 ## STREAM codec public signature
 

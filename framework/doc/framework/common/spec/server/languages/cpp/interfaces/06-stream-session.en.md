@@ -68,6 +68,28 @@ struct session_message_context_t {
     std::shared_ptr<session_actor_t> actor; // the current binding the packet's Actor slot points at; nullptr when there is none
 };
 
+struct connect_token_verification_options_t {
+    bool enabled = false;
+    std::vector<std::uint8_t> key;
+    std::optional<std::vector<std::uint8_t>> previous_key;
+    std::optional<std::uint64_t> protocol_id;
+    std::string spot_address;
+};
+
+struct connect_token_claims_t {
+    std::uint64_t client_id;
+    std::string spot_address;
+    std::chrono::system_clock::time_point issued_at;
+    std::vector<std::uint8_t> application_data;
+};
+
+class connect_tokens_t {
+public:
+    std::optional<connect_token_claims_t> try_verify(
+      std::span<const std::uint8_t> token,
+      std::uint64_t client_id) const;
+};
+
 class stream_t {
 public:
     stream_t();
@@ -82,6 +104,7 @@ public:
     std::optional<std::string> local_address() const;
     std::optional<std::string> remote_address() const;
     session_actor_manager_t &actors();
+    connect_tokens_t connect_tokens() const;
     task_t<void> close();
     stream_send_call_t write_packet(
       const zlink::framework::message_t &payload);
@@ -179,6 +202,8 @@ public:
     stream_node_options_builder_t &set_authentication_packet_name(std::string name);
     stream_node_options_builder_t &set_max_concurrent_authentications(std::int64_t value);
     stream_node_options_builder_t &set_authentication_retry_delay(std::chrono::milliseconds delay);
+    stream_node_options_builder_t &set_connect_token_verification(
+      connect_token_verification_options_t options);
     stream_node_options_builder_t &set_admission_queue_enabled(bool value);
     stream_node_options_builder_t &set_admission_queue_key(std::string value);
     stream_node_options_builder_t &set_admission_queue_previous_key(std::string value);
@@ -191,6 +216,14 @@ public:
     stream_node_options_builder_t &register_session();
 };
 ```
+
+`stream_t::connect_tokens()` and `connect_tokens_t::try_verify` are the C++ surface of the same contract as
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+results, and when a reservation is committed or released; this page does not repeat them. Only the C++ differences are defined here.
+A successful verification returns a `std::optional` holding `connect_token_claims_t`, and a failure returns an empty `optional`
+(there is no out parameter). Every condition under which the .NET document defines `false` maps to an empty `optional`.
+`protocol_id` preserves the full uint64 range. When verification is enabled, `key` is required and 32 bytes, and `previous_key` is optional
+and 32 bytes when specified (an `optional` without a value means omitted; a specified empty vector is a length error). A different length is a configuration error at startup. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
 
 The task returned by `stream_t::close()` completes after that connection has finished closing, including the records
 the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)). When it is called

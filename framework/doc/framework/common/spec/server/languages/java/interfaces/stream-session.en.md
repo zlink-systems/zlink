@@ -99,6 +99,10 @@ public interface systems.zlink.framework.streams.ZLinkSessionClient {
  public abstract systems.zlink.framework.streams.ZLinkSessionSendCall send(java.lang.Object);
  public abstract systems.zlink.framework.streams.ZLinkSessionReplyCall reply(java.lang.Object);
 }
+public record systems.zlink.framework.streams.ZLinkConnectTokenClaims(long clientId, java.lang.String spotAddress, java.time.Instant issuedAt, byte[] applicationData);
+public interface systems.zlink.framework.streams.ZLinkConnectTokens {
+ public abstract java.util.Optional<systems.zlink.framework.streams.ZLinkConnectTokenClaims> tryVerify(byte[], long);
+}
 public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.lang.String sessionId();
  public abstract java.util.Optional<systems.zlink.contracts.core.RoutingId> routingId();
@@ -106,6 +110,7 @@ public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.util.Optional<java.lang.String> remoteAddr();
  public abstract systems.zlink.framework.streams.ZLinkSessionClient client();
  public abstract systems.zlink.framework.streams.ZLinkSessionActors actors();
+ public default systems.zlink.framework.streams.ZLinkConnectTokens connectTokens();
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> close();
 }
 public interface systems.zlink.framework.streams.ZLinkSessionPacketDispatcher<TSessionContext extends systems.zlink.framework.streams.ZLinkSessionContext> {
@@ -171,6 +176,14 @@ The canonical constructor of `ZLinkStreamError` takes `disconnectReason` as its 
 
 The wait termination of a send or reply call follows [Submit and completion §7](../../../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout), and
 `cancel(false)` on the returned stage follows [Cancellation and shutdown §1](../../../01-execution/03-cancellation-and-shutdown.en.md#1-cooperative-cancellation).
+
+`ZLinkSessionContext.connectTokens()` and `ZLinkConnectTokens.tryVerify` are the Java surface of the same contract as
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+results, and when a reservation is committed or released; this page does not repeat them. Only the Java differences are defined here.
+Success returns an `Optional` holding the claims, and failure returns `Optional.empty()`. `connectTokens()` has a default
+implementation that returns a verifier that always returns `Optional.empty()`, so existing `ZLinkSessionContext` implementations keep compiling.
+`clientId` and `protocolId` carry the full uint64 bit range in a `long` (interpreted as unsigned). `byte[]` keys and application data
+are copied at the call boundary. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
 
 ## STREAM Codec Public Signature
 
