@@ -49,6 +49,14 @@ internal static class TestCertificates
         );
     }
 
+    /// <summary>Writes only the certificate (PEM) to a temp file, for peers that need trust but no key.</summary>
+    public static string WriteCertificatePem(X509Certificate2 certificate)
+    {
+        var certPath = Path.GetTempFileName();
+        File.WriteAllText(certPath, certificate.ExportCertificatePem());
+        return certPath;
+    }
+
     /// <summary>Writes the certificate (PEM) and its private key (PKCS#8 PEM) to two temp files.</summary>
     public static (string CertPath, string KeyPath) WritePem(X509Certificate2 certificate)
     {
@@ -68,9 +76,8 @@ internal static class TestCertificates
         using var portableRsa = RSA.Create();
         portableRsa.ImportFromEncryptedPem(encryptedKey, transferPassword);
         var privateKeyPem = portableRsa.ExportPkcs8PrivateKeyPem();
-        var certPath = Path.GetTempFileName();
+        var certPath = WriteCertificatePem(certificate);
         var keyPath = Path.GetTempFileName();
-        File.WriteAllText(certPath, certificate.ExportCertificatePem());
         File.WriteAllText(keyPath, privateKeyPem);
         return (certPath, keyPath);
     }

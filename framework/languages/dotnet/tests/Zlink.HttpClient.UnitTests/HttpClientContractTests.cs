@@ -894,7 +894,7 @@ public sealed class HttpClientContractTests
             "zlink-server",
             TestCertificatePurpose.Server
         );
-        var (certPath, _) = TestCertificates.WritePem(serverCert);
+        var certPath = TestCertificates.WriteCertificatePem(serverCert);
         try
         {
             using var server = new TlsTestServer(serverCert);
@@ -956,7 +956,7 @@ public sealed class HttpClientContractTests
             "zlink-client",
             TestCertificatePurpose.Client
         );
-        var (serverCertPath, _) = TestCertificates.WritePem(serverCert);
+        var serverCertPath = TestCertificates.WriteCertificatePem(serverCert);
         var (clientCertPath, clientKeyPath) = TestCertificates.WritePem(clientCert);
         try
         {
