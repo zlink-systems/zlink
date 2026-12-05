@@ -34,7 +34,6 @@ on:
       languages:
         description: 'JSON 배열. 이 언어의 lane만 돈다(미러가 push하는 언어; 다른 언어의 패키지는 아직 없을 수 있다)'
         required: false
-        default: '["cpp","dotnet","java","kotlin","node"]'
         type: string
   workflow_dispatch:
     inputs:
@@ -46,7 +45,6 @@ on:
       languages:
         description: 'JSON 배열. 돌릴 언어의 lane'
         required: false
-        default: '["cpp","dotnet","java","kotlin","node"]'
         type: string
   schedule:
     - cron: '30 2 * * *'
@@ -87,18 +85,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_REF: ${{ inputs.ref }}
-          LANGUAGES: ${{ inputs.languages || '["cpp","dotnet","java","kotlin","node"]' }}
+          LANGUAGES: ${{ inputs.languages }}
         run: |
           set -euo pipefail
+          export SUPPORTED_LANGUAGES="$(python3 scripts/tutorial/export_examples.py --list-langs)"
+          LANGUAGES="${LANGUAGES:-$SUPPORTED_LANGUAGES}"
           gh api --paginate "repos/${GITHUB_REPOSITORY}/tags" --jq '.[].name' > "${RUNNER_TEMP}/framework-tags"
           refs="$(python3 scripts/tutorial/latest_framework_tags.py < "${RUNNER_TEMP}/framework-tags")"
           REFS="${refs}" python3 -c 'import json,os; [print(f"{k} -> {v}") for k,v in json.loads(os.environ["REFS"]).items()]'
           if [ "${EVENT_NAME}" = "schedule" ]; then
-            chosen="$(REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); print(json.dumps([l for l in ls if l in ("cpp","dotnet","java","kotlin","node") and l in r]))')"
-            REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); [print(f"no framework-{l}/v* tag: {l} lane skipped") for l in ls if l in ("cpp","dotnet","java","kotlin","node") and l not in r]'
+            chosen="$(REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); print(json.dumps([l for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l in r]))')"
+            REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); [print(f"no framework-{l}/v* tag: {l} lane skipped") for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l not in r]'
             ref=""
           else
-            chosen="$(printf '%s' "${LANGUAGES}" | python3 -c 'import json,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in ("cpp","dotnet","java","kotlin","node")]))')"
+            chosen="$(printf '%s' "${LANGUAGES}" | python3 -c 'import json,os,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in json.loads(os.environ["SUPPORTED_LANGUAGES"])]))')"
             ref="${INPUT_REF}"
           fi
           # In a called workflow github.event_name is the caller's event (push for a
