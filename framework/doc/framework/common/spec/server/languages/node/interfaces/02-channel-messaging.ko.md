@@ -490,7 +490,6 @@ Node 관례에 맞춘 차이만 정한다. 성공하면 claims를, 실패하면 
 범위를 보존하려고 `bigint`를 쓴다. `connectTokens`는 선택 속성이라 기존 구조 타입 구현체가 깨지지 않으며, Framework가 만드는
 세션 context는 검증을 켜지 않았어도 항상 검증기를 제공하고 그 검증기는 항상 `undefined`를 돌려준다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
 
-
 `ZLinkSessionContext.close()`가 돌려주는 promise는 session 종료가 끝난 뒤(종료가 만드는 기록 포함,
 [Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) resolve된다.
 단 **그 session의 handler turn(연결 callback 포함) 안에서, 또는 그 turn이 시작한 비동기 작업 안에서 부르면** 종료는 그 turn 뒤 같은 session serial에서 끝나므로, 기다리면 자기

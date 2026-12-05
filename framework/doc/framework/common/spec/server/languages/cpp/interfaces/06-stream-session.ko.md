@@ -219,8 +219,9 @@ public:
 `stream_t::connect_tokens()`와 `connect_tokens_t::try_verify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
 같은 계약의 C++ 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
 C++ 관례에 맞춘 차이만 정한다. 검증이 성공하면 `connect_token_claims_t`를 담은 `std::optional`을 돌려주고 실패하면
-빈 `optional`이다(out 인자를 쓰지 않는다). 검증을 켜지 않은 등록이나 인증 dispatch 밖에서 부르면 빈 `optional`이다.
-`protocol_id`는 uint64 전체 범위를 보존한다. `key`와 `previous_key`는 켜면 32바이트이며 길이가 다르면 시작할 때 설정 오류다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
+빈 `optional`이다(out 인자를 쓰지 않는다). .NET 문서가 `false`로 정한 조건은 모두 빈 `optional`로 대응한다.
+`protocol_id`는 uint64 전체 범위를 보존한다. `key`는 켜면 필수이며 32바이트이고, `previous_key`는 선택이며 지정하면 32바이트다.
+길이가 다르면 시작할 때 설정 오류다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
 
 `stream_t::close()`의 task는 그 연결의 종료가 끝난 뒤(종료가 만드는 기록 포함,
 [Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) 완료된다.

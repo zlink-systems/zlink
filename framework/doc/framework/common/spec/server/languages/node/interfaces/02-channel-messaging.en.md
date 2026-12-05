@@ -547,7 +547,6 @@ Success returns the claims, and failure returns `undefined`. `clientId` and `pro
 `connectTokens` is an optional property, so existing structural implementations keep compiling. The session context that the Framework
 creates always provides a verifier even when verification is not enabled, and that verifier always returns `undefined`. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
 
-
 The promise returned by `ZLinkSessionContext.close()` resolves after the session has finished closing,
 including the records the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)).
 When it is **called inside a handler turn of that session (including the connection callback), or inside asynchronous work started by such a turn**, the close finishes on the same session serial after
