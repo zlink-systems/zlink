@@ -11,7 +11,7 @@ Framework 0.35.0은 Java binding 1.27.0과 Core 1.27.0을 사용합니다.
 - 준비된 Instance Spot의 one-way Message Follow는 언어 간에 `instanceSpotFollow` command를 사용합니다. (#5452, #6221)
 - Creating authority를 본 Instance Spot send는 activation deadline 뒤에도 authority 변경을 기다립니다. request에는 기존 기한을 적용하며 runtime을 종료하면 대기를 끝냅니다. (#4546, #6279)
 - Actor 생성은 호출자 기한에 끝나며, operation이 끝난 뒤에는 reservation을 handoff하지 않습니다. (#6065, #6268; #6065, #6336)
-- relocation의 command 42 seal request를 한 번 제출합니다. seal 대기 기한까지 command 43을 받지 못하면 command 42를 다시 보내지 않고 relocation을 실패로 끝냅니다. (#6431, #6435)
+- relocation의 command 42 seal request를 한 번 제출합니다. seal 대기 기한까지 command 43을 받지 못하면 command 42를 다시 보내지 않고 relocation을 실패로 끝냅니다. (#5996, #6435)
 
 ## 결함 수정
 

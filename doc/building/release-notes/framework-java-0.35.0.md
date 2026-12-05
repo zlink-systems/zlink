@@ -11,7 +11,7 @@ Framework 0.35.0 uses the Java binding 1.27.0 and Core 1.27.0.
 - Ready Instance Spot one-way Message Follow uses the `instanceSpotFollow` command across languages. (#5452, #6221)
 - A Creating Instance Spot send keeps waiting for the authority to change beyond the activation deadline; a request retains its own deadline, and runtime shutdown ends the wait. (#4546, #6279)
 - Actor creation stops at the caller's deadline and does not hand off a reservation after that operation has ended. (#6065, #6268; #6065, #6336)
-- A command 42 relocation seal request is submitted once. If command 43 does not arrive by the seal wait deadline, relocation fails instead of resending command 42. (#6431, #6435)
+- A command 42 relocation seal request is submitted once. If command 43 does not arrive by the seal wait deadline, relocation fails instead of resending command 42. (#5996, #6435)
 
 ## Defect Fixes
 

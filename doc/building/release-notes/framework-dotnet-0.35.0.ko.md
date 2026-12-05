@@ -90,6 +90,7 @@ Framework 0.35.0은 .NET binding 1.27.0과 Core 1.27.0을 사용합니다.
 - 같은 접속 토큰을 UDP 경로와 TLS/WSS 대체 경로에서 교차해 재사용하는 것은 스펙의 알려진 한계입니다. .NET registry는 TLS/WSS 경로의 토큰 재사용만 판정합니다. (#3816, #6530)
 - UDP 접속 토큰 검증(`ConnectTokenVerification`)은 기본값이 비활성화(`Enabled` 꺼짐)입니다. (#3816, #6530)
 - NetworkSync는 선택 기능이며 `fps-entry-lobby` 기본 프로필은 이를 쓰지 않습니다. (#3774, #5783)
+- iOS 실기기(연결·장시간·suspend/resume·종료 중 닫기)와 Unity IL2CPP `__Internal` 링크는 알려진 한계로 "실기기 미검증"입니다. iOS 시뮬레이터 시험은 통과했습니다(run 47225201648). (#3816)
 
 ## 설치
 

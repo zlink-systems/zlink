@@ -90,6 +90,7 @@ Framework 0.35.0 uses the .NET binding 1.27.0 and Core 1.27.0.
 - Reuse of the same connect token across the UDP path and the TLS/WSS fallback path is a known limitation of the specification; the .NET registry judges token reuse on the TLS/WSS path only. (#3816, #6530)
 - UDP connect-token verification (`ConnectTokenVerification`) is disabled by default (`Enabled` is off). (#3816, #6530)
 - NetworkSync is optional: the `fps-entry-lobby` default profile does not use it. (#3774, #5783)
+- iOS real-device behavior (connection, long-running use, suspend/resume, close during shutdown) and Unity IL2CPP `__Internal` linking are a known limitation: real devices not verified. The iOS simulator run passed (run 47225201648). (#3816)
 
 ## Install
 

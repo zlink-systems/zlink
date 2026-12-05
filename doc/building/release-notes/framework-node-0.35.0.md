@@ -50,7 +50,7 @@ Framework 0.35.0 uses the Node.js binding 1.27.0 and Core 1.27.0.
 
 ## Known Limitations
 
-- In a 1 Mbps reliable transfer test with a 64 KiB payload split into four blocks, 5% packet loss produced a median receipt-only completion time of 1.633–1.656 times the 2.097152-second theoretical baseline across 200–250 ms retransmission intervals and three seeds. (#3816, #6474)
+- In a 1 Mbps reliable transfer test with a 64 KiB payload split into four blocks, 5% packet loss produced a median receipt-only completion time of 1.633–1.656 times the 2.097152-second theoretical baseline across 200–250 ms retransmission intervals and three seeds. (#3816)
 
 ## Install
 
