@@ -744,19 +744,6 @@ def publish_sync(sock, topic, payload, *, measurement=True):
 
 
 
-def wait_for_command_line(stream, *, deadline):
-    while True:
-        remaining = deadline - time.perf_counter()
-        if remaining <= 0:
-            return None
-        line = stream.readline()
-        if not line:
-            return None
-        text = line.strip()
-        if text:
-            return text
-
-
 
 def benchmark_endpoint(transport, prefix):
     if transport.lower() == "ipc":
