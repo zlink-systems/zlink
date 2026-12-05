@@ -51,7 +51,6 @@ Framework 0.35.0은 Node.js binding 1.27.0과 Core 1.27.0을 사용합니다.
 ## 알려진 한계
 
 - 1 Mbps 신뢰 전송에서 64 KiB payload를 네 block으로 나눈 시험은 packet loss 5%일 때 receipt-only 완료 시간이 이론상 기준 2.097152초의 1.633–1.656배였습니다. 재전송 간격은 200–250 ms, seed는 세 가지였습니다. (#3816, #6474)
-- 같은 connect token을 UDP 경로와 TLS/WSS 대체 경로에서 함께 재사용하는 것은 스펙의 알려진 한계입니다. (#3816)
 
 ## 설치
 

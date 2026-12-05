@@ -34,7 +34,6 @@ Framework 0.35.0은 Java binding 1.27.0과 Core 1.27.0을 사용합니다.
 ## 알려진 한계
 
 - 1 Mbps에서 reliable 메시지 64 KiB 네 개를 window 1로 전송하고 packet loss 5%를 적용한 측정에서 완료 시간은 이론상 receipt-only 전송 시간의 1.633~1.656배였습니다. (#3816)
-- 같은 connect token을 UDP 경로와 TLS/WSS 대체 경로에서 함께 재사용하는 것은 스펙의 알려진 한계입니다. (#3816)
 
 ## 설치
 

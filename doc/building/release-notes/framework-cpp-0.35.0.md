@@ -80,7 +80,6 @@ Framework 0.35.0 uses the C++ binding 1.27.0 and Core 1.27.0.
 ## Known Limitations
 
 - In the measured 1 Mbps transfer of four 64 KiB reliable blocks (acknowledgment window 1), 5% packet loss produced a median receipt-only completion time of 1.633–1.656 times the 2.097152-second baseline across 200–250 ms retransmission intervals and three seeds. (#3816)
-- Reusing the same connect token across the UDP path and the TLS/WSS fallback path is a known limitation of the specification. (#3816)
 
 ## Install
 

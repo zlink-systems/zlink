@@ -80,7 +80,6 @@ Framework 0.35.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
 ## 알려진 한계
 
 - 1 Mbps에서 64 KiB reliable block 네 개를 전송한 측정(확인 응답 window 1)에서 packet loss 5%는 재전송 간격 200~250 ms와 seed 세 개 전반에서 receipt-only 완료 시간의 중앙값이 이론상 기준 2.097152초의 1.633~1.656배였습니다. (#3816)
-- 같은 connect token을 UDP 경로와 TLS/WSS 대체 경로에서 함께 재사용하는 것은 스펙의 알려진 한계입니다. (#3816)
 
 ## 설치
 

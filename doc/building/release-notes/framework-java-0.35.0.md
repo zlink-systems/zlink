@@ -34,7 +34,6 @@ Framework 0.35.0 uses the Java binding 1.27.0 and Core 1.27.0.
 ## Known Limitations
 
 - In the measured 1 Mbps transfer of four 64 KiB reliable messages with a one-message window and 5% packet loss, completion took 1.633–1.656 times the theoretical receipt-only transfer time. (#3816)
-- Reusing the same connect token across the UDP path and the TLS/WSS fallback path is a known limitation of the specification. (#3816)
 
 ## Install
 
