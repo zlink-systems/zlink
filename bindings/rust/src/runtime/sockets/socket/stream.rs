@@ -2,7 +2,7 @@ use std::ptr;
 
 use crate::contracts::core::context::Context;
 use crate::contracts::errors::errors::{ConfigError, RecvError, RecvResult};
-use crate::contracts::messaging::message::{Message, RoutingId};
+use crate::contracts::messaging::message::RoutingId;
 use crate::contracts::sockets::stream_socket::{StreamPacket, StreamSocket};
 use crate::runtime::errors::native_errors::check_recv_rc;
 use crate::runtime::native::ffi;
@@ -31,12 +31,10 @@ impl SocketInner {
         flags: u32,
     ) -> Result<bool, RecvError> {
         let handle = self.handle;
-        out.reset();
         let mut rid = ptr::null();
-        let mut header = Message::new()
+        out.prepare_receive()
             .map_err(|error| RecvError::new(RecvResult::InternalError, error.internal_errno()))?;
-        let mut body = Message::new()
-            .map_err(|error| RecvError::new(RecvResult::InternalError, error.internal_errno()))?;
+        let (header, body) = out.receive_buffers();
         let rc = unsafe {
             ffi::zlink_stream_recv_packet(handle, &mut rid, header.raw_mut(), body.raw_mut(), flags)
         };
@@ -49,7 +47,7 @@ impl SocketInner {
         if rid.is_null() {
             return Err(RecvError::new(RecvResult::InternalError, libc::EPROTO));
         }
-        out.replace(unsafe { RoutingId::from_raw(*rid) }, header, body);
+        out.mark_received(unsafe { RoutingId::from_raw(*rid) });
         Ok(true)
     }
 }

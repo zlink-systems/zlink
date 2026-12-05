@@ -29,30 +29,46 @@ impl StreamPacket {
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.routing_id.is_none() && self.header.is_none() && self.body.is_none()
+        self.routing_id.is_none()
     }
     pub fn routing_id(&self) -> Option<&RoutingId> {
         self.routing_id.as_ref()
     }
     pub fn header(&self) -> Option<&Message> {
+        self.routing_id.as_ref()?;
         self.header.as_ref()
     }
     pub fn body(&self) -> Option<&Message> {
+        self.routing_id.as_ref()?;
         self.body.as_ref()
     }
     pub fn close(self) -> Result<(), CloseError> {
         Ok(())
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub(crate) fn prepare_receive(&mut self) -> Result<(), ConfigError> {
         self.routing_id = None;
-        self.header = None;
-        self.body = None;
+        if let Some(header) = self.header.as_mut() {
+            header.close_now();
+        } else {
+            self.header = Some(Message::new()?);
+        }
+        if let Some(body) = self.body.as_mut() {
+            body.close_now();
+        } else {
+            self.body = Some(Message::new()?);
+        }
+        Ok(())
     }
-    pub(crate) fn replace(&mut self, routing_id: RoutingId, header: Message, body: Message) {
+
+    pub(crate) fn receive_buffers(&mut self) -> (&mut Message, &mut Message) {
+        (
+            self.header.as_mut().expect("STREAM header storage"),
+            self.body.as_mut().expect("STREAM body storage"),
+        )
+    }
+    pub(crate) fn mark_received(&mut self, routing_id: RoutingId) {
         self.routing_id = Some(routing_id);
-        self.header = Some(header);
-        self.body = Some(body);
     }
 }
 
