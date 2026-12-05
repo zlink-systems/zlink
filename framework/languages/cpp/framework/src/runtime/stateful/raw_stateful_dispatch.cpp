@@ -4,7 +4,6 @@
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
-#include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
@@ -1592,8 +1591,7 @@ raw_relocation_replay_coordinator_t::key (const protocol::relocation_id_t &reloc
                                           std::uint64_t target_attempt_generation,
                                           const protocol::relocation_object_t &object)
 {
-    return {relocation, target_attempt_generation,
-            protocol::relocation_wire_object::canonical_identity (object)};
+    return {relocation, target_attempt_generation, object};
 }
 
 raw_relocation_replay_coordinator_t::target_activity_guard_t::target_activity_guard_t (
@@ -1666,17 +1664,16 @@ bool raw_relocation_replay_coordinator_t::register_target (
         || registration.relocation_source_node_routing_id.empty ()
         || registration.relocation_source_node_generation == 0
         || registration.object.expected_authority_owner_generation == 0
-        || !valid_relocation_object (
-          protocol::relocation_wire_object::canonical_identity (registration.object))
-        || !registration.stage)
+        || !valid_relocation_object (registration.object) || !registration.stage)
         return false;
     try {
         return _lane
           .run ([this, registration = std::move (registration)] () mutable {
-              const auto target_key =
-                key (registration.relocation, registration.target_attempt_generation,
-                     registration.object);
-              return _targets.emplace (target_key, target_state_t{std::move (registration)}).second;
+              auto target_key = key (registration.relocation,
+                                     registration.target_attempt_generation, registration.object);
+              return _targets
+                .emplace (std::move (target_key), target_state_t{std::move (registration)})
+                .second;
           })
           .get ();
     }
