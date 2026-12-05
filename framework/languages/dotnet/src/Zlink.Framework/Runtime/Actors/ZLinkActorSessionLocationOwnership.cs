@@ -42,40 +42,6 @@ internal sealed partial class ZLinkActorSessionManager
         }
     }
 
-    internal async ValueTask NotifyMigratedSourceMembershipLeftAsync(
-        ZLinkActorRuntimeState state,
-        string handoffId,
-        CancellationToken cancellationToken
-    )
-    {
-        if (state.Handoff.TryBeginSourceMembershipLeave(handoffId) is not { } completion)
-            return;
-        try
-        {
-            var actor =
-                state.Actor
-                ?? throw new InvalidOperationException(
-                    $"Actor '{state.ActorId}' lost its source before membership cleanup."
-                );
-            if (state.LiveActivation is { } sourceActivation)
-                await sourceActivation
-                    .TryNotifyActorLeftAfterCommittedMembershipAsync(actor, cancellationToken)
-                    .ConfigureAwait(false);
-            else
-                await runtime
-                    .NotifyEntrySpotActorLeftAsync(actor, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-        }
-        catch (Exception failure)
-        {
-            // The one-way receiver acknowledges the notification independently
-            // of its outcome. Source retirement owns the failure diagnostic.
-            completion.TrySetException(failure);
-            return;
-        }
-        completion.TrySetResult();
-    }
-
     public async ValueTask FinalizeMigratedSourceAsync(
         ZLinkActorRuntimeState state,
         ZLinkBackendActorRef sourceActor,
@@ -99,21 +65,6 @@ internal sealed partial class ZLinkActorSessionManager
             }
         }
 
-        // Spec 15 §4.2: commit does not complete source membership lifecycle.
-        // This is the retirement gate for Join and maintenance alike. A remote
-        // Join registers its one-way leave obligation at seal. Wait for its
-        // completion within the caller's cleanup deadline before retiring the
-        // source application instance.
-        try
-        {
-            if (state.Handoff.SourceMembershipLeaveCompletion is { } leaveCompletion)
-                await leaveCompletion.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception failure)
-        {
-            (failures ??= []).Add(failure);
-        }
-
         // The source stops owning disconnect cleanup, but its exact
         // bound-session fence remains available while Message Follow can
         // forward delayed frames to the target actor. Only a rebind or
@@ -130,6 +81,8 @@ internal sealed partial class ZLinkActorSessionManager
 
         var terminal = state.BeginHandlerActivationCompletion(() =>
         {
+            if (state.Actor is { } actor)
+                state.LiveActivation?.ForgetDiscardedActorMembership(actor);
             state.RetireMigratedActorInstanceOnLane(sourceActor);
             return true;
         });

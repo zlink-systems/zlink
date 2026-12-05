@@ -42,9 +42,27 @@ public interface IZLinkSessionContext
  IZLinkSessionClient Client { get; }
  IZLinkSessionActors Actors { get; }
  IZLinkSessionHandlerRegistry Handlers { get; }
+ IZLinkConnectTokens ConnectTokens => /* 기본 구현: 항상 false */;
  ValueTask CloseAsync();
 }
 
+public interface IZLinkConnectTokens
+{
+ bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims);
+}
+
+public readonly record struct ZLinkConnectTokenClaims(
+ ulong ClientId,
+ string SpotAddress,
+ DateTimeOffset IssuedAt,
+ ReadOnlyMemory<byte> ApplicationData);
+```
+
+`TryVerify`는 인증 dispatch에서 토큰을 검증하고 성공하면 claims를 돌려줍니다. 검증을 설정하지 않은 기존
+구현체는 default 구현으로 항상 `false`를 돌려주므로 호환성이 유지됩니다. 검증 결과 5종은 응답에 나타나지
+않고 로그와 지표로만 남습니다. 확정과 해제는 Framework가 수행합니다.
+
+```csharp
 public interface IZLinkSessionHandlerRegistry
 {
  void AddHandler<THandler>() where THandler : class;

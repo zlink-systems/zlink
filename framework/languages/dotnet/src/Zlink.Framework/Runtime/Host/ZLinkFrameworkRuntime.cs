@@ -1486,7 +1486,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 await operationsDrained.ConfigureAwait(false);
                 var failures = await CleanupRuntimeGenerationAsync(
                         _state,
-                        DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+                        Registration.TimeProvider.GetUtcNow()
+                            + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
                     )
                     .ConfigureAwait(false);
                 _state = null;
@@ -1506,7 +1507,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         bool deferTelemetryRetirement = false
     ) =>
         StopAsync(
-            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            Registration.TimeProvider.GetUtcNow()
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
             cancellationToken,
             deferTelemetryRetirement
         );
@@ -1606,7 +1608,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 // The drain deadline has already expired: listeners close without linger.
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
-                        DateTimeOffset.UtcNow,
+                        Registration.TimeProvider.GetUtcNow(),
                         forceStop.Token
                     )
                     .ConfigureAwait(false);
@@ -1732,11 +1734,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         async ValueTask JoinActorsUntilShutdownAsync(Task terminal)
         {
-            var remaining = deadline - DateTimeOffset.UtcNow;
+            var remaining = deadline - Registration.TimeProvider.GetUtcNow();
             try
             {
                 await terminal
-                    .WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero)
+                    .WaitAsync(
+                        remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+                        Registration.TimeProvider
+                    )
                     .ConfigureAwait(false);
                 return;
             }

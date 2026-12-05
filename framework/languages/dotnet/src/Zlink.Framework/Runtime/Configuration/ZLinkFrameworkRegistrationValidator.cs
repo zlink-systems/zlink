@@ -207,6 +207,27 @@ internal static partial class ZLinkFrameworkRegistrationValidator
         ZLinkFrameworkRegistration registration
     )
     {
+        var tokens = streamNode.ConnectTokenVerification;
+        if (tokens.Enabled)
+        {
+            if (
+                tokens.Key is not { Length: 32 }
+                || tokens.PreviousKey is { Length: not 32 }
+                || tokens.ProtocolId is null
+                || tokens.SpotAddress is null
+                || !System.Net.IPEndPoint.TryParse(tokens.SpotAddress, out var spot)
+                || spot.Port == 0
+                || !StringComparer.Ordinal.Equals(spot.ToString(), tokens.SpotAddress)
+            )
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' has invalid connect token verification settings."
+                );
+            if (streamNode.AuthenticationAdmission.PacketName is null)
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' requires AuthenticationPacketName for connect token verification."
+                );
+        }
+
         if (streamNode.SocketConfig.MaxMessageSize < 0)
             throw new ZLinkConfigurationException(
                 $"STREAM node '{streamNode.StreamNodeName}' MaxMessageSize must be zero or positive."

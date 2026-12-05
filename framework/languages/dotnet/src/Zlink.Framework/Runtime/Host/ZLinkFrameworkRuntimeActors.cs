@@ -927,6 +927,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRuntimeState actorState,
         ZLinkRemoteActorJoinRequest request,
         ZLinkActorRelocationRecoveryRecord recovery,
+        ServiceWireCodec.SpotMembership? previousMembership,
         ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken
     )
@@ -965,166 +966,70 @@ internal sealed partial class ZLinkFrameworkRuntime
                 .ConfigureAwait(false);
             return false;
         }
-        SubmitRemoteActorSourceLeave(
-            actorState,
-            request,
-            actorRef,
-            committedAuthorityOwnerGeneration
-        );
+        await SubmitCanonicalSourceMembershipLeaveAsync(
+                actorRef.NodeRid,
+                request,
+                previousMembership,
+                committedAuthorityOwnerGeneration,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _actorHandoffAdmissions
             .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
             .ConfigureAwait(false);
         return true;
     }
 
-    private void SubmitRemoteActorSourceLeave(
-        ZLinkActorRuntimeState actorState,
+    internal async ValueTask SubmitCanonicalSourceMembershipLeaveAsync(
+        RoutingId targetNodeRid,
         ZLinkRemoteActorJoinRequest request,
-        ZLinkBackendActorRef targetActorRef,
-        ulong committedAuthorityOwnerGeneration
-    )
-    {
-        var errorSink = ErrorSink;
-        void ReportFailure(Exception error) =>
-            errorSink.ReportRuntimeTaskException(
-                $"actor-source-leave:{request.ActorId}:{request.HandoffId}",
-                error
-            );
-
-        IReadOnlyList<Message>? parts = null;
-        try
-        {
-            var meshName =
-                actorState.Actor?.Context.MeshName
-                ?? throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NotFound,
-                    $"Actor '{request.ActorId}' target mesh is unavailable."
-                );
-            var packet = new ZLinkRemoteActorSourceLeave(
-                request.ActorId,
-                request.HandoffId,
-                request.ActorGeneration,
-                targetActorRef.NodeRid.ToHex(),
-                committedAuthorityOwnerGeneration
-            );
-            var header = ZLinkClientCallCodec.CreateEnvelope(
-                Registration.TimeProvider,
-                ZLinkMessageKind.Command,
-                meshName,
-                ZLinkRemoteActorSourceLeaveProtocol.PacketName
-            );
-            parts = ZLinkEnvelopeCodec.EncodeParts(
-                header,
-                packet,
-                typeof(ZLinkRemoteActorSourceLeave),
-                Registration.Codecs
-            );
-            var submit = GetMeshNodeRuntime(meshName)
-                .Node.SendToNode(
-                    RoutingId.From(request.SourceNodeRid),
-                    parts,
-                    SendFlags.DontWait,
-                    metadata: default,
-                    failureObserver: ReportFailure
-                );
-            if (submit != SubmitResult.Ok)
-                ReportFailure(
-                    ZLinkSubmitFailureMapper.CreateException(submit, "Actor source leave")
-                );
-        }
-        catch (Exception error)
-        {
-            ReportFailure(error);
-        }
-        finally
-        {
-            if (parts is not null)
-                ZLinkMessageParts.DisposeAll(parts);
-        }
-    }
-
-    internal async ValueTask DeliverRemoteActorSourceLeaveAsync(
-        ZLinkRemoteActorSourceLeave message,
-        RoutingId authenticatedTargetNodeRid,
+        ServiceWireCodec.SpotMembership? previousMembership,
+        ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken
     )
     {
-        if (RoutingId.FromHex(message.TargetNodeRid) != authenticatedTargetNodeRid)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                $"Actor '{message.ActorId}' source leave sender is not its target."
-            );
-        if (
-            !TryGetCreatedActorState(message.ActorId, out var actorState)
-            || actorState.NativeActorRef is not { } sourceRef
-            || sourceRef.Generation != message.ActorGeneration
-        )
-            return;
-        var store =
-            Registration.Locations.ResolveStore()
-            ?? throw new ZLinkConfigurationException(
-                "Actor source leave requires an Authority Store."
-            );
-        var read = await store
-            .ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(message.ActorId),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (
-            read is not ZLinkAuthorityReadResult.Found found
-            || found.Snapshot.AuthorityOwnerGeneration != message.TargetAuthorityOwnerGeneration
-            || !Guid.TryParseExact(message.HandoffId, "N", out var handoffId)
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                $"Actor '{message.ActorId}' source leave target fence is stale."
-            );
-        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(found.Snapshot, out var canonical))
+        try
         {
             if (
-                canonical.RelocationHigh == 0
-                || canonical.RelocationLow == 0
-                || canonical.State.TargetNodeRid != authenticatedTargetNodeRid.ToHex()
-                || canonical.RelocationHigh
-                    != BinaryPrimitives.ReadUInt64BigEndian(
-                        handoffId.ToByteArray(bigEndian: true).AsSpan(0, 8)
-                    )
-                || canonical.RelocationLow
-                    != BinaryPrimitives.ReadUInt64BigEndian(
-                        handoffId.ToByteArray(bigEndian: true).AsSpan(8, 8)
-                    )
+                previousMembership is not { } membership
+                || GetSpotNodeRuntime(targetNodeRid).Node
+                    is not IZLinkBackendCanonicalRelocation transport
             )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.ProtocolError,
-                    $"Actor '{message.ActorId}' source leave target fence is stale."
+                throw new InvalidOperationException(
+                    "Actor Join source membership transport is unavailable."
                 );
+            await transport
+                .SendCanonicalActorLeftAsync(
+                    RoutingId.From(request.SourceNodeRid),
+                    new ServiceWireCodec.ActorLeft29(
+                        0,
+                        new(new(request.ActorId), new(request.ActorGeneration)),
+                        membership,
+                        new(committedAuthorityOwnerGeneration)
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         }
-        //  The target normalizes its committed row to the steady target
-        //  authority before delivering the public Join terminal, so the
-        //  one-way leave can legitimately arrive after the canonical slot is
-        //  gone. The exact committed owner generation (checked above) plus
-        //  the steady owner decoding to the authenticated target node still
-        //  fence the message to this handoff.
-        else if (
-            !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var steadyTargetAuthority
-            )
-            || steadyTargetAuthority.NodeRid != authenticatedTargetNodeRid
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                $"Actor '{message.ActorId}' source leave target fence is stale."
+        catch (Exception failure)
+        {
+            ErrorSink.ReportRuntimeTaskException(
+                $"actor-source-leave:{request.ActorId}:{request.HandoffId}",
+                failure
             );
-        await _actorSessionManager
-            .NotifyMigratedSourceMembershipLeftAsync(
-                actorState,
-                message.HandoffId,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        }
     }
+
+    internal void SubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    ) =>
+        _ = _actorSessionManager.SubmitSourceMembershipLeaveAsync(
+            sender,
+            senderGeneration,
+            command
+        );
 
     // Direct relocation consumes the canonical cutover payload at the target.
     // Accepted request results are published separately after their handlers run.

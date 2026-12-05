@@ -18,7 +18,8 @@ internal sealed class ZLinkStreamSessionTable(
     IZLinkRuntimeFailureReporter errorSink,
     ZLinkStreamNodeRegistration? livenessOptions = null,
     ZLinkStreamSessionLiveness.Reader? readerLiveness = null,
-    ZLinkAdmissionQueueNode? admissionQueue = null
+    ZLinkAdmissionQueueNode? admissionQueue = null,
+    ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null
 )
 {
     private const int RejectedCreationLimit = 4096;
@@ -129,7 +130,8 @@ internal sealed class ZLinkStreamSessionTable(
                     livenessOptions: livenessOptions,
                     readerLiveness: readerLiveness,
                     markLivenessDue: readerLiveness is null ? null : MarkLivenessDue,
-                    admissionQueue: admissionQueue
+                    admissionQueue: admissionQueue,
+                    connectTokenVerification: connectTokenVerification
                 )
                 .ConfigureAwait(false);
         }

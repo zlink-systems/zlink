@@ -92,6 +92,12 @@ public sealed partial class RelocationBehaviorConformanceTests
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
 
+        public ValueTask SendCanonicalActorLeftAsync(
+            RoutingId target,
+            ServiceWireCodec.ActorLeft29 command,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
         public ValueTask SendCanonicalRelocationDataAsync(
             RoutingId target,
             ZLinkServiceWireCodec.RelocationDataRecord data,

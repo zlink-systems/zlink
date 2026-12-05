@@ -3322,7 +3322,14 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Fact]
-    public async Task ActorJoin_runtime_preserves_observable_order_and_exact_callback_counts()
+    public Task ActorJoin_runtime_preserves_observable_order_and_exact_callback_counts() =>
+        VerifyActorJoinOrderAsync(leaveFails: false);
+
+    [Fact]
+    public Task ActorJoin_runtime_reports_a_single_old_membership_callback_failure() =>
+        VerifyActorJoinOrderAsync(leaveFails: true);
+
+    private async Task VerifyActorJoinOrderAsync(bool leaveFails)
     {
         using var flowListener = Environment.GetEnvironmentVariable(
             RelocationBehaviorHost.FlowPathEnvironmentVariable
@@ -3341,7 +3348,10 @@ public sealed partial class RelocationBehaviorConformanceTests
         //  runtime is unmodified — it only records the one-way OnLeaveActor
         //  submission the fixture's "sourceMembershipLeaveSubmitted" event
         //  stands for.
-        var transport = new CanonicalRelocationTransportProbe(trace);
+        var transport = new CanonicalRelocationTransportProbe(trace)
+        {
+            DuplicateSourceLeave = leaveFails,
+        };
         transport.ReleasePrepareCall.TrySetResult();
         transport.ReleaseCutoverSend.TrySetResult();
         var locationStore = new RecordingLocationStore(
@@ -3361,6 +3371,19 @@ public sealed partial class RelocationBehaviorConformanceTests
             registerTargetSpot: false,
             canonicalTransportProbe: transport
         );
+        var leaveFailure = new InvalidOperationException("source leave failed");
+        var diagnosedLeave = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var leaveFailureCount = 0;
+        source.Runtime.ErrorSink.UnhandledCallbackException += failure =>
+        {
+            if (ReferenceEquals(failure.GetBaseException(), leaveFailure))
+            {
+                Interlocked.Increment(ref leaveFailureCount);
+                diagnosedLeave.TrySetResult(failure);
+            }
+        };
         var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
             await actorManager
@@ -3370,6 +3393,24 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Timeout(TimeSpan.FromSeconds(10))
                 .Async()
         );
+        if (leaveFails)
+        {
+            transport.BeforeSourceLeaveSubmission = async _ =>
+            {
+                var retired = source.Runtime.GetOrCreateActorState(actorId);
+                await WaitUntilAsync(() => retired.Actor is null && retired.Context is null);
+                Assert.Throws<InvalidOperationException>(() => retired.HandlerInstances);
+                trace.ObserveSourceLeave = (actor, _) =>
+                {
+                    Assert.Null(retired.Actor);
+                    Assert.Null(retired.Context);
+                    Assert.Equal(actorId, actor.ActorId);
+                    Assert.Equal(actorId, actor.Context.ActorId);
+                    return ValueTask.CompletedTask;
+                };
+                Assert.DoesNotContain("publicJoinCompleted", trace.Events);
+            };
+        }
         trace.SourceObjectGeneration = created.Actor.ObjectGeneration;
         trace.SourceNodeRid = created.Actor.NodeRid;
         await locationStore.ObserveActorAuthorityAsync(actorId);
@@ -3483,16 +3524,25 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Async<BehaviorAck>();
                 Assert.Equal("direct", direct.Marker);
                 await trace.WaitAsync("sourceMembershipLeaveStarted");
-                Assert.True(
-                    source.Runtime.TryGetCreatedActorState(actorId, out var retainedSource)
-                );
-                Assert.NotNull(retainedSource.Actor);
-                Assert.NotNull(retainedSource.Context);
-                Assert.True(retainedSource.Handoff.IsSourceMigrationInProgress);
+                var retired = source.Runtime.GetOrCreateActorState(actorId);
+                await WaitUntilAsync(() => !retired.Handoff.IsSourceMigrationInProgress);
+                Assert.Null(retired.Actor);
+                Assert.Null(retired.Context);
+                Assert.False(trace.ReleaseSourceLeave.Task.IsCompleted);
             }
             finally
             {
-                trace.ReleaseSourceLeave.TrySetResult();
+                if (leaveFails)
+                    trace.ReleaseSourceLeave.TrySetException(leaveFailure);
+                else
+                    trace.ReleaseSourceLeave.TrySetResult();
+            }
+
+            if (leaveFails)
+            {
+                var diagnosed = await diagnosedLeave.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Same(leaveFailure, diagnosed.GetBaseException());
+                Assert.Equal(1, Volatile.Read(ref leaveFailureCount));
             }
 
             await WaitUntilAsync(async () =>
@@ -3531,7 +3581,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Null(retiredSource.Actor);
             Assert.Null(retiredSource.Context);
             Assert.Null(retiredSource.Activation);
-            Assert.Null(retiredSource.Handoff.SourceMembershipLeaveCompletion);
             Assert.False(retiredSource.Handoff.IsSourceMigrationInProgress);
         }
         finally
@@ -3766,16 +3815,23 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Null(sourceState.Context);
             Assert.Null(sourceState.Activation);
             Assert.False(sourceState.IsConfigured);
-            Assert.Null(sourceState.Handoff.SourceMembershipLeaveCompletion);
             Assert.False(sourceState.Handoff.IsSourceMigrationInProgress);
             Assert.Equal(
                 iterations - iteration - 1,
                 source.Runtime.GetDrainRemainderCounts().Actors
             );
             Assert.Equal(iteration + 1, target.Runtime.GetDrainRemainderCounts().Actors);
+            await WaitUntilAsync(() =>
+                trace.Events.Count(value => value == "sourceMembershipLeaveStarted")
+                >= iteration + 1
+            );
             Assert.Equal(
                 iteration + 1,
                 trace.Events.Count(value => value == "sourceMembershipLeaveStarted")
+            );
+            Assert.Equal(
+                0,
+                await source.Runtime._actorSessionManager._actorSessions.CountSourceMembershipNoticesAsync()
             );
         }
         Assert.Equal(iterations, trace.Events.Count(value => value == "publicJoinCompleted"));
@@ -4027,6 +4083,7 @@ internal sealed class RelocationBehaviorTrace
     internal TaskCompletionSource ReleaseJoinHandler { get; } = Signal();
     internal TaskCompletionSource ReleaseTargetLifecycle { get; } = Signal();
     internal TaskCompletionSource ReleaseSourceLeave { get; } = Signal();
+    internal Func<BehaviorActor, CancellationToken, ValueTask>? ObserveSourceLeave { get; set; }
     internal TaskCompletionSource ReleaseSealStageWork { get; } = Signal();
     private TaskCompletionSource TargetAuthorityObserved { get; } = Signal();
     private TaskCompletionSource TargetAuthorityMutationObserved { get; } = Signal();
@@ -4826,6 +4883,8 @@ internal sealed class BehaviorEntrySpot(
     )
     {
         Assert.Equal("source", node.Name);
+        if (trace.ObserveSourceLeave is { } observe)
+            await observe(actor, cancellationToken);
         trace.Record("sourceMembershipLeaveStarted");
         await trace.ReleaseSourceLeave.Task.WaitAsync(cancellationToken);
     }
@@ -5364,6 +5423,28 @@ internal sealed class CanonicalRelocationTransportProbe
         );
     }
 
+    internal Func<ZLinkManagedMeshNode, Task>? BeforeSourceLeaveSubmission { get; set; }
+    internal bool DuplicateSourceLeave { get; init; }
+
+    internal async ValueTask SendSourceLeaveAsync(
+        ZLinkBackendSpotNodeWrapper transport,
+        RoutingId sourceNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
+        CancellationToken cancellationToken
+    )
+    {
+        if (BeforeSourceLeaveSubmission is { } beforeSubmission)
+            await beforeSubmission(transport.NativeNode).ConfigureAwait(false);
+        await transport
+            .SendCanonicalActorLeftAsync(sourceNodeRid, command, cancellationToken)
+            .ConfigureAwait(false);
+        RecordSourceLeaveSubmission();
+        if (DuplicateSourceLeave)
+            await transport
+                .SendCanonicalActorLeftAsync(sourceNodeRid, command, cancellationToken)
+                .ConfigureAwait(false);
+    }
+
     internal void RecordSourceLeaveSubmission()
     {
         _trace.Record("sourceLeaveOneWaySubmitted");
@@ -5458,6 +5539,15 @@ internal sealed class CanonicalRelocationTransportProbe
         ZLinkManagedMeshNode node
     ) : ICanonicalRelocationTarget
     {
+        public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+            inner.RetireSourceMembershipNotices(sender, senderGeneration);
+
+        public bool TrySubmitSourceMembershipLeave(
+            RoutingId sender,
+            ulong senderGeneration,
+            ServiceWireCodec.ActorLeft29 command
+        ) => inner.TrySubmitSourceMembershipLeave(sender, senderGeneration, command);
+
         internal void FailNextNativeReply()
         {
             Interlocked.Exchange(ref probe._failTargetReadyOnce, 1);
@@ -5769,6 +5859,17 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (Guid)args[0]!
             );
 
+        if (
+            targetMethod.Name
+            == nameof(IZLinkBackendCanonicalRelocation.SendCanonicalActorLeftAsync)
+        )
+            return _probe.SendSourceLeaveAsync(
+                (ZLinkBackendSpotNodeWrapper)_target,
+                (RoutingId)args[0]!,
+                (ServiceWireCodec.ActorLeft29)args[1]!,
+                (CancellationToken)args[2]!
+            );
+
         try
         {
             if (targetMethod.Name == nameof(IZLinkBackendSpotNode.CloseUserSpotAsync))
@@ -5796,9 +5897,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
             )
             {
                 var packetName = ZLinkEnvelopeCodec.DecodeHeader(parts).MessageName;
-                if (packetName == ZLinkRemoteActorSourceLeaveProtocol.PacketName)
-                    _probe.RecordSourceLeaveSubmission();
-                else if (packetName == ZLinkRemoteSessionPushProtocol.PacketName)
+                if (packetName == ZLinkRemoteSessionPushProtocol.PacketName)
                     _probe.RecordRemoteSessionPushSubmission();
             }
             return result;

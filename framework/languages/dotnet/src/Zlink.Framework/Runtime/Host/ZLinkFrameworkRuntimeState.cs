@@ -194,7 +194,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() =>
-        DisposeAsync(DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline);
+        DisposeAsync(
+            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+        );
 
     internal ValueTask DisposeAsync(DateTimeOffset deadline) =>
         BeginDispose(CancellationToken.None, deadline, deadline);
@@ -206,7 +208,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         BeginDispose(
             cancellationToken,
             listenerCloseDeadline,
-            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
         );
 
     private ValueTask BeginDispose(
@@ -262,7 +264,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         // Each listener loop closes its router when it returns; the deadline reaches it
         // before the stop signal does.
         foreach (var bundle in resources.ClientServerServerBundles)
-            bundle.SetListenerCloseDeadline(listenerCloseDeadline);
+            bundle.SetListenerCloseDeadline(listenerCloseDeadline, Registration.TimeProvider);
         Capture(StopTokenSource.Cancel);
         await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);

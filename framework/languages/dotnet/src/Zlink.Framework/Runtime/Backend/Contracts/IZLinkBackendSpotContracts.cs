@@ -1,3 +1,5 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
+
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
 internal delegate void ZLinkBackendRequestCallback(
@@ -463,6 +465,12 @@ internal interface IZLinkBackendCanonicalRelocation
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
+        CancellationToken cancellationToken
+    );
+
+    ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
         CancellationToken cancellationToken
     );
 

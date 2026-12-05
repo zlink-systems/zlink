@@ -73,7 +73,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         ZLinkStreamNodeRegistration? livenessOptions = null,
         ZLinkStreamSessionLiveness.Reader? readerLiveness = null,
         Action<LivenessTimer>? markLivenessDue = null,
-        ZLinkAdmissionQueueNode? admissionQueue = null
+        ZLinkAdmissionQueueNode? admissionQueue = null,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null
     )
     {
         AsyncServiceScope scope = default;
@@ -95,7 +96,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 livenessOptions,
                 readerLiveness,
                 markLivenessDue,
-                admissionQueue
+                admissionQueue,
+                connectTokenVerification
             );
             session.Initialize(headerSessionType);
             return session;
@@ -128,7 +130,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         ZLinkStreamNodeRegistration? livenessOptions,
         ZLinkStreamSessionLiveness.Reader? readerLiveness,
         Action<LivenessTimer>? markLivenessDue,
-        ZLinkAdmissionQueueNode? admissionQueue
+        ZLinkAdmissionQueueNode? admissionQueue,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification
     )
     {
         _scope = scope;
@@ -156,7 +159,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             handlers,
             CloseAsync,
             CloseByProxyAsync,
-            actorDispatchEnabled
+            actorDispatchEnabled,
+            connectTokenVerification,
+            _streamName
         );
         _context.SessionRuntime = this;
         Handlers = handlers;
@@ -186,6 +191,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private async ValueTask DisposeInitializationAsync()
     {
+        _context.TokenLifecycle.Close();
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(_serial.DisposeAsync).ConfigureAwait(false);
         await failures.CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
@@ -196,6 +202,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     internal async ValueTask DisposeUncommittedAsync()
     {
+        _context.TokenLifecycle.Close();
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(_serial.DisposeAsync).ConfigureAwait(false);
         await failures.CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
@@ -225,6 +232,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
+        _context.TokenLifecycle.Close();
         var disposeOwnsDisconnect = ClaimCloseForDisposal();
         var cleanup = CleanupAfterTransportClosedAsync();
         var failures = new List<Exception>();
@@ -785,6 +793,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 return;
             }
             ulong permit = 0;
+            var handlerSucceeded = false;
             try
             {
                 var decodedPayload = ZLinkStreamPacketPayloadCodec.DecodeMessage(
@@ -849,6 +858,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                         }
                     );
                 await _handler.OnDispatchAsync(dispatch, decodedPayload, cancellationToken);
+                handlerSucceeded = true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception ex)
@@ -866,6 +876,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             }
             finally
             {
+                if (authentication is not null)
+                    _context.TokenLifecycle.FinishAuthentication(handlerSucceeded);
                 _context.ExitDispatch();
                 if (_admissionQueue is { } admissionQueue)
                     await admissionQueue.ReleaseAsync(permit).ConfigureAwait(false);

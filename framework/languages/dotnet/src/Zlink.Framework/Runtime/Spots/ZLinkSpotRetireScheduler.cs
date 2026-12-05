@@ -184,14 +184,6 @@ internal sealed class ZLinkSpotRetireScheduler(
             ? ZLinkFrameworkRelocationReason.RelocationFailed
             : ZLinkActorRelocationFailureException.MapReason(exception);
 
-    private static CancellationTokenSource CreateDeadlineTokenSource(DateTimeOffset deadline)
-    {
-        var remaining = deadline - DateTimeOffset.UtcNow;
-        var source = new CancellationTokenSource();
-        source.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromTicks(1));
-        return source;
-    }
-
     internal async ValueTask<ZLinkFrameworkRelocationReason?> PreflightAsync(
         IReadOnlyList<(ZLinkSpotActivation Activation, bool Instance)> units,
         ZLinkRetirePreflightPlan plan,
@@ -309,7 +301,13 @@ internal sealed class ZLinkSpotRetireScheduler(
         ArgumentNullException.ThrowIfNull(activation);
         ArgumentNullException.ThrowIfNull(detachSource);
         cancellationToken.ThrowIfCancellationRequested();
-        using var cleanupDeadline = CreateDeadlineTokenSource(deadline);
+        var timeProvider = runtime.Registration.TimeProvider;
+        var remaining = deadline - timeProvider.GetUtcNow();
+        using var deadlineSource = new CancellationTokenSource(
+            remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+            timeProvider
+        );
+        var deadlineToken = deadlineSource.Token;
 
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_begin spot={activation.SpotId} instance={instanceSpot}"
@@ -762,7 +760,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                                 actorId.Value,
                                 route,
                                 sessionRelocationContext,
-                                cleanupDeadline.Token
+                                deadlineToken
                             )
                         )
                         .ConfigureAwait(false);
@@ -780,10 +778,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                             if (seal is not null)
                             {
                                 await activation
-                                    .CompleteRelocationReadyBeforeAbortAsync(
-                                        seal,
-                                        cleanupDeadline.Token
-                                    )
+                                    .CompleteRelocationReadyBeforeAbortAsync(seal, deadlineToken)
                                     .ConfigureAwait(false);
                                 if (
                                     !await activation
@@ -806,7 +801,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             {
                 if (sourceAuthority is null)
                     return;
-                var token = cleanupDeadline.Token;
+                var token = deadlineToken;
                 var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
                 if (
                     current.ObjectGeneration != sourceAuthority.ObjectGeneration
@@ -851,7 +846,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             {
                 if (sourceAuthority is null)
                     return;
-                var token = cleanupDeadline.Token;
+                var token = deadlineToken;
                 var current = await ReadOwnedAsync(spotKey, token).ConfigureAwait(false);
                 if (
                     current.Relocation is { } progress
@@ -1080,8 +1075,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             // The only place a confirmed target commit becomes the unit result.
             async ValueTask<ZLinkRelocationUnitResult> CompleteCommittedWithinDeadlineAsync()
             {
-                using var completionDeadline = CreateDeadlineTokenSource(deadline);
-                await CompleteCommittedAsync(completionDeadline.Token).ConfigureAwait(false);
+                await CompleteCommittedAsync(deadlineToken).ConfigureAwait(false);
                 return ZLinkRelocationUnitResult.Completed();
             }
 

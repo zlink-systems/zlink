@@ -389,7 +389,8 @@ internal sealed partial class ZLinkEntrySpotActivation
                         .InvokeAsync(
                             activation.EntrySpot.OnClosingAsync,
                             ZLinkSpotCloseReason.HostShutdown,
-                            deadline
+                            deadline,
+                            activation._runtime.Registration.TimeProvider
                         )
                         .ConfigureAwait(false);
                 },
@@ -496,13 +497,26 @@ internal sealed partial class ZLinkEntrySpotActivation
             );
     }
 
-    internal void SubmitActorLeft(IZLinkActor actor)
+    internal void SubmitActorLeft(IZLinkActor actor) => SubmitActorLeft(actor, migrated: false);
+
+    internal void SubmitMigratedActorLeft(IZLinkActor actor) =>
+        SubmitActorLeft(actor, migrated: true);
+
+    private void SubmitActorLeft(IZLinkActor actor, bool migrated)
     {
         if (!TryResolveActorLeft(actor.GetType(), out var descriptor) || descriptor is null)
             return;
         var admission = QueueSerialized(
             (activation, ct) =>
-                activation.InvokeActorLifecycleAsync(descriptor, actor, request: null, ct)
+                migrated
+                    ? activation._invoker.InvokeActorLifecycleAsync(
+                        descriptor,
+                        actor,
+                        request: null,
+                        ct,
+                        useSpotScope: true
+                    )
+                    : activation.InvokeActorLifecycleAsync(descriptor, actor, request: null, ct)
         );
         if (admission == ZLinkSerialPostAdmission.Closed)
             ErrorSink.ReportRuntimeTaskException(

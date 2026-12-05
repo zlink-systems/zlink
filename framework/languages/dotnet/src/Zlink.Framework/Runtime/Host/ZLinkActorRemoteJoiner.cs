@@ -841,7 +841,32 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  token in the same locked call as the seal itself closes the
             //  window where a status read could observe the seal without the
             //  obligation counted, or an abort could race the attach.
-            actorState.Handoff.SealCapture(runtime.BeginPendingRelocationUnit(), handoffId);
+            var sourceUserSpot = actorState.LiveActivation;
+            var leave = new ZLinkActorSessionRegistry.SourceMembershipNotice(
+                new(new(actorRef.ActorId), new(actorRef.Generation)),
+                new(
+                    new(
+                        new(sourceAuthority.CurrentSpotId),
+                        new(sourceAuthority.CurrentSpotGeneration)
+                    )
+                ),
+                currentAuthority.Snapshot.AuthorityOwnerGeneration,
+                targetNodeRid,
+                targetReservation.TargetNodeGeneration,
+                actor,
+                sourceUserSpot,
+                sourceUserSpot is null
+                    ? runtime.GetSpotNodeRuntime(actorRef.NodeRid).EntrySpotActivation
+                    : null,
+                deadline.Monotonic
+            );
+            await actorSessionManager
+                .SealSourceMembershipNoticeAsync(
+                    leave,
+                    actorState.Handoff,
+                    runtime.BeginPendingRelocationUnit()
+                )
+                .ConfigureAwait(false);
             var committedFrames = actorState.Handoff.SnapshotFrames();
             var relocationStore =
                 registration.Locations.ResolveRelocationStore()
@@ -1161,6 +1186,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                     registration.Locations.Options.MessageFollowDuration,
                     registration.Locations.Options.RelocationCutoverWaitTimeout
                 );
+                await actorSessionManager
+                    .ConfirmSourceMembershipCommitAsync(leave)
+                    .ConfigureAwait(false);
                 var trailingDeliveries = runtime.RelayStandaloneActorRelocationTrailing(
                     actorState,
                     actorRef,

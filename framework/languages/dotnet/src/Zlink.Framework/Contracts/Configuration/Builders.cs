@@ -15,6 +15,8 @@ public interface IZLinkStreamCompressionBuilder
 
 public interface IZLinkStreamNodeBuilder
 {
+    ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; }
+
     IZLinkStreamNodeBuilder Bind(string endpoint);
 
     IZLinkStreamNodeBuilder Bind(int port = 0);
@@ -52,6 +54,17 @@ public interface IZLinkStreamNodeBuilder
 
     IZLinkStreamNodeBuilder AddSession<TSession>()
         where TSession : class, IZLinkSession;
+}
+
+public sealed record ZLinkConnectTokenVerificationOptions(
+    bool Enabled = false,
+    byte[]? Key = null,
+    byte[]? PreviousKey = null,
+    ulong? ProtocolId = null,
+    string? SpotAddress = null
+)
+{
+    public override string ToString() => nameof(ZLinkConnectTokenVerificationOptions);
 }
 
 public interface IZLinkFanoutChannelBuilder
