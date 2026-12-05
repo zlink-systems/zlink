@@ -180,6 +180,11 @@ async function buildDotnet(directory, mutation, baseline, logDirectory) {
   fs.cpSync(baselineDirectory, deploy, { recursive: true });
   const source = path.join(directory, "source");
   copySources(dotnetSource, source, ".cs");
+  for (const file of ["ZLinkStoreBatchKeys.cs", "ZLinkStoreCounter.cs"])
+    fs.copyFileSync(
+      path.join(dotnetSource, "../Shared", file),
+      path.join(source, file),
+    );
   if (mutation) {
     const change = dotnetMutations[mutation];
     if (!change) throw new Error(`not-built: unknown mutation ${mutation}`);
