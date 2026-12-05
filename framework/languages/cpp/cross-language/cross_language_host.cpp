@@ -771,6 +771,20 @@ struct begin_user_spot_join_req_t
     std::string marker;
 };
 
+/* User-Spot-local: Actor request that starts the deferred Entry Spot join. */
+struct begin_entry_spot_join_req_t
+{
+    static constexpr const char *packet_name = "BeginEntrySpotJoinReq";
+    std::string marker;
+};
+
+/* Crosses the wire inside the Entry Spot join's application payload. */
+struct entry_spot_join_req_t
+{
+    static constexpr const char *packet_name = "EntrySpotJoinReq";
+    std::string marker;
+};
+
 /* Crosses the wire inside canonical command 28's application payload. */
 struct user_spot_join_req_t
 {
@@ -846,6 +860,18 @@ template <> struct zlink::json::dto_traits<begin_user_spot_join_req_t>
     static constexpr auto fields =
       std::tuple{zlink::json::field ("targetSpotId", &begin_user_spot_join_req_t::target_spot_id),
                  zlink::json::field ("marker", &begin_user_spot_join_req_t::marker)};
+};
+
+template <> struct zlink::json::dto_traits<begin_entry_spot_join_req_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("marker", &begin_entry_spot_join_req_t::marker)};
+};
+
+template <> struct zlink::json::dto_traits<entry_spot_join_req_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("marker", &entry_spot_join_req_t::marker)};
 };
 
 template <> struct zlink::json::dto_traits<user_spot_join_req_t>
@@ -1099,7 +1125,15 @@ class relocation_entry_spot_t final : public fw::entry_spot_t<relocation_actor_t
         co_return fw::actor_create_response_t::accept ();
     }
 
-    fw::task_t<void> on_actor_joined (relocation_actor_t &) override { co_return; }
+    /* The runtime invokes this callback after committing Entry Spot membership.
+   */
+    fw::task_t<void> on_actor_joined (relocation_actor_t &actor) override
+    {
+        user_spot_event ("entry-spot-joined|actor=" + actor.actor_id
+                         + "|nodeRid=" + std::string (_context.node_rid ().value ()));
+        g_user_spot_join_observer.complete ();
+        co_return;
+    }
     fw::task_t<void> on_leave_actor (relocation_actor_t &) override { co_return; }
 
     /* The runtime alone selects the canonical actorJoin (command 28)
@@ -1161,6 +1195,8 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
           user_spot_late_send_t::packet_name);
         _context.handlers ().add_actor_request<&relocation_user_spot_t::probe> (
           user_spot_probe_req_t::packet_name);
+        _context.handlers ().add_actor_request<&relocation_user_spot_t::begin_entry_join> (
+          begin_entry_spot_join_req_t::packet_name);
     }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &request) override
@@ -1212,6 +1248,20 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
     {
         user_spot_event ("late-actor-send-executed|actor=" + actor.actor_id
                          + "|marker=" + message.marker);
+    }
+
+    /* The runtime alone selects the target Entry Spot and the request
+   * generation. */
+    user_spot_join_res_t begin_entry_join (relocation_actor_t &actor,
+                                           fw::message_context_t &,
+                                           const begin_entry_spot_join_req_t &request)
+    {
+        actor.context ()
+          .join_entry_spot (entry_spot_join_req_t{request.marker})
+          .timeout (std::chrono::seconds (30))
+          .defer ();
+        return user_spot_join_res_t{true, actor.actor_id, _context.spot_id (),
+                                    std::string (_context.node_rid ().value ()), request.marker};
     }
 
     user_spot_probe_res_t probe (const relocation_actor_t &actor,
@@ -1575,12 +1625,14 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                                 std::string spot_id,
                                 std::string actor_id,
                                 std::string source_node_rid,
-                                int placement_weight) :
+                                int placement_weight,
+                                std::string entry_join_restart_file) :
         _mesh_name (std::move (mesh_name)),
         _spot_id (std::move (spot_id)),
         _actor_id (std::move (actor_id)),
         _source_node_rid (std::move (source_node_rid)),
-        _placement_weight (placement_weight)
+        _placement_weight (placement_weight),
+        _entry_join_restart_file (std::move (entry_join_restart_file))
     {
     }
 
@@ -1702,6 +1754,78 @@ class user_spot_target_service_t final : public fw::hosted_service_t
         }
     }
 
+    /* Move the first Actor out of the fixed User Spot, then let the harness
+   * restart the destination before moving the second Actor. */
+    void entry_join_back (event_sink_t &sink,
+                          fw::actor_client_t &actors,
+                          const std::string &own_node_rid)
+    {
+        const auto restart_actor_id = _actor_id + "-restart";
+        const auto begin = [&] (const std::string &id, const std::string &phase) {
+            auto reply = actors.request (fw::actor_id_t (id), begin_entry_spot_join_req_t{phase})
+                           .timeout (std::chrono::seconds (45))
+                           .async<user_spot_join_res_t> ()
+                           .result ();
+            if (!reply) {
+                sink.append (std::string ("entry-join-error|kind=")
+                             + error_kind_wire_name (reply.error_kind ()) + "|phase=" + phase
+                             + "|actor=" + id);
+                return false;
+            }
+            sink.append ("entry-join-request-reply|phase=" + phase
+                         + "|accepted=" + (reply.value ().accepted ? "true" : "false")
+                         + "|actor=" + reply.value ().actor_id);
+            return reply.value ().accepted;
+        };
+        const auto wait_owner = [&] (const std::string &id, bool expect_local_owner) {
+            const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (90);
+            std::string last = "none";
+            while (!_stopping.load () && std::chrono::steady_clock::now () < deadline) {
+                auto reply =
+                  actors.request (fw::actor_id_t (id), user_spot_probe_req_t{"entry-join-probe"})
+                    .timeout (std::chrono::seconds (5))
+                    .async<user_spot_probe_res_t> ()
+                    .result ();
+                if (reply) {
+                    last = reply.value ().node_rid;
+                    if ((last == own_node_rid) == expect_local_owner) {
+                        if (!expect_local_owner) {
+                            sink.append ("entry-join-probe|actor=" + id + "|nodeRid=" + last
+                                         + "|originRid=" + own_node_rid);
+                        }
+                        return true;
+                    }
+                } else {
+                    last = error_kind_wire_name (reply.error_kind ());
+                }
+                std::this_thread::sleep_for (std::chrono::milliseconds (500));
+            }
+            if (!_stopping.load ()) {
+                sink.append ("entry-join-probe-timeout|actor=" + id + "|last=" + last);
+            }
+            return false;
+        };
+        if (!begin (_actor_id, "join") || !wait_owner (_actor_id, false)
+            || !wait_owner (restart_actor_id, true)) {
+            return;
+        }
+        const auto restart_deadline =
+          std::chrono::steady_clock::now () + std::chrono::seconds (180);
+        while (!std::ifstream (_entry_join_restart_file).good ()) {
+            if (_stopping.load ()) {
+                return;
+            }
+            if (std::chrono::steady_clock::now () >= restart_deadline) {
+                sink.append ("entry-join-restart-start-timeout|file=" + _entry_join_restart_file);
+                return;
+            }
+            std::this_thread::sleep_for (std::chrono::milliseconds (25));
+        }
+        if (!_stopping.load ()) {
+            begin (restart_actor_id, "restart");
+        }
+    }
+
     void probe_joined_actor (event_sink_t &sink,
                              fw::actor_client_t &actors,
                              const std::string &target_node_rid)
@@ -1726,6 +1850,9 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                 sink.append ("user-spot-probe|nodeRid=" + reply.value ().node_rid
                              + "|targetRid=" + target_node_rid + "|actor=" + reply.value ().actor_id
                              + "|stateVersion=" + std::to_string (reply.value ().state_version));
+                if (!_entry_join_restart_file.empty ()) {
+                    entry_join_back (sink, actors, target_node_rid);
+                }
                 return;
             }
             last_failure = reply ? "unexpected-owner:" + reply.value ().node_rid
@@ -1743,6 +1870,7 @@ class user_spot_target_service_t final : public fw::hosted_service_t
     std::string _actor_id;
     std::string _source_node_rid;
     int _placement_weight = 0;
+    std::string _entry_join_restart_file;
     std::atomic<bool> _stopping{false};
     std::thread _discovery;
     std::thread _probe;
@@ -1759,12 +1887,14 @@ class user_spot_source_service_t final : public fw::hosted_service_t
                                 std::string spot_id,
                                 std::string actor_id,
                                 std::string start_file,
-                                int placement_weight) :
+                                int placement_weight,
+                                bool entry_join) :
         _mesh_name (std::move (mesh_name)),
         _spot_id (std::move (spot_id)),
         _actor_id (std::move (actor_id)),
         _start_file (std::move (start_file)),
-        _placement_weight (placement_weight)
+        _placement_weight (placement_weight),
+        _entry_join (entry_join)
     {
     }
 
@@ -1842,13 +1972,7 @@ class user_spot_source_service_t final : public fw::hosted_service_t
                          + std::to_string (_placement_weight));
         }
 
-        auto created =
-          actor_manager.get_or_create (fw::actor_id_t (_actor_id), cross_lang_actor_type)
-            .in_mesh (_mesh_name)
-            .creation_request (cross_lang_actor_create_req_t{7, 4})
-            .timeout (std::chrono::seconds (15))
-            .async ()
-            .result ();
+        auto created = create_join_actor (actor_manager, _actor_id);
         if (!created) {
             sink.append (std::string ("user-spot-source-error|kind=")
                          + error_kind_wire_name (created.error_kind ()) + "|"
@@ -1887,8 +2011,40 @@ class user_spot_source_service_t final : public fw::hosted_service_t
                 return;
         }
 
+        if (!request_user_spot_join (sink, actors, _actor_id))
+            return;
+        if (outage)
+            outage->run (false);
+
+        if (_entry_join) {
+            const auto restart_actor_id = _actor_id + "-restart";
+            auto second = create_join_actor (actor_manager, restart_actor_id);
+            sink.append (
+              std::string ("entry-join-restart-actor-created|status=")
+              + (second && std::holds_alternative<fw::actor_create_created_t> (second.value ())
+                   ? "created"
+                   : "other"));
+            request_user_spot_join (sink, actors, restart_actor_id);
+        }
+    }
+
+    fw::result_t<fw::actor_create_result_t> create_join_actor (fw::actor_manager_t &actor_manager,
+                                                               const std::string &actor_id)
+    {
+        return actor_manager.get_or_create (fw::actor_id_t (actor_id), cross_lang_actor_type)
+          .in_mesh (_mesh_name)
+          .creation_request (cross_lang_actor_create_req_t{7, 4})
+          .timeout (std::chrono::seconds (15))
+          .async ()
+          .result ();
+    }
+
+    bool request_user_spot_join (event_sink_t &sink,
+                                 fw::actor_client_t &actors,
+                                 const std::string &actor_id)
+    {
         auto reply = actors
-                       .request (fw::actor_id_t (_actor_id),
+                       .request (fw::actor_id_t (actor_id),
                                  begin_user_spot_join_req_t{_spot_id, "canonical-28"})
                        .timeout (std::chrono::seconds (45))
                        .async<user_spot_join_res_t> ()
@@ -1897,13 +2053,12 @@ class user_spot_source_service_t final : public fw::hosted_service_t
             sink.append (std::string ("user-spot-source-error|kind=")
                          + error_kind_wire_name (reply.error_kind ()) + "|"
                          + (reply.error () ? reply.error ()->what () : "begin join failed"));
-            return;
+            return false;
         }
         sink.append (std::string ("user-spot-join-request-reply|accepted=")
                      + (reply.value ().accepted ? "true" : "false")
                      + "|actor=" + reply.value ().actor_id + "|spot=" + reply.value ().spot_id);
-        if (outage)
-            outage->run (false);
+        return true;
     }
 
     bool wait_for_file (event_sink_t &sink, const std::string &file)
@@ -1952,6 +2107,7 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     std::string _actor_id;
     std::string _start_file;
     int _placement_weight = 100;
+    bool _entry_join = false;
     std::atomic<bool> _stopping{false};
     std::thread _worker;
 };
@@ -2302,19 +2458,21 @@ int main (int argc, char **argv)
             app.add_hosted_service (std::make_unique<spot_route_client_service_t> (
               require ("channel-name"), require ("peer-rid"), option ("value", "cpp-spot-route")));
         }
+        const bool entry_join = option ("entry-join", "0") == "1";
         if (mode == "user-spot-target") {
             /* Ready is written by the service itself, after the fixed User
              * Spot exists and --placement-weight has been applied. */
             app.add_hosted_service (std::make_unique<user_spot_target_service_t> (
               require ("mesh-name"), require ("spot-id"),
               option ("actor-id", "cross-lang-user-spot-actor"), option ("peer-rid"),
-              std::stoi (option ("placement-weight", "0"))));
+              std::stoi (option ("placement-weight", "0")),
+              entry_join ? require ("restart-file") : std::string ()));
         }
         if (mode == "user-spot-source") {
             app.add_hosted_service (std::make_unique<user_spot_source_service_t> (
               require ("mesh-name"), require ("spot-id"),
               option ("actor-id", "cross-lang-user-spot-actor"), option ("start-file"),
-              std::stoi (option ("placement-weight", "100"))));
+              std::stoi (option ("placement-weight", "100")), entry_join));
         }
         if (mode == "channel-server" || mode == "channel-subscriber" || mode == "stream-server"
             || mode == "spot-route-server" || mode == "login-admission-server") {
