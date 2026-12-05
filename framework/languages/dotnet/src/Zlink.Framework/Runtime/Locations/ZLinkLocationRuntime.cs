@@ -54,6 +54,9 @@ internal sealed record ZLinkStoreOutageEpisode(
 
     internal bool IsRecovering => Volatile.Read(ref _executions).RecoveryOwner is not null;
 
+    internal TimeSpan RemainingTime(TimeProvider time) =>
+        Lifetime - time.GetElapsedTime(LeaseOperationStartedAt);
+
     internal bool IsRecovered(object execution, ZLinkLocationOwnerToken owner)
     {
         var state = Volatile.Read(ref _executions);
@@ -1222,8 +1225,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         IReadOnlySet<object>? expiredExecutions = null;
         if (episode is { Discarded: false })
         {
-            var remaining =
-                episode.Lifetime - _time.GetElapsedTime(episode.LeaseOperationStartedAt);
+            var remaining = episode.RemainingTime(_time);
             if (remaining > TimeSpan.Zero)
                 next = next is { } admission && admission < remaining ? admission : remaining;
             else
