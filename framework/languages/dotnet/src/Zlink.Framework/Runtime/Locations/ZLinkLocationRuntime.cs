@@ -264,6 +264,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     ? IsOwnerAdmissionOpenOnLane()
                     : Volatile.Read(ref _ownerAdmissionDeadline) is not null && health.AdmissionOpen
             );
+        var retained = !episode.Discarded && episode.Executions.Count > 0;
+        var preserved = episode.Executions.Contains(execution!);
+        var member =
+            execution is ZLinkActorRuntimeState { Activation: { } parent }
+            && episode.Executions.Contains(parent);
+        if (retained && (execution is null || preserved || member) && episode.IsRecovering)
+            return ZLinkObjectExecutionStatus.Paused;
         if (
             !health.AdmissionOpen
             && execution is not null
@@ -272,13 +279,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             && Remaining(lease.Deadline) > TimeSpan.Zero
         )
             return ZLinkObjectExecutionStatus.Allowed;
-        var retained = !episode.Discarded && episode.Executions.Count > 0;
-        var preserved = episode.Executions.Contains(execution!);
-        var member =
-            execution is ZLinkActorRuntimeState { Activation: { } parent }
-            && episode.Executions.Contains(parent);
-        if (retained && (execution is null || preserved || member) && episode.IsRecovering)
-            return ZLinkObjectExecutionStatus.Paused;
         if (execution is null)
             return Status(retained || IsOwnerAdmissionOpenOnLane());
         if (execution is ZLinkActorRuntimeState { Activation: not null } && !member)
