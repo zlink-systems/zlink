@@ -98,7 +98,13 @@ internal sealed class ZLinkActorRuntimeState(
 
     public ZLinkSpotActivation? Activation { get; private set; }
 
-    public ZLinkActorContext? Context { get; private set; }
+    private volatile ZLinkActorContext? _context;
+
+    public ZLinkActorContext? Context
+    {
+        get => _context;
+        private set => _context = value;
+    }
 
     public IZLinkActor? Actor { get; private set; }
 
@@ -1656,9 +1662,9 @@ internal sealed class ZLinkActorRuntimeState(
             );
     }
 
-    public void EnsureContextValid()
+    public void EnsureContextValid(IZLinkActorContext context)
     {
-        if (ContextInvalidated)
+        if (ContextInvalidated || !ReferenceEquals(Context, context))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor context for '{ActorId}' cannot start an operation after owner cutover."

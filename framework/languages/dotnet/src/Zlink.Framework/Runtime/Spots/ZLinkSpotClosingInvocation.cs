@@ -21,17 +21,18 @@ internal static class ZLinkSpotClosingInvocation
     public static async ValueTask InvokeAsync(
         Func<ZLinkSpotClosingContext, CancellationToken, ValueTask> callback,
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline
+        DateTimeOffset deadline,
+        TimeProvider timeProvider
     )
     {
         ArgumentNullException.ThrowIfNull(callback);
-        var remaining = deadline - DateTimeOffset.UtcNow;
+        var remaining = deadline - timeProvider.GetUtcNow();
         if (remaining <= TimeSpan.Zero)
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed before the lifecycle callback started."
             );
 
-        using var cleanupSource = new CancellationTokenSource(remaining);
+        using var cleanupSource = new CancellationTokenSource(remaining, timeProvider);
         try
         {
             await callback(new ZLinkSpotClosingContext(reason, deadline), cleanupSource.Token)
@@ -55,7 +56,7 @@ internal static class ZLinkSpotClosingInvocation
             throw new InvalidOperationException("The SPOT closing callback failed.", exception);
         }
 
-        if (reason == ZLinkSpotCloseReason.HostShutdown && DateTimeOffset.UtcNow >= deadline)
+        if (reason == ZLinkSpotCloseReason.HostShutdown && timeProvider.GetUtcNow() >= deadline)
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed during the lifecycle callback."
             );

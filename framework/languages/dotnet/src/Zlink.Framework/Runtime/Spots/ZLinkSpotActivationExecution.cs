@@ -86,6 +86,9 @@ internal abstract partial class ZLinkSpotActivation
             (int)ZLinkObjectExecutionStatus.Stopped,
             (int)ZLinkObjectExecutionStatus.Allowed
         );
+        // Finalization resolves source-leave waiters. Detached relocation cleanup
+        // can still own the terminal callback while the shell is valid.
+        CompleteUnsuccessfulPerActorRelocationClosing();
         if (_serial.IsPreparing)
             _ = _serial.FinishActivationPreparation();
         var completion = new TaskCompletionSource(
@@ -1264,7 +1267,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         await CloseAsync(
                 ZLinkSpotCloseReason.ExplicitClose,
-                DateTimeOffset.UtcNow + DefaultRequestTimeout,
+                RuntimeTimeProvider.GetUtcNow() + DefaultRequestTimeout,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1276,7 +1279,7 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (Interlocked.Exchange(ref _closingInvoked, 1) != 0)
+        if (!TryBeginClosing())
             return;
         _ = await _serial
             .ExecuteQuiescentLifecycleAsync(
@@ -1291,11 +1294,55 @@ internal abstract partial class ZLinkSpotActivation
             .ConfigureAwait(false);
     }
 
-    internal ValueTask InvokeRelocationClosingAfterCommitAsync(DateTimeOffset deadline)
+    private enum ClosingState
     {
-        if (Interlocked.Exchange(ref _closingInvoked, 1) != 0)
-            return ValueTask.CompletedTask;
-        return InvokeClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline);
+        Open,
+        Other,
+        PerActorRelocation,
+    }
+
+    private bool TryBeginClosing(bool perActorDrained = false)
+    {
+        var state = perActorDrained ? ClosingState.PerActorRelocation : ClosingState.Other;
+        if (
+            Interlocked.CompareExchange(ref _closingState, (int)state, (int)ClosingState.Open)
+            != (int)ClosingState.Open
+        )
+            return false;
+
+        if (!perActorDrained)
+            CompleteUnsuccessfulPerActorRelocationClosing();
+        return true;
+    }
+
+    private void CompleteUnsuccessfulPerActorRelocationClosing() =>
+        Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.TrySetResult(false);
+
+    private Task<bool>? PerActorRelocationClosingOutcome =>
+        Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.Task;
+
+    internal async ValueTask InvokeRelocationClosingAfterCommitAsync(
+        DateTimeOffset deadline,
+        bool perActorDrained = false
+    )
+    {
+        if (!TryBeginClosing(perActorDrained))
+            return;
+
+        var outcome = perActorDrained
+            ? Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome
+            : null;
+        var succeeded = false;
+        try
+        {
+            await InvokeClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline)
+                .ConfigureAwait(false);
+            succeeded = true;
+        }
+        finally
+        {
+            outcome?.TrySetResult(succeeded);
+        }
     }
 
     internal async ValueTask InvokePerActorRelocationClosingAfterDrainAsync(
@@ -1327,7 +1374,8 @@ internal abstract partial class ZLinkSpotActivation
                 .ConfigureAwait(false);
             return;
         }
-        await InvokeRelocationClosingAfterCommitAsync(plan.ClosingDeadline).ConfigureAwait(false);
+        await InvokeRelocationClosingAfterCommitAsync(plan.ClosingDeadline, perActorDrained: true)
+            .ConfigureAwait(false);
     }
 
     internal async ValueTask<bool> TryCloseIfNoActorsAsync(
@@ -1359,7 +1407,7 @@ internal abstract partial class ZLinkSpotActivation
                     )
                         return false;
 
-                    if (Interlocked.Exchange(ref activation._closingInvoked, 1) == 0)
+                    if (activation.TryBeginClosing())
                         await activation.InvokeClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
                 },
@@ -1374,7 +1422,7 @@ internal abstract partial class ZLinkSpotActivation
 
     internal async ValueTask InvokeExplicitClosingAsync(DateTimeOffset deadline)
     {
-        if (Interlocked.Exchange(ref _closingInvoked, 1) != 0)
+        if (!TryBeginClosing())
             return;
         try
         {

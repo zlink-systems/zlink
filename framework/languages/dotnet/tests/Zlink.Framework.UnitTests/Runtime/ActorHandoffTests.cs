@@ -500,12 +500,13 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     [InlineData("abort")]
     [InlineData("reset")]
     [InlineData("shutdown")]
-    public void SourceMembershipLeave_AbandonedReceiptCannotReleaseTheNextHandoff(string exit)
+    public void AbandoningSourceHandoffReleasesItsMembershipNoticeOnce(string exit)
     {
         var handoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
         handoff.BeginCapture();
-        handoff.SealCapture(new DisposeSpy(() => { }), "previous");
-        var previous = Assert.IsAssignableFrom<Task>(handoff.SourceMembershipLeaveCompletion);
+        var previousReleases = 0;
+        var currentReleases = 0;
+        handoff.SealCapture(new DisposeSpy(() => { }), () => previousReleases++);
         switch (exit)
         {
             case "abort":
@@ -518,23 +519,14 @@ public sealed class ActorHandoffTests : IAsyncLifetime
                 handoff.AbortRuntimeGeneration(new IOException("source stopped"));
                 break;
         }
-        Assert.True(previous.IsCanceled);
-        Assert.Null(handoff.SourceMembershipLeaveCompletion);
+        Assert.Equal(1, previousReleases);
 
         handoff.BeginCapture();
-        handoff.SealCapture(new DisposeSpy(() => { }), "current");
-        var current = Assert.IsAssignableFrom<Task>(handoff.SourceMembershipLeaveCompletion);
-        Assert.Null(handoff.TryBeginSourceMembershipLeave("previous"));
-        Assert.False(current.IsCompleted);
-        var notification = Assert.IsType<TaskCompletionSource>(
-            handoff.TryBeginSourceMembershipLeave("current")
-        );
-        Assert.Null(handoff.TryBeginSourceMembershipLeave("current"));
-        Assert.False(current.IsCompleted);
-        notification.SetResult();
-        Assert.True(current.IsCompletedSuccessfully);
+        handoff.SealCapture(new DisposeSpy(() => { }), () => currentReleases++);
+        Assert.Equal(0, currentReleases);
         _ = handoff.AbortCapture();
-        Assert.Null(handoff.SourceMembershipLeaveCompletion);
+        Assert.Equal(1, previousReleases);
+        Assert.Equal(1, currentReleases);
     }
 
     [Fact]

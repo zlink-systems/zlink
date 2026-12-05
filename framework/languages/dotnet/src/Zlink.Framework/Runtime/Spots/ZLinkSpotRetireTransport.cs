@@ -458,7 +458,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     "The source owner lease expired before SPOT relocation settled.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            if (DateTimeOffset.UtcNow >= restoreDeadline)
+            if (registration.TimeProvider.GetUtcNow() >= restoreDeadline)
             {
                 ZLinkAggregateAbortResult? abort = null;
                 try

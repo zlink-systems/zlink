@@ -1,3 +1,4 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -14,7 +15,12 @@ internal sealed partial class ZLinkActorSessionManager(
     internal readonly ZLinkActorSessionRegistry _actorSessions = new(
         services,
         runtime.LogActorHandoff,
-        runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout
+        runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout,
+        timeProvider: runtime.Registration.TimeProvider,
+        sourceMembershipTiming: (
+            runtime.Registration.Locations.Options.MessageFollowDuration,
+            runtime.Registration.DefaultRequestTimeout
+        )
     );
 
     private ZLinkLocationLifecycle? LocationLifecycle { get; } = locationLifecycle;
@@ -317,6 +323,82 @@ internal sealed partial class ZLinkActorSessionManager(
 
         actor = state.Actor!;
         return true;
+    }
+
+    internal ValueTask<Action> RegisterSourceMembershipNoticeAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    ) => _actorSessions.RegisterSourceMembershipNoticeAsync(notice);
+
+    internal ValueTask SealSourceMembershipNoticeAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice,
+        ZLinkActorHandoffState handoff,
+        IDisposable shutdownToken
+    ) => _actorSessions.SealSourceMembershipNoticeAsync(notice, handoff, shutdownToken);
+
+    internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+        _actorSessions.RetireSourceMembershipNotices(sender, senderGeneration);
+
+    internal async ValueTask ConfirmSourceMembershipCommitAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        var ready = await _actorSessions
+            .ConfirmSourceMembershipCommitAsync(notice)
+            .ConfigureAwait(false);
+        // The source must still retire the member before its shell can finish closing.
+        if (ready is not null)
+            _ = SubmitSourceMembershipCallbackAsync(ready);
+    }
+
+    internal async Task SubmitSourceMembershipLeaveAsync(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    )
+    {
+        try
+        {
+            var (matched, ready) = await _actorSessions
+                .ReceiveSourceMembershipNoticeAsync(sender, senderGeneration, command)
+                .ConfigureAwait(false);
+            if (ready is not null)
+                await SubmitSourceMembershipCallbackAsync(ready).ConfigureAwait(false);
+            else if (!matched)
+                runtime.LogActorHandoff(
+                    $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration} reason=no_pending_match_or_already_received"
+                );
+        }
+        catch (Exception failure)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitSourceMembershipLeaveAsync),
+                failure
+            );
+        }
+    }
+
+    private async ValueTask SubmitSourceMembershipCallbackAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        try
+        {
+            if (notice.UserSpot is { } spot)
+                await spot.SubmitMigratedActorLeftAsync(notice.Actor).ConfigureAwait(false);
+            else if (notice.EntrySpot is { } entry)
+                entry.SubmitMigratedActorLeft(notice.Actor);
+            else
+                runtime.LogActorHandoff(
+                    $"source_leave_spot_missing actor={notice.ActorRef.ActorId.Value} sender={notice.TargetNodeRid} generation={notice.TargetNodeGeneration}"
+                );
+        }
+        catch (Exception failure)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitSourceMembershipLeaveAsync),
+                failure
+            );
+        }
     }
 
     public bool TryGetCreatedActorState(string actorId, out ZLinkActorRuntimeState state)

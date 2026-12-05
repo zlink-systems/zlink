@@ -939,7 +939,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     private ValueTask DisposeWithDefaultDeadlineAsync(CancellationToken forceStopToken) =>
         DisposeAsync(
-            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            _frameworkRegistration.TimeProvider.GetUtcNow()
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
             forceStopToken
         );
 

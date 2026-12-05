@@ -8,6 +8,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly IZLinkRuntimeFailureReporter _failureReporter;
     private readonly ZLinkDrainExecutionOperations _operations;
     private readonly ZLinkLocationOptions _locationOptions;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
@@ -28,7 +29,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             locationOptions,
             logger,
             routeMeshRuntime.StopAsync,
-            runtime.TelemetrySubmission
+            runtime.TelemetrySubmission,
+            runtime.Registration.TimeProvider
         ) { }
 
     internal ZLinkFrameworkDrainExecutor(
@@ -37,12 +39,14 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         ZLinkLocationOptions locationOptions,
         ILogger<ZLinkFrameworkDrainExecutor>? logger = null,
         Func<Task>? stopMeshMonitoring = null,
-        ZLinkTelemetrySubmission? telemetrySubmission = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        TimeProvider? timeProvider = null
     )
     {
         _failureReporter = failureReporter;
         _operations = operations;
         _locationOptions = locationOptions;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
         _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _stopMeshMonitoring = stopMeshMonitoring ?? Noop;
@@ -111,7 +115,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 _shutdownDeadline.CancelAfter(deadline);
             sealCancellationToken = _shutdownDeadline.Token;
         }
-        var absoluteDeadline = DateTimeOffset.UtcNow + deadline;
+        var absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
         ulong committedUnitCount = 0;
         var relocationFence =
             intent == ZLinkFrameworkLifecycleIntent.Relocate
