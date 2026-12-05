@@ -1787,15 +1787,13 @@ public sealed partial class StreamSessionForcedCleanupTests
         var resumedPoll = new TaskCompletionSource<(int ThreadId, bool Pool)>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        socket.BeforePoll = () =>
+        (int ThreadId, bool Pool) CurrentThread() =>
+            (Environment.CurrentManagedThreadId, Thread.CurrentThread.IsThreadPoolThread);
+        socket.PollReceiveTurn = () => firstPoll.TrySetResult(CurrentThread());
+        socket.PollWaitStarted = () =>
         {
-            var thread = (
-                Environment.CurrentManagedThreadId,
-                Thread.CurrentThread.IsThreadPoolThread
-            );
-            firstPoll.TrySetResult(thread);
             if (socket.DequeuedPacketCount > 0)
-                resumedPoll.TrySetResult(thread);
+                resumedPoll.TrySetResult(CurrentThread());
         };
         var node = new ZLinkStreamNodeRuntime(
             "stream-receive-thread",
@@ -3636,7 +3634,10 @@ public sealed partial class StreamSessionForcedCleanupTests
         public int DequeuedPacketCount => Volatile.Read(ref _dequeuedPacketCount);
 
         public Func<bool>? BeforeRecvPacket { get; set; }
-        public Action? BeforePoll { get; set; }
+        public Action? PollWaitStarted { get; set; }
+        public Action? PollReceiveTurn { get; set; }
+        public Action? AfterRecvPacket { get; set; }
+        public Action<byte[]>? FrameSent { get; set; }
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
 
@@ -3651,7 +3652,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             ?? (
                 _receivePoller = new TestStreamSocketPoller(
                     () => !_receivedPackets.IsEmpty,
-                    () => BeforePoll?.Invoke()
+                    () => PollWaitStarted?.Invoke(),
+                    () => PollReceiveTurn?.Invoke()
                 )
             );
 
@@ -3673,6 +3675,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     packet.Header,
                     packet.Payload
                 );
+                AfterRecvPacket?.Invoke();
                 return true;
             }
 
@@ -3715,6 +3718,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 var frame = payload.ToArray();
                 SentFrames.Enqueue(frame);
                 SentFrame.TrySetResult(frame);
+                FrameSent?.Invoke(frame);
                 SendAsyncStarted.TrySetResult();
                 if (BlockSendAsync)
                     await AllowSendAsync.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -3794,8 +3798,11 @@ public sealed partial class StreamSessionForcedCleanupTests
         public void Dispose() => Interlocked.Increment(ref _disposeCount);
     }
 
-    private sealed class TestStreamSocketPoller(Func<bool> isReadable, Action beforePoll)
-        : IZLinkBackendSocketPoller
+    private sealed class TestStreamSocketPoller(
+        Func<bool> isReadable,
+        Action? onWaitStarted = null,
+        Action? onReceiveTurn = null
+    ) : IZLinkBackendSocketPoller
     {
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
             ZLinkProcessExecutionPool.CreateReceiveSource();
@@ -3806,10 +3813,11 @@ public sealed partial class StreamSessionForcedCleanupTests
         )
         {
             _source.SetCancellationToken(cancellationToken);
-            await _source.ResumeAsync().ConfigureAwait(false);
-            beforePoll();
-            if (!isReadable() && !cancellationToken.IsCancellationRequested)
-                await _source.WaitAsync([], timeout).ConfigureAwait(false);
+            onWaitStarted?.Invoke();
+            await _source
+                .WaitAsync([], isReadable() ? TimeSpan.Zero : timeout)
+                .ConfigureAwait(false);
+            onReceiveTurn?.Invoke();
             return isReadable()
                 ? ZLinkBackendSocketReadiness.Readable
                 : ZLinkBackendSocketReadiness.None;

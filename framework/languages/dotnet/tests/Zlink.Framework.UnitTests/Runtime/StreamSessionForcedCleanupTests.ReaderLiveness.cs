@@ -8,6 +8,20 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StreamSessionForcedCleanupTests
 {
+    [Fact]
+    public async Task Test_stream_poller_preserves_wake_before_wait()
+    {
+        await using var poller = new TestStreamSocketPoller(() => false);
+        poller.Wake();
+
+        var readiness = await poller
+            .WaitAsync(Timeout.InfiniteTimeSpan, CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(ZLinkBackendSocketReadiness.None, readiness);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -27,7 +41,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var socket = new TestStreamSocket();
-        socket.BeforePoll = () =>
+        socket.FrameSent = _ =>
         {
             if (socket.SentFrames.Count >= 2)
                 secondFrame.TrySetResult(socket.SentFrames.Last());
@@ -164,10 +178,13 @@ public sealed partial class StreamSessionForcedCleanupTests
         var secondRound = new TaskCompletionSource<byte[]>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        socket.BeforePoll = () =>
+        socket.AfterRecvPacket = () =>
         {
             if (socket.DequeuedPacketCount > 0)
                 setupRound.TrySetResult();
+        };
+        socket.FrameSent = _ =>
+        {
             var frames = socket.SentFrames.ToArray();
             if (frames.Length > 0)
                 firstRound.TrySetResult(frames);
