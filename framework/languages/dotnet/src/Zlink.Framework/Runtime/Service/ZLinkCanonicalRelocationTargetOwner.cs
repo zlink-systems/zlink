@@ -15,14 +15,16 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
-    Func<bool>? targetOwnerAdmissionOpen = null
+    Func<bool>? targetOwnerAdmissionOpen = null,
+    Func<RoutingId, ulong, ServiceWireCodec.ActorLeft29, Task>? submitSourceMembershipLeave = null,
+    Action<RoutingId, ulong>? retireSourceMembershipNotices = null
 ) : ICanonicalRelocationTarget
 {
     private readonly Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask> _awaitTargetReady =
         awaitTargetReady ?? (static (_, _) => ValueTask.CompletedTask);
 
     public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
-        standaloneActorRuntime?.RetireSourceMembershipNotices(sender, senderGeneration);
+        retireSourceMembershipNotices?.Invoke(sender, senderGeneration);
 
     public bool TrySubmitSourceMembershipLeave(
         RoutingId sender,
@@ -30,10 +32,10 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         ServiceWireCodec.ActorLeft29 command
     )
     {
-        if (standaloneActorRuntime is null)
+        if (submitSourceMembershipLeave is null)
             return false;
 
-        standaloneActorRuntime.SubmitSourceMembershipLeave(sender, senderGeneration, command);
+        _ = submitSourceMembershipLeave(sender, senderGeneration, command);
         return true;
     }
 

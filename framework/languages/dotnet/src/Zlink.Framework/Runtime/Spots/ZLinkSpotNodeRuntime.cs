@@ -214,12 +214,17 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         )
         {
             var autoConnect = services.GetService<ZLinkLocationAutoConnectHost>();
+            var sessions = runtime._actorSessionManager;
             _canonicalRelocationTargetOwner = new ZLinkCanonicalRelocationTargetOwner(
                 node.RoutingId,
                 canonicalStartup.Descriptor.LifecycleGeneration,
                 runtime.DrainAdmission,
                 targetRuntime: services.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
                 standaloneActorRuntime: runtime.StandaloneActorRelocationRuntime,
+                submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
+                retireSourceMembershipNotices: sessions
+                    ._actorSessions
+                    .RetireSourceMembershipNotices,
                 targetOwnerAdmissionOpen: () =>
                     autoConnect?.LocalSpotDescriptorState(spotChannelName)
                         == ZLinkFrameworkRuntimeState.Serving
