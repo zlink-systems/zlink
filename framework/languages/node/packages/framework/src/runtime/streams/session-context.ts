@@ -6,6 +6,7 @@ import type {
   Type,
   ZLinkActor,
   ZLinkBoundSession,
+  ZLinkConnectTokens,
   ZLinkMessage,
   ZLinkSessionActor,
   ZLinkSessionActors,
@@ -50,8 +51,11 @@ import {
   DefaultZLinkSessionSendCall
 } from './session-calls';
 import { ZLinkSessionLocalActorBindings } from './session-local-actors';
+import { SessionConnectTokens, type ConnectTokenVerification } from './connect-token-verification';
 
 export interface ZLinkSessionContextStream extends ZLinkStream {
+  readonly shutdownTransportClosed?: boolean;
+  isShutdownForced?(): boolean;
   captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
   writeRaw(payload: Message, flags?: number): boolean;
   submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
@@ -122,6 +126,8 @@ export interface ZLinkBoundSessionFactory {
 export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   readonly client: ZLinkSessionClient;
   readonly actors: ZLinkSessionActors;
+  readonly connectTokens: ZLinkConnectTokens;
+  readonly tokenLifecycle: SessionConnectTokens;
   private readonly handlerRegistry: DefaultZLinkSessionHandlerRegistry;
   readonly handlers: ZLinkSessionHandlerRegistry;
   private readonly localActors = new ZLinkSessionLocalActorBindings<DefaultZLinkSessionActor>();
@@ -148,8 +154,16 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     readonly stream: ZLinkSessionContextStream,
     private readonly closeSession: (signal?: AbortSignal) => Promise<void>,
     providerResolver?: ZLinkProviderResolver,
-    private readonly diagnosticLease?: ZLinkTelemetryLease
+    private readonly diagnosticLease?: ZLinkTelemetryLease,
+    connectTokenVerification?: ConnectTokenVerification
   ) {
+    this.tokenLifecycle = new SessionConnectTokens(
+      connectTokenVerification,
+      () => stream.shutdownTransportClosed === true || stream.isShutdownForced?.() === true
+    );
+    this.connectTokens = {
+      tryVerify: (token, clientId) => this.tokenLifecycle.tryVerify(token, clientId)
+    };
     this.client = new DefaultZLinkSessionClient(this);
     this.actors = new DefaultZLinkSessionActors(this, runtime);
     this.handlerRegistry = new DefaultZLinkSessionHandlerRegistry(this, providerResolver);
@@ -511,13 +525,17 @@ class DefaultZLinkSessionActors implements ZLinkSessionActors {
   }
 
   async bind(actor: ZLinkActor | ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
-    throwIfAborted(signal);
-    return await this.runtime.bind(this.context, actor, signal);
+    return await this.context.tokenLifecycle.bind(() => {
+      throwIfAborted(signal);
+      return this.runtime.bind(this.context, actor, signal);
+    }, signal);
   }
 
   async bindOrGet(actor: ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
-    throwIfAborted(signal);
-    return await this.runtime.bindOrGet(this.context, actor, signal);
+    return await this.context.tokenLifecycle.bind(() => {
+      throwIfAborted(signal);
+      return this.runtime.bindOrGet(this.context, actor, signal);
+    }, signal);
   }
 
   find(actorId: string): ZLinkSessionActor | undefined {

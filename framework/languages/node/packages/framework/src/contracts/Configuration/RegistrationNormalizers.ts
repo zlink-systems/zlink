@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { ZLINK_MAX_SPOT_ID_BYTES } from '../Common/CoreTypes';
 import type {
   Type,
@@ -10,6 +11,7 @@ import { decodeAdmissionQueueKey } from './AdmissionQueueKey';
 import { copyRouteInternalState, markRouteTransportDeclared } from './RouteChannelInternalState';
 import type {
   ZLinkChannelOptions,
+  ZLinkConnectTokenVerificationOptions,
   ZLinkFrameworkRegistration,
   ZLinkFrameworkRegistrationOptions,
   ZLinkLocationRegistration,
@@ -165,6 +167,47 @@ export function normalizeStreamAuthenticationAdmission(options: ZLinkStreamNodeO
   };
 }
 
+function normalizeConnectTokenVerification(
+  stream: ZLinkStreamNodeOptions
+): ZLinkConnectTokenVerificationOptions | undefined {
+  const options = stream.connectTokenVerification;
+  if (options?.enabled !== true) return undefined;
+
+  const { key, previousKey, protocolId, spotAddress } = options;
+  if (
+    !(key instanceof Uint8Array) || key.length !== 32 ||
+    (previousKey !== undefined && (!(previousKey instanceof Uint8Array) || previousKey.length !== 32)) ||
+    typeof protocolId !== 'bigint' || BigInt.asUintN(64, protocolId) !== protocolId ||
+    typeof spotAddress !== 'string' || !isCanonicalSpotAddress(spotAddress)
+  ) {
+    throw new ZLinkConfigurationException('Invalid STREAM connect token verification settings.');
+  }
+  if (stream.authenticationPacketName === undefined) {
+    throw new ZLinkConfigurationException(
+      'STREAM authenticationPacketName is required for connect token verification.'
+    );
+  }
+  return {
+    enabled: true,
+    key: Uint8Array.from(key),
+    previousKey: previousKey === undefined ? undefined : Uint8Array.from(previousKey),
+    protocolId,
+    spotAddress
+  };
+}
+
+function isCanonicalSpotAddress(address: string): boolean {
+  const parts = /^(\[[^\]]+\]|[^:]+):([1-9][0-9]{0,4})$/.exec(address);
+  if (parts === null || parts[0] !== address || Number(parts[2]) > 65535) return false;
+  const host = parts[1]!;
+  if (!host.startsWith('[')) return isIP(host) === 4;
+  const ip = host.slice(1, -1);
+  if (isIP(ip) !== 6 || ip.includes('%')) return false;
+  if (ip.startsWith('::ffff:') && isIP(ip.slice(7)) === 4) return true;
+  const canonical = new URL(`http://${host}`).hostname;
+  return !canonical.startsWith('[::ffff:') && canonical === host;
+}
+
 export function toStreamNodeMap(
   streamNodes: ZLinkFrameworkRegistrationOptions['streamNodes'],
   network: ZLinkNetworkOptions
@@ -174,6 +217,7 @@ export function toStreamNodeMap(
     Object.entries(streamNodes ?? {}).map(([name, streamNode]) => {
       const normalized = normalizeListener(streamNode, network);
       const admission = normalizeStreamAuthenticationAdmission(streamNode);
+      const connectTokenVerification = normalizeConnectTokenVerification(streamNode);
       if (admission.admissionQueueEnabled && (name.length === 0 || Buffer.byteLength(name) > 255)) {
         throw new ZLinkConfigurationException(
           'STREAM registration name must be 1 to 255 UTF-8 bytes when admission queue is enabled.'
@@ -200,6 +244,7 @@ export function toStreamNodeMap(
           ...normalized,
           ...normalizeStreamLiveness(streamNode),
           ...admission,
+          ...(connectTokenVerification === undefined ? {} : { connectTokenVerification }),
           maxMessageSize: streamNode.maxMessageSize ?? DEFAULT_STREAM_NODE_MAX_MESSAGE_SIZE
         }
       ];

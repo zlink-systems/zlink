@@ -61,6 +61,7 @@ import {
 import { ZLinkBoundSessionService, type ZLinkBoundSessionTransport } from './bound-session-service';
 import { normalizeStreamAuthenticationAdmission } from '../../contracts/Configuration/RegistrationNormalizers';
 import { ZLinkAuthenticationAdmission } from './authentication-admission';
+import { ConnectTokenVerification } from './connect-token-verification';
 import type { AdmissionTickets } from './admission-tickets';
 import { AdmissionQueueNode } from './admission-queue-node';
 import {
@@ -306,6 +307,10 @@ export class ZLinkStreamRuntimeManager {
     const streamAdapter = this.options.backendAdapterFactory.createStreamAdapter();
     const monitoringAdapter = this.options.backendAdapterFactory.createMonitoringAdapter();
     for (const [nodeName, streamNode] of streamNodes) {
+      const tokenOptions = streamNode.connectTokenVerification;
+      const connectTokenVerification = tokenOptions?.enabled === true
+        ? new ConnectTokenVerification(tokenOptions, Date.now(), nodeName, this.options.metrics)
+        : undefined;
       const actorDispatchEnabled = streamNode.actorDispatchEnabled === true;
       const applicationMeshName = actorDispatchEnabled ? this.options.primaryMeshName : undefined;
       const nativeMeshNode = actorDispatchEnabled ? this.options.nativeMeshNode : undefined;
@@ -400,6 +405,7 @@ export class ZLinkStreamRuntimeManager {
         readablePoller,
         applicationJobQueue: this.applicationJobQueue,
         authenticationAdmission: this.authenticationAdmission,
+        tokenVerification: connectTokenVerification,
         admissionQueue: queue,
         enqueueAdmission:
           queue === undefined
@@ -628,14 +634,16 @@ export class ZLinkStreamBindingRuntime {
   createSessionContext(
     stream: ZLinkManagedStream,
     close?: (signal?: AbortSignal) => Promise<void>,
-    providerResolver?: ZLinkProviderResolver
+    providerResolver?: ZLinkProviderResolver,
+    connectTokenVerification?: ConnectTokenVerification
   ): DefaultZLinkSessionContext {
     return new DefaultZLinkSessionContext(
       this,
       stream,
       close ?? ((signal) => stream.close(signal)),
       providerResolver,
-      stream.diagnosticLease
+      stream.diagnosticLease,
+      connectTokenVerification
     );
   }
 

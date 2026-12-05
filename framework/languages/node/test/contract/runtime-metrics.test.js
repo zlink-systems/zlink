@@ -108,13 +108,14 @@ test('RMETRIC-001 global OpenTelemetry no-op provider remains callable', () => {
   metrics.duration('zlink.mesh_node.request.duration', 0.01);
 });
 
-test('RMETRIC-006 server runtime exposes the exact 59-instrument spec25 catalog', () => {
+test('RMETRIC-006 server runtime exposes the exact Node server metrics catalog', () => {
   const { provider, instruments } = collector();
   new framework.ZLinkRuntimeMetrics(provider);
   const expected = new Map([
     ['zlink.stream.connections.active', ['updown', '{connection}']],
     ['zlink.stream.connections.opened', ['counter', '{connection}']],
     ['zlink.stream.connections.closed', ['counter', '{connection}']],
+    ['zlink.stream.connect_token.validations', ['counter', '{validation}']],
     ['zlink.mesh_node.peers.configured', ['gauge', '{peer}']],
     ['zlink.mesh_node.peers.connected', ['gauge', '{peer}']],
     ['zlink.mesh_node.peers.ready', ['gauge', '{peer}']],
@@ -174,7 +175,7 @@ test('RMETRIC-006 server runtime exposes the exact 59-instrument spec25 catalog'
     ['zlink.host.application_job_queue.pause_duration', ['gauge', 's']],
     ['zlink.host.application_job_queue.flow_state_config_failures', ['observable_counter', '{failure}']]
   ]);
-  assert.equal(instruments.length, 61);
+  assert.equal(instruments.length, expected.size);
   assert.deepEqual(
     new Map(instruments.map(({ name, kind, unit }) => [name, [kind, unit]])),
     expected

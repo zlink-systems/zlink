@@ -220,6 +220,7 @@ export interface ZLinkRouteChannelOptions extends ZLinkRouteMeshChannelOptions {
 
 export interface ZLinkStreamNodeOptions extends Pick<
   import('../../framework/dist/nest-integration').ZLinkStreamNodeOptions,
+  | 'connectTokenVerification'
   | 'authenticationPacketName'
   | 'maxConcurrentAuthentications'
   | 'authenticationRetryDelayMs'
