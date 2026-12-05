@@ -295,6 +295,8 @@ def validate_nuget():
         missing = sorted(expected_names - actual_names)
         extra = sorted(actual_names - expected_names)
         error(f"framework NuGet 배포 목록 불일치: 누락={missing}, 추가={extra}")
+    network_sync = root / "plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj"
+    projects.append((network_sync, text(network_sync.relative_to(root).as_posix())))
     for path, source in projects:
         if "<Description>" not in source:
             error(f"{path.relative_to(root)}: Description 누락")
