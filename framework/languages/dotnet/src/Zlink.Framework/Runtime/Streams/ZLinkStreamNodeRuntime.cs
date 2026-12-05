@@ -21,6 +21,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     private readonly ZLinkStreamNodeRegistration _livenessOptions;
     private readonly ZLinkAuthenticationAdmission _authenticationAdmission;
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
+    private readonly ZLinkConnectTokenVerificationRuntime? _connectTokenVerification;
     private readonly string _transport;
     private readonly long _maxMessageSize;
     private readonly ZLinkApplicationJobQueue _applicationJobQueue;
@@ -82,6 +83,12 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         _livenessOptions =
             runtime.Registration.StreamNodes.GetValueOrDefault(nodeName)
             ?? new ZLinkStreamNodeRegistration { StreamNodeName = nodeName };
+        if (_livenessOptions.ConnectTokenVerification.Enabled)
+            _connectTokenVerification = new ZLinkConnectTokenVerificationRuntime(
+                _livenessOptions.ConnectTokenVerification,
+                _timeProvider.GetUtcNow(),
+                _timeProvider
+            );
         _authenticationAdmission =
             authenticationAdmission
             ?? new ZLinkAuthenticationAdmission(_livenessOptions.AuthenticationAdmission);
@@ -99,7 +106,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             _runtime.ErrorSink,
             _livenessOptions,
             _readerLiveness,
-            admissionQueue
+            admissionQueue,
+            _connectTokenVerification
         );
     }
 

@@ -342,6 +342,8 @@ internal sealed record ZLinkAdmissionQueueOptions(
 
 internal sealed class ZLinkStreamNodeRegistration
 {
+    public ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; } = new();
+
     public ZLinkAuthenticationAdmissionOptions AuthenticationAdmission { get; set; } =
         ZLinkAuthenticationAdmissionOptions.Default;
 

@@ -237,6 +237,7 @@ public abstract class RegistrationValidationSupport
 
         public IZLinkSessionHandlerRegistry Handlers => throw new NotSupportedException();
 
+
         public ValueTask CloseAsync() => ValueTask.CompletedTask;
     }
 

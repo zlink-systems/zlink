@@ -54,7 +54,8 @@ public sealed class UdpConnectTokenTests
     [Theory]
     [InlineData(59, true)]
     [InlineData(60, true)]
-    [InlineData(61, false)]
+    [InlineData(61, true)]
+    [InlineData(62, false)]
     public void token_default_maximum_lifetime(int lifetimeSeconds, bool accepted)
     {
         var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
@@ -74,7 +75,8 @@ public sealed class UdpConnectTokenTests
 
     [Theory]
     [InlineData(10, 10, true)]
-    [InlineData(10, 11, false)]
+    [InlineData(10, 11, true)]
+    [InlineData(10, 12, false)]
     [InlineData(90, 61, true)]
     public void token_configured_maximum_lifetime(
         int maximumSeconds,
@@ -101,6 +103,60 @@ public sealed class UdpConnectTokenTests
         );
         Assert.Equal(accepted, reservation is not null);
         Assert.Equal(accepted ? 1 : 0, registry.Count);
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void independent_issuer_and_native_clocks_preserve_configured_lifetime(
+        int clockDifferenceSeconds,
+        bool accepted
+    )
+    {
+        var clock = new TestClock { Now = IssuedAt };
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, clock);
+        var result = Reserve(
+            registry,
+            out var reservation,
+            expiresAt: IssuedAt.AddSeconds(60 + clockDifferenceSeconds)
+        );
+
+        Assert.Equal(
+            accepted ? ZLinkUdpTokenValidation.Accepted : ZLinkUdpTokenValidation.InvalidOrExpired,
+            result
+        );
+        Assert.Equal(accepted, reservation is not null);
+    }
+
+    [Theory]
+    [InlineData(0, -1, true)]
+    [InlineData(1, -1, true)]
+    [InlineData(2, -1, true)]
+    [InlineData(2, -2, true)]
+    [InlineData(2, -3, false)]
+    public void short_token_startup_allowance_accounts_for_independent_seconds(
+        int observedLifetimeSeconds,
+        int issuedOffsetSeconds,
+        bool accepted
+    )
+    {
+        var issued = StartedAt.AddSeconds(issuedOffsetSeconds);
+        var clock = new TestClock { Now = StartedAt.AddSeconds(-2) };
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, clock);
+        var result = Reserve(
+            registry,
+            out var reservation,
+            issuedAt: issued,
+            expiresAt: issued.AddSeconds(observedLifetimeSeconds)
+        );
+
+        Assert.Equal(
+            accepted ? ZLinkUdpTokenValidation.Accepted : ZLinkUdpTokenValidation.InvalidOrExpired,
+            result
+        );
+        Assert.Equal(accepted, reservation is not null);
     }
 
     [Fact]

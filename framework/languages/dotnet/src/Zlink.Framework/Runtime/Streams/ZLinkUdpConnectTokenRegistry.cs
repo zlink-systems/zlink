@@ -15,6 +15,8 @@ internal sealed class ZLinkUdpConnectTokenRegistry
 {
     private static readonly TimeSpan StartupClockAllowance = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DefaultMaximumLifetime = TimeSpan.FromSeconds(60);
+    // The issuer and netcode each truncate their own clock to seconds.
+    private static readonly TimeSpan IssuerClockDifference = TimeSpan.FromSeconds(1);
 
     private readonly string _spotAddress;
     private readonly DateTimeOffset _startedAt;
@@ -80,12 +82,13 @@ internal sealed class ZLinkUdpConnectTokenRegistry
             PruneExpired(now);
 
             var lifetime = expiresAt - issuedAt;
-            // With issuedAt truncated to whole seconds, a one-second token gets one second of startup allowance.
             var allowance = lifetime < StartupClockAllowance ? lifetime : StartupClockAllowance;
+            if (allowance < IssuerClockDifference)
+                allowance = IssuerClockDifference;
             if (
                 hash.Length != SHA256.HashSizeInBytes
-                || lifetime <= TimeSpan.Zero
-                || lifetime > _maximumLifetime
+                || lifetime < TimeSpan.Zero
+                || lifetime > _maximumLifetime + IssuerClockDifference
                 || expiresAt <= now
                 || issuedAt < _startedAt - allowance
                 || issuedAt > now + allowance

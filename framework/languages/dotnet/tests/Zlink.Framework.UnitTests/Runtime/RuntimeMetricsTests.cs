@@ -314,6 +314,7 @@ public sealed class RuntimeMetricsTests
                 "{request}"
             ),
             ["zlink.host.authentication_admission.rejections"] = (typeof(Counter<>), "{request}"),
+            ["zlink.stream.connect_token.validations"] = (typeof(Counter<>), "{validation}"),
             ["zlink.host.core_hwm.effective_budget"] = (typeof(ObservableGauge<>), "By"),
             ["zlink.host.core_hwm.applied"] = (typeof(ObservableGauge<>), "By"),
             ["zlink.host.core_hwm.accounted"] = (typeof(ObservableGauge<>), "By"),
