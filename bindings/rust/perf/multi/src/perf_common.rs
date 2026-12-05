@@ -8,7 +8,7 @@ mod send_phase;
 pub use measurement::*;
 pub use send_phase::*;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io;
@@ -340,73 +340,93 @@ macro_rules! perf_submit_measurement_async {
     }};
 }
 
-type RoutedReplyFuture = Pin<Box<dyn Future<Output = Result<(), SubmitError>>>>;
+type RoutedReplyFuture = Pin<Box<dyn Future<Output = (Vec<u8>, Result<(), SubmitError>)>>>;
 
-/// C-parity routed relay queue: received envelopes may accumulate, but only the
-/// FIFO head waits when Core reports backpressure.
+/// A blocked route retains its replies in receive order while other routes
+/// continue submitting through the same completion poller.
 pub struct RoutedReplySender {
-    pending: VecDeque<Received>,
+    waiting: HashMap<Vec<u8>, VecDeque<Received>>,
     active: ConcurrentTasks<RoutedReplyFuture>,
 }
 
 impl RoutedReplySender {
     pub fn new() -> Self {
         Self {
-            pending: VecDeque::new(),
+            waiting: HashMap::new(),
             active: ConcurrentTasks::new(0),
         }
     }
 
     pub fn enqueue(&mut self, received: Received) {
-        self.pending.push_back(received);
         self.advance();
+        let route = *received.routing_id().expect("routed reply source");
+        if let Some(queue) = self.waiting.get_mut(route.as_bytes()) {
+            queue.push_back(received);
+        } else if let Some(admitted) = Self::submit(received) {
+            self.wait_on_route(route.as_bytes().to_vec(), VecDeque::new(), admitted);
+        }
     }
 
     pub fn advance(&mut self) {
-        loop {
-            for (_, result) in self.active.poll_ready() {
-                match result {
-                    Ok(()) => {}
-                    Err(err)
-                        if matches!(
-                            err.code(),
-                            SubmitResult::NotConnected | SubmitResult::NotFound
-                        ) => {}
-                    Err(err) => panic!("routed reply failed: {err}"),
+        for (_, (route, result)) in self.active.poll_ready() {
+            Self::check_result(result);
+            let mut queue = self.waiting.remove(&route).expect("blocked route");
+            while let Some(received) = queue.pop_front() {
+                if let Some(admitted) = Self::submit(received) {
+                    self.wait_on_route(route, queue, admitted);
+                    break;
                 }
-            }
-
-            if self.active.any_pending() {
-                return;
-            }
-            let Some(received) = self.pending.pop_front() else {
-                return;
-            };
-            let send = received.send();
-            let parts = received.into_parts();
-            let mut parts = parts.into_iter();
-            let first = parts.next().expect("routed reply payload");
-            let mut operation = send.message(first);
-            for part in parts {
-                operation = operation.message(part);
-            }
-            match operation.submit() {
-                Ok(submission) if submission.result == SubmitResult::Ok => {}
-                Ok(submission) => {
-                    self.active.push(submission.admitted);
-                }
-                Err(err)
-                    if matches!(
-                        err.code(),
-                        SubmitResult::NotConnected | SubmitResult::NotFound
-                    ) => {}
-                Err(err) => panic!("routed reply failed: {err}"),
             }
         }
     }
 
+    fn submit(
+        received: Received,
+    ) -> Option<Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>> {
+        let send = received.send();
+        let mut parts = received.into_parts().into_iter();
+        let first = parts.next().expect("routed reply payload");
+        let mut operation = send.message(first);
+        for part in parts {
+            operation = operation.message(part);
+        }
+        match operation.submit() {
+            Ok(submission) if submission.result == SubmitResult::Ok => None,
+            Ok(submission) => Some(submission.admitted),
+            Err(error) => {
+                Self::check_result(Err(error));
+                None
+            }
+        }
+    }
+
+    fn wait_on_route(
+        &mut self,
+        route: Vec<u8>,
+        queue: VecDeque<Received>,
+        admitted: Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>,
+    ) {
+        self.waiting.insert(route.clone(), queue);
+        self.active.push(Box::pin(async move {
+            let result = admitted.await;
+            (route, result)
+        }));
+    }
+
+    fn check_result(result: Result<(), SubmitError>) {
+        match result {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.code(),
+                    SubmitResult::NotConnected | SubmitResult::NotFound
+                ) => {}
+            Err(error) => panic!("routed reply failed: {error}"),
+        }
+    }
+
     pub fn any_pending(&self) -> bool {
-        self.active.any_pending() || !self.pending.is_empty()
+        self.active.any_pending()
     }
 }
 
