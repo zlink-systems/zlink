@@ -15,8 +15,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
             return _utcNow;
     }
 
+    internal Action? TimestampRead { get; set; }
+    internal Action? TimerChanging { get; set; }
+
     public override long GetTimestamp()
     {
+        TimestampRead?.Invoke();
         var timestamp = Volatile.Read(ref _timestamp);
         Interlocked.Exchange(ref _afterNextTimestampRead, null)?.Invoke();
         return timestamp;
@@ -166,6 +170,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
+            owner.TimerChanging?.Invoke();
             lock (owner._gate)
             {
                 if (_disposed)

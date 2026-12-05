@@ -238,23 +238,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     private static ZLinkAggregatePrepareRequest goldenRequest(JsonNode vector) {
         var aggregate = vector.get("aggregate").get("decoded");
-        var inputs = vector.get("participantHashInputs");
-        List<ZLinkAggregateParticipant> participants = new ArrayList<>();
-        for (var page : vector.get("pages")) {
-            for (var entry : page.get("decoded").get("entries")) {
-                participants.add(
-                        new ZLinkAggregateParticipant(
-                                entry.get("authorityKey").asText(),
-                                1,
-                                1,
-                                entry.get("expectedStoreVersion").asText(),
-                                entry.get("ownerTransition").asText().equals("preserve")
-                                        ? ZLinkAuthorityGenerationTransition.PRESERVE
-                                        : ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                                HEX.parseHex(inputs.get("authorityPayloadHex").asText()),
-                                HEX.parseHex(inputs.get("membershipMutationHex").asText())));
-            }
-        }
+        var participants = ZLinkLocationGolden.participants(vector);
         var descriptor = aggregate.get("targetDescriptor");
         return new ZLinkAggregatePrepareRequest(
                 UUID.fromString(aggregate.get("aggregateId").asText()),

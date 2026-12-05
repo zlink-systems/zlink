@@ -36,6 +36,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -249,15 +250,10 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         task_t<std::optional<std::string>>
         begin_source_capture (const std::vector<stateful::object_ref_t> &participants,
                               const stateful::relocation_authority_fence_t &fence,
-                              const std::string &target_node_id,
-                              std::uint64_t target_node_generation,
-                              std::uint64_t application_version,
-                              const std::optional<stateful::actor_relocation_spot_t> &spot) override
+                              std::uint64_t application_version) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
-            return delegate.begin_source_capture (participants, fence, target_node_id,
-                                                  target_node_generation, application_version,
-                                                  spot);
+            return delegate.begin_source_capture (participants, fence, application_version);
         }
         task_t<bool> capture_source (const stateful::object_ref_t &primary,
                                      const std::string &preparing_version) override
@@ -974,8 +970,14 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         };
         bool leave_held = false;
         if (expected_terminal && !unknown_at_teardown) {
-            const auto started =
-              actor_cutover_probe_t::source_leave_started->task ().result_for (join_timeout);
+            // The lifecycle queue can take ownership before the callback starts.
+            // Observe both submission and callback entry before sampling dispatch state.
+            const auto observation_deadline = std::chrono::steady_clock::now () + join_timeout;
+            while (!retained_leave () && std::chrono::steady_clock::now () < observation_deadline)
+                std::this_thread::yield ();
+            const auto started = actor_cutover_probe_t::source_leave_started->task ().result_for (
+              std::max (0ms, std::chrono::ceil<std::chrono::milliseconds> (
+                               observation_deadline - std::chrono::steady_clock::now ())));
             leave_held = started && *started && retained_leave ();
         }
         const auto active = source.active_application_callbacks ();
@@ -1001,8 +1003,13 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         bool relocation_failure_recorded = false;
         if (unknown_at_teardown) {
             const auto reported = relocation_failure->task ().result_for (join_timeout);
-            relocation_failure_recorded = reported && *reported && reported->value ()
-                                          && reported->value () == joined_result.exception ();
+            // Coroutine exception capture may copy the exception.
+            const auto diagnostic =
+              reported && *reported ? detail::framework_error (reported->value ()) : nullptr;
+            const auto *join_error = joined_result.error ();
+            relocation_failure_recorded =
+              diagnostic && join_error && diagnostic->kind () == join_error->kind ()
+              && std::string_view (diagnostic->what ()) == join_error->what ();
             const auto backlog = source_transfers->take_backlog (actor_key);
             backlog_retained =
               backlog_staged && std::ranges::any_of (backlog, [&] (const auto &packet) {

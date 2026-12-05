@@ -119,11 +119,7 @@ export {
   ZLinkActorTransferRegistry,
   type ZLinkActorTransferPayloadState
 } from './actor-transfer-registry';
-export {
-  ZLINK_REMOTE_ACTOR_JOIN_PACKET,
-  ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL,
-  decodeRemoteActorSourceLeaveTerminal
-} from './actor-remote-wire';
+export { ZLINK_REMOTE_ACTOR_JOIN_PACKET } from './actor-remote-wire';
 export {
   ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET

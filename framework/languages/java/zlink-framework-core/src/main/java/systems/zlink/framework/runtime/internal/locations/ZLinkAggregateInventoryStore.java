@@ -277,12 +277,15 @@ final class ZLinkAggregateInventoryStore {
                 || count < 1) {
             throw dataLost("aggregate inventory pages are out of order");
         }
-        return readValue(pageKey(fence, level, reference.index()), cancellation)
+        var key = pageKey(fence, level, reference.index());
+        return readValue(key, cancellation)
                 .thenCompose(
                         bytes -> {
                             if (bytes.length > MAX_PAGE_BYTES
                                     || !reference.sha256().equals(hash(bytes))) {
-                                throw dataLost("aggregate inventory page checksum is invalid");
+                                throw dataLost(
+                                        "aggregate inventory page checksum is invalid: "
+                                                + key.value());
                             }
                             ObjectNode page =
                                     object(
@@ -392,52 +395,65 @@ final class ZLinkAggregateInventoryStore {
         List<StoredParticipant> participants = new ArrayList<>(entries.size());
         CompletionStage<Void> reads = completed(null);
         for (var entry : entries) {
-            int index = number(entry, "index");
             reads =
                     reads.thenCompose(
-                            ignored ->
-                                    readValue(participantPayloadKey(fence, index), cancellation)
-                                            .thenCompose(
-                                                    payload ->
-                                                            readValue(
-                                                                            participantMembershipKey(
-                                                                                    fence, index),
-                                                                            cancellation)
-                                                                    .thenAccept(
-                                                                            membership -> {
-                                                                                if (!validBodies(
-                                                                                                payload,
-                                                                                                membership)
-                                                                                        || !hash(payload)
-                                                                                                .equals(
-                                                                                                        text(
-                                                                                                                entry,
-                                                                                                                "authorityPayloadSha256"))
-                                                                                        || !hash(membership)
-                                                                                                .equals(
-                                                                                                        text(
-                                                                                                                entry,
-                                                                                                                "membershipMutationSha256"))) {
-                                                                                    throw dataLost(
-                                                                                            "aggregate participant body is invalid");
-                                                                                }
-                                                                                participants.add(
-                                                                                        new StoredParticipant(
-                                                                                                text(
-                                                                                                        entry,
-                                                                                                        "authorityKey"),
-                                                                                                text(
-                                                                                                        entry,
-                                                                                                        "expectedStoreVersion"),
-                                                                                                transition(
-                                                                                                        text(
-                                                                                                                entry,
-                                                                                                                "ownerTransition")),
-                                                                                                payload,
-                                                                                                membership));
-                                                                            })));
+                            ignored -> appendParticipant(fence, entry, cancellation, participants));
         }
         return reads.thenApply(ignored -> List.copyOf(participants));
+    }
+
+    private CompletionStage<Void> appendParticipant(
+            ZLinkAggregateFence fence,
+            ObjectNode entry,
+            ZLinkStoreCancellation cancellation,
+            List<StoredParticipant> participants) {
+        int index = number(entry, "index");
+        var payloadKey = participantPayloadKey(fence, index);
+        var membershipKey = participantMembershipKey(fence, index);
+        return readValue(payloadKey, cancellation)
+                .thenCompose(
+                        payload ->
+                                readValue(membershipKey, cancellation)
+                                        .thenAccept(
+                                                membership -> {
+                                                    if (!validBodies(payload, membership)) {
+                                                        throw dataLost(
+                                                                "aggregate participant body is"
+                                                                        + " invalid");
+                                                    }
+                                                    if (!hash(payload)
+                                                            .equals(
+                                                                    text(
+                                                                            entry,
+                                                                            "authorityPayloadSha256"))) {
+                                                        throw dataLost(
+                                                                "aggregate participant checksum is"
+                                                                        + " invalid: "
+                                                                        + payloadKey.value());
+                                                    }
+                                                    if (!hash(membership)
+                                                            .equals(
+                                                                    text(
+                                                                            entry,
+                                                                            "membershipMutationSha256"))) {
+                                                        throw dataLost(
+                                                                "aggregate participant checksum is"
+                                                                        + " invalid: "
+                                                                        + membershipKey.value());
+                                                    }
+                                                    participants.add(
+                                                            new StoredParticipant(
+                                                                    text(entry, "authorityKey"),
+                                                                    text(
+                                                                            entry,
+                                                                            "expectedStoreVersion"),
+                                                                    transition(
+                                                                            text(
+                                                                                    entry,
+                                                                                    "ownerTransition")),
+                                                                    payload,
+                                                                    membership));
+                                                }));
     }
 
     private static boolean validBodies(byte[] payload, byte[] membership) {

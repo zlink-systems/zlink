@@ -32,15 +32,17 @@ def _send_stop_token(sock):
     Single perf uses only the synchronous blocking public send terminal.
     """
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             sock.send().message(STOP_TOKEN).submit_sync()
             return
         except zlink.SubmitError as exc:
             if exc.result != zlink.SubmitResult.BACKPRESSURED:
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("pair stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("pair stop token backpressure retry exhausted")
 
 
 def main(argv=None):

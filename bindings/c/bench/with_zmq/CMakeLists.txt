@@ -220,6 +220,21 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
                       multi/zmq/bench_zmq_multi_stream.cpp)
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_client
                       multi/zmq/bench_zmq_multi_stream_client.cpp)
+
+    if(ZLINK_C_REGISTER_CTEST)
+        add_test(
+            NAME test_with_zmq_unsupported_transport_exit
+            COMMAND ${CMAKE_COMMAND}
+                "-DPAIR=$<TARGET_FILE:comp_std_zmq_pair>"
+                "-DPUBSUB=$<TARGET_FILE:comp_std_zmq_pubsub>"
+                "-DDEALER_DEALER=$<TARGET_FILE:comp_std_zmq_dealer_dealer>"
+                "-DDEALER_ROUTER=$<TARGET_FILE:comp_std_zmq_dealer_router>"
+                "-DROUTER_ROUTER=$<TARGET_FILE:comp_std_zmq_router_router>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/single/tests/check_unsupported_transport.cmake")
+        set_tests_properties(test_with_zmq_unsupported_transport_exit PROPERTIES
+            LABELS "contract"
+            TIMEOUT 30)
+    endif()
 elseif(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
     message(STATUS "Standard libzmq not found. Comparative benchmarks will be skipped.")
 endif()

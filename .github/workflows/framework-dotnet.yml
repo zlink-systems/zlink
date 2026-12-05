@@ -209,8 +209,80 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         uses: ./.github/actions/test-redis
 
+      - name: Install OpenSSL headers for the native UDP issuer
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+
+      - name: Build native UDP issuer and test reader
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        shell: bash
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+        run: |
+          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
+            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
+          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+
+      - name: Install OpenSSL for the native UDP issuer (macOS)
+        if: ${{ matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        run: brew install openssl@3
+
+      - name: Install OpenSSL for the native UDP issuer (Windows)
+        if: ${{ matrix.target.name == 'win-x64' }}
+        shell: bash
+        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
+
+      - name: Build native UDP issuer and test reader (Windows/macOS)
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
+        run: |
+          build_dir="$ZLINK_UDP_NATIVE_DIR"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+            cmake -S core/udp -B "$build_dir" \
+              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          else
+            cmake -S core/udp -B "$build_dir" \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_TARGET_TRIPLET=x64-windows \
+              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
+          fi
+          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
+          native_output_dir="$build_dir"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            native_output_dir="$build_dir/Debug"
+          fi
+          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
+
+      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
+
+      - name: Run native UDP issuer tests (Debug, net8.0)
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
+
       - name: Run framework unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
 
       - name: Run framework contract tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
@@ -236,7 +308,7 @@ jobs:
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
 
       - name: Run framework unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
 
       - name: Run framework contract tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0

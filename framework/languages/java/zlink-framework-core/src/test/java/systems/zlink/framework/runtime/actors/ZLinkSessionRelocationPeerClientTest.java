@@ -82,13 +82,14 @@ final class ZLinkSessionRelocationPeerClientTest {
                             return CompletableFuture.failedFuture(rejection);
                         });
 
-        var failure = assertThrows(
-                CompletionException.class,
-                () ->
-                        new ZLinkSessionRelocationPeerClient(node)
-                                .sealRouteUntilAck(seal(), Duration.ofSeconds(2))
-                                .toCompletableFuture()
-                                .join());
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                new ZLinkSessionRelocationPeerClient(node)
+                                        .sealRouteUntilAck(seal(), Duration.ofSeconds(2))
+                                        .toCompletableFuture()
+                                        .join());
 
         assertSame(rejection, failure.getCause());
         assertEquals(1, submissions.get());

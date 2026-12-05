@@ -171,7 +171,7 @@ class Job:
         self.outcomes = {}
         self.context = {
             "github.workspace": str(root), "github.token": os.environ.get("GH_TOKEN", ""),
-            "inputs.single_worker": "false",
+            "inputs.single_worker": "false", "runner.temp": str(temp),
             "github.event_name == 'schedule' || inputs.single_worker": "false",
             "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",
@@ -370,7 +370,10 @@ def dotnet(temp, selected, results):
         if "dotnet" in selected:
             results["dotnet"] = "fail"
         return
-    ok = job.run(*(tests if "dotnet" in selected else contracts))
+    if "dotnet" in selected:
+        ok = job.run("Build native UDP issuer and test reader", *tests)
+    else:
+        ok = job.run(*contracts)
     if all(job.outcomes.get(name) is True for name in contracts):
         results["dotnet-contract"] = "pass"
     elif any(job.outcomes.get(name) is False for name in contracts):

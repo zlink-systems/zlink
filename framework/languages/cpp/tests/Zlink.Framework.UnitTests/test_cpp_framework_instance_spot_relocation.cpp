@@ -436,7 +436,7 @@ void test_handoff_native_reply (test_context_t &test)
                   "preparing a dispatch invocation must preserve the accepted wire record");
 }
 
-void test_host_replay (test_context_t &test, bool use_spot_ingress)
+void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace_attempt = false)
 {
     using namespace std::chrono_literals;
     namespace host = fw::runtime::host;
@@ -687,7 +687,6 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
         return;
 
     const auto source_rid = zlink::routing_id_t::from (from.node_routing_id).to_string ();
-    const auto target_rid = zlink::routing_id_t::from (to.node_routing_id).to_string ();
     fw::object_reserve_request_t creation;
     creation.key = {spot_kind, "room"};
     creation.intent.stable_type = "Room";
@@ -780,7 +779,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
       static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
     const auto preparing = await_task (authority->begin_source_capture (
       {source_spot}, stateful::relocation_authority_fence_t::from_prepare (source_spot, prepare),
-      target_rid, to.lifecycle_generation, 1));
+      1));
     test.require (preparing && await_task (authority->capture_source (source_spot, *preparing)),
                   "the Location Store must record source capture before Restore");
     auto ready =
@@ -795,6 +794,33 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
     test.require (relay_ready, "host must stage saved kind 14 work before becoming relay-ready");
     if (!relay_ready)
         return;
+
+    if (replace_attempt) {
+        auto next = prepare;
+        ++next.target_attempt_generation;
+        auto next_ready =
+          source.request_relocation_prepare (to.node_routing_id, next, relocation_wait_budget);
+        for (std::uint32_t index = 0; index != manifest.chunk_count; ++index)
+            (void) await_task (source.send_relocation_control (
+              to.node_routing_id,
+              stateful::make_relocation_state_chunk (relocation, next.target_attempt_generation,
+                                                     coordinator, object, payload, index, 1024)));
+        const auto accepted = until ([&] { return next_ready.await_ready (); })
+                              && next_ready.result () && next_ready.result ().value ().ready;
+        test.require (accepted, "same target must restore the second attempt and send Ready");
+        if (!accepted)
+            return;
+        const auto snapshot = std::get<fw::authority_snapshot_t> (
+          await_task (locations.read_authority (runtime::spot_authority_key ("room"))));
+        test.require (
+          snapshot.aggregate && snapshot.aggregate->relocation
+            && snapshot.aggregate->relocation->phase == "prepared"
+            && runtime::authority_aggregate_codec::number (
+                 snapshot.aggregate->encoded.at ("relocation").at ("target"), "attemptGeneration")
+                 == next.target_attempt_generation,
+          "Ready must follow the representative authority CAS");
+        return;
+    }
 
     requester.set_operation_owner_resolver ([&] (auto operation, auto route) {
         test.require (operation == runtime::foundation::call_id_t{0x8000000000000000ULL, 37}
@@ -941,6 +967,18 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress)
                   "host must execute saved send, retry send, request, and one reply");
     if (!delivered)
         return;
+    const auto relocated = std::get<fw::authority_snapshot_t> (
+      await_task (locations.read_authority (runtime::spot_authority_key ("room"))));
+    const auto projected = runtime::decode_instance_spot_authority_payload (relocated.payload);
+    test.require (projected && projected->state == runtime::instance_spot_authority_state_t::ready
+                    && projected->owner_id == target_lease.owner_id
+                    && projected->owner_lease_generation
+                         == static_cast<std::uint64_t> (target_lease.lease_generation)
+                    && projected->mesh_name == to.mesh_name
+                    && projected->node_rid.value ()
+                         == zlink::routing_id_t::from (to.node_routing_id).to_string ()
+                    && projected->node_generation == to.lifecycle_generation,
+                  "standalone Instance Spot commit must publish the target owner location");
     // A later transport operation confirms target processing completed after cutover.
     auto barrier =
       source.request_relocation_prepare (to.node_routing_id, prepare, relocation_wait_budget);
@@ -967,6 +1005,8 @@ int main (int argc, char **argv)
     const auto selection = argc == 2 ? std::string_view (argv[1]) : std::string_view{};
     if (selection == "--boundary-check") {
         check_boundary_values (test);
+    } else if (selection == "--replace-attempt") {
+        test_host_replay (test, true, true);
     } else {
         if (selection != "--spot-ingress" && selection != "--relay")
             test_handoff_native_reply (test);
@@ -976,6 +1016,8 @@ int main (int argc, char **argv)
         }
         if (selection != "--relay" && selection != "--handoff-terminal")
             test_host_replay (test, true);
+        if (selection.empty ())
+            test_host_replay (test, true, true);
     }
     std::cerr << "instance-spot-relocation failures=" << test.failures << '\n';
     return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

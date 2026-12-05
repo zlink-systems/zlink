@@ -691,14 +691,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             innerException
         );
 
-    internal static bool IsEligibleCandidate(ZLinkMeshNodeDescriptor candidate, string actorType) =>
-        candidate.State == ZLinkFrameworkRuntimeState.Serving
-        && ZLinkStoreLocationResolvers.HasPlacementCapacity(
-            candidate,
-            ZLinkPlacementObjectKind.Actor,
-            actorType
-        );
-
     private async ValueTask<ZLinkActorCreateResult?> JoinExistingAsync(
         IZLinkLocationRepository store,
         ZLinkAuthorityKey key,

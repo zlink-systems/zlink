@@ -200,16 +200,22 @@ async def _run_requester_async(
                         )
 
                     submitted_since_progress += 1
-                    if submitted_since_progress >= 4:
+                    if submitted_since_progress >= 64:
                         submitted_since_progress = 0
-                        # The Python replier shares the GIL with this thread.
-                        # This completion wait is its scheduling handoff; the
-                        # socket HWM remains the only admission boundary.
-                        if poller.wait(events, 50):
+                        # Match C's nonblocking progress cadence. Wait only
+                        # when admission is saturated; the socket HWM remains
+                        # the admission boundary.
+                        if poller.wait(events, 0):
                             settle_completed()
                         if admission is not None and admission.done():
                             admission.result()
                             admission = None
+                        if admission is not None and not admission.done():
+                            if poller.wait(events, 50):
+                                settle_completed()
+                            if admission.done():
+                                admission.result()
+                                admission = None
 
                 if admission is not None and admission.done():
                     admission.result()

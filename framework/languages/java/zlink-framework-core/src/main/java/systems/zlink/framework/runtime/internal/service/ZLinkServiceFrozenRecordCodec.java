@@ -10,15 +10,17 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
-/** Canonical service-wire-v1 frozen Spot and Actor operation encoder. */
+/** Encodes and decodes canonical service-wire-v1 frozen Spot and Actor operations. */
 public final class ZLinkServiceFrozenRecordCodec {
     public static final int ACCEPTED_RECORD_OVERHEAD_BYTES = 512;
     private static final int MAX_UTF8_BYTES_PER_UTF16_CODE_UNIT = 3;
+    private static final String MESSAGE_FOLLOW_HOP_METADATA_KEY = "__zlink.messageFollowHopCount";
 
     private ZLinkServiceFrozenRecordCodec() {}
 
@@ -140,7 +142,8 @@ public final class ZLinkServiceFrozenRecordCodec {
             throw new IllegalArgumentException("frozen record is not an Actor operation");
         }
         Source source = reader.source();
-        Metadata metadata = reader.metadata();
+        Map<String, String> metadata = reader.metadata().entries();
+        int messageFollowHopCount = takeActorMessageFollowHopCount(metadata);
         OperationId operation = reader.operationId();
         int operationKind = reader.u32();
         Optional<Long> replyRoute = reader.replyRoute();
@@ -170,7 +173,8 @@ public final class ZLinkServiceFrozenRecordCodec {
                 operation.high(),
                 operation.low(),
                 replyRoute,
-                metadata.entries(),
+                metadata,
+                messageFollowHopCount,
                 payload.packetName(),
                 payload.contentType(),
                 payload.payload(),
@@ -299,7 +303,7 @@ public final class ZLinkServiceFrozenRecordCodec {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkInternalMeshNode.PeerAuthorityFence targetOwner,
             ZLinkServiceM6BWireCodec.ActorMessage operation,
-            byte[] metadataFrame,
+            Map<String, String> metadata,
             byte[] applicationPayloadEnvelope) {
         return encode(
                 operation.request()
@@ -316,7 +320,7 @@ public final class ZLinkServiceFrozenRecordCodec {
                                                 operation.target().actor().actorId(),
                                                 operation.target().actor().generation()),
                         operation.boundSession()),
-                metadataFrame,
+                encodeActorMetadata(metadata, operation.messageFollowHopCount()),
                 operation.operationHigh(),
                 operation.operationLow(),
                 operation.request()
@@ -332,6 +336,82 @@ public final class ZLinkServiceFrozenRecordCodec {
                     output.writeLong(targetOwner.ownerLeaseGeneration());
                     output.write(applicationPayloadEnvelope);
                 });
+    }
+
+    public static byte[] withActorMessageFollowHopCount(byte[] encoded, int hop) {
+        Reader reader = new Reader(encoded);
+        if (!isActorKind(reader.u8())) {
+            throw new IllegalArgumentException("frozen record is not an Actor operation");
+        }
+        reader.source();
+        int metadataOffset = reader.offset;
+        Map<String, String> metadata = reader.metadata().entries();
+        takeActorMessageFollowHopCount(metadata);
+        byte[] metadataFrame = encodeActorMetadata(metadata, hop);
+        return encodeSection(
+                output -> {
+                    output.write(reader.bytes, 0, metadataOffset);
+                    writeMetadata(output, metadataFrame);
+                    output.write(reader.bytes, reader.offset, reader.bytes.length - reader.offset);
+                });
+    }
+
+    private static int takeActorMessageFollowHopCount(Map<String, String> metadata) {
+        String text = metadata.get(MESSAGE_FOLLOW_HOP_METADATA_KEY);
+        if (text == null) {
+            return 0;
+        }
+        if (text.length() != 1) {
+            throw new IllegalArgumentException("invalid frozen Actor Message Follow hop count");
+        }
+        int hop = text.charAt(0) - '0';
+        requireActorMessageFollowHopCount(hop);
+        metadata.remove(MESSAGE_FOLLOW_HOP_METADATA_KEY);
+        return hop;
+    }
+
+    private static void requireActorMessageFollowHopCount(int hop) {
+        if (hop < 0 || hop > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+            throw new IllegalArgumentException("invalid frozen Actor Message Follow hop count");
+        }
+    }
+
+    private static byte[] encodeActorMetadata(Map<String, String> metadata, int hop) {
+        requireActorMessageFollowHopCount(hop);
+        if (metadata.containsKey(MESSAGE_FOLLOW_HOP_METADATA_KEY)) {
+            throw new IllegalArgumentException("reserved frozen Actor Message Follow metadata key");
+        }
+        if (metadata.isEmpty() && hop == 0) {
+            return new byte[0];
+        }
+        var entries = new ArrayList<ServiceWireCodec.MetadataEntry>();
+        metadata.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(
+                        entry ->
+                                entries.add(
+                                        new ServiceWireCodec.MetadataEntry(
+                                                new ServiceWireCodec.Text8(entry.getKey()),
+                                                new ServiceWireCodec.MetadataValue(
+                                                        entry.getValue()))));
+        if (hop != 0) {
+            entries.add(
+                    new ServiceWireCodec.MetadataEntry(
+                            new ServiceWireCodec.Text8(MESSAGE_FOLLOW_HOP_METADATA_KEY),
+                            new ServiceWireCodec.MetadataValue(Integer.toString(hop))));
+        }
+        try {
+            return ServiceWireCodec.encodeMetadataFrame(
+                    new ServiceWireCodec.MetadataFrame(entries),
+                    ZLinkServiceM6BWireCodec.generatedContext());
+        } catch (IOException failure) {
+            throw new IllegalArgumentException("invalid frozen Actor metadata", failure);
+        }
+    }
+
+    private static void writeMetadata(DataOutputStream output, byte[] metadata) throws IOException {
+        output.writeByte(metadata.length == 0 ? 0 : 1);
+        output.write(metadata);
     }
 
     private static byte[] encode(
@@ -364,10 +444,7 @@ public final class ZLinkServiceFrozenRecordCodec {
                 output -> {
                     output.writeByte(recordKind);
                     output.write(source);
-                    output.writeByte(metadata.length == 0 ? 0 : 1);
-                    if (metadata.length != 0) {
-                        output.write(metadata);
-                    }
+                    writeMetadata(output, metadata);
                     output.writeLong(operationHigh);
                     output.writeLong(operationLow);
                     output.writeInt(operationKind);
@@ -502,6 +579,7 @@ public final class ZLinkServiceFrozenRecordCodec {
             long operationLow,
             Optional<Long> replyRouteId,
             Map<String, String> metadata,
+            int messageFollowHopCount,
             String packetName,
             String contentType,
             byte[] payload,

@@ -93,8 +93,6 @@ import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -966,7 +964,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (message == null) return new byte[0];
         ZLinkInternalMeshNode.PeerAuthorityFence local = localAuthorityFence;
         return ZLinkServiceFrozenRecordCodec.encodeActor(
-                local, local, message, new byte[0], wire.encodeFrameworkMultipartFrame(parts));
+                local, local, message, Map.of(), wire.encodeFrameworkMultipartFrame(parts));
     }
 
     byte[] encodeLocalActorAccepted(
@@ -1014,7 +1012,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 local,
                 local,
                 message,
-                encodeFrozenMetadata(metadata),
+                metadata == null ? Map.of() : metadata,
                 wire.encodeApplicationPayload(
                         new ZLinkServiceM6AWireCodec.ApplicationPayload(
                                 packetName, LEGACY_JSON_CONTENT_TYPE, payload)));
@@ -1036,39 +1034,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
         return ((ZLinkJavaRawSpotNode) spotNode())
                 .localActorRoute(actor, descriptor.lifecycleGeneration());
-    }
-
-    private static byte[] encodeFrozenMetadata(Map<String, String> metadata) {
-        if (metadata == null || metadata.isEmpty()) {
-            return new byte[0];
-        }
-        if (metadata.size() > 255) {
-            throw new IllegalArgumentException("accepted metadata entry count exceeds u8");
-        }
-        try {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            DataOutputStream output = new DataOutputStream(bytes);
-            output.writeByte(1);
-            output.writeByte(metadata.size());
-            ArrayList<Map.Entry<String, String>> entries = new ArrayList<>(metadata.entrySet());
-            entries.sort(Map.Entry.comparingByKey());
-            for (var entry : entries) {
-                byte[] key = entry.getKey().getBytes(StandardCharsets.UTF_8);
-                byte[] value = entry.getValue().getBytes(StandardCharsets.UTF_8);
-                if (key.length == 0 || key.length > 255 || value.length > 0xffff) {
-                    throw new IllegalArgumentException(
-                            "accepted metadata exceeds canonical bounds");
-                }
-                output.writeByte(key.length);
-                output.write(key);
-                output.writeShort(value.length);
-                output.write(value);
-            }
-            output.flush();
-            return bytes.toByteArray();
-        } catch (IOException impossible) {
-            throw new IllegalStateException(impossible);
-        }
     }
 
     @Override
@@ -4855,8 +4820,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     terminal.complete(reply);
                                 }
                             });
-            return terminal
-                    .exceptionally(
+            return terminal.exceptionally(
                             failure -> {
                                 if (failure instanceof TimeoutException) {
                                     throw new ZLinkFrameworkException(
@@ -8702,7 +8666,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                                     acceptedAuthorities
                                                                                             .targetOwner(),
                                                                                     header,
-                                                                                    new byte[0],
+                                                                                    Map.of(),
                                                                                     wire
                                                                                             .encodeApplicationPayload(
                                                                                                     payload)),

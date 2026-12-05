@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/aggregate_authority_payload.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
@@ -94,6 +95,70 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
           std::get<authority_stored_t> (changed).snapshot.store_version;
     }
 
+    void reject_unprojectable_relocation (location_repository_t &repository,
+                                          placement_object_kind_t invalid_kind)
+    {
+        auto request = make_request (repository);
+        actor_authority_payload_t actor;
+        actor.stable_type = "player";
+        actor.current_spot_id = "spot";
+        actor.current_spot_generation = 1;
+        set_authority_owner_location (actor, source);
+        if (invalid_kind != placement_object_kind_t::actor) {
+            for (std::size_t index = 0; index != 2; ++index) {
+                actor.actor_id = index == 0 ? "actor-a" : "actor-b";
+                request.participants[index].authority_payload =
+                  encode_actor_authority_payload (actor);
+            }
+        }
+        auto &representative = request.participants.back ();
+        if (invalid_kind != placement_object_kind_t::user_spot) {
+            user_spot_authority_payload_t spot;
+            spot.stable_type = "room";
+            spot.spot_id = "spot";
+            set_authority_owner_location (spot, source);
+            representative.authority_payload = encode_user_spot_authority_payload (spot);
+        }
+        auto coordinator = position (source);
+        coordinator["expectedStoreVersion"] = representative.expected_store_version;
+        auto destination = position (target);
+        destination["attemptGeneration"] = "1";
+        replace_progress (repository, representative,
+                          {{"relocationId", aggregate_inventory::uuid (request.aggregate_id)},
+                           {"phase", "prepared"},
+                           {"source", position (source)},
+                           {"target", destination},
+                           {"coordinator", coordinator},
+                           {"sourceInventorySha256", std::string (64, '0')},
+                           {"applicationVersion", "1"}});
+        request.relocation_attempt = aggregate_relocation_attempt_t{representative.key, 1};
+        const auto prepared = repository.prepare_aggregate (request).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        const auto result = repository.commit_aggregate (fence).result ();
+        EXPECT_FALSE (result);
+        if (!result)
+            EXPECT_EQ (result.error ()->kind (), framework_error_kind_t::data_lost);
+        for (const auto &participant : request.participants) {
+            SCOPED_TRACE (participant.key.value);
+            const auto found = current (repository, participant.key);
+            EXPECT_EQ (found.owner.owner_id, source.owner.owner_id);
+            EXPECT_EQ (found.owner.lease_generation, source.owner.lease_generation);
+            EXPECT_EQ (found.payload, bytes ("before"));
+        }
+        EXPECT_EQ (repository.abort_aggregate (fence).result ().value (),
+                   aggregate_abort_result_t::aborted);
+    }
+
+    static nlohmann::json position (const object_creation_target_t &placement)
+    {
+        return {{"nodeRid",
+                 zlink::routing_id_t::from (std::string (placement.node_rid.value ())).to_hex ()},
+                {"nodeGeneration", std::to_string (placement.node_lifecycle_generation)},
+                {"ownerId", placement.owner.owner_id},
+                {"ownerLeaseGeneration", std::to_string (placement.owner.lease_generation)}};
+    }
+
     void verify_terminal_cleanup (bool commit, bool use_provider)
     {
         observed_inventory_store_t provider;
@@ -106,14 +171,6 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         auto &second = request.participants[1];
         auto &representative = request.participants[2];
         const auto id = aggregate_inventory::uuid (request.aggregate_id);
-        const auto position = [] (const object_creation_target_t &placement) {
-            return nlohmann::json{
-              {"nodeRid",
-               zlink::routing_id_t::from (std::string (placement.node_rid.value ())).to_hex ()},
-              {"nodeGeneration", std::to_string (placement.node_lifecycle_generation)},
-              {"ownerId", placement.owner.owner_id},
-              {"ownerLeaseGeneration", std::to_string (placement.owner.lease_generation)}};
-        };
         for (auto *participant : {&first, &representative}) {
             auto coordinator = position (source);
             coordinator["expectedStoreVersion"] = participant->expected_store_version;
@@ -201,6 +258,58 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         }
     }
 };
+
+TEST_F (LocationAggregateInventory, ProviderRejectsUnprojectableRelocationPayload)
+{
+    for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
+        SCOPED_TRACE (static_cast<int> (kind));
+        in_memory_location_store_t provider;
+        provider_location_repository_t repository (provider);
+        reject_unprojectable_relocation (repository, kind);
+    }
+}
+
+TEST_F (LocationAggregateInventory, InMemoryRejectsUnprojectableRelocationPayload)
+{
+    for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
+        SCOPED_TRACE (static_cast<int> (kind));
+        in_memory_location_repository_t repository;
+        reject_unprojectable_relocation (repository, kind);
+    }
+}
+
+TEST_F (LocationAggregateInventory, InMemoryPreparedReplayChecksNonRepresentativeVersion)
+{
+    in_memory_location_repository_t repository;
+    auto request = make_request (repository);
+    auto result = repository.prepare_aggregate (request).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (result));
+    result = repository.prepare_aggregate (request).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<aggregate_already_prepared_t> (result));
+    request.participants.front ().prepared_store_version = "different-version";
+    result = repository.prepare_aggregate (request).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<aggregate_prepare_stale_t> (result));
+}
+
+TEST_F (LocationAggregateInventory, InstanceSpotCannotProjectAnAggregateOwnerChange)
+{
+    in_memory_location_repository_t repository;
+    source = publish (repository, "source");
+    target = publish (repository, "target");
+    instance_spot_authority_payload_t spot;
+    spot.stable_type = "instance";
+    spot.spot_id = "instance-1";
+    set_authority_owner_location (spot, source);
+    const auto payload = encode_instance_spot_authority_payload (spot);
+    try {
+        (void) project_aggregate_authority_payload (payload, placement_object_kind_t::instance_spot,
+                                                    target);
+        ADD_FAILURE () << "Instance Spot source owner bytes passed aggregate projection";
+    }
+    catch (const framework_exception_t &error) {
+        EXPECT_EQ (error.kind (), framework_error_kind_t::data_lost);
+    }
+}
 
 TEST_F (LocationAggregateInventory, RetainsTerminalInventoryUntilEveryParticipantClearsProgress)
 {

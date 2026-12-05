@@ -29,6 +29,11 @@ METADATA_VALUE_MAX = 65535
 
 
 class ReceivedMessage:
+    # Parts created by the owner-backed builders have no standalone native
+    # message and start open. Closing a part sets its own _closed value.
+    _msg = None
+    _closed = False
+
     def __init__(self, msg=None, routing_id=None, *, owner=None, index=None):
         self._msg = msg
         self._owner = owner
@@ -39,10 +44,8 @@ class ReceivedMessage:
     @classmethod
     def _from_owner(cls, owner, index, routing_id=None):
         message = cls.__new__(cls)
-        message._msg = None
         message._owner = owner
         message._index = index
-        message._closed = False
         message.routing_id = routing_id
         return message
 
@@ -251,11 +254,7 @@ class ReceivedMultipart(_BaseReceived):
             self._router_socket = None
             self.route_generation = 0
             return
-        self._owner = owner
-        if owner._part_count == 1:
-            self.parts = (ReceivedMessage._from_owner(owner, 0),)
-        else:
-            self.parts = self._build_parts(owner)
+        self._attach_owner(owner)
         self.routing_id = routing_id
         self.reply_token = reply_token
         self._router_socket = router_socket
@@ -290,11 +289,7 @@ class ReceivedMultipart(_BaseReceived):
         route_generation=0,
     ):
         try:
-            next_parts = (
-                (ReceivedMessage._from_owner(owner, 0),)
-                if owner._part_count == 1
-                else self._build_parts(owner)
-            )
+            next_parts = self._build_parts(owner)
         except BaseException:
             owner.close()
             raise

@@ -1,11 +1,45 @@
 package zlink_test
 
 import (
+	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
 	zlink "zlink.systems/zlink"
 )
+
+func TestWelcomeMessageRoundTripsLargeValues(t *testing.T) {
+	ctx := newContext(t)
+	defer ctx.Close()
+	pub, err := ctx.PubSocket()
+	if err != nil {
+		t.Fatalf("Context.PubSocket() error = %v", err)
+	}
+	defer pub.Close()
+
+	for _, size := range []int{16, 255, 256, 257, 1024} {
+		t.Run(fmt.Sprintf("%d_bytes", size), func(t *testing.T) {
+			want := bytes.Repeat([]byte{'w'}, size)
+			message, err := zlink.NewMessage(want)
+			if err != nil {
+				t.Fatalf("NewMessage() error = %v", err)
+			}
+			defer message.Close()
+			if err := pub.SetWelcomeMessage(message); err != nil {
+				t.Fatalf("SetWelcomeMessage() error = %v", err)
+			}
+			got, err := pub.WelcomeMessage()
+			if err != nil {
+				t.Fatalf("WelcomeMessage() error = %v", err)
+			}
+			defer got.Close()
+			if !bytes.Equal(got.Data(), want) {
+				t.Fatalf("WelcomeMessage() length = %d, want %d", len(got.Data()), size)
+			}
+		})
+	}
+}
 
 func TestCommonTypedOptions(t *testing.T) {
 	ctx := newContext(t)
