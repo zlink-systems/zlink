@@ -34,7 +34,7 @@ int main(int argc,char**argv){
     unsigned long long proto=argc>6?strtoull(argv[6],NULL,16):0x7a11ULL, base=argc>7?strtoull(argv[7],NULL,10):5000ULL;
     signal(SIGINT,on_term); signal(SIGTERM,on_term);
     setvbuf(stdout,NULL,_IONBF,0);
-    static uint8_t tok[2048]; zlink_udp_client*c=NULL; int connected=0, want=1; double t0=now_s(), next_conn=0, next_u=0, next_r=0, next_stat=10, conn_at=0;
+    static uint8_t tok[2048]; zlink_udp_client*c=NULL; int connected=0, want=1; double t0=now_s(), next_conn=0, next_u=0, next_r=0, next_stat=10, conn_at=0, drain_deadline=0;
     long tx0=0,tx1=0,rx0=0,rx1=0,conns=0,discs=0; unsigned su=0,sr=0; zlink_udp_event ev[32];
     printf("ZLINK-UDP start duration=%.0f hz=%d exit=%s pid=%d\n",duration,hz,argv[5],
 #ifdef _WIN32
@@ -46,8 +46,14 @@ int main(int argc,char**argv){
     for(;;){
         double now=now_s()-t0;
         if(g_term){ printf("ZLINK-UDP SIGTERM received t=%.1f\n",now); break; }
-        if(duration>0 && now>=duration){ printf("ZLINK-UDP duration reached t=%.1f\n",now); break; }
-        if(want && now>=next_conn){
+        if(duration>0 && now>=duration){
+            if(!drain_deadline){
+                printf("ZLINK-UDP duration reached t=%.1f\n",now);
+                drain_deadline=now+5.0;
+            }
+            if(abort_exit || !c || rx0>=tx0 || now>=drain_deadline) break;
+        }
+        if(want && !drain_deadline && now>=next_conn){
             FILE*f=fopen(tokfile,"rb"); if(!f){ printf("ZLINK-UDP token file open failed\n"); return 2; }
             fseek(f,(long)idx*2048,SEEK_SET); size_t n=fread(tok,1,2048,f); fclose(f);
             if(n!=2048){ printf("ZLINK-UDP tokens exhausted idx=%d\n",idx); return 3; }
@@ -65,7 +71,7 @@ int main(int argc,char**argv){
                 zlink_udp_event_release(&ev[i]);
             }
             if(dropped){ zlink_udp_client_destroy(c); c=NULL; connected=0; want=1; next_conn=now+1.0; }
-            else if(connected){
+            else if(connected && !drain_deadline){
                 uint8_t b[48]; memset(b,0x5a,sizeof b);
                 int guard=0; while(now>=next_u && guard++<10){ next_u+=1.0/hz; memcpy(b,&su,4); su++; if(!zlink_udp_client_send(c,1,b,32)) tx1++; }
                 if(now>=next_u+1) next_u=now;
