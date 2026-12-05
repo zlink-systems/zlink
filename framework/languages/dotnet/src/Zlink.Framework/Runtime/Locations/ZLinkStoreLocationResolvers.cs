@@ -122,10 +122,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         string meshName,
         ZLinkPlacementObjectKind kind,
         string stableType,
-        Func<
-            IReadOnlyList<ZLinkMeshNodeDescriptor>,
-            IReadOnlyList<ZLinkMeshNodeDescriptor>
-        > admitted,
+        IZLinkBackendSpotNode source,
         IReadOnlySet<(RoutingId Rid, ulong Generation)> excluded,
         CancellationToken cancellationToken
     )
@@ -152,12 +149,14 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
                     .ToArray()
                 ?? [];
-            var eligible = admitted(
-                candidates
-                    .Where(static candidate =>
-                        candidate.State == ZLinkFrameworkRuntimeState.Serving
-                    )
-                    .ToArray()
+            var serving = candidates
+                .Where(static candidate => candidate.State == ZLinkFrameworkRuntimeState.Serving)
+                .ToArray();
+            var eligible = ZLinkMeshNodeTargetAvailability.FilterAdmitted(
+                source.RoutingId,
+                source.LifecycleGeneration,
+                serving,
+                source.MeshPeers()
             );
             if (
                 !ReferenceEquals(

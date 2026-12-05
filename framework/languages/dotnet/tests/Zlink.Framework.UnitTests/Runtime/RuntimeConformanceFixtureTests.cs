@@ -5,8 +5,10 @@ using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -703,6 +705,13 @@ public sealed class RuntimeConformanceFixtureTests
     [Fact]
     public async Task Route_mesh_placement_observes_shared_discovery_transitions()
     {
+        const string mesh = "discovery";
+        const string type = "room";
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        var node = new ZLinkManagedMeshNode(context, mesh);
+        await using var source = new ZLinkBackendSpotNodeWrapper(node);
+        var rid = RoutingId.From("placement");
+        node.SetRoutingId(rid);
         using var document = Load("route-mesh-placement-v1.json");
         foreach (
             var kind in new[] { ZLinkPlacementObjectKind.Actor, ZLinkPlacementObjectKind.UserSpot }
@@ -713,8 +722,6 @@ public sealed class RuntimeConformanceFixtureTests
                 .EnumerateArray()
         )
         {
-            const string mesh = "discovery";
-            const string type = "room";
             var initial = scenario.GetProperty("initial").GetString();
             var update = scenario.GetProperty("update").GetString();
             var result = scenario.GetProperty("result").GetString();
@@ -724,7 +731,6 @@ public sealed class RuntimeConformanceFixtureTests
             var leaseTracker = new ZLinkOwnerLeaseTracker(store, options);
             var resolver = new ZLinkStoreLocationResolvers(store, leaseTracker, options: options);
             var owner = await store.ClaimLiveOwnerAsync("placement", TimeSpan.FromMinutes(1));
-            var rid = RoutingId.From("placement");
             var descriptor = ZLinkMeshNodeDescriptorFactory.Create(
                 new ZLinkFrameworkRegistration(),
                 new ZLinkSpotNodeRegistration
@@ -734,7 +740,7 @@ public sealed class RuntimeConformanceFixtureTests
                     ObjectRole = ZLinkMeshNodeObjectRole.Server,
                 },
                 rid,
-                lifecycleGeneration: 1,
+                lifecycleGeneration: source.LifecycleGeneration,
                 endpoint: "tcp://127.0.0.1:1",
                 entrySpotId: "entry",
                 descriptorRevision: 1,
@@ -779,7 +785,7 @@ public sealed class RuntimeConformanceFixtureTests
                     mesh,
                     kind,
                     initial == "incompatible" ? "other" : type,
-                    static candidates => candidates,
+                    source,
                     new HashSet<(RoutingId, ulong)>(),
                     deadline.Token
                 )

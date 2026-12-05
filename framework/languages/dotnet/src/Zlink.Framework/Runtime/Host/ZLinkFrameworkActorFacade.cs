@@ -233,13 +233,7 @@ internal sealed class ZLinkFrameworkActorFacade(
                             meshName,
                             ZLinkPlacementObjectKind.Actor,
                             actorType,
-                            candidates =>
-                                ZLinkMeshNodeTargetAvailability.FilterAdmitted(
-                                    source.RoutingId,
-                                    source.LifecycleGeneration,
-                                    candidates,
-                                    source.MeshPeers()
-                                ),
+                            source,
                             FrozenSet<(RoutingId, ulong)>.Empty,
                             token
                         ),
