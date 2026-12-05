@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-import os, pathlib, shutil, subprocess, sys
+import os, pathlib, subprocess, sys
+from mutation_source import copy_mutation_source
 
 source=pathlib.Path(sys.argv[1]).resolve()
 job=pathlib.Path(sys.argv[2]).resolve()
@@ -13,16 +14,7 @@ def run(args, timeout=180, env=None, output=None):
     return result
 
 def copy_source(name):
-    target=root/name/"source"
-    shutil.rmtree(target.parent,ignore_errors=True)
-    shutil.copytree(source,target,ignore=shutil.ignore_patterns("build","build-*","cross","CMakeFiles","CMakeCache.txt"))
-    external=source/"external"
-    copied_external=target.parent/"external"
-    shutil.copytree(external,copied_external)
-    (target/"cmake/paths.cmake").write_text(
-        f'set(ZLINK_UDP_EXTERNAL_DIR "{copied_external}")'+chr(10)+
-        f'set(ZLINK_UDP_BOOST_DIR "{source.parents[0]/"external/boost"}")'+chr(10))
-    return target
+    return copy_mutation_source(source, root/name)[0]
 
 def build(source_dir, build_dir, extra=()):
     cfg=run(["cmake","-S",str(source_dir),"-B",str(build_dir),"-DZLINK_UDP_CRYPTO=sodium","-DCMAKE_BUILD_TYPE=Debug",*extra],output=build_dir.parent/(build_dir.name+"-configure.log"))

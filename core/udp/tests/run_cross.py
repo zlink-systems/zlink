@@ -6,8 +6,8 @@ import subprocess
 import sys
 import time
 import socket
-import shutil
 import tempfile
+from mutation_source import copy_mutation_source
 
 
 def run(command, timeout=120):
@@ -101,11 +101,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="udp-expiry-mutation-") as temp_source:
         temp_source = pathlib.Path(temp_source)
-        mutated_source = temp_source / "source"
-        shutil.copytree(source, mutated_source, ignore=shutil.ignore_patterns("build", "build-*", "cross", "CMakeFiles", "CMakeCache.txt"))
-        external_source = source / "external"
-        mutated_external = temp_source / "external"
-        shutil.copytree(external_source, mutated_external)
+        mutated_source, mutated_external = copy_mutation_source(source, temp_source)
         netcode = mutated_external / "yojimbo/netcode/netcode.c"
         contents = netcode.read_text()
         original = "if ( packet_connect_token_expire_timestamp <= current_timestamp )"
