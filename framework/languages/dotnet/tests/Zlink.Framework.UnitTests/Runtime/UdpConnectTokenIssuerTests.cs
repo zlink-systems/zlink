@@ -227,8 +227,18 @@ public sealed partial class UdpConnectTokenIssuerTests
             !string.IsNullOrWhiteSpace(directory),
             "Set ZLINK_UDP_NATIVE_DIR to the directory containing the native UDP issuer and test reader."
         );
-        var issuerPath = Path.GetFullPath(Path.Combine(directory, "libzlink_udp_issuer.so"));
-        var readerPath = Path.GetFullPath(Path.Combine(directory, "libzlink_udp_test_reader.so"));
+        var extension = OperatingSystem.IsWindows()
+            ? ".dll"
+            : OperatingSystem.IsMacOS()
+                ? ".dylib"
+                : ".so";
+        var prefix = OperatingSystem.IsWindows() ? "" : "lib";
+        var issuerPath = Path.GetFullPath(
+            Path.Combine(directory, $"{prefix}zlink_udp_issuer{extension}")
+        );
+        var readerPath = Path.GetFullPath(
+            Path.Combine(directory, $"{prefix}zlink_udp_test_reader{extension}")
+        );
         Assert.True(File.Exists(issuerPath), "The native UDP issuer is required.");
         Assert.True(File.Exists(readerPath), "The native UDP test reader is required.");
 

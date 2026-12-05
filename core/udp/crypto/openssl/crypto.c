@@ -8,7 +8,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 
 static uint32_t zlink_load32_le(const uint8_t *p)
 {
@@ -131,6 +135,40 @@ static int update_chunks(EVP_CIPHER_CTX *ctx, uint8_t *out,
     return 0;
 }
 
+#ifdef _WIN32
+static DWORD cipher_ctx_key = FLS_OUT_OF_INDEXES;
+static INIT_ONCE cipher_ctx_key_once = INIT_ONCE_STATIC_INIT;
+
+static VOID NTAPI destroy_cipher_ctx(PVOID value)
+{
+    EVP_CIPHER_CTX_free((EVP_CIPHER_CTX *)value);
+}
+
+static BOOL CALLBACK create_cipher_ctx_key(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once;
+    (void)param;
+    (void)context;
+    cipher_ctx_key = FlsAlloc(destroy_cipher_ctx);
+    if (cipher_ctx_key == FLS_OUT_OF_INDEXES) abort();
+    return TRUE;
+}
+
+static EVP_CIPHER_CTX *thread_cipher_ctx(void)
+{
+    EVP_CIPHER_CTX *ctx;
+    InitOnceExecuteOnce(&cipher_ctx_key_once, create_cipher_ctx_key, NULL, NULL);
+    ctx = (EVP_CIPHER_CTX *)FlsGetValue(cipher_ctx_key);
+    if (!ctx) {
+        ctx = EVP_CIPHER_CTX_new();
+        if (!ctx || !FlsSetValue(cipher_ctx_key, ctx)) {
+            EVP_CIPHER_CTX_free(ctx);
+            return NULL;
+        }
+    }
+    return ctx;
+}
+#else
 static pthread_key_t cipher_ctx_key;
 static pthread_once_t cipher_ctx_key_once = PTHREAD_ONCE_INIT;
 
@@ -158,6 +196,7 @@ static EVP_CIPHER_CTX *thread_cipher_ctx(void)
     }
     return ctx;
 }
+#endif
 
 static int aead_encrypt(unsigned char *c, unsigned long long *clen_p,
                         const unsigned char *m, unsigned long long mlen,

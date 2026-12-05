@@ -228,37 +228,52 @@ jobs:
             -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
             -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
           cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cat > "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" <<'EOF'
-          #include "netcode.c"
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
+          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
 
-          int read_fixture_user_data(uint8_t *bytes, uint8_t *key, uint8_t *user_data)
-          {
-              struct netcode_connect_token_t token;
-              struct netcode_connect_token_private_t claims;
-              if (netcode_init() != NETCODE_OK)
-                  return 0;
-              const int read_ok =
-                  netcode_read_connect_token(bytes, NETCODE_CONNECT_TOKEN_BYTES, &token) == NETCODE_OK &&
-                  netcode_decrypt_connect_token_private(token.private_data, sizeof token.private_data,
-                      token.version_info, token.protocol_id, token.expire_timestamp, token.nonce, key) == NETCODE_OK &&
-                  netcode_read_connect_token_private(token.private_data, sizeof token.private_data, &claims) == NETCODE_OK;
-              if (read_ok)
-                  memcpy(user_data, claims.user_data, sizeof claims.user_data);
-              sodium_memzero(&claims, sizeof claims);
-              sodium_memzero(&token, sizeof token);
-              netcode_term();
-              return read_ok;
-          }
-          EOF
-          cc -shared -fPIC -O0 -g0 -DNETCODE_ENABLE_TESTS=0 \
-            -Icore/udp/external/yojimbo/netcode \
-            -Icore/udp/crypto/openssl \
-            -Icore/udp/external \
-            -Icore/udp/external/yojimbo/sodium \
-            "$ZLINK_UDP_NATIVE_DIR/read_fixture.c" \
-            "$ZLINK_UDP_NATIVE_DIR/build/libzlink_udp_crypto.a" -lcrypto -lpthread -lm \
-            -o "$ZLINK_UDP_NATIVE_DIR/libzlink_udp_test_reader.so"
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe} "$ZLINK_UDP_NATIVE_DIR/"
+      - name: Install OpenSSL for the native UDP issuer (macOS)
+        if: ${{ matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        run: brew install openssl@3
+
+      - name: Install OpenSSL for the native UDP issuer (Windows)
+        if: ${{ matrix.target.name == 'win-x64' }}
+        shell: bash
+        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
+
+      - name: Build native UDP issuer and test reader (Windows/macOS)
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
+        run: |
+          build_dir="$ZLINK_UDP_NATIVE_DIR"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+            cmake -S core/udp -B "$build_dir" \
+              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          else
+            cmake -S core/udp -B "$build_dir" \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_TARGET_TRIPLET=x64-windows \
+              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
+          fi
+          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
+          native_output_dir="$build_dir"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            native_output_dir="$build_dir/Debug"
+          fi
+          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
+
+      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
 
       - name: Run native UDP issuer tests (Debug, net8.0)
         if: ${{ matrix.target.name == 'linux-x64' }}
