@@ -171,6 +171,18 @@ struct actor_route_fence_t
     friend bool operator== (const actor_route_fence_t &, const actor_route_fence_t &) = default;
 };
 
+struct actor_left_command_t
+{
+    std::string actor_id;
+    std::uint64_t object_generation;
+    std::string previous_spot_id;
+    std::uint64_t previous_spot_generation;
+    std::uint64_t current_authority_owner_generation;
+};
+
+std::vector<std::uint8_t> encode_actor_left (const actor_left_command_t &command);
+actor_left_command_t decode_actor_left (std::span<const std::uint8_t> bytes);
+
 struct actor_destroy_command_t
 {
     std::uint64_t correlation;

@@ -2053,6 +2053,12 @@ raw_mesh_node_owner_t::send_reply_relay_ack (const std::vector<std::uint8_t> &ta
     return send_control (target_routing_id, {protocol::encode_reply_relay_ack (ack)});
 }
 
+task_t<bool> raw_mesh_node_owner_t::send_actor_left (std::vector<std::uint8_t> target_routing_id,
+                                                     std::vector<std::uint8_t> frame)
+{
+    return send_control (std::move (target_routing_id), {std::move (frame)});
+}
+
 task_t<bool> raw_mesh_node_owner_t::send_actor_destroy (protocol::actor_destroy_command_t command)
 {
     auto parts = detail::backend::raw_message_t{protocol::encode_actor_destroy (command)};
@@ -3789,6 +3795,10 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
         if (header.flags != 0)
             return raw_mesh_pump_result_t::protocol_error;
         switch (header.kind) {
+            case protocol::command::actorLeft:
+                if (record.parts ().size () != 1)
+                    return raw_mesh_pump_result_t::protocol_error;
+                break;
             case protocol::command::actorDestroy: {
                 if (record.parts ().size () != 1)
                     return raw_mesh_pump_result_t::protocol_error;
@@ -4310,7 +4320,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      admitted->descriptor.lifecycle_generation),
                                      raw_mesh_pump_result_t::infrastructure);
         }
-        if (header.kind == protocol::command::actorDestroy
+        if (header.kind == protocol::command::actorLeft
+            || header.kind == protocol::command::actorDestroy
             || header.kind == protocol::command::replyRelay
             || header.kind == protocol::command::replyRelayAck
             || header.kind == protocol::command::sessionRelocationRoute

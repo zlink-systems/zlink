@@ -351,11 +351,17 @@ int main (int argc, char **argv)
           verify_join_commit_does_not_wait_for_joined_callback (false, true);
         const bool both_failures =
           verify_join_commit_does_not_wait_for_joined_callback (true, true);
-        const bool passed = accepted && joined_failure && completion_failure && both_failures;
+        const bool preparation_failure =
+          verify_join_commit_does_not_wait_for_joined_callback (false, false, true);
+        const bool expired_leave_deadline =
+          verify_join_commit_does_not_wait_for_joined_callback (false, false, false, true);
+        const bool passed = accepted && joined_failure && completion_failure && both_failures
+                            && preparation_failure && expired_leave_deadline;
         std::cerr << "materialized Join: accepted=" << accepted
                   << " joined-failure=" << joined_failure
                   << " completion-failure=" << completion_failure
-                  << " both-failures=" << both_failures << '\n';
+                  << " both-failures=" << both_failures
+                  << " ready leave after deadline=" << expired_leave_deadline << '\n';
         zlink::framework::runtime::shutdown_handler_coroutine_executor ();
         return passed ? EXIT_SUCCESS : EXIT_FAILURE;
     }
@@ -642,7 +648,9 @@ int main (int argc, char **argv)
     }
     if (!verify_join_commit_does_not_wait_for_joined_callback (true)
         || !verify_join_commit_does_not_wait_for_joined_callback (false, true)
-        || !verify_join_commit_does_not_wait_for_joined_callback (true, true)) {
+        || !verify_join_commit_does_not_wait_for_joined_callback (true, true)
+        || !verify_join_commit_does_not_wait_for_joined_callback (false, false, true)
+        || !verify_join_commit_does_not_wait_for_joined_callback (false, false, false, true)) {
         std::cerr << "materialized Actor Join callback failure breached its commit contract\n";
         return 141;
     }

@@ -11,6 +11,69 @@ int main (int argc, char **argv)
 {
     using namespace zlink::framework::test::actor_gateway;
 
+    const auto source_cleanup_failures = [] {
+        const auto submission = interrupted_source_cleanup_unblocks_return_restore (false, true);
+        const auto transfer_lane = source_cleanup_handles_lane_closure (true);
+        const auto node_lane = source_cleanup_handles_lane_closure (false);
+        std::cerr << "backlog submission failure result: " << submission
+                  << ", transfer lane closure result: " << transfer_lane
+                  << ", node lane closure result: " << node_lane << '\n';
+        return submission || transfer_lane || node_lane ? 1 : 0;
+    };
+    if (argc == 2 && std::string_view (argv[1]) == "--source-cleanup-failures") {
+        zlink::framework::completion_owner_t completion_owner;
+        return source_cleanup_failures ();
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-cleanup-routes") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto result = source_cleanup_releases_actor_with_leave_still_pending ();
+        std::cerr << "source cleanup route retirement result: " << result << '\n';
+        return result;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-cleanup-diagnostic-failure") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto result = interrupted_source_cleanup_unblocks_return_restore (true);
+        std::cerr << "throwing source cleanup diagnostic result: " << result << '\n';
+        return result;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-left-settlement-timing") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto after_sweep = early_actor_left_waits_for_source_transfer_completion (
+          true, 1, false, actor_left_timing_t::after_settlement_sweep);
+        const auto reconcile = early_actor_left_waits_for_source_transfer_completion (
+          false, 1, false, actor_left_timing_t::during_reconcile);
+        std::cerr << "ActorLeft after settlement sweep result: " << after_sweep
+                  << ", ActorLeft during reconcile result: " << reconcile << '\n';
+        return after_sweep || reconcile ? 1 : 0;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-left-owner-gap") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto adjacent = early_actor_left_waits_for_source_transfer_completion ();
+        const auto gap = early_actor_left_waits_for_source_transfer_completion (false, 2);
+        const auto expired = early_actor_left_waits_for_source_transfer_completion (false, 2, true);
+        std::cerr << "early +1 ActorLeft result: " << adjacent
+                  << ", early +2 ActorLeft result: " << gap
+                  << ", expired source lease ActorLeft result: " << expired << '\n';
+        return adjacent || gap || expired ? 1 : 0;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-left-matching") {
+        zlink::framework::completion_owner_t completion_owner;
+        const auto retirement =
+          failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
+        const auto interrupted = interrupted_source_cleanup_unblocks_return_restore ();
+        const auto expired = source_cleanup_releases_actor_with_leave_still_pending ();
+        const auto malformed = malformed_actor_left_does_not_abort_its_infrastructure_batch ();
+        const auto early = cancelled_source_transfer_sweeps_early_actor_left ();
+        const auto committed =
+          leave_notification_travels_node_level_and_reaches_source_entry_spot_once ();
+        std::cerr << "Restore barrier result: " << retirement
+                  << ", interrupted retirement result: " << interrupted
+                  << ", expired ActorLeft result: " << expired
+                  << ", malformed ActorLeft result: " << malformed
+                  << ", early ActorLeft result: " << early
+                  << ", committed ActorLeft result: " << committed << '\n';
+        return retirement || interrupted || expired || malformed || early || committed ? 1 : 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--relay-sequence") {
         zlink::framework::completion_owner_t completion_owner;
         return bound_session_relay_admission_is_exact_and_monotonic ();
@@ -334,10 +397,33 @@ int main (int argc, char **argv)
         returned_owner != 0) {
         return 305 + returned_owner;
     }
-    if (const auto leave_race = source_cleanup_waits_for_leave_completion_before_erasing_actor ();
+    if (const auto leave_race = source_cleanup_releases_actor_with_leave_still_pending ();
         leave_race != 0) {
         return 310 + leave_race;
     }
+    if (const auto interrupted = interrupted_source_cleanup_unblocks_return_restore ();
+        interrupted != 0) {
+        std::cerr << "interrupted source cleanup did not unblock Restore, assertion " << interrupted
+                  << '\n';
+        return 580 + interrupted;
+    }
+    if (const auto diagnostic_failure = interrupted_source_cleanup_unblocks_return_restore (true);
+        diagnostic_failure != 0) {
+        std::cerr << "throwing source cleanup diagnostic did not unblock Restore, assertion "
+                  << diagnostic_failure << '\n';
+        return 580 + diagnostic_failure;
+    }
+    if (source_cleanup_failures () != 0)
+        return 1;
+    if (const auto failed =
+          failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
+        failed != 0)
+        return 585 + failed;
+    if (const auto malformed = malformed_actor_left_does_not_abort_its_infrastructure_batch ();
+        malformed != 0)
+        return 600 + malformed;
+    if (const auto cancelled = cancelled_source_transfer_sweeps_early_actor_left (); cancelled != 0)
+        return 590 + cancelled;
     if (const auto sweep_race = sweep_preserves_pending_leave_added_after_snapshot ();
         sweep_race != 0) {
         return 315 + sweep_race;
@@ -364,16 +450,14 @@ int main (int argc, char **argv)
         leave_notify != 0) {
         return 330 + leave_notify;
     }
-    if (const auto no_follow_leave =
-          early_zero_generation_leave_waits_for_source_transfer_completion (true);
+    if (const auto no_follow_leave = early_actor_left_waits_for_source_transfer_completion (true);
         no_follow_leave != 0)
         return 500 + no_follow_leave;
     if (const auto known_leave = known_generation_source_leave_claims_transfer ();
         known_leave != 0) {
         return 380 + known_leave;
     }
-    if (const auto early_leave =
-          early_zero_generation_leave_waits_for_source_transfer_completion ();
+    if (const auto early_leave = early_actor_left_waits_for_source_transfer_completion ();
         early_leave != 0) {
         return 390 + early_leave;
     }

@@ -236,7 +236,7 @@ resolve_target_spot_generation (std::shared_ptr<detail::spot_node_builder_state_
     std::shared_ptr<runtime::spot_address_resolver_t> resolver;
     std::string mesh_name;
     std::shared_ptr<service::spot_t> local_spot;
-    state->lane.run_sync ([&] {
+    co_await state->lane.run_task ([&] {
         mesh_name = state->snapshot.name;
         resolver = state->spot_location_resolver;
         const auto local = state->native_spots_by_id.find (target_spot_id);

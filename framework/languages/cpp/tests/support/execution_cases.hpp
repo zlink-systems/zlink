@@ -115,7 +115,9 @@ bool verify_actor_join_newest_attempt_replaces_target_slot ();
 bool verify_actor_join_source_slot_drains_before_target_commit ();
 
 bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failure = false,
-                                                           bool completion_failure = false);
+                                                           bool completion_failure = false,
+                                                           bool preparation_failure = false,
+                                                           bool expired_leave_deadline = false);
 bool verify_actor_join_finalize_replies_after_target_activation ();
 
 bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_delay = false,

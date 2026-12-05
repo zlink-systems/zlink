@@ -13,7 +13,7 @@ class lane_completion_waiter_t
 {
   public:
     task_t<void> task () const;
-    void complete ();
+    void complete (result_t<void> result = result_t<void>::success ());
 
   private:
     const completion_dispatcher_borrow_t _dispatcher = borrow_completion_dispatcher ();

@@ -4,6 +4,9 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/telemetry_observation.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -12,11 +15,13 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 
 namespace zlink::framework::test::actor_maintenance_join
@@ -26,6 +31,8 @@ namespace
 enum class previous_source_t
 {
     held_slot,
+    unresolved_previous_spot,
+    unresolved_previous_spot_without_flow,
     outbound_leave,
     close_during_restore
 };
@@ -34,6 +41,11 @@ void verify_entry_return (previous_source_t previous_source)
 {
     const auto hold_source_slot = previous_source != previous_source_t::outbound_leave;
     const auto close_during_restore = previous_source == previous_source_t::close_during_restore;
+    const auto trace_lookup_failure =
+      previous_source == previous_source_t::unresolved_previous_spot;
+    const auto unresolved_previous_spot =
+      trace_lookup_failure
+      || previous_source == previous_source_t::unresolved_previous_spot_without_flow;
     using join_result_t = fw::runtime::protocol::actor_join_result_t;
     struct wire_observation_t
     {
@@ -74,7 +86,7 @@ void verify_entry_return (previous_source_t previous_source)
       fw::detail::mesh_node_runtime_t::registrations (first.app.advanced ().zlink ())
         .front ()
         ->spot_state;
-    const fw::detail::spot_node_runtime_t first_spots (state);
+    fw::detail::spot_node_runtime_t first_spots (state);
     const auto native = first_spots.native_node ();
     ASSERT_TRUE (native);
     const auto coordinator = state->actor_transfer_coordinator;
@@ -137,8 +149,15 @@ void verify_entry_return (previous_source_t previous_source)
                         co_await permit;
                         co_return co_await sender (rid, std::move (parts));
                     };
+                    auto notification = std::make_shared<fw::task_t<zlink::submit_result_t>> (
+                      submit (sender, rid, std::move (parts), resume_leave->task ()));
+                    fw::detail::observe_task_completion (
+                      *notification, [notification] (const auto &result) {
+                          EXPECT_TRUE (result && result.value () == zlink::submit_result_t::ok);
+                      });
                     leave_pending->complete (fw::result_t<void>::success ());
-                    return submit (sender, rid, std::move (parts), resume_leave->task ());
+                    return fw::task_t<zlink::submit_result_t> (
+                      fw::result_t<zlink::submit_result_t>::success (zlink::submit_result_t::ok));
                 };
           })
           .get ();
@@ -150,6 +169,7 @@ void verify_entry_return (previous_source_t previous_source)
     {
         std::lock_guard lock (evidence->mutex);
         ASSERT_EQ (evidence->completions.size (), 1u);
+        EXPECT_EQ (std::ranges::count (evidence->factory_nodes, first_rid), 1);
         const auto *outbound = std::get_if<fw::actor_join_accepted_t> (&evidence->completions[0]);
         ASSERT_NE (outbound, nullptr);
         ASSERT_EQ (outbound->actor.node_rid ().value (), second_rid);
@@ -170,23 +190,71 @@ void verify_entry_return (previous_source_t previous_source)
     } else {
         const auto sent = leave_pending->task ().result_for (wait_budget);
         ASSERT_TRUE (sent && *sent);
-        const auto source_cleanup_pending = [&] {
-            return state->lane
-              .run ([&] {
-                  return std::ranges::any_of (
-                    state->pending_remote_source_cleanups, [] (const auto &cleanup) {
-                        return cleanup.source_actor.actor_id ().value () == actor_id
-                               && !cleanup.leave_completed;
-                    });
+        const auto source_retired =
+          coordinator
+            ->wait_for_source_completion (
+              key,
+              [state] {
+                  return state->lane.run_task ([state] {
+                      const auto found = std::ranges::find_if (
+                        state->pending_remote_source_cleanups, [&] (const auto &entry) {
+                            return entry.source_actor.actor_id ().value () == actor_id;
+                        });
+                      return found == state->pending_remote_source_cleanups.end ()
+                               ? std::shared_ptr<fw::detail::lane_completion_waiter_t>{}
+                               : found->close_completion;
+                  });
               })
-              .get ();
-        };
-        const auto deadline = std::chrono::steady_clock::now () + wait_budget;
-        while (!source_cleanup_pending () && std::chrono::steady_clock::now () < deadline)
-            std::this_thread::sleep_for (std::chrono::milliseconds (1));
-        ASSERT_TRUE (source_cleanup_pending ());
+            .result_for (wait_budget);
+        ASSERT_TRUE (source_retired && *source_retired);
+        const auto previous_membership_retained =
+          state->lane
+            .run ([&] {
+                return !state->actor_instances.contains (key)
+                       && std::ranges::any_of (
+                         state->pending_remote_source_cleanups, [&] (const auto &entry) {
+                             return entry.source_actor.actor_id ().value () == actor_id
+                                    && !entry.leave_submitted && !entry.leave_completed;
+                         });
+            })
+            .get ();
+        ASSERT_TRUE (previous_membership_retained);
     }
 
+    auto unresolved_diagnostics = std::make_shared<std::atomic_int> (0);
+    auto unresolved_runtime_errors = std::make_shared<std::atomic_int> (0);
+    auto unresolved_submissions = std::make_shared<std::atomic_int> (0);
+    if (unresolved_previous_spot) {
+        const auto flow_mode = trace_lookup_failure ? fw::message_flow_log_mode_t::errors
+                                                    : fw::message_flow_log_mode_t::off;
+        fw::detail::dispatch_options_access_t::set_live_mode (
+          state->dispatch, std::make_shared<std::atomic<fw::message_flow_log_mode_t>> (flow_mode));
+        fw::detail::dispatch_options_access_t::set_observer_for_tests (
+          state->dispatch, [unresolved_diagnostics] (const fw::message_flow_event_t &event) {
+              if (event.packet_name == "spot_actor_leave"
+                  && event.detail_result == "source_spot_generation_unavailable"
+                  && event.result == fw::message_flow_result_t::failed && event.exception)
+                  ++*unresolved_diagnostics;
+          });
+        state->runtime_failures ()->bind_runtime_reporter (
+          [unresolved_runtime_errors] (std::exception_ptr failure) {
+              try {
+                  std::rethrow_exception (failure);
+              }
+              catch (const fw::framework_exception_t &error) {
+                  if (std::string_view (error.what ()).find ("previous Spot generation")
+                      != std::string_view::npos)
+                      ++*unresolved_runtime_errors;
+              }
+          });
+        first_spots.bind_spot_location_resolver ({});
+        first_spots.on_actor_leave_notification (
+          [unresolved_submissions] (const zlink::routing_id_t &, std::vector<zlink::message_t>)
+            -> fw::task_t<zlink::submit_result_t> {
+              ++*unresolved_submissions;
+              co_return zlink::submit_result_t::ok;
+          });
+    }
     const auto requested =
       second_client
         .send (fw::actor_id_t (actor_id), move_t{closing_target ? previous_spot : entry_target})
@@ -221,8 +289,9 @@ void verify_entry_return (previous_source_t previous_source)
         std::lock_guard lock (evidence->mutex);
         if (!hold_source_slot)
             EXPECT_EQ (evidence->entry_left, 0);
-        EXPECT_EQ (std::ranges::count (evidence->factory_nodes, first_rid), 1)
-          << "target Actor was materialized during previous source cleanup";
+        if (hold_source_slot)
+            EXPECT_EQ (std::ranges::count (evidence->factory_nodes, first_rid), 1)
+              << "target Actor was materialized during previous source cleanup";
     }
 
     if (closing_target) {
@@ -234,7 +303,8 @@ void verify_entry_return (previous_source_t previous_source)
         ASSERT_TRUE (closed && *closed && closed->value ());
         EXPECT_EQ (coordinator->phase (key), fw::detail::actor_move_phase_t::source_remote);
     }
-    finish_previous.run ();
+    if (hold_source_slot)
+        finish_previous.run ();
     if (close_during_restore) {
         const auto slot = wire->slot_acquired.task ().result_for (wait_budget);
         ASSERT_TRUE (slot && *slot);
@@ -272,11 +342,23 @@ void verify_entry_return (previous_source_t previous_source)
     }
     if (!hold_source_slot) {
         std::lock_guard lock (evidence->mutex);
-        EXPECT_EQ (evidence->entry_left, 1);
+        EXPECT_EQ (evidence->entry_left, 0);
+    }
+    if (!hold_source_slot) {
+        finish_previous.run ();
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                 [&] { return evidence->entry_left == 1; }));
     }
     EXPECT_EQ (wire->replies.load (), 1);
     EXPECT_EQ (wire->approvals.load (), 1);
     EXPECT_TRUE (wire->prepare_seen.load ());
+    if (unresolved_previous_spot) {
+        acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
+        EXPECT_EQ (unresolved_diagnostics->load (), trace_lookup_failure ? 1 : 0);
+        EXPECT_EQ (unresolved_runtime_errors->load (), 1);
+        EXPECT_EQ (unresolved_submissions->load (), 0);
+    }
     const auto location = first_services.get_required<fw::location_runtime_query_t> ()
                             .find_actor_location (fw::actor_id_t (actor_id))
                             .result ();
@@ -290,9 +372,19 @@ TEST (RemoteEntryJoinReturn, ApprovesBeforePreviousSourceCleanupAndRestoresAfter
     verify_entry_return (previous_source_t::held_slot);
 }
 
-TEST (RemoteEntryJoinReturn, WaitsForActualOutboundLeaveAndTeardown)
+TEST (RemoteEntryJoinReturn, RestoresBeforePriorMembershipLeaveDelivery)
 {
     verify_entry_return (previous_source_t::outbound_leave);
+}
+
+TEST (RemoteEntryJoinReturn, CompletesJoinWhenPreviousSpotGenerationIsUnavailable)
+{
+    verify_entry_return (previous_source_t::unresolved_previous_spot);
+}
+
+TEST (RemoteEntryJoinReturn, ReportsPreviousSpotLookupFailureWithFlowTracingDisabled)
+{
+    verify_entry_return (previous_source_t::unresolved_previous_spot_without_flow);
 }
 
 TEST (RemoteEntryJoinReturn, RejectsWhenTargetClosesDuringRestoreWait)

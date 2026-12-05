@@ -8,10 +8,12 @@
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/spot_runtime_internal.hpp"
 #include "runtime/spots/spot_route_internal_dispatcher.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/channels/route_packet_dispatcher.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include "../support/actor_transfer_coordinator_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
@@ -61,14 +63,6 @@ struct state_lane_test_access_t
     }
 };
 } // namespace zlink::framework::runtime
-
-namespace zlink::framework::detail
-{
-struct actor_transfer_coordinator_test_access_t
-{
-    static runtime::state_lane_t &lane (actor_transfer_coordinator_t &owner) { return owner._lane; }
-};
-} // namespace zlink::framework::detail
 
 namespace
 {
@@ -271,40 +265,19 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
 }
 #endif
 
-TEST (ZLinkStateLane, ActorLeaveInternalSendYieldsCallerLaneWhileCoordinatorIsContended)
+TEST (ZLinkStateLane, ActorLeftYieldsCallerLaneWhileCoordinatorIsContended)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
     using namespace std::chrono_literals;
     auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("leave-node");
     spot_node_runtime_t owner (node);
-    serializer_registry_t serializers;
-    service_provider_t services;
-    route_handler_registry_t handlers;
-    spot_route_internal_dispatcher_t internal (owner, actor_gateway_runtime_t{}, route_client_t{},
-                                               serializers);
-    route_packet_dispatcher_t dispatcher ("node", services, serializers, handlers, internal);
     const auto sender = zlink::routing_id_t::from ("target-node");
-    const spot_actor_leave_route_command_t command{.transfer_id = "handoff",
-                                                   .actor_node_rid =
-                                                     std::string (owner.node_rid ().value ()),
-                                                   .actor_type = "member",
-                                                   .actor_id = "member",
-                                                   .actor_generation = 1,
-                                                   .source_spot_id = "source",
-                                                   .source_spot_generation = 1,
-                                                   .target_spot_id = "target",
-                                                   .target_node_rid = sender.to_string (),
-                                                   .target_node_generation = 1,
-                                                   .target_authority_owner_generation = 2,
-                                                   .target_owner_lease_generation = 1};
-    runtime::messaging::envelope_header_t header;
-    header.kind = runtime::messaging::message_kind_t::command;
-    header.channel_name = "node";
-    header.message_name = spot_actor_leave_route_command_t::packet_name;
-    route_received_packet_t received{
-      sender, std::nullopt,
-      runtime::messaging::envelope_codec_t{}.encode_parts (header, command, serializers)};
+    node->actor_types_by_id.emplace ("member", "member");
+    node->actor_spot_ids.emplace ("member:member", spot_id_t ("source"));
+    ASSERT_TRUE (
+      node->actor_transfer_coordinator->try_begin_source_remote ("member:member", "handoff", 1));
+    const runtime::protocol::actor_left_command_t command{"member", 1, "source", 1, 2};
     offload_executor_t caller (1);
     state_lane_t caller_lane (caller);
     auto &coordinator_lane =
@@ -325,10 +298,10 @@ TEST (ZLinkStateLane, ActorLeaveInternalSendYieldsCallerLaneWhileCoordinatorIsCo
         coordinator_owner.join ();
         caller.drain ();
     });
-    std::promise<task_t<std::optional<route_dispatch_reply_t>>> submitted;
+    std::promise<task_t<void>> submitted;
     auto started = submitted.get_future ();
-    ASSERT_TRUE (
-      caller_lane.try_post ([&] { submitted.set_value (dispatcher.dispatch (received, header)); }));
+    ASSERT_TRUE (caller_lane.try_post (
+      [&] { submitted.set_value (owner.receive_actor_left (command, sender.to_bytes (), 1)); }));
     ASSERT_EQ (std::future_status::ready, started.wait_for (5s));
     auto pending = started.get ();
     ASSERT_FALSE (pending.await_ready ());
@@ -341,7 +314,103 @@ TEST (ZLinkStateLane, ActorLeaveInternalSendYieldsCallerLaneWhileCoordinatorIsCo
     release.set_value ();
     const auto result = pending.result ();
     ASSERT_TRUE (result);
-    EXPECT_FALSE (result.value ().has_value ());
+    EXPECT_EQ (1u,
+               node->lane.run ([&] { return node->pending_remote_actor_leaves.size (); }).get ());
+}
+
+TEST (ZLinkStateLane, ActorLeftDoesNotRetainAClosedMoveBetweenLaneTurns)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using namespace std::chrono_literals;
+    auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("leave-node");
+    const std::string key = "member:member";
+    node->actor_types_by_id.emplace ("member", "member");
+    node->actor_spot_ids.emplace (key, spot_id_t ("source"));
+    auto &moves = *node->actor_transfer_coordinator;
+    ASSERT_TRUE (moves.try_begin_source_remote (key, "handoff", 1));
+    auto &coordinator_lane = actor_transfer_coordinator_test_access_t::lane (moves);
+    std::promise<void> coordinator_entered, release_coordinator;
+    auto coordinator_release = release_coordinator.get_future ().share ();
+    std::thread coordinator_owner ([&] {
+        coordinator_lane.run_sync ([&] {
+            coordinator_entered.set_value ();
+            coordinator_release.wait ();
+        });
+    });
+    scope_exit_t finish_coordinator ([&] {
+        release_coordinator.set_value ();
+        coordinator_owner.join ();
+    });
+    ASSERT_EQ (std::future_status::ready, coordinator_entered.get_future ().wait_for (5s));
+
+    const auto sender = zlink::routing_id_t::from ("target-node");
+    spot_node_runtime_t owner (node);
+    auto receive = owner.receive_actor_left ({"member", 1, "source", 1, 2}, sender.to_bytes (), 1);
+    ASSERT_EQ (1u, runtime::state_lane_test_access_t::pending_work (coordinator_lane));
+
+    std::promise<void> spot_entered, release_spot;
+    auto spot_release = release_spot.get_future ().share ();
+    std::thread spot_owner ([&] {
+        node->lane.run_sync ([&] {
+            spot_entered.set_value ();
+            spot_release.wait ();
+        });
+    });
+    scope_exit_t finish_spot ([&] {
+        release_spot.set_value ();
+        spot_owner.join ();
+    });
+    ASSERT_EQ (std::future_status::ready, spot_entered.get_future ().wait_for (5s));
+
+    std::thread cancel ([&] { (void) moves.cancel_move (key); });
+    scope_exit_t join_cancel ([&] {
+        finish_coordinator.run ();
+        cancel.join ();
+    });
+    const auto queued_by = std::chrono::steady_clock::now () + 5s;
+    while (runtime::state_lane_test_access_t::pending_work (coordinator_lane) < 2
+           && std::chrono::steady_clock::now () < queued_by)
+        std::this_thread::yield ();
+    ASSERT_EQ (2u, runtime::state_lane_test_access_t::pending_work (coordinator_lane));
+    join_cancel.run ();
+    finish_spot.run ();
+    const auto delivered = receive.result_for (5s);
+    ASSERT_TRUE (delivered && *delivered);
+    EXPECT_EQ (0u,
+               node->lane.run ([&] { return node->pending_remote_actor_leaves.size (); }).get ());
+}
+
+TEST (ZLinkStateLane, RouteErasureDoesNotWaitForTheCoordinatorLane)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using namespace std::chrono_literals;
+    auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("return-node");
+    const std::string key = "member:member";
+    node->actor_spot_ids.emplace (key, spot_id_t ("previous-spot"));
+    auto &moves = *node->actor_transfer_coordinator;
+    auto &coordinator_lane = actor_transfer_coordinator_test_access_t::lane (moves);
+    std::promise<void> entered, release;
+    auto released = release.get_future ().share ();
+    ASSERT_TRUE (coordinator_lane.try_post ([&] {
+        entered.set_value ();
+        released.wait ();
+    }));
+    scope_exit_t drain ([&] {
+        release.set_value ();
+        (void) moves.phase (key);
+    });
+    ASSERT_EQ (std::future_status::ready, entered.get_future ().wait_for (5s));
+
+    auto erased = node->lane.run_task ([node, key] {
+        erase_actor_route_unlocked (*node, key);
+        return !node->actor_spot_ids.contains (key);
+    });
+    const auto result = erased.result_for (5s);
+    ASSERT_TRUE (result && *result);
+    EXPECT_TRUE (result->value ());
+    EXPECT_EQ (1u, runtime::state_lane_test_access_t::pending_work (coordinator_lane));
 }
 
 TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplacement)
@@ -1048,7 +1117,6 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
             test::reserve_single_infrastructure_worker (*runtime::infrastructure_executor ());
           spot_node_runtime_t spots (node);
           node->spot_factories.emplace ("attachment", std::type_index (typeid (void)));
-          std::atomic<int> settled{0};
           node->pending_remote_actor_leaves.push_back (
             spot_node_builder_state_t::pending_remote_actor_leave_t{
               .transfer_id = "abandoned-transfer",
@@ -1056,8 +1124,7 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
                                                         "player", "actor", 1),
               .source_spot_id = spot_id_t ("source"),
               .target_spot_id = spot_id_t ("target"),
-              .target_fence = {},
-              .transfer_owner_reservation = [&] { ++settled; }});
+              .target_fence = {}});
           std::promise<void> snapshot_taken;
           auto snapshot = snapshot_taken.get_future ();
           std::promise<void> attachment_started;
@@ -1090,7 +1157,9 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
               std::fputs ("cleanup/attachment blocked on the state lane\n", stderr);
               std::_Exit (5);
           }
-          if (cleanup.get () != 1 || settled != 1)
+          if (cleanup.get () != 1
+              || !node->lane.run ([&] { return node->pending_remote_actor_leaves.empty (); })
+                    .get ())
               std::_Exit (6);
           if (attachment.get ().state != spot_create_state_t::created)
               std::_Exit (7);

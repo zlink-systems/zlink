@@ -729,6 +729,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     user_spot_materializer_t materializer,
                                     user_spot_closer_t closer = {});
     void configure_spot_route_fence_resolver (spot_route_fence_resolver_t resolver);
+    using actor_left_target_t = std::function<task_t<void> (
+      protocol::actor_left_command_t, std::vector<std::uint8_t>, std::uint64_t)>;
+    void configure_actor_left (actor_left_target_t target);
+
     using actor_destroy_target_t = std::function<task_t<bool> (protocol::actor_route_fence_t)>;
     void configure_actor_destroy (actor_destroy_target_t target);
     void configure_actor_create_operations (actor_create_operation_target_t target);
@@ -1218,6 +1222,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     user_spot_closer_t _user_spot_closer;
     spot_route_fence_resolver_t _spot_route_fence_resolver;
     actor_destroy_target_t _actor_destroy_target;
+    actor_left_target_t _actor_left_target;
     actor_create_operation_target_t _actor_create_target;
     actor_join_operation_target_t _actor_join_target;
     actor_join_relocation_prepare_validator_t _actor_join_relocation_prepare_validator;

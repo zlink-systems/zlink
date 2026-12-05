@@ -229,7 +229,14 @@ class actor_transfer_coordinator_t
       std::string actor_key,
       zlink::routing_id_t node,
       runtime::protocol::actor_route_fence_t source_fence = {}) const;
-    task_t<bool> matches_source_remote_transfer_async (std::string actor_key,
+    struct remote_source_transfer_t
+    {
+        std::string transfer_id;
+        std::uint64_t previous_owner_generation;
+    };
+    task_t<std::optional<remote_source_transfer_t>>
+    remote_source_transfer_async (std::string actor_key) const;
+    task_t<bool> matches_remote_source_transfer_async (std::string actor_key,
                                                        std::string transfer_id) const;
     task_t<std::optional<pending_actor_admission_t>>
     admission_async (std::string transfer_id) const;
@@ -262,11 +269,14 @@ class actor_transfer_coordinator_t
     // backlog when no packet was retained. A local Join keeps its sealed prefix.
     task_t<backlog_result_t> seal_failed_join_completion (std::string actor_key,
                                                           std::string committed_handoff_id = {});
-    void retire_remote_join_seal (const std::string &actor_key);
+    task_t<void> retire_remote_join_seal_async (std::string actor_key);
     result_t<void> try_begin_source_remote (const std::string &actor_key,
-                                            std::string transfer_id = {});
-    std::vector<handoff_packet_t> cancel_move (const std::string &actor_key,
-                                               std::string expected_source_transfer = {});
+                                            std::string transfer_id = {},
+                                            std::uint64_t previous_owner_generation = 0);
+    std::vector<handoff_packet_t>
+    cancel_move (const std::string &actor_key,
+                 std::string expected_source_transfer = {},
+                 const lane_completion_waiter_t *source_cleanup = nullptr);
     void mark_reconcile (const std::string &actor_key,
                          std::chrono::steady_clock::duration bound,
                          std::optional<reconcile_target_context_t> context = std::nullopt);
@@ -298,7 +308,7 @@ class actor_transfer_coordinator_t
     std::optional<actor_move_phase_t> phase (const std::string &actor_key) const;
     std::optional<std::string> transfer_id (const std::string &actor_key) const;
     bool reserved_with_pending_relocation_request (const std::string &actor_key) const;
-    bool matches_source_remote_transfer (const std::string &actor_key,
+    bool matches_remote_source_transfer (const std::string &actor_key,
                                          const std::string &transfer_id) const;
 
     // In-flight handoff (spot-actor spec §10). Packets are preserved in arrival
@@ -468,7 +478,7 @@ class actor_transfer_coordinator_t
       const std::string &actor_key,
       const zlink::routing_id_t &node,
       const runtime::protocol::actor_route_fence_t &source_fence) const;
-    bool matches_source_remote_transfer_on_lane (const std::string &actor_key,
+    bool matches_remote_source_transfer_on_lane (const std::string &actor_key,
                                                  const std::string &transfer_id) const;
     std::optional<pending_actor_admission_t>
     admission_on_lane (const std::string &transfer_id) const;
@@ -506,11 +516,12 @@ class actor_transfer_coordinator_t
         std::optional<reconcile_target_context_t> reconcile_context;
         bool pending_relocation_request_at_reservation = false;
         std::chrono::steady_clock::time_point join_completion_sealed_at;
+        std::uint64_t previous_owner_generation = 0;
     };
 
-    static bool is_source_remote (const move_state_t &move) noexcept
+    static bool is_remote_source_transfer (const move_state_t &move) noexcept
     {
-        return move.phase == actor_move_phase_t::source_remote;
+        return is_source_move (move) && move.phase != actor_move_phase_t::source_reserved;
     }
     static bool is_source_move (const move_state_t &move) noexcept;
     static std::shared_ptr<lane_completion_waiter_t> close_completion_on_lane (move_state_t &move);

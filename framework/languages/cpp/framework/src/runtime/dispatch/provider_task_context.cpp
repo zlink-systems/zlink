@@ -229,9 +229,9 @@ task_t<void> lane_completion_waiter_t::task () const
       });
 }
 
-void lane_completion_waiter_t::complete ()
+void lane_completion_waiter_t::complete (result_t<void> result)
 {
-    _completion.complete (result_t<void>::success ());
+    _completion.complete (std::move (result));
 }
 
 std::size_t completion_dispatcher_worker_count () noexcept

@@ -283,6 +283,12 @@ class spot_node_builder_state_t
     std::function<task_t<zlink::submit_result_t> (const zlink::routing_id_t &,
                                                   std::vector<zlink::message_t>)>
       actor_leave_notification_sender;
+    enum class source_leave_match_t
+    {
+        open,
+        closed,
+        matched
+    };
     struct pending_remote_source_cleanup_t
     {
         actor_ref_t source_actor;
@@ -293,35 +299,27 @@ class spot_node_builder_state_t
         spot_id_t target_spot_id;
         runtime::protocol::relocation_target_fence_t target_identity;
         std::chrono::steady_clock::time_point not_before;
-        // The notification or expiry claims source membership retirement once.
+        source_leave_match_t leave_match = source_leave_match_t::open;
+        // The retired instance is retained solely for the one-way membership callback.
         bool leave_submitted = false;
-        // A submitted OnLeave owns the retained instance until its terminal.
         bool leave_completed = false;
+        std::optional<runtime::protocol::actor_route_fence_t> settled_leave;
         std::chrono::steady_clock::time_point leave_deadline;
         std::shared_ptr<lane_completion_waiter_t> close_completion;
+        std::shared_ptr<void> source_instance;
+        std::shared_ptr<spot_context_state_t> source_context;
     };
     std::vector<pending_remote_source_cleanup_t> pending_remote_source_cleanups;
-    // A canonical routed Join can deliver the target's one-way OnLeave
-    // command before the source has observed the Join completion and
-    // installed its exact source-cleanup/Message-Follow fence.  A command
-    // without the source Spot generation cannot safely run against the live
-    // Spot until that fence exists, so retain the already authority-validated
-    // identity and replay it when complete_remote_actor_transfer publishes the
-    // matching cleanup. Its lifetime is owned by the exact source_remote move,
-    // not MessageFollowDuration (which may legitimately be zero).
+    // Command 29 can arrive before the source observes the confirmed target commit.
+    // The exact source move owns the early notification until commit or cancellation.
     struct pending_remote_actor_leave_t
     {
         std::string transfer_id;
         actor_ref_t source_actor;
         spot_id_t source_spot_id;
         spot_id_t target_spot_id;
+        std::uint64_t source_spot_generation = 0;
         runtime::protocol::actor_route_fence_t target_fence;
-        // The early node-send already owns an application-mailbox
-        // reservation. Keep that exact terminal with the deferred command so
-        // replay can transfer it into the source Spot lifecycle lane without
-        // a second capacity decision.
-        std::function<void ()> transfer_owner_reservation;
-        std::size_t transferred_owner_byte_cost = 0;
     };
     std::vector<pending_remote_actor_leave_t> pending_remote_actor_leaves;
     struct actor_factory_registration_t
@@ -400,6 +398,8 @@ class spot_node_builder_state_t
         std::uint64_t completion_operation_id_high = 0;
         std::uint64_t completion_operation_id_low = 0;
         std::vector<std::uint8_t> admission_reply;
+        std::uint64_t source_spot_generation = 0;
+        std::chrono::steady_clock::time_point deadline;
     };
     std::map<std::string, actor_join_relocation_recovery_t> actor_join_relocation_recoveries;
     // Message Follow relays messages that reach the committed source route
@@ -2182,7 +2182,7 @@ class spot_node_runtime_t
     // actor_leave_notification_sender's comment for why this cannot go
     // through send_spot_mesh_parts_exact.
     task_t<zlink::submit_result_t>
-    send_actor_leave_notification (const zlink::routing_id_t &target_node_rid,
+    send_actor_leave_notification (zlink::routing_id_t target_node_rid,
                                    runtime::messaging::message_parts_t parts) const;
     task_t<std::optional<std::uint64_t>>
     resolve_spot_generation (const zlink::routing_id_t &target_node_rid,
@@ -2477,16 +2477,23 @@ class spot_node_runtime_t
     task_t<void>
     retire_relocation_source (const std::vector<runtime::stateful::object_ref_t> &sources);
     task_t<result_t<std::string>> transfer_actor_out (const actor_ref_t &actor_ref,
-                                                      std::string transfer_id);
-    task_t<result_t<void>>
+                                                      std::string transfer_id,
+                                                      std::uint64_t previous_owner_generation,
+                                                      const spot_id_t &source_spot_id,
+                                                      std::uint64_t source_spot_generation,
+                                                      const zlink::routing_id_t &target_node,
+                                                      std::uint64_t target_node_generation);
+    task_t<void> receive_actor_left (runtime::protocol::actor_left_command_t command,
+                                     std::vector<std::uint8_t> sender,
+                                     std::uint64_t sender_generation);
+
+    task_t<result_t<bool>>
     submit_remote_actor_leave_async (std::string transfer_id,
                                      actor_ref_t source_actor,
                                      spot_id_t source_spot_id,
                                      std::uint64_t source_spot_generation,
                                      spot_id_t target_spot_id,
-                                     runtime::protocol::actor_route_fence_t target_fence,
-                                     std::function<void ()> transfer_owner_reservation = {},
-                                     std::size_t transferred_owner_byte_cost = 0);
+                                     runtime::protocol::actor_route_fence_t target_fence);
     void fail_remote_actor_transfer (
       const actor_ref_t &actor_ref,
       bool reconcile,
@@ -2500,11 +2507,9 @@ class spot_node_runtime_t
       actor_ref_t actor_ref,
       std::string actor_key,
       std::optional<runtime::protocol::actor_route_fence_t> source_fence = std::nullopt);
-    // Releases the early Leave reservations this actor's source holds, without
-    // touching its move, backlog or Store authority. A stopping source whose
-    // relocation authority stays unsettled still ends its own bookkeeping so the
-    // host drain can finish.
-    task_t<void> release_source_actor_leave_reservations (actor_ref_t actor_ref);
+    // Drops pending ActorLeft notifications when an unsettled source stops.
+    // The move, backlog, and Store authority have their own owners.
+    task_t<void> discard_source_actor_leaves (actor_ref_t actor_ref);
     task_t<void>
     complete_remote_actor_transfer (const actor_ref_t &source_actor,
                                     const actor_ref_t &target_actor,
@@ -2633,8 +2638,8 @@ class spot_node_runtime_t
                         bool relocation_restore = false,
                         bool publish = true);
 
-    task_t<std::size_t> settle_abandoned_actor_leave_reservations_async (
-      std::function<void ()> after_coordinator_snapshot = {});
+    task_t<std::size_t>
+    sweep_abandoned_actor_leaves_async (std::function<void ()> after_coordinator_snapshot = {});
 
     static std::string actor_key (const actor_ref_t &actor_ref)
     {

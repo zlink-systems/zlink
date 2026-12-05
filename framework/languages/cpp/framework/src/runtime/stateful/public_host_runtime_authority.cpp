@@ -649,6 +649,15 @@ void public_host_runtime_t::configure_actor_create_operations (
     });
 }
 
+void public_host_runtime_t::configure_actor_left (actor_left_target_t target)
+{
+    _lifecycle_configuration_lane.run_sync ([&] {
+        if (_started || _actor_left_target)
+            throw std::logic_error ("Actor left target must be configured once before host start");
+        _actor_left_target = std::move (target);
+    });
+}
+
 void public_host_runtime_t::configure_actor_join_operations (actor_join_operation_target_t target)
 {
     if (!target)
@@ -2956,6 +2965,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
             auto &mailbox_record = *original;
             const auto wire = mailbox_record.service_header ();
+            if (wire.kind == protocol::command::actorLeft) {
+                if (_actor_left_target) {
+                    auto command = protocol::decode_actor_left (
+                      protocol::message_bytes (mailbox_record.parts ().front ()));
+                    auto pending =
+                      _actor_left_target (std::move (command), mailbox_record.source_routing_id,
+                                          mailbox_record.source_node_generation);
+                    detail::observe_task_completion (pending, [] (const result_t<void> &result) {
+                        if (!result && result.error ())
+                            trace_mesh_host ("actor-left-failed", result.error ()->what ());
+                    });
+                }
+                continue;
+            }
             if (wire.kind == protocol::command::actorDestroy) {
                 if (actor_destroy_target) {
                     auto command = protocol::decode_actor_destroy (

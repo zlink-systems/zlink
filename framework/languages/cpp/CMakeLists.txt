@@ -2497,6 +2497,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_link_libraries(test_cpp_framework_actor_gateway PRIVATE
     zlink::framework_codec_protobuf opentelemetry-cpp::metrics)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_left_settlement_timing
+    COMMAND test_cpp_framework_actor_gateway --actor-left-settlement-timing
+    LABELS "framework-unit;framework-contract;framework-actor"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_left_owner_gap
+    COMMAND test_cpp_framework_actor_gateway --actor-left-owner-gap
+    LABELS "framework-unit;framework-contract;framework-actor"
+    TIER contract
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_actor_terminal_sdk
     COMMAND test_cpp_framework_actor_gateway --terminal-sdk
     LABELS "framework-unit;framework-contract;framework-actor;framework-monitoring"
@@ -2524,6 +2536,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER contract
       TIMEOUT 30)
   endforeach()
+  add_zlink_framework_test(
+    test_cpp_framework_actor_left_supersession
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_left_supersession.cpp
+    "framework-unit;framework-contract;framework-actor" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_actor_left_supersession)
+  target_include_directories(test_cpp_framework_actor_left_supersession PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_maintenance_failure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_maintenance_failure.cpp
