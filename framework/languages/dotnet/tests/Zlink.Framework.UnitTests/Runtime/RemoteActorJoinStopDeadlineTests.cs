@@ -450,6 +450,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             ? new TestHostMessageFlowListener(flowPath)
             : null;
         var timeout = TimeSpan.FromSeconds(5);
+        var sourceTimers = new SourceJoinTimerProvider();
         var actorId = $"committed-stop-actor-{Guid.NewGuid():N}";
         var spotId = $"committed-stop-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
@@ -477,6 +478,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             sourceStore,
             roots,
             registerTargetSpot: false,
+            timeProvider: sourceTimers,
             canonicalTransportProbe: transport
         );
         var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -535,6 +537,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.True(trace.HasTargetAuthorityMutation);
             Assert.Contains("targetLifecycleCompleted", trace.Events);
 
+            // Expire the source's Restore timer after the target commits.
+            sourceTimers.AdvanceTimers(timeout);
             await sourceStore.StopDeadlineReadStarted.Task.WaitAsync(timeout);
             sourceState.ForceStopTokenSource.Cancel();
             await sourceCompleted.Task.WaitAsync(timeout);
