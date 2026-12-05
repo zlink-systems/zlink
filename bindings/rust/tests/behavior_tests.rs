@@ -355,9 +355,14 @@ fn tcp_endpoint() -> String {
 }
 
 fn write_framed_packet(stream: &mut std::net::TcpStream, body: &[u8]) {
-    let mut frame = Vec::with_capacity(6 + body.len());
-    frame.extend_from_slice(&0u16.to_be_bytes());
+    write_framed_packet_parts(stream, &[], body);
+}
+
+fn write_framed_packet_parts(stream: &mut std::net::TcpStream, header: &[u8], body: &[u8]) {
+    let mut frame = Vec::with_capacity(6 + header.len() + body.len());
+    frame.extend_from_slice(&(header.len() as u16).to_be_bytes());
     frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    frame.extend_from_slice(header);
     frame.extend_from_slice(body);
     stream.write_all(&frame).unwrap();
     stream.flush().unwrap();
@@ -385,9 +390,13 @@ fn stream_packet_output_resets_and_reuses_without_double_close() {
     }
 
     let mut packet = StreamPacket::empty();
-    write_framed_packet(&mut raw, b"first");
+    write_framed_packet_parts(&mut raw, b"long-header-from-first-packet", b"first-body");
     assert!(stream.recv_packet(&mut packet, RecvFlags::NONE).unwrap());
-    assert_eq!(packet.body().unwrap().as_bytes(), b"first");
+    assert_eq!(
+        packet.header().unwrap().as_bytes(),
+        b"long-header-from-first-packet"
+    );
+    assert_eq!(packet.body().unwrap().as_bytes(), b"first-body");
 
     assert!(
         !stream
@@ -395,10 +404,29 @@ fn stream_packet_output_resets_and_reuses_without_double_close() {
             .unwrap()
     );
     assert!(packet.is_empty());
+    assert!(packet.header().is_none());
+    assert!(packet.body().is_none());
 
-    write_framed_packet(&mut raw, b"second");
+    write_framed_packet_parts(&mut raw, b"h", b"second-body");
     assert!(stream.recv_packet(&mut packet, RecvFlags::NONE).unwrap());
-    assert_eq!(packet.body().unwrap().as_bytes(), b"second");
+    assert_eq!(packet.header().unwrap().as_bytes(), b"h");
+    assert_eq!(packet.body().unwrap().as_bytes(), b"second-body");
+    assert!(
+        !stream
+            .recv_packet(&mut packet, RecvFlags::DONT_WAIT)
+            .unwrap()
+    );
+    assert!(packet.is_empty());
+
+    ctx.shutdown().unwrap();
+    assert!(
+        stream
+            .recv_packet(&mut packet, RecvFlags::DONT_WAIT)
+            .is_err()
+    );
+    assert!(packet.is_empty());
+    assert!(packet.header().is_none());
+    assert!(packet.body().is_none());
     packet.close().unwrap();
 }
 
