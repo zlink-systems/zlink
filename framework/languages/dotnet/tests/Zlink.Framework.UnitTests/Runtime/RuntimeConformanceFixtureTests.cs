@@ -875,7 +875,6 @@ public sealed class RuntimeConformanceFixtureTests
 
     private sealed class OwnerClaimTimeoutStore(ControllableTimeProvider time) : IZLinkLocationStore
     {
-        private static readonly ZLinkStoreKey OwnerCounterKey = new("zlink:v11:owner-counter");
         private static readonly string OwnerLeaseKeyPrefix = ZLinkProviderLocationRepository
             .OwnerKey(string.Empty)
             .Value;
@@ -951,7 +950,9 @@ public sealed class RuntimeConformanceFixtureTests
         private static bool IsOwnerClaim(ZLinkStoreWriteRequest request)
         {
             var puts = request.Mutations.OfType<ZLinkStoreMutation.Put>();
-            return puts.Any(static put => put.Key == OwnerCounterKey)
+            return puts.Any(static put =>
+                    put.Key == ZLinkProviderLocationRepository.OwnerCounterKey
+                )
                 && request
                     .Conditions.OfType<ZLinkStoreCondition.Missing>()
                     .Any(missing =>
