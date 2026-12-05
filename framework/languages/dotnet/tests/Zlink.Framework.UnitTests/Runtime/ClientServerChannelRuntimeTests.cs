@@ -1800,7 +1800,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             finally
             {
                 MessageFlowDeliveryTests.WaitForDelivery();
-                output.WriteLine(File.ReadAllText(flowFilePath));
+                output.WriteLine(string.Join(Environment.NewLine, listener.ReadLines()));
             }
         }
     }
