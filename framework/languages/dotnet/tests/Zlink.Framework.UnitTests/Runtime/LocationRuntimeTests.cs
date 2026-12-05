@@ -662,7 +662,8 @@ public sealed partial class LocationRuntimeTests
         int target,
         bool discard,
         int boundary,
-        bool forceRecoveryPublication = false
+        bool forceRecoveryPublication = false,
+        bool verifyMemberRecoveryOrder = false
     )
     {
         using var flow = Environment.GetEnvironmentVariable("ZLINK_RELOCATION_TEST_FLOW_PATH")
@@ -720,6 +721,7 @@ public sealed partial class LocationRuntimeTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renewal = new OwnerLeaseRenewalProbe(locations);
         RecoveryPublicationOrder? publicationOrder = null;
+        MemberRecoveryOrder? memberOrder = null;
         try
         {
             await servicesProvider
@@ -812,6 +814,8 @@ public sealed partial class LocationRuntimeTests
                         Interlocked.Increment(ref calls);
                         return ValueTask.CompletedTask;
                     });
+            if (verifyMemberRecoveryOrder)
+                memberOrder = new MemberRecoveryOrder(locations, time, actor, spot);
             if (forceRecoveryPublication)
                 publicationOrder = new RecoveryPublicationOrder(locations, time, actor);
             if (boundary != 1)
@@ -855,6 +859,17 @@ public sealed partial class LocationRuntimeTests
                 Assert.Equal(0, calls);
             }
             flaky.ReleaseRecoveryDescriptor.TrySetResult();
+            if (memberOrder is not null)
+            {
+                await memberOrder.ActorConfirmedAsync();
+                Assert.False(locations.GetHealthSnapshot().AdmissionOpen);
+                Assert.Equal(ZLinkObjectExecutionStatus.Paused, actor.ExecutionStatus);
+                await memberOrder.ConfirmOwnerPublicationAsync();
+                await ObserveConsumer();
+                Assert.Equal(ZLinkObjectExecutionStatus.Paused, actor.ExecutionStatus);
+                Assert.False(pending.IsCompleted);
+                memberOrder.Release();
+            }
             if (publicationOrder is not null)
             {
                 await pending.WaitAsync(TimeSpan.FromSeconds(5));
@@ -886,6 +901,7 @@ public sealed partial class LocationRuntimeTests
         }
         finally
         {
+            memberOrder?.Release();
             publicationOrder?.Release();
             release.TrySetResult();
             flaky.ReleaseRecoveryCas.TrySetResult();

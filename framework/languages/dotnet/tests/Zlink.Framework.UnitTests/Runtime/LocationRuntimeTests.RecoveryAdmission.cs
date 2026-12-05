@@ -1,6 +1,7 @@
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -49,6 +50,83 @@ public sealed partial class LocationRuntimeTests
             0,
             forceRecoveryPublication: true
         );
+
+    [Fact]
+    public Task Recovery_KeepsAcceptedMemberWorkPausedUntilSpotRecovers() =>
+        VerifyRecoveryBoundary(
+            ZLinkUserSpotExecutionMode.SpotWide,
+            3,
+            false,
+            0,
+            verifyMemberRecoveryOrder: true
+        );
+
+    private sealed class MemberRecoveryOrder
+    {
+        private readonly TaskCompletionSource _actorConfirmed = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource<bool> _publication = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _admissionOpen = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _applySpot = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        internal MemberRecoveryOrder(
+            ZLinkLocationRuntime locations,
+            ControllableTimeProvider time,
+            ZLinkActorRuntimeState actor,
+            ZLinkSpotActivation spot
+        )
+        {
+            var apply = locations.ApplyRecoveredAuthorityAsync!;
+            locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot) =>
+            {
+                if (ReferenceEquals(execution, spot))
+                    await _applySpot.Task;
+                await apply(execution, snapshot);
+            };
+            locations.ExecutionResumed += execution =>
+            {
+                if (ReferenceEquals(execution, actor))
+                    _actorConfirmed.TrySetResult();
+            };
+            var submit = locations.SubmitRecoveryDescriptorsAsync!;
+            locations.SubmitRecoveryDescriptorsAsync = async ct =>
+            {
+                var confirmations = await submit(ct);
+                return new Dictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>(confirmations)
+                {
+                    [new ZLinkMeshNodeDescriptorKey("other-mesh", confirmations.Keys.First().Rid)] =
+                        _publication.Task,
+                };
+            };
+            time.TimerChanging = () =>
+            {
+                if (_publication.Task.IsCompleted && locations.GetHealthSnapshot().AdmissionOpen)
+                    _admissionOpen.TrySetResult();
+            };
+        }
+
+        internal Task ActorConfirmedAsync() =>
+            _actorConfirmed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        internal Task ConfirmOwnerPublicationAsync()
+        {
+            _publication.TrySetResult(true);
+            return _admissionOpen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        internal void Release()
+        {
+            _publication.TrySetResult(true);
+            _applySpot.TrySetResult();
+        }
+    }
 
     private static void ObserveFirstClearedOutage(
         ZLinkLocationRuntime locations,
