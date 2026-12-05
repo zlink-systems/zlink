@@ -87,16 +87,6 @@ func (s *Stats) AddLatencyNs(latencyNs float64) {
 	s.mu.Unlock()
 }
 
-// AddLatencyNsSingleThread records an exact mean and a bounded percentile
-// sample without taking the mutex. Multi poller receivers call it only from
-// their single application thread and snapshot after the receive loop ends.
-func (s *Stats) AddLatencyNsSingleThread(latencyNs float64) {
-	atomic.AddUint64(&s.count, 1)
-	atomic.AddUint64(&s.latencyCount, 1)
-	s.sumNs += latencyNs
-	s.addLatencyReservoir(latencyNs)
-}
-
 func (s *Stats) AddCount() uint64 {
 	return atomic.AddUint64(&s.count, 1)
 }
@@ -752,13 +742,6 @@ func SubmitRoutedPayload(
 	submit func(*zlink.Message) error,
 ) (bool, error) {
 	return SubmitRoutedMessage(NewMessage(payload), submit)
-}
-
-func SubmitPayload(
-	payload []byte,
-	submit func(*zlink.Message) (bool, error),
-) (bool, error) {
-	return SubmitMessage(NewMessage(payload), submit)
 }
 
 func NewSingleContext() (*zlink.Context, error) {
