@@ -953,9 +953,9 @@ check_package_metadata() {
             ;;
         framework)
             case "$RELEASE_LANGUAGE" in
-                node) check_metadata_item "$root" npm npm '@zlink-systems/* 9개 repository·homepage·license' ;;
-                dotnet) check_metadata_item "$root" nuget NuGet 'Zlink.* 10개 nupkg 메타데이터' ;;
-                java) check_metadata_item "$root" maven Maven 'systems.zlink 14개·Central bundle' ;;
+                node) check_metadata_item "$root" npm npm '@zlink-systems/* repository·homepage·license' ;;
+                dotnet) check_metadata_item "$root" nuget NuGet 'Zlink.* nupkg 메타데이터' ;;
+                java) check_metadata_item "$root" maven Maven 'systems.zlink·Central bundle' ;;
                 cpp) check_metadata_item "$root" cpp 'Conan·vcpkg' 'zlink-framework recipe·port 버전과 SHA' ;;
             esac
             ;;
@@ -1019,9 +1019,9 @@ print_deployment_targets() {
         framework)
             case "$RELEASE_LANGUAGE" in
                 cpp) printf '| 1 | framework-cpp/v%s | GitHub Release + ConanCenter·vcpkg PR |\n' "$RELEASE_VERSION" ;;
-                node) printf '| 1 | framework-node/v%s | npm (9개) |\n' "$RELEASE_VERSION" ;;
-                java) printf '| 1 | framework-java/v%s | Maven Central (14개) |\n' "$RELEASE_VERSION" ;;
-                dotnet) printf '| 1 | framework-dotnet/v%s | nuget.org (10개) |\n' "$RELEASE_VERSION" ;;
+                node) printf '| 1 | framework-node/v%s | npm |\n' "$RELEASE_VERSION" ;;
+                java) printf '| 1 | framework-java/v%s | Maven Central |\n' "$RELEASE_VERSION" ;;
+                dotnet) printf '| 1 | framework-dotnet/v%s | nuget.org |\n' "$RELEASE_VERSION" ;;
             esac
             ;;
     esac
