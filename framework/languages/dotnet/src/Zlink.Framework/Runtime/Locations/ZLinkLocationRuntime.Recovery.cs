@@ -74,8 +74,13 @@ internal sealed partial class ZLinkLocationRuntime
             )
                 return;
             _ownerAdmissionDeadline = null;
-            UpdateHealth(health => health with { StoreOutage = current with { Discarded = true } });
-            ScheduleOwnerDeadlinesOnLane();
+            ScheduleOwnerDeadlinesOnLane(
+                current with
+                {
+                    Discarded = true,
+                },
+                admissionRemaining: null
+            );
             DiscardExecutionsOnLane(current.Executions);
         });
 
@@ -94,13 +99,15 @@ internal sealed partial class ZLinkLocationRuntime
 
     private void FinishRecoveryOnLane()
     {
+        var episode = GetHealthSnapshot().StoreOutage;
+        var admissionRemaining = OwnerAdmissionRemaining();
         if (
-            GetHealthSnapshot().StoreOutage is { } episode
-            && episode.Executions.Count == 0
-            && IsOwnerAdmissionOpenOnLane()
+            episode is { Executions.Count: 0 }
+            && admissionRemaining > TimeSpan.Zero
             && IsBeforeRecoveryDeadline(episode)
         )
-            UpdateHealth(health => health with { StoreOutage = null });
+            episode = null;
+        ScheduleOwnerDeadlinesOnLane(episode, admissionRemaining);
     }
 
     private async ValueTask RecoverPreservedExecutionsAsync(
@@ -145,13 +152,7 @@ internal sealed partial class ZLinkLocationRuntime
                 executions.Select(item => RecoverAndConfirmAsync(item.Execution, item.Preserved))
             )
             .ConfigureAwait(false);
-        await _lane
-            .RunAsync(() =>
-            {
-                FinishRecoveryOnLane();
-                ScheduleOwnerDeadlinesOnLane();
-            })
-            .ConfigureAwait(false);
+        await _lane.RunAsync(FinishRecoveryOnLane).ConfigureAwait(false);
 
         async Task RecoverAndConfirmAsync(object execution, ZLinkAuthoritySnapshot? preserved)
         {

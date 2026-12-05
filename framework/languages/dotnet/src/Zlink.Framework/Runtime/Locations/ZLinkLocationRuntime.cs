@@ -323,9 +323,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     _ownerToken = null;
                     _ownerAdmissionDeadline = null;
                     _lastSuccessfulLease = null;
-                    _ownerDeadlineTimer?.Dispose();
-                    _ownerDeadlineTimer = null;
-                    UpdateHealth(health => health with { StoreOutage = null });
+                    ScheduleOwnerDeadlinesOnLane(episode: null, admissionRemaining: null);
                     _ownerCleanedForDrain = false;
                     return true;
                 })
@@ -1160,7 +1158,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     {
                         _ownerAdmissionDeadline = lease.Deadline;
                         FinishRecoveryOnLane();
-                        ScheduleOwnerDeadlinesOnLane();
                     }
                 })
                 .ConfigureAwait(false);
@@ -1208,24 +1205,43 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         {
             Executions = CaptureSteadyExecutionsOnLane(),
         };
-        UpdateHealth(health => health with { StoreOutage = episode });
-        ScheduleOwnerDeadlinesOnLane();
+        ScheduleOwnerDeadlinesOnLane(episode, OwnerAdmissionRemaining());
         return episode;
     }
 
-    private void ScheduleOwnerDeadlinesOnLane()
+    private void ScheduleOwnerDeadlinesOnLane() =>
+        ScheduleOwnerDeadlinesOnLane(GetHealthSnapshot().StoreOutage, OwnerAdmissionRemaining());
+
+    private void ScheduleOwnerDeadlinesOnLane(
+        ZLinkStoreOutageEpisode? episode,
+        TimeSpan? admissionRemaining
+    )
     {
-        var admissionRemaining = OwnerAdmissionRemaining();
         var admissionOpen = admissionRemaining > TimeSpan.Zero;
-        UpdateHealth(health => health with { AdmissionOpen = admissionOpen });
         TimeSpan? next = admissionOpen ? admissionRemaining : null;
-        if (
-            GetHealthSnapshot().StoreOutage is { Discarded: false } episode
-            && LatchStoreOutageOnLane(episode) is { } remaining
-        )
+        IReadOnlySet<object>? expiredExecutions = null;
+        if (episode is { Discarded: false })
         {
-            next = next is { } admission && admission < remaining ? admission : remaining;
+            var remaining =
+                episode.Lifetime - _time.GetElapsedTime(episode.LeaseOperationStartedAt);
+            if (remaining > TimeSpan.Zero)
+                next = next is { } admission && admission < remaining ? admission : remaining;
+            else
+            {
+                expiredExecutions = episode.Executions;
+                episode = episode with { Discarded = true };
+            }
         }
+        UpdateHealth(health =>
+            health with
+            {
+                StoreOutage = episode,
+                AdmissionOpen = admissionOpen,
+            }
+        );
+        if (expiredExecutions is not null)
+            DiscardExecutionsOnLane(expiredExecutions);
+
         if (next is null)
         {
             _ownerDeadlineTimer?.Dispose();
@@ -1265,18 +1281,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             next.Value > TimeSpan.Zero ? next.Value : TimeSpan.Zero,
             Timeout.InfiniteTimeSpan
         );
-    }
-
-    private TimeSpan? LatchStoreOutageOnLane(ZLinkStoreOutageEpisode episode)
-    {
-        if (!ReferenceEquals(GetHealthSnapshot().StoreOutage, episode) || episode.Discarded)
-            return null;
-        var remaining = episode.Lifetime - _time.GetElapsedTime(episode.LeaseOperationStartedAt);
-        if (remaining > TimeSpan.Zero)
-            return remaining;
-        UpdateHealth(health => health with { StoreOutage = episode with { Discarded = true } });
-        DiscardExecutionsOnLane(episode.Executions);
-        return null;
     }
 
     private async ValueTask<ZLinkOwnerLeaseRenewResult.Renewed?> ConfirmClaimAsync(
