@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import pathlib
 import posixpath
@@ -391,8 +392,12 @@ def main() -> int:
     parser.add_argument("out_dir", nargs="?", default=".artifacts/examples")
     parser.add_argument("ref", nargs="?", default="HEAD")
     parser.add_argument("--lang", choices=LANGUAGES, help="export only this language tree")
+    parser.add_argument("--list-langs", action="store_true", help="print supported languages as JSON")
     parser.add_argument("--engines-only", action="store_true", help="export engine trees without language trees")
     args = parser.parse_args()
+    if args.list_langs:
+        print(json.dumps(LANGUAGES, separators=(",", ":")))
+        return 0
     out_dir = pathlib.Path(args.out_dir)
     ref = args.ref
 

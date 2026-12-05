@@ -7,9 +7,11 @@ import re
 import sys
 from collections.abc import Iterable
 
-LANGUAGES = ("cpp", "dotnet", "java", "kotlin", "node")
+from export_examples import LANGUAGES
+
 # Prerelease tags (for example -rc.1) are intentionally excluded.
-_TAG = re.compile(r"^framework-(cpp|dotnet|java|node)/v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
+_TAG = re.compile(r"^framework-(" + "|".join(lang for lang in LANGUAGES if lang != "kotlin")
+                  + r")/v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
 
 
 def latest_framework_tags(tag_names: Iterable[str]) -> dict[str, str]:
