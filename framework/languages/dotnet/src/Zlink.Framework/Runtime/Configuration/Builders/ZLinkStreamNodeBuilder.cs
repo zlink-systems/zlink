@@ -3,6 +3,12 @@ namespace Zlink.Framework.Runtime.Configuration.Builders;
 internal sealed class ZLinkStreamNodeBuilder(ZLinkStreamNodeRegistration registration)
     : IZLinkStreamNodeBuilder
 {
+    public ZLinkConnectTokenVerificationOptions ConnectTokenVerification
+    {
+        get => registration.ConnectTokenVerification;
+        set => registration.ConnectTokenVerification = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
     public string? AuthenticationPacketName
     {
         get => registration.AuthenticationAdmission.PacketName;

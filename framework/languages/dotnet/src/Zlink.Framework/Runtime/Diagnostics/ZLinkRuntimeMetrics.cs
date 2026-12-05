@@ -279,6 +279,11 @@ internal static class ZLinkRuntimeMetrics
         );
     private static readonly Counter<long> AuthenticationAdmissionRejections =
         Meter.CreateCounter<long>("zlink.host.authentication_admission.rejections", "{request}");
+    private static readonly Counter<long> ConnectTokenValidations =
+        Meter.CreateCounter<long>("zlink.stream.connect_token.validations", "{validation}");
+
+    public static void RecordConnectTokenValidation(string result) =>
+        SafeAdd(ConnectTokenValidations, 1, "result", result);
 
     public static IDisposable RegisterAuthenticationAdmission(Func<int> snapshot)
     {

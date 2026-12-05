@@ -358,6 +358,9 @@
         <Compile Include="Runtime/AdmissionQueueConfigurationTests.cs"/>
         <Compile Include="Runtime/StreamAuthenticationAdmissionTests.cs"/>
         <Compile Include="Runtime/UdpConnectTokenTests.cs"/>
+        <Compile Include="Runtime/ConnectTokenVerificationTests.cs"/>
+        <Compile Include="Runtime/SessionActorCoordinatorTests.ConnectTokens.cs"/>
+        <Compile Include="Runtime/StreamSessionForcedCleanupTests.ConnectTokens.cs"/>
         <Compile Include="Runtime/UdpConnectTokenIssuerTests.cs"/>
         <Compile Include="Runtime/UdpConnectTokenIssuerTests.DirectUdp.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
