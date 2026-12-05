@@ -49,7 +49,7 @@ title: "Service wire protocol"
 `framework/runtime/protocol/service-wire-v1.schema.json`은 Framework service wire의 유일한 규범
 기준이다. 이 schema가 command ID, frame·logical stream layout, enum 값, field bound, durable format과
 semantic constraint를 고정한다. C++·.NET·JVM·Node.js의 각 codec과 상수 surface는 이 schema에서
-생성해야 한다. W-2가 surface별 생성된 구현으로 교체를 완료할 때까지는 기존에 손으로 작성한 codec을
+생성해야 한다. surface별로 생성된 구현으로 교체를 끝낼 때까지는 기존에 손으로 작성한 codec을
 전환 구현으로 유지한다. 새 wire surface 또는 변경한 wire surface는 반드시 생성을 거쳐야 하며 새 손작성
 encode/decode 경로를 추가해서는 안 된다.
 
@@ -63,6 +63,34 @@ Channel envelope header는 service wire schema가 아니라 `framework/runtime/p
 규범 기준이다. 네 runtime의 header codec은 이 `.proto`에서 공식 protobuf 생성기로 만들며 손으로 쓴
 encode/decode 경로를 두지 않는다. Header의 값 검증과 형식 변경 규칙은
 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 소유한다.
+
+### 생성 코드의 소유 범위와 모듈 경계
+
+생성 코드가 무엇을 하고 Runtime과 어떻게 이어지는지는 네 runtime이 모두 같은 규칙을 따른다.
+
+- **service wire schema에서 만든 생성 코드는 schema가 정한 byte 형식의 encode·decode, 상수, schema가 정한
+  검사만 한다.** Message 소유권, relocation 상태 계산, 완료와 취소 결정은 Runtime이 소유한다. 생성 코드가
+  이런 결정을 가지면 schema를 바꾸지 않고도 wire 동작이 달라지는 곳이 하나 더 생기기 때문이다.
+- **Runtime이 생성 코드를 호출하고, 생성 코드는 Runtime의 형식을 참조하지 않는다.** 의존은 Runtime에서
+  생성 코드로 한 방향이다. Runtime 자체 형식과 생성된 형식 사이의 변환은 Runtime이 소유한다.
+  생성 코드가 Runtime 형식에 의존하면 생성 코드만 따로 빌드할 수 없기 때문이다.
+- **생성된 형식은 애플리케이션 공개 API에 나타나지 않는다.** 애플리케이션이 wire 형식 변경에 묶이지
+  않게 하기 위해서다.
+- **각 언어는 생성 코드를 Runtime과 따로 빌드하는 단위에 둔다.** 이 단위에는 schema에서 생성한 파일만
+  넣고 손으로 쓴 코드를 넣지 않는다. 생성 코드가 Runtime에 의존하지 않는다는 규칙을 빌드가 확인하게
+  하기 위해서다. 단위의 모양과 그 안의 형식의 공개 범위는 구현별 재량이다. 생성 파일을 직접 고치지
+  않았는지는 위 생성 결과 대조 검사가 확인한다.
+- **한 surface의 손으로 쓴 codec은 그 surface를 생성 함수로 바꾸는 변경에서 함께 지운다.** 바꾸려면 그
+  언어의 시험이 해당 command의 golden fixture를 읽어 통과해야 한다. 옛 경로를 남기면 같은 bytes를
+  만드는 곳이 둘이 되어 한쪽만 고쳐질 수 있기 때문이다.
+
+golden fixture는 언어마다 같은 bytes와 같은 결과를 만드는지 확인하는 정답 파일이다.
+
+- **golden fixture는 bytes와 그 decode 결과(정상 값과 failure)만 고정한다.** Runtime이 어느 시점에 어떤
+  값을 고르는지는 그 동작을 소유한 스펙과 각 runtime 시험이 확인한다.
+- **bytes나 decode 결과가 틀린 wire 결함을 고칠 때는 수정 전 구현에서 실패하는 입력을 golden fixture에
+  먼저 추가한다.** 기존 입력이 수정 전에도 통과했다면 같은 결함이 다시 들어와도 시험이 잡지 못하기
+  때문이다. 기존 입력이 이미 그 결함을 잡았다면 새 입력은 필요 없다.
 
 ### 계층별 규범 형식
 
