@@ -214,13 +214,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                             meshName,
                             ZLinkPlacementObjectKind.UserSpot,
                             stableType,
-                            candidates =>
-                                ZLinkMeshNodeTargetAvailability.FilterAdmitted(
-                                    source.Node.RoutingId,
-                                    source.Node.LifecycleGeneration,
-                                    candidates,
-                                    source.Node.MeshPeers()
-                                ),
+                            source.Node,
                             excluded,
                             deadlineToken.Token
                         )

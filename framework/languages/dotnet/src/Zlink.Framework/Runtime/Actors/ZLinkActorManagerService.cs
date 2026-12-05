@@ -425,13 +425,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         selectedMesh,
                         ZLinkPlacementObjectKind.Actor,
                         actorType,
-                        candidates =>
-                            ZLinkMeshNodeTargetAvailability.FilterAdmitted(
-                                source.Node.RoutingId,
-                                source.Node.LifecycleGeneration,
-                                candidates,
-                                source.Node.MeshPeers()
-                            ),
+                        source.Node,
                         excluded,
                         deadlineToken
                     )
