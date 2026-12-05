@@ -12,7 +12,10 @@ namespace Zlink.HttpClient.UnitTests;
 /// <summary>Generates self-signed certificates for TLS tests.</summary>
 internal static class TestCertificates
 {
-    public static X509Certificate2 CreateSelfSigned(string commonName)
+    public static X509Certificate2 CreateSelfSigned(
+        string commonName,
+        TestCertificatePurpose purpose
+    )
     {
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest(
@@ -22,6 +25,15 @@ internal static class TestCertificates
             RSASignaturePadding.Pkcs1
         );
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        var enhancedKeyUsages = new OidCollection
+        {
+            new(
+                purpose == TestCertificatePurpose.Server ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2"
+            ),
+        };
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(enhancedKeyUsages, false)
+        );
         var san = new SubjectAlternativeNameBuilder();
         san.AddIpAddress(IPAddress.Loopback);
         san.AddDnsName("localhost");
@@ -62,6 +74,12 @@ internal static class TestCertificates
         File.WriteAllText(keyPath, privateKeyPem);
         return (certPath, keyPath);
     }
+}
+
+internal enum TestCertificatePurpose
+{
+    Server,
+    Client,
 }
 
 /// <summary>
