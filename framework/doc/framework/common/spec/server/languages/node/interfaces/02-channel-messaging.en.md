@@ -492,7 +492,19 @@ export interface ZLinkSessionContext {
  readonly client: ZLinkSessionClient;
  readonly actors: ZLinkSessionActors;
  readonly handlers: ZLinkSessionHandlerRegistry;
+ readonly connectTokens?: ZLinkConnectTokens;
  close(signal?: AbortSignal): Promise<void>;
+}
+
+export interface ZLinkConnectTokens {
+ tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined;
+}
+
+export interface ZLinkConnectTokenClaims {
+ readonly clientId: bigint;
+ readonly spotAddress: string;
+ readonly issuedAt: Date;
+ readonly applicationData: Uint8Array;
 }
 
 export interface ZLinkSessionDispatchContext {
@@ -527,6 +539,14 @@ export interface ZLinkSessionSendCall {
  submit(): Promise<void>;
 }
 ```
+
+`ZLinkSessionContext.connectTokens` and `ZLinkConnectTokens.tryVerify` are the Node surface of the same contract as
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+results, and when a reservation is committed or released; this page does not repeat them. Only the Node differences are defined here.
+Success returns the claims, and failure returns `undefined`. `clientId` and `protocolId` use `bigint` to preserve the full uint64 range.
+`connectTokens` is an optional property, so existing structural implementations keep compiling. The session context that the Framework
+creates always provides a verifier even when verification is not enabled, and that verifier always returns `undefined`. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
+
 
 The promise returned by `ZLinkSessionContext.close()` resolves after the session has finished closing,
 including the records the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)).

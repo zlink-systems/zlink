@@ -67,6 +67,28 @@ struct session_message_context_t {
     std::shared_ptr<session_actor_t> actor; // packet의 Actor slot이 가리키는 현재 binding. 없으면 nullptr
 };
 
+struct connect_token_verification_options_t {
+    bool enabled = false;
+    std::vector<std::uint8_t> key;
+    std::vector<std::uint8_t> previous_key;
+    std::optional<std::uint64_t> protocol_id;
+    std::string spot_address;
+};
+
+struct connect_token_claims_t {
+    std::uint64_t client_id;
+    std::string spot_address;
+    std::chrono::system_clock::time_point issued_at;
+    std::vector<std::uint8_t> application_data;
+};
+
+class connect_tokens_t {
+public:
+    std::optional<connect_token_claims_t> try_verify(
+      std::span<const std::uint8_t> token,
+      std::uint64_t client_id) const;
+};
+
 class stream_t {
 public:
     stream_t();
@@ -81,6 +103,7 @@ public:
     std::optional<std::string> local_address() const;
     std::optional<std::string> remote_address() const;
     session_actor_manager_t &actors();
+    connect_tokens_t connect_tokens() const;
     task_t<void> close();
     stream_send_call_t write_packet(
       const zlink::framework::message_t &payload);
@@ -178,6 +201,8 @@ public:
     stream_node_options_builder_t &set_authentication_packet_name(std::string name);
     stream_node_options_builder_t &set_max_concurrent_authentications(std::int64_t value);
     stream_node_options_builder_t &set_authentication_retry_delay(std::chrono::milliseconds delay);
+    stream_node_options_builder_t &set_connect_token_verification(
+      connect_token_verification_options_t options);
     stream_node_options_builder_t &set_admission_queue_enabled(bool value);
     stream_node_options_builder_t &set_admission_queue_key(std::string value);
     stream_node_options_builder_t &set_admission_queue_previous_key(std::string value);
@@ -190,6 +215,12 @@ public:
     stream_node_options_builder_t &register_session();
 };
 ```
+
+`stream_t::connect_tokens()`와 `connect_tokens_t::try_verify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
+같은 계약의 C++ 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+C++ 관례에 맞춘 차이만 정한다. 검증이 성공하면 `connect_token_claims_t`를 담은 `std::optional`을 돌려주고 실패하면
+빈 `optional`이다(out 인자를 쓰지 않는다). 검증을 켜지 않은 등록이나 인증 dispatch 밖에서 부르면 빈 `optional`이다.
+`protocol_id`는 uint64 전체 범위를 보존한다. `key`와 `previous_key`는 켜면 32바이트이며 길이가 다르면 시작할 때 설정 오류다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
 
 `stream_t::close()`의 task는 그 연결의 종료가 끝난 뒤(종료가 만드는 기록 포함,
 [Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) 완료된다.

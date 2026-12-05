@@ -568,6 +568,7 @@ public interface systems.zlink.framework.configuration.ZLinkStreamCompressionBui
  public abstract systems.zlink.framework.configuration.ZLinkStreamCompressionBuilder use(systems.zlink.framework.streams.ZLinkStreamCompressionCodec);
  public abstract systems.zlink.framework.configuration.ZLinkStreamCompressionBuilder disable();
 }
+public record systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions(boolean enabled, byte[] key, byte[] previousKey, java.util.OptionalLong protocolId, java.lang.String spotAddress);
 public interface systems.zlink.framework.configuration.ZLinkStreamNodeBuilder {
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder bind(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder bind();
@@ -584,6 +585,7 @@ public interface systems.zlink.framework.configuration.ZLinkStreamNodeBuilder {
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder authenticationPacketName(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder maxConcurrentAuthentications(int);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder authenticationRetryDelay(java.time.Duration);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder connectTokenVerification(systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueueEnabled(boolean);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueueKey(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueuePreviousKey(java.lang.String);

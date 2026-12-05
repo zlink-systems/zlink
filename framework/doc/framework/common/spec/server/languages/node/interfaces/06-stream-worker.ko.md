@@ -73,7 +73,16 @@ export declare enum ZLinkDisconnectReason {
     ContextTerminated = 5
 }
 
+export interface ZLinkConnectTokenVerificationOptions {
+    readonly enabled?: boolean;
+    readonly key?: Uint8Array;
+    readonly previousKey?: Uint8Array;
+    readonly protocolId?: bigint;
+    readonly spotAddress?: string;
+}
+
 export interface ZLinkStreamNodeOptions {
+    readonly connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
     readonly authenticationPacketName?: string;
     readonly maxConcurrentAuthentications?: number;
     readonly authenticationRetryDelayMs?: number;
@@ -110,6 +119,7 @@ export interface ZLinkStreamNodeBuilder {
     setAdmissionQueuePreviousKey(key: string): this;
     setAdmissionQueueMeshName(meshName: string): this;
     setAdmissionGlobalLimit(limit: number): this;
+    setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this;
     setTlsServer(certificatePath: string, keyPath: string, requireClientCertificate?: boolean): this;
     registerSession<TSession extends ZLinkSession>(sessionType: Type<TSession> | Type<ZLinkSessionFactory<TSession>>): this;
 }

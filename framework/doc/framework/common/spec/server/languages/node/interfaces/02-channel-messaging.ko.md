@@ -436,7 +436,19 @@ export interface ZLinkSessionContext {
  readonly client: ZLinkSessionClient;
  readonly actors: ZLinkSessionActors;
  readonly handlers: ZLinkSessionHandlerRegistry;
+ readonly connectTokens?: ZLinkConnectTokens;
  close(signal?: AbortSignal): Promise<void>;
+}
+
+export interface ZLinkConnectTokens {
+ tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined;
+}
+
+export interface ZLinkConnectTokenClaims {
+ readonly clientId: bigint;
+ readonly spotAddress: string;
+ readonly issuedAt: Date;
+ readonly applicationData: Uint8Array;
 }
 
 export interface ZLinkSessionDispatchContext {
@@ -471,6 +483,13 @@ export interface ZLinkSessionSendCall {
  submit(): Promise<void>;
 }
 ```
+
+`ZLinkSessionContext.connectTokens`와 `ZLinkConnectTokens.tryVerify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
+같은 계약의 Node 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+Node 관례에 맞춘 차이만 정한다. 성공하면 claims를, 실패하면 `undefined`를 돌려준다. `clientId`와 `protocolId`는 uint64 전체
+범위를 보존하려고 `bigint`를 쓴다. `connectTokens`는 선택 속성이라 기존 구조 타입 구현체가 깨지지 않으며, Framework가 만드는
+세션 context는 검증을 켜지 않았어도 항상 검증기를 제공하고 그 검증기는 항상 `undefined`를 돌려준다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
+
 
 `ZLinkSessionContext.close()`가 돌려주는 promise는 session 종료가 끝난 뒤(종료가 만드는 기록 포함,
 [Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) resolve된다.
