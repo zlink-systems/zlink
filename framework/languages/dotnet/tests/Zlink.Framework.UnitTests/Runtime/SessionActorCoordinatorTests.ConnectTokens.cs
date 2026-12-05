@@ -63,6 +63,59 @@ public sealed partial class SessionActorCoordinatorTests
         retryAdmission.Release();
     }
 
+    // Offsets in the 2048-byte netcode token (core/udp/external/yojimbo/netcode/netcode.c:2278 layout).
+    // 21 create_timestamp, 1085 timeout_seconds, 1164 and 2047 padding are not covered by the AEAD tag.
+    [Theory]
+    [InlineData(21)]
+    [InlineData(1085)]
+    [InlineData(1164)]
+    [InlineData(2047)]
+    [Trait("native", "true")]
+    public void ConnectTokenReplayWithUnauthenticatedByteChangedIsSpent(int offset)
+    {
+        var clock = new TestClock();
+        var node = ConnectTokenNode(clock);
+        var token = IssueConnectToken(clock);
+        var altered = (byte[])token.Clone();
+        altered[offset] ^= 1;
+        Assert.True(ZLinkUdpConnectTokenOpener.TryOpen(
+            node.Keys, node.ProtocolId, altered, out _, out _, out _, out _, out _
+        ));
+
+        var first = ConnectTokenContext(node);
+        var firstAdmission = StartConnectTokenAuthentication(first);
+        Assert.True(first.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
+        first.TokenLifecycle.Bound();
+        first.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        first.ExitDispatch();
+        firstAdmission.Release();
+
+        var replay = ConnectTokenContext(node);
+        var replayAdmission = StartConnectTokenAuthentication(replay);
+        Assert.False(replay.ConnectTokens.TryVerify(altered, ConnectTokenClient, out _));
+        replay.ExitDispatch();
+        replayAdmission.Release();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(13)]
+    [InlineData(29)]
+    [InlineData(37)]
+    [InlineData(61)]
+    [InlineData(1084)]
+    [Trait("native", "true")]
+    public void ConnectTokenAuthenticatedByteChangeFailsOpen(int offset)
+    {
+        var clock = new TestClock();
+        var node = ConnectTokenNode(clock);
+        var altered = IssueConnectToken(clock);
+        altered[offset] ^= 1;
+        Assert.False(ZLinkUdpConnectTokenOpener.TryOpen(
+            node.Keys, node.ProtocolId, altered, out _, out _, out _, out _, out _
+        ));
+    }
+
     [Fact]
     [Trait("native", "true")]
     public void ConnectTokenSessionReleasesRejectedAndClosedReservations()

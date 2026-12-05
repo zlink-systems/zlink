@@ -28,6 +28,12 @@ internal sealed class ZLinkSessionConnectTokens(
     ZLinkConnectTokenVerificationRuntime? verification
 ) : IZLinkConnectTokens
 {
+    // Spent key covers only the AEAD-authenticated nonce + sealed private block (netcode layout:
+    // 37..1084 incl. MAC). The other public bytes (create_timestamp, timeout, addresses, keys, padding)
+    // are not authenticated, so hashing the whole token let a one-byte edit evade replay detection.
+    private const int SealedOffset = 13 + 8 + 8 + 8;
+    private const int SealedLength = 24 + 1024;
+
     private ZLinkUdpConnectTokenRegistry.Reservation? _reservation;
     private int _closed;
     private int _bound;
@@ -60,7 +66,7 @@ internal sealed class ZLinkSessionConnectTokens(
             )
         )
         {
-            var digest = SHA256.HashData(token);
+            var digest = SHA256.HashData(token.Slice(SealedOffset, SealedLength));
             result = verification.Registry.TryReserve(
                 digest,
                 tokenClientId,
