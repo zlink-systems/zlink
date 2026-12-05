@@ -42,7 +42,7 @@ public interface IZLinkSessionContext
  IZLinkSessionClient Client { get; }
  IZLinkSessionActors Actors { get; }
  IZLinkSessionHandlerRegistry Handlers { get; }
- IZLinkConnectTokens ConnectTokens => ZLinkDisabledConnectTokens.Instance;
+ IZLinkConnectTokens ConnectTokens => /* 기본 구현: 항상 false */;
  ValueTask CloseAsync();
 }
 
