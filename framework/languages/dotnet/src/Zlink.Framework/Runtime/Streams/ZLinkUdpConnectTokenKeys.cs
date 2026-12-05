@@ -2,6 +2,7 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal sealed class ZLinkUdpConnectTokenKeys
 {
+    internal const int TokenSize = 2048;
     private const int KeySize = 32;
     private readonly byte[] _current;
     private readonly byte[]? _previous;

@@ -6,8 +6,6 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal static class ZLinkUdpConnectTokenOpener
 {
-    private const int TokenSize = 2048;
-
     internal static bool TryOpen(
         ZLinkUdpConnectTokenKeys keys,
         ulong protocolId,
@@ -24,7 +22,7 @@ internal static class ZLinkUdpConnectTokenOpener
         issuedAt = default;
         expiresAt = default;
         application = default;
-        if (token.Length != TokenSize)
+        if (token.Length != ZLinkUdpConnectTokenKeys.TokenSize)
             return false;
 
         var tokenBytes = token.ToArray();

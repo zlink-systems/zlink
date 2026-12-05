@@ -15,7 +15,7 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public void token_reuse()
     {
-        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock(IssuedAt));
 
         Assert.Equal(ZLinkUdpTokenValidation.Accepted, Reserve(registry, out var reservation));
         registry.Commit(Assert.IsType<ZLinkUdpConnectTokenRegistry.Reservation>(reservation));
@@ -27,7 +27,7 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public void token_auth_failure()
     {
-        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock(IssuedAt));
 
         Assert.Equal(
             ZLinkUdpTokenValidation.WrongClient,
@@ -58,7 +58,7 @@ public sealed class UdpConnectTokenTests
     [InlineData(62, false)]
     public void token_default_maximum_lifetime(int lifetimeSeconds, bool accepted)
     {
-        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock(IssuedAt));
 
         var result = Reserve(
             registry,
@@ -87,7 +87,7 @@ public sealed class UdpConnectTokenTests
         var registry = new ZLinkUdpConnectTokenRegistry(
             Spot,
             StartedAt,
-            new TestClock(),
+            new TestClock(IssuedAt),
             maximumLifetime: TimeSpan.FromSeconds(maximumSeconds)
         );
 
@@ -162,7 +162,7 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public void token_expiry()
     {
-        var clock = new TestClock();
+        var clock = new TestClock(IssuedAt);
         var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, clock);
         var expires = StartedAt.AddSeconds(30);
         var earlier = StartedAt.AddSeconds(15);
@@ -202,7 +202,7 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public void token_expiry_is_pruned_on_next_validation()
     {
-        var clock = new TestClock();
+        var clock = new TestClock(IssuedAt);
         var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, clock);
         var expires = IssuedAt.AddSeconds(60);
 
@@ -225,8 +225,12 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public void wrong_server()
     {
-        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
-        var other = new ZLinkUdpConnectTokenRegistry("127.0.0.1:4001", StartedAt, new TestClock());
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock(IssuedAt));
+        var other = new ZLinkUdpConnectTokenRegistry(
+            "127.0.0.1:4001",
+            StartedAt,
+            new TestClock(IssuedAt)
+        );
 
         Assert.Equal(ZLinkUdpTokenValidation.WrongServer, Reserve(other, out var reservation));
         Assert.Null(reservation);
@@ -290,7 +294,7 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public void token_invalid_hash()
     {
-        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock(IssuedAt));
 
         Assert.Equal(
             ZLinkUdpTokenValidation.InvalidOrExpired,
@@ -310,7 +314,7 @@ public sealed class UdpConnectTokenTests
     [Fact]
     public async Task token_concurrent_consumption()
     {
-        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock());
+        var registry = new ZLinkUdpConnectTokenRegistry(Spot, StartedAt, new TestClock(IssuedAt));
         using var start = new Barrier(2);
 
         (
@@ -420,13 +424,6 @@ public sealed class UdpConnectTokenTests
             client,
             out reservation
         );
-
-    private sealed class TestClock : TimeProvider
-    {
-        public DateTimeOffset Now { get; set; } = IssuedAt;
-
-        public override DateTimeOffset GetUtcNow() => Now;
-    }
 
     private sealed class TestLogger : ILogger
     {

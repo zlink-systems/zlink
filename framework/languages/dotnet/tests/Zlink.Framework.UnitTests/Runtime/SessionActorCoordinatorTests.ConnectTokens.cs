@@ -31,7 +31,7 @@ public sealed partial class SessionActorCoordinatorTests
     [Trait("native", "true")]
     public void ConnectTokenSessionCommitsOnlyAfterSuccessfulBindAndRejectsReplay()
     {
-        var clock = new ConnectTokenClock();
+        var clock = new TestClock();
         var node = ConnectTokenNode(clock);
         var token = IssueConnectToken(clock);
         Assert.True(ZLinkUdpConnectTokenOpener.TryOpen(
@@ -67,7 +67,7 @@ public sealed partial class SessionActorCoordinatorTests
     [Trait("native", "true")]
     public void ConnectTokenSessionReleasesRejectedAndClosedReservations()
     {
-        var clock = new ConnectTokenClock();
+        var clock = new TestClock();
         var node = ConnectTokenNode(clock);
         var token = IssueConnectToken(clock);
         var first = ConnectTokenContext(node);
@@ -120,7 +120,7 @@ public sealed partial class SessionActorCoordinatorTests
                     observed.AddOrUpdate(result, 1, static (_, count) => count + 1);
         });
         meter.Start();
-        var clock = new ConnectTokenClock();
+        var clock = new TestClock();
         var firstNode = ConnectTokenNode(clock);
         var secondNode = ConnectTokenNode(clock);
         var token = IssueConnectToken(clock);
@@ -183,7 +183,7 @@ public sealed partial class SessionActorCoordinatorTests
     [Trait("native", "true")]
     public async Task ConnectTokenConcurrentSessionsReserveOnce()
     {
-        var clock = new ConnectTokenClock();
+        var clock = new TestClock();
         var node = ConnectTokenNode(clock);
         var token = IssueConnectToken(clock);
         var contexts = Enumerable.Range(0, 2).Select(_ => ConnectTokenContext(node)).ToArray();
@@ -206,7 +206,7 @@ public sealed partial class SessionActorCoordinatorTests
     [Trait("native", "true")]
     public void ConnectTokenPreviousKeyIsAccepted()
     {
-        var clock = new ConnectTokenClock();
+        var clock = new TestClock();
         var rotated = new ZLinkConnectTokenVerificationRuntime(
             new ZLinkConnectTokenVerificationOptions(
                 true,
@@ -227,7 +227,7 @@ public sealed partial class SessionActorCoordinatorTests
         admission.Release();
     }
 
-    private static ZLinkConnectTokenVerificationRuntime ConnectTokenNode(ConnectTokenClock clock) =>
+    private static ZLinkConnectTokenVerificationRuntime ConnectTokenNode(TestClock clock) =>
         new(
             new ZLinkConnectTokenVerificationOptions(
                 true,
@@ -240,7 +240,7 @@ public sealed partial class SessionActorCoordinatorTests
             clock
         );
 
-    private static byte[] IssueConnectToken(ConnectTokenClock clock) =>
+    private static byte[] IssueConnectToken(TestClock clock) =>
         ZLinkUdpConnectTokenIssuer.Issue(
             new ZLinkUdpConnectTokenKeys(ConnectTokenKey),
             ConnectTokenProtocol,
@@ -281,11 +281,5 @@ public sealed partial class SessionActorCoordinatorTests
             admission
         );
         return admission;
-    }
-
-    private sealed class ConnectTokenClock : TimeProvider
-    {
-        internal DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

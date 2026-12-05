@@ -107,9 +107,4 @@ public sealed class UdpTokenUserDataTests
         );
         Assert.Equal(accepted, reservation is not null);
     }
-
-    private sealed class TestClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }
