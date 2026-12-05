@@ -9,7 +9,7 @@ Uses Core 1.27.0.
 - `subscription_at` calls Core once and returns no value for a missing index (#5752; `cc178a80b9`).
 - `internal_errno` is added while `native_errno` remains as a deprecated delegate; connection-attempt snapshots and `POLLCONNECT` are available (#5746; `53f4748c77`, `55657e6015`).
 - Endpoint length and Duration conversions are rejected, and socket, Message, option, ownership, and submission-error contracts are aligned (#5746; `55657e6015`, `c9daf7c6f9`, `eeac931b32`).
-- Single-part receive uses the spec name, and deprecated socket constructor aliases are removed (#5746; `5fe47caa33`, `82fff8a97a`).
+- Single-part receive uses the spec name (#5746; `5fe47caa33`). The deprecated socket constructor aliases (`pair_socket` to `stream_socket`) stay available as `#[deprecated]` delegates to `create_<kind>_socket()` (#6524).
 - An early SEND WRITABLE is joined with its submission before progress (`54c5a9a21d`).
 
 ## Core 1.27.0 included

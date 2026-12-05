@@ -9,7 +9,7 @@ Core 1.27.0을 사용합니다.
 - `subscription_at`은 Core를 한 번 호출하고 없는 인덱스를 항목 없음으로 반환합니다(#5752; `cc178a80b9`).
 - `internal_errno`를 추가하고 `native_errno`는 deprecated 위임으로 유지하며, 연결 시도 snapshot과 `POLLCONNECT`를 제공합니다(#5746; `53f4748c77`, `55657e6015`).
 - endpoint 길이와 Duration 변환을 거부하고 socket·Message option, ownership 및 제출 오류 계약을 정렬했습니다(#5746; `55657e6015`, `c9daf7c6f9`, `eeac931b32`).
-- 단일 part 수신을 스펙 이름으로 통일하고 deprecated socket constructor 별칭을 제거했습니다(#5746; `5fe47caa33`, `82fff8a97a`).
+- 단일 part 수신을 스펙 이름으로 통일했습니다(#5746; `5fe47caa33`). deprecated socket constructor 별칭(`pair_socket`~`stream_socket`)은 `create_<kind>_socket()`으로 위임하는 `#[deprecated]` 함수로 그대로 제공합니다(#6524).
 - 일찍 도착한 SEND WRITABLE를 진행 전에 제출과 결합합니다(`54c5a9a21d`).
 
 ## 포함된 Core 1.27.0 변경
