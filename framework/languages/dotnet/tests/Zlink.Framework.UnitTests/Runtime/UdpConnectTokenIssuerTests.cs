@@ -138,6 +138,7 @@ public sealed partial class UdpConnectTokenIssuerTests
     }
 
     [Fact]
+    [Trait("native", "true")]
     public void rejects_application_data_over_the_limit()
     {
         Assert.Throws<ArgumentOutOfRangeException>("application", () => Issue(new byte[247]));
@@ -153,6 +154,7 @@ public sealed partial class UdpConnectTokenIssuerTests
     }
 
     [Fact]
+    [Trait("native", "true")]
     public void rejects_a_clock_before_the_unix_epoch()
     {
         var clock = new TestClock(DateTimeOffset.UnixEpoch.AddTicks(-1));
@@ -222,34 +224,9 @@ public sealed partial class UdpConnectTokenIssuerTests
 
     private static ReadUserData LoadNative()
     {
-        var directory = Environment.GetEnvironmentVariable("ZLINK_UDP_NATIVE_DIR");
-        Assert.True(
-            !string.IsNullOrWhiteSpace(directory),
-            "Set ZLINK_UDP_NATIVE_DIR to the directory containing the native UDP issuer and test reader."
-        );
-        var extension = OperatingSystem.IsWindows()
-            ? ".dll"
-            : OperatingSystem.IsMacOS()
-                ? ".dylib"
-                : ".so";
-        var prefix = OperatingSystem.IsWindows() ? "" : "lib";
-        var issuerPath = Path.GetFullPath(
-            Path.Combine(directory, $"{prefix}zlink_udp_issuer{extension}")
-        );
-        var readerPath = Path.GetFullPath(
-            Path.Combine(directory, $"{prefix}zlink_udp_test_reader{extension}")
-        );
-        Assert.True(File.Exists(issuerPath), "The native UDP issuer is required.");
-        Assert.True(File.Exists(readerPath), "The native UDP test reader is required.");
-
-        var issuer = NativeLibrary.Load(issuerPath);
-        var reader = NativeLibrary.Load(readerPath);
-        NativeLibrary.SetDllImportResolver(
-            typeof(ZLinkUdpConnectTokenIssuer).Assembly,
-            (name, _, _) => name == "zlink_udp_issuer" ? issuer : IntPtr.Zero
-        );
+        _ = NativeIssuerTestLibrary.RequiredDirectory();
         return Marshal.GetDelegateForFunctionPointer<ReadUserData>(
-            NativeLibrary.GetExport(reader, "read_fixture_user_data")
+            NativeIssuerTestLibrary.ReaderExport("read_fixture_user_data")
         );
     }
 

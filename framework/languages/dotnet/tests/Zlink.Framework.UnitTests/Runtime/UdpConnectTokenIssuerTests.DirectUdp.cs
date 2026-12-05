@@ -201,13 +201,9 @@ public sealed partial class UdpConnectTokenIssuerTests(ITestOutputHelper output)
     private async Task RunWithServer(string directoryPrefix, Func<ServerScenario, Task> run)
     {
         _ = NativeReader.Value;
-        var nativeDirectory = Environment.GetEnvironmentVariable("ZLINK_UDP_NATIVE_DIR");
-        Assert.False(
-            string.IsNullOrWhiteSpace(nativeDirectory),
-            "Set ZLINK_UDP_NATIVE_DIR to the directory containing zlink_udp_server and udp_auth_probe."
-        );
-        var serverPath = Path.GetFullPath(Path.Combine(nativeDirectory!, "zlink_udp_server"));
-        var probePath = Path.GetFullPath(Path.Combine(nativeDirectory!, "udp_auth_probe"));
+        var nativeDirectory = NativeIssuerTestLibrary.RequiredDirectory();
+        var serverPath = Path.GetFullPath(Path.Combine(nativeDirectory, "zlink_udp_server"));
+        var probePath = Path.GetFullPath(Path.Combine(nativeDirectory, "udp_auth_probe"));
         Assert.True(File.Exists(serverPath), $"Native UDP server is required at {serverPath}.");
         Assert.True(File.Exists(probePath), $"Native UDP auth probe is required at {probePath}.");
 

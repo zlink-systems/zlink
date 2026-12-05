@@ -28,6 +28,7 @@ public sealed class StreamContracts
     [ContractExample(
         typeof(IZLinkSession),
         typeof(IZLinkSessionContext),
+        typeof(IZLinkConnectTokens),
         typeof(IZLinkSessionClient),
         typeof(IZLinkSessionActors),
         typeof(IZLinkSessionSendCall),
@@ -41,6 +42,8 @@ public sealed class StreamContracts
     {
         var context = new ExampleSessionContext();
         var session = new ExampleSession(context);
+
+        Assert.False(((IZLinkSessionContext)context).ConnectTokens.TryVerify([], 1, out _));
 
         await session.OnConnectedAsync(CancellationToken.None);
         var actorRef = await context.Actors.BindAsync(
