@@ -335,9 +335,6 @@ internal sealed partial class ZLinkActorSessionManager(
         IDisposable shutdownToken
     ) => _actorSessions.SealSourceMembershipNoticeAsync(notice, handoff, shutdownToken);
 
-    internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
-        _actorSessions.RetireSourceMembershipNotices(sender, senderGeneration);
-
     internal async ValueTask ConfirmSourceMembershipCommitAsync(
         ZLinkActorSessionRegistry.SourceMembershipNotice notice
     )

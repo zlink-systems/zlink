@@ -3413,15 +3413,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal void ObserveTerminal(Task cleanup) => _terminal.TrySetResult(cleanup);
     }
 
-    internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
-        actorSessions.RetireSourceMembershipNotices(sender, senderGeneration);
-
-    internal void SubmitSourceMembershipLeave(
-        RoutingId sender,
-        ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
-    ) => runtime.SubmitSourceMembershipLeave(sender, senderGeneration, command);
-
     internal sealed class TargetStage(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         RoutingId sourceNodeRid,

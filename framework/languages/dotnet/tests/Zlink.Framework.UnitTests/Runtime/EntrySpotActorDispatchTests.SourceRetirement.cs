@@ -67,13 +67,13 @@ public sealed partial class EntrySpotActorDispatchTests
         await using var services = new ServiceCollection()
             .AddLogging(builder => builder.AddProvider(log))
             .BuildServiceProvider();
-        var runtime = CreateSourceNoticeRuntime(services);
+        var sessions = CreateSourceNoticeRuntime(services)._actorSessionManager;
         var notice = SourceNotice();
-        await runtime._actorSessionManager.RegisterSourceMembershipNoticeAsync(notice);
-        await runtime._actorSessionManager.ConfirmSourceMembershipCommitAsync(notice);
+        await sessions.RegisterSourceMembershipNoticeAsync(notice);
+        await sessions.ConfirmSourceMembershipCommitAsync(notice);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        runtime.SubmitSourceMembershipLeave(
+        _ = sessions.SubmitSourceMembershipLeaveAsync(
             notice.TargetNodeRid,
             notice.TargetNodeGeneration + 1,
             SourceCommand(notice)
@@ -114,7 +114,7 @@ public sealed partial class EntrySpotActorDispatchTests
             }
         )
         {
-            runtime.SubmitSourceMembershipLeave(
+            _ = sessions.SubmitSourceMembershipLeaveAsync(
                 notice.TargetNodeRid,
                 notice.TargetNodeGeneration,
                 mismatch
@@ -125,7 +125,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
         }
 
-        runtime.SubmitSourceMembershipLeave(
+        _ = sessions.SubmitSourceMembershipLeaveAsync(
             notice.TargetNodeRid,
             notice.TargetNodeGeneration,
             command with
@@ -144,7 +144,7 @@ public sealed partial class EntrySpotActorDispatchTests
         await using var services = new ServiceCollection()
             .AddLogging(builder => builder.AddProvider(log))
             .BuildServiceProvider();
-        var runtime = CreateSourceNoticeRuntime(services);
+        var sessions = CreateSourceNoticeRuntime(services)._actorSessionManager;
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(context, "mesh");
         var suffix = Guid.NewGuid().ToString("N");
@@ -158,11 +158,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 sourceRid,
                 source.Status().LifecycleGeneration,
                 new ZLinkDrainAdmissionGate(),
-                standaloneActorRuntime: new(
-                    runtime,
-                    runtime._actorSessionManager,
-                    runtime.Registration
-                )
+                submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
+                retireSourceMembershipNotices: sessions._actorSessions.RetireSourceMembershipNotices
             )
         );
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -185,8 +182,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
             );
             notice = notice with { TargetNodeGeneration = target.Status().LifecycleGeneration };
-            await runtime._actorSessionManager.RegisterSourceMembershipNoticeAsync(notice);
-            await runtime._actorSessionManager.ConfirmSourceMembershipCommitAsync(notice);
+            await sessions.RegisterSourceMembershipNoticeAsync(notice);
+            await sessions.ConfirmSourceMembershipCommitAsync(notice);
             target.DisconnectPeer(sourceRid);
             var error = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
                 target
@@ -210,7 +207,7 @@ public sealed partial class EntrySpotActorDispatchTests
         source.ConnectPeer(restartedEndpoint, targetRid);
         await WaitForAdmissionAsync(() => source.Status().AdmittedPeerCount == 1);
 
-        runtime.SubmitSourceMembershipLeave(
+        _ = sessions.SubmitSourceMembershipLeaveAsync(
             targetRid,
             notice.TargetNodeGeneration,
             SourceCommand(notice)
