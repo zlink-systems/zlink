@@ -53,7 +53,7 @@ title: "Service Wire Protocol"
 wire authority for the Framework service wire. It fixes command IDs, frame and
 logical-stream layout, enum values, field bounds, durable formats, and semantic
 constraints. Each C++/.NET/JVM/Node.js codec and constant surface MUST be
-generated from that schema. Until W-2 completes the generated swap for a
+generated from that schema. Until the generated swap for a
 surface, its existing handwritten codec remains the transitional implementation;
 new or changed wire surfaces MUST go through generation and MUST NOT add a new
 handwritten encode/decode path.
@@ -70,6 +70,21 @@ The channel envelope header's normative source is `framework/runtime/protocol/ch
 the service-wire schema. Each runtime's header codec is generated from that `.proto` by the official protobuf
 generator, and no handwritten encode/decode path exists. Header value validation and format-change rules are
 owned by [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract).
+
+### Generated Code Ownership and Module Boundary
+
+All four runtimes follow the same rules for what generated code does and how it connects to the Runtime.
+
+- **Code generated from the service wire schema only encodes, decodes, defines constants, and runs the checks the schema defines.** The Runtime owns Message ownership, relocation state calculation, and completion and cancellation decisions. If generated code held such decisions, wire behavior could change in one more place without a schema change.
+- **The Runtime calls generated code, and generated code does not reference Runtime types.** The dependency runs one way, from the Runtime to generated code. The Runtime owns the conversion between its own types and the generated types. If generated code depended on Runtime types, it could not be built on its own.
+- **Generated types do not appear in the application public API.** This keeps applications from being tied to wire format changes.
+- **Each language places generated code in a unit that is built separately from the Runtime.** The unit holds only files generated from the schema and no handwritten code. This lets the build confirm that generated code does not depend on the Runtime. The shape of the unit and the visibility of the types inside it are left to each implementation. The generated-output comparison check above confirms that no generated file was edited by hand.
+- **The handwritten codec of a surface is deleted in the same change that switches that surface to generated functions.** The switch requires that language's tests to read and pass the golden fixture for the command. Keeping the old path leaves two places that produce the same bytes, so only one of them may get fixed.
+
+Golden fixtures are the reference files that confirm every language produces the same bytes and results.
+
+- **A golden fixture fixes only bytes and their decode results (normal values and failures).** Which value the Runtime picks at which moment is confirmed by the spec that owns that behavior and by each runtime's tests.
+- **When fixing a wire defect where the bytes or decode result are wrong, first add an input to the golden fixture that fails on the implementation before the fix.** If the existing inputs passed even before the fix, the tests cannot catch the same defect if it returns. If an existing input already caught the defect, no new input is needed.
 
 ### Normative Format by Layer
 
