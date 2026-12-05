@@ -696,7 +696,7 @@ public sealed class RuntimeConformanceFixtureTests
         await RunPlacementScenarioAsync(
             fixture.GetProperty("ownerLease"),
             scenario,
-            new DelayedOwnerClaimStore()
+            new OwnerClaimTimeoutStore(new ControllableTimeProvider())
         );
     }
 
@@ -867,10 +867,59 @@ public sealed class RuntimeConformanceFixtureTests
         }
     }
 
-    private sealed class DelayedOwnerClaimStore : IZLinkLocationStore
+    private sealed class OwnerClaimTimeoutStore(ControllableTimeProvider time) : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _store = new();
-        private readonly ConcurrentDictionary<string, int> _ownerClaimWrites = new();
+        private static readonly ZLinkStoreKey OwnerCounterKey = new("zlink:v11:owner-counter");
+        private static readonly string OwnerLeaseKeyPrefix = ZLinkProviderLocationRepository
+            .OwnerKey(string.Empty)
+            .Value;
+
+        private readonly ZLinkInMemoryProviderLocationStore _store = new(time);
+        private readonly TaskCompletionSource<CancellationToken> _firstClaimEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _retryEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _releaseRetry = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        internal ControllableTimeProvider Time => time;
+
+        internal async Task StartAsync(
+            IHostedService hosted,
+            IZLinkFrameworkRuntime runtime,
+            TimeSpan leaseDeadline
+        )
+        {
+            using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var startup = hosted.StartAsync(watchdog.Token);
+            try
+            {
+                var firstClaim = await _firstClaimEntered.Task.WaitAsync(watchdog.Token);
+                Assert.False(firstClaim.IsCancellationRequested);
+                Assert.False(_retryEntered.Task.IsCompleted);
+
+                time.Advance(leaseDeadline);
+                Assert.True(
+                    firstClaim.IsCancellationRequested,
+                    "The first owner claim must be canceled at the renew deadline."
+                );
+                await _retryEntered.Task.WaitAsync(watchdog.Token);
+                await startup.WaitAsync(watchdog.Token);
+
+                var status = runtime.Status;
+                Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, status.State);
+                Assert.False(status.AcceptingWork);
+            }
+            finally
+            {
+                if (!startup.IsCompleted)
+                    await watchdog.CancelAsync();
+                _releaseRetry.TrySetResult();
+            }
+        }
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -882,26 +931,27 @@ public sealed class RuntimeConformanceFixtureTests
             CancellationToken cancellationToken = default
         )
         {
-            var ownerKey = request
-                .Mutations.OfType<ZLinkStoreMutation.Put>()
-                .Select(static put => put.Key.Value)
-                .FirstOrDefault(static key =>
-                    !key.EndsWith("owner-counter", StringComparison.Ordinal)
-                );
-            if (ownerKey is not null)
+            if (IsOwnerClaim(request))
             {
-                var attempt = _ownerClaimWrites.AddOrUpdate(
-                    ownerKey,
-                    1,
-                    static (_, count) => count + 1
-                );
-                if (attempt == 1)
-                    await Task.Delay(TimeSpan.FromMilliseconds(150), cancellationToken);
-                else if (attempt == 2)
-                    await Task.Delay(TimeSpan.FromMilliseconds(820));
+                if (!_firstClaimEntered.TrySetResult(cancellationToken))
+                    _retryEntered.TrySetResult();
+                // The first wait ends at the deadline. The retry waits for the Preparing assertion.
+                await _releaseRetry.Task.WaitAsync(cancellationToken);
             }
 
             return await _store.WriteAsync(request, cancellationToken);
+        }
+
+        private static bool IsOwnerClaim(ZLinkStoreWriteRequest request)
+        {
+            var puts = request.Mutations.OfType<ZLinkStoreMutation.Put>();
+            return puts.Any(static put => put.Key == OwnerCounterKey)
+                && request
+                    .Conditions.OfType<ZLinkStoreCondition.Missing>()
+                    .Any(missing =>
+                        missing.Key.Value.StartsWith(OwnerLeaseKeyPrefix, StringComparison.Ordinal)
+                        && puts.Any(put => put.Key == missing.Key)
+                    );
         }
 
         public ValueTask<ZLinkStoreScanResult> ScanAsync(
@@ -1012,7 +1062,7 @@ public sealed class RuntimeConformanceFixtureTests
     private static async Task RunPlacementScenarioAsync(
         JsonElement lease,
         JsonElement scenario,
-        IZLinkLocationStore? providerStore = null
+        OwnerClaimTimeoutStore? ownerClaimTimeout = null
     )
     {
         var name = scenario.GetProperty("name").GetString()!;
@@ -1023,19 +1073,23 @@ public sealed class RuntimeConformanceFixtureTests
             nodes.Count(static node => node.GetProperty("instanceSpotFactory").GetBoolean()) <= 1,
             name
         );
+        var leaseDeadline = Millis(lease, "renewTimeoutMs");
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
-            if (providerStore is null)
+            if (ownerClaimTimeout is null)
                 options.UseTestLocationStore();
             else
-                options.AddLocationStore(providerStore);
+            {
+                options.AddLocationStore(ownerClaimTimeout);
+                options.UseTestTimeProvider(ownerClaimTimeout.Time);
+            }
             if (nodes.Any(static node => node.GetProperty("instanceSpotFactory").GetBoolean()))
                 options.AddRelocationStore(new InMemoryRelocationStore());
             var locations = options.ConfigureLocations();
             locations.PollingInterval = TimeSpan.FromMilliseconds(10);
             locations.OwnerLeaseRenewInterval = Millis(lease, "renewIntervalMs");
-            locations.OwnerLeaseRenewTimeout = Millis(lease, "renewTimeoutMs");
+            locations.OwnerLeaseRenewTimeout = leaseDeadline;
             locations.OwnerLeaseTtl = Millis(lease, "ttlMs");
             locations.OwnerLeaseFencingMargin = Millis(lease, "fencingMarginMs");
             for (var index = 0; index < nodes.Length; index++)
@@ -1074,7 +1128,14 @@ public sealed class RuntimeConformanceFixtureTests
         var hosted = provider
             .GetServices<IHostedService>()
             .Single(static service => service is ZLinkFrameworkHostedService);
-        await hosted.StartAsync(CancellationToken.None);
+        if (ownerClaimTimeout is null)
+            await hosted.StartAsync(CancellationToken.None);
+        else
+            await ownerClaimTimeout.StartAsync(
+                hosted,
+                provider.GetRequiredService<IZLinkFrameworkRuntime>(),
+                leaseDeadline
+            );
         var held = new List<(PlacementHold Hold, Task Operation)>();
         try
         {
