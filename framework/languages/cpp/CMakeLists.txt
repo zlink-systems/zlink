@@ -2048,7 +2048,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_host_relocation.cpp
     "framework-unit;framework-contract;spot;relocation" contract)
   target_sources(test_cpp_framework_spot_host_relocation PRIVATE
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_host_relocation.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_host_relocation.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_replay_identity.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_spot_host_relocation)
   target_include_directories(test_cpp_framework_spot_host_relocation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/generated/cpp)

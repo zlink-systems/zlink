@@ -10,15 +10,6 @@
 namespace zlink::framework::runtime::protocol::relocation_wire_object
 {
 
-inline relocation_object_t canonical_identity (relocation_object_t object)
-{
-    if (object.kind == relocation_object_kind_t::instance_spot)
-        object.expected_authority_owner_generation = 0;
-    else
-        object.stable_type.clear ();
-    return object;
-}
-
 template <typename Record = service_wire_pilot_relocation_object_identity>
 Record to_generated (const relocation_object_t &value)
 {

@@ -17,7 +17,6 @@
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
-#include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
@@ -2294,8 +2293,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             reply_failure ();
             return;
         }
-        if (protocol::relocation_wire_object::canonical_identity (envelope->object)
-              != protocol::relocation_wire_object::canonical_identity (pending.prepare.object)
+        if (envelope->object != pending.prepare.object
             || envelope->application_version != pending.prepare.application_version) {
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");
@@ -2469,10 +2467,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             protocol::relocation_object_t wire_object{kind, saved.stable_type, saved.owner.key,
                                                       saved.owner.object_generation,
                                                       saved.owner.authority_owner_generation};
-            principal_found =
-              principal_found
-              || protocol::relocation_wire_object::canonical_identity (wire_object)
-                   == protocol::relocation_wire_object::canonical_identity (pending.prepare.object);
+            principal_found = principal_found || wire_object == pending.prepare.object;
             auto target = saved.owner;
             target.node_id = local.routing_id ().to_string ();
             // Hidden staging has no target-issued generation until Store CAS.
