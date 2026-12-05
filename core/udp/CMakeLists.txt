@@ -76,6 +76,17 @@ if(BUILD_SHARED_LIBS)
         PRIVATE ZLINK_UDP_ISSUER_BUILD)
 endif()
 
+# Shared native reader used by cross-platform .NET issuer tests.
+add_library(zlink_udp_test_reader SHARED tests/read_fixture.c)
+target_include_directories(zlink_udp_test_reader PRIVATE
+    "${YOJIMBO_DIR}/netcode")
+target_compile_definitions(zlink_udp_test_reader PRIVATE NETCODE_ENABLE_TESTS=0)
+target_link_libraries(zlink_udp_test_reader PRIVATE zlink_udp_crypto)
+if(WIN32)
+    target_link_libraries(zlink_udp_test_reader PRIVATE ws2_32)
+endif()
+set_target_properties(zlink_udp_test_reader PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
 add_executable(zlink_udp_server server/server.cpp)
 target_include_directories(zlink_udp_server PRIVATE server "${ZLINK_UDP_BOOST_DIR}")
 target_link_libraries(zlink_udp_server PRIVATE yojimbo Threads::Threads)

@@ -13,6 +13,7 @@ public sealed partial class UdpConnectTokenIssuerTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("native", "true")]
+    [Trait("native-server", "true")]
     public async Task direct_udp_single_client_accepts_dotnet_token_once_and_rejects_reuse()
     {
         await RunWithServer(
@@ -56,6 +57,7 @@ public sealed partial class UdpConnectTokenIssuerTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("native", "true")]
+    [Trait("native-server", "true")]
     public Task direct_udp_rejects_dotnet_token_signed_with_wrong_key()
     {
         var wrongKey = new byte[32];
@@ -71,6 +73,7 @@ public sealed partial class UdpConnectTokenIssuerTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("native", "true")]
+    [Trait("native-server", "true")]
     public Task direct_udp_rejects_dotnet_token_for_another_server_address() =>
         AssertRejectedToken(
             "wrong-address",
@@ -82,6 +85,7 @@ public sealed partial class UdpConnectTokenIssuerTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("native", "true")]
+    [Trait("native-server", "true")]
     public Task direct_udp_rejects_dotnet_token_with_wrong_protocol_id() =>
         AssertRejectedToken(
             "wrong-protocol",
