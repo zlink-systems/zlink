@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
+import io.netty.util.NetUtil;
+import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
 import systems.zlink.framework.configuration.ZLinkStreamSocketConfig;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
@@ -10,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public final class StreamNodeRegistration {
     private final String name;
@@ -17,6 +20,7 @@ public final class StreamNodeRegistration {
     private Duration heartbeatTimeout = Duration.ofSeconds(5);
     private Duration idleTimeout = Duration.ZERO;
     private String authenticationPacketName;
+    private ZLinkConnectTokenVerificationOptions connectTokenVerification;
     private Integer maxConcurrentAuthentications;
     private boolean admissionQueueEnabled;
     private String admissionQueueKey;
@@ -68,6 +72,14 @@ public final class StreamNodeRegistration {
 
     void authenticationPacketName(String packetName) {
         authenticationPacketName = packetName;
+    }
+
+    void connectTokenVerification(ZLinkConnectTokenVerificationOptions options) {
+        connectTokenVerification = Objects.requireNonNull(options, "options");
+    }
+
+    ZLinkConnectTokenVerificationOptions connectTokenVerification() {
+        return connectTokenVerification;
     }
 
     void maxConcurrentAuthentications(int limit) {
@@ -303,6 +315,7 @@ public final class StreamNodeRegistration {
     }
 
     public void validate(List<MeshNodeRegistration> meshNodes) {
+        validateConnectTokenVerification();
         if (bindEndpoints.isEmpty()) {
             throw new ZLinkConfigurationException("stream node bind endpoint is required: " + name);
         }
@@ -313,6 +326,72 @@ public final class StreamNodeRegistration {
             throw new ZLinkConfigurationException(
                     "stream actor dispatch requires a configured RouteMesh: " + name);
         }
+    }
+
+    private void validateConnectTokenVerification() {
+        var options = connectTokenVerification;
+        if (options == null || !options.enabled()) {
+            return;
+        }
+        byte[] key = options.key();
+        byte[] previousKey = options.previousKey();
+        boolean validKeys;
+        try {
+            validKeys = key != null && key.length == ZLinkUdpConnectTokenOpener.KEY_BYTES
+                    && (previousKey == null || previousKey.length == ZLinkUdpConnectTokenOpener.KEY_BYTES);
+        } finally {
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
+            if (previousKey != null) java.util.Arrays.fill(previousKey, (byte) 0);
+        }
+        if (!validKeys || options.protocolId() == null || options.protocolId().isEmpty()
+                || !isCanonicalSpotAddress(options.spotAddress())) {
+            throw new ZLinkConfigurationException(
+                    "STREAM node has invalid connect token verification settings: " + name);
+        }
+        if (authenticationPacketName == null) {
+            throw new ZLinkConfigurationException(
+                    "AuthenticationPacketName is required for STREAM connect token verification: " + name);
+        }
+    }
+
+    private static boolean isCanonicalSpotAddress(String address) {
+        if (address == null) return false;
+        int separator = address.lastIndexOf(':');
+        if (separator <= 0) return false;
+
+        String host = address.substring(0, separator);
+        String portText = address.substring(separator + 1);
+        int port;
+        try {
+            port = Integer.parseInt(portText);
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+        if (port <= 0 || port > 65535 || !portText.equals(Integer.toString(port))) return false;
+
+        if (host.startsWith("[") && host.endsWith("]")) {
+            String literal = host.substring(1, host.length() - 1);
+            if (!NetUtil.isValidIpV6Address(literal)) return false;
+            int scope = literal.indexOf('%');
+            if (scope >= 0) {
+                String id = literal.substring(scope + 1);
+                try {
+                    long scopeId = Long.parseUnsignedLong(id);
+                    if (scopeId == 0 || scopeId > 0xffff_ffffL || !id.equals(Long.toString(scopeId))) {
+                        return false;
+                    }
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+                literal = literal.substring(0, scope);
+            }
+            return literal.equals(NetUtil.toAddressString(
+                    NetUtil.getByName(literal), true));
+        }
+        byte[] ip = NetUtil.isValidIpV4Address(host)
+                ? NetUtil.createByteArrayFromIpAddressString(host)
+                : null;
+        return ip != null && host.equals(NetUtil.bytesToIpAddress(ip));
     }
 
     /** Validates the finite listener bound required by a process-wide HWM. */

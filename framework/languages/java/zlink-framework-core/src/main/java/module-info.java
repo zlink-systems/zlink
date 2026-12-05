@@ -10,6 +10,7 @@ module systems.zlink.framework {
     requires java.management;
     requires jdk.management;
     requires java.logging;
+    requires io.netty.common;
 
     exports systems.zlink.framework;
     exports systems.zlink.framework.actors;

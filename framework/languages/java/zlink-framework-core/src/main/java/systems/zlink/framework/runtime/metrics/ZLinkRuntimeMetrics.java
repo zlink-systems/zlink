@@ -35,6 +35,7 @@ public final class ZLinkRuntimeMetrics {
         ACTIVATION("{activation}"),
         RELOCATION("{relocation}"),
         CONNECTION("{connection}"),
+        VALIDATION("{validation}"),
         CLAIM("{claim}"),
         TAKEOVER("{takeover}"),
         RUNTIME("{runtime}"),
@@ -231,6 +232,8 @@ public final class ZLinkRuntimeMetrics {
                 Tag.MESH_NAME,
                 Tag.OBJECT_KIND,
                 Tag.POLICY),
+        STREAM_CONNECT_TOKEN_VALIDATIONS(
+                "zlink.stream.connect_token.validations", Kind.COUNTER, Unit.VALIDATION, Tag.RESULT),
         STREAM_CONNECTIONS_ACTIVE(
                 "zlink.stream.connections.active", Kind.UPDOWN, Unit.CONNECTION, Tag.TRANSPORT),
         STREAM_CONNECTIONS_OPENED(
@@ -420,6 +423,7 @@ public final class ZLinkRuntimeMetrics {
         STATE("state"),
         REASON("reason"),
         OUTCOME("outcome"),
+        RESULT("result"),
         SOURCE("source"),
         CHANNEL_NAME("channel_name"),
         MESSAGE_KIND("message_kind"),

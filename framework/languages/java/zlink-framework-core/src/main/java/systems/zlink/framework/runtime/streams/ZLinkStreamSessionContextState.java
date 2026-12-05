@@ -26,6 +26,7 @@ import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkSessionActors;
 import systems.zlink.framework.streams.ZLinkSessionClient;
 import systems.zlink.framework.streams.ZLinkSessionContext;
+import systems.zlink.framework.streams.ZLinkConnectTokens;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamCompressionCodec;
@@ -58,6 +59,7 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     private final Supplier<CompletionStage<Void>> closeAction;
     private final BooleanSupplier shutdownForced;
     private final ZLinkSessionSerialExecutor serials;
+    private final ZLinkStreamConnectTokenVerification.Session connectTokens;
     private final ConcurrentHashMap<String, ZLinkStreamHeader> requestHeadersByFlow =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ZLinkStreamHeader, Boolean> claimedReplyHeaders =
@@ -103,6 +105,23 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
             Supplier<CompletionStage<Void>> closeAction,
             BooleanSupplier shutdownForced,
             ZLinkSessionSerialExecutor serials) {
+        this(streamNodeName, stream, routingId, actors, serializer, defaultCodec, compressionCodec,
+                flow, closeAction, shutdownForced, serials, null);
+    }
+
+    ZLinkStreamSessionContextState(
+            String streamNodeName,
+            ZLinkBackendStreamSocket stream,
+            RoutingId routingId,
+            ZLinkSessionActors actors,
+            ZLinkMessageSerializer serializer,
+            ZLinkStreamCodec defaultCodec,
+            ZLinkStreamCompressionCodec compressionCodec,
+            ZLinkMessageFlowTracer flow,
+            Supplier<CompletionStage<Void>> closeAction,
+            BooleanSupplier shutdownForced,
+            ZLinkSessionSerialExecutor serials,
+            ZLinkStreamConnectTokenVerification verification) {
         this.sessionId = streamNodeName + ":" + routingId;
         this.stream = stream;
         this.routingId = routingId;
@@ -114,8 +133,15 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         this.closeAction = Objects.requireNonNull(closeAction, "closeAction");
         this.shutdownForced = shutdownForced;
         this.serials = serials;
+        this.connectTokens = verification == null
+                ? null
+                : verification.new Session(
+                        () -> replyRetriesClosed.get()
+                                || (serials != null && serials.admissionSealed())
+                                || shutdownForced.getAsBoolean());
         if (actors instanceof ZLinkSessionActorsRuntime relayRuntime) {
             relayRuntime.observeReplyAcceptance(this::replyAccepted);
+            if (connectTokens != null) relayRuntime.guardAuthenticationBind(connectTokens::bind);
         }
     }
 
@@ -152,6 +178,11 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         return actors;
     }
 
+    @Override
+    public ZLinkConnectTokens connectTokens() {
+        return connectTokens == null ? ZLinkSessionContext.super.connectTokens() : connectTokens;
+    }
+
     CompletionStage<Void> notifyBoundActorsDisconnected(
             CompletionStage<Void> acceptedPackets,
             Duration timeout,
@@ -166,6 +197,7 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         if (!replyRetriesClosed.compareAndSet(false, true)) {
             return;
         }
+        if (connectTokens != null) connectTokens.finish(null, false);
         authenticationRequests.forEach(
                 (request, lease) ->
                         finishAuthenticationRequest(
@@ -252,6 +284,12 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
 
     CompletionStage<Void> dispatchStage(
             ZLinkStreamHeader header, ZLinkMessage payload, ZLinkSession session) {
+        return dispatchStage(header, payload, session, false);
+    }
+
+    CompletionStage<Void> dispatchStage(
+            ZLinkStreamHeader header, ZLinkMessage payload, ZLinkSession session,
+            boolean authenticationDispatch) {
         Optional<ZLinkSessionActor> boundActor =
                 actors instanceof ZLinkSessionActorsRuntime runtime
                         ? header.actorSlot().flatMap(runtime::findBySlot)
@@ -273,6 +311,7 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                         header.metadata(),
                         header.requestSequence().isPresent(),
                         boundActor.orElse(null));
+        if (authenticationDispatch && connectTokens != null) connectTokens.begin(header);
         CompletionStage<Void> stage;
         ZLinkSessionActorsRuntime relayRuntime =
                 actors instanceof ZLinkSessionActorsRuntime runtime ? runtime : null;
@@ -381,6 +420,7 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
 
     private void completeDispatch(
             ZLinkStreamHeader header, Throwable error, CompletableFuture<Void> result) {
+        if (connectTokens != null) connectTokens.finish(header, error == null);
         finishAuthenticationRequest(
                 header,
                 error == null
@@ -499,6 +539,7 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendErrorReply(ZLinkStreamHeader requestHeader, Throwable error) {
+        if (connectTokens != null) connectTokens.reject(requestHeader);
         try (Message payload = Message.from(ZLinkStreamErrorPayload.encode(error))) {
             ZLinkStreamHeader replyHeader =
                     ZLinkStreamHeader.createErrorResponse(

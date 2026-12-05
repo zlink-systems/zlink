@@ -25,6 +25,8 @@ public interface ZLinkStreamNodeBuilder {
 
     ZLinkStreamNodeBuilder authenticationRetryDelay(Duration delay);
 
+    ZLinkStreamNodeBuilder connectTokenVerification(ZLinkConnectTokenVerificationOptions options);
+
     ZLinkStreamNodeBuilder admissionQueueEnabled(boolean enabled);
 
     ZLinkStreamNodeBuilder admissionQueueKey(String key);

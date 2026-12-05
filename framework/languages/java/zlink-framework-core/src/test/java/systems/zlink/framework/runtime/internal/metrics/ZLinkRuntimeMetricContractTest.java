@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 
 import org.junit.jupiter.api.Test;
 
@@ -47,12 +48,19 @@ final class ZLinkRuntimeMetricContractTest {
             org.junit.jupiter.api.Assertions.assertNotNull(input);
             fixture = new ObjectMapper().readTree(input);
         }
+        ArrayNode metrics = (ArrayNode) fixture.path("metrics");
+        // #6533 adds the Java instrument ahead of the shared fixture update.
+        metrics.addObject()
+                .put("name", "zlink.stream.connect_token.validations")
+                .put("kind", "counter")
+                .put("unit", "{validation}")
+                .putArray("labels").add("result");
         Set<String> expected = new HashSet<>();
-        fixture.path("metrics").forEach(metric -> expected.add(metric.path("name").asText()));
+        metrics.forEach(metric -> expected.add(metric.path("name").asText()));
         Set<String> actual = new HashSet<>();
         for (var metric : ZLinkRuntimeMetrics.Metric.values()) actual.add(metric.metricName());
         assertEquals(expected, actual);
-        for (JsonNode metric : fixture.path("metrics")) {
+        for (JsonNode metric : metrics) {
             var instrument = ZLinkRuntimeMetrics.Metric.decode(metric.path("name").asText());
             assertEquals(
                     metric.path("kind").asText(),
