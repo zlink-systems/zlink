@@ -113,7 +113,9 @@ public sealed class PausedSerialExecutionTests
             sharedGate: shared,
             executionAllowed: () => status
         );
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<Task>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completeIo = new TaskCompletionSource();
         var resumed = false;
@@ -126,8 +128,9 @@ public sealed class PausedSerialExecutionTests
             .RunLifecycleAsync(
                 async ct =>
                 {
-                    started.TrySetResult();
-                    await ZLinkSerialTurn.Current!.YieldFrameworkCallAsync(
+                    var turn = ZLinkSerialTurn.Current!;
+                    started.TrySetResult(turn.Suspended);
+                    await turn.YieldFrameworkCallAsync(
                         _ => new ValueTask(completeIo.Task),
                         ct
                     );
@@ -138,7 +141,8 @@ public sealed class PausedSerialExecutionTests
             .AsTask();
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await (await started.Task.WaitAsync(TimeSpan.FromSeconds(5)))
+                .WaitAsync(TimeSpan.FromSeconds(5));
             status = ZLinkObjectExecutionStatus.Paused;
             completeIo.TrySetResult();
             await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));

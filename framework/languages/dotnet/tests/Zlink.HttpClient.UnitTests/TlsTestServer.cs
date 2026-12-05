@@ -86,7 +86,7 @@ internal sealed class TlsTestServer : IDisposable
         _requireClientCertificate = requireClientCertificate;
         _listener.Start();
         var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        BaseUrl = $"https://127.0.0.1:{port}";
+        BaseUrl = $"https://localhost:{port}";
         _ = ServeAsync();
     }
 
