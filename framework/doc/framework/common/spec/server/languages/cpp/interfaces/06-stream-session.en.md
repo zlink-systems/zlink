@@ -71,7 +71,7 @@ struct session_message_context_t {
 struct connect_token_verification_options_t {
     bool enabled = false;
     std::vector<std::uint8_t> key;
-    std::vector<std::uint8_t> previous_key;
+    std::optional<std::vector<std::uint8_t>> previous_key;
     std::optional<std::uint64_t> protocol_id;
     std::string spot_address;
 };
@@ -223,7 +223,7 @@ results, and when a reservation is committed or released; this page does not rep
 A successful verification returns a `std::optional` holding `connect_token_claims_t`, and a failure returns an empty `optional`
 (there is no out parameter). Every condition under which the .NET document defines `false` maps to an empty `optional`.
 `protocol_id` preserves the full uint64 range. When verification is enabled, `key` is required and 32 bytes, and `previous_key` is optional
-and 32 bytes when specified. A different length is a configuration error at startup. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
+and 32 bytes when specified (an `optional` without a value means omitted; a specified empty vector is a length error). A different length is a configuration error at startup. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
 
 The task returned by `stream_t::close()` completes after that connection has finished closing, including the records
 the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)). When it is called
