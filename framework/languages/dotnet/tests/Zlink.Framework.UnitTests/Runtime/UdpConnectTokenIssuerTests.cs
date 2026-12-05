@@ -232,9 +232,4 @@ public sealed partial class UdpConnectTokenIssuerTests
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int ReadUserData(byte[] token, byte[] key, [Out] byte[] userData);
-
-    private sealed class TestClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

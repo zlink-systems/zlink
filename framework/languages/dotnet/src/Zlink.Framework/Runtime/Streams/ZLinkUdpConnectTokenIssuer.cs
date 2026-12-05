@@ -5,7 +5,6 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal static class ZLinkUdpConnectTokenIssuer
 {
-    private const int TokenSize = 2048;
     private const string AddressError =
         "The Spot address must be a numeric IPv4:port or [IPv6]:port endpoint.";
 
@@ -44,7 +43,7 @@ internal static class ZLinkUdpConnectTokenIssuer
         try
         {
             address = Marshal.StringToCoTaskMemUTF8(spotAddress);
-            var token = new byte[TokenSize];
+            var token = new byte[ZLinkUdpConnectTokenKeys.TokenSize];
             var issuanceKey = keys.IssuanceKey;
             Span<byte> key = stackalloc byte[issuanceKey.Length];
             IssueResult result;
@@ -63,7 +62,7 @@ internal static class ZLinkUdpConnectTokenIssuer
                     in MemoryMarshal.GetReference(key),
                     (nuint)key.Length,
                     token,
-                    TokenSize,
+                    ZLinkUdpConnectTokenKeys.TokenSize,
                     out tokenLength
                 );
             }
@@ -81,7 +80,7 @@ internal static class ZLinkUdpConnectTokenIssuer
                     );
                 case IssueResult.BadAddress:
                     throw new ArgumentException(AddressError, nameof(spotAddress));
-                case IssueResult.Success when tokenLength == TokenSize:
+                case IssueResult.Success when tokenLength == ZLinkUdpConnectTokenKeys.TokenSize:
                     return token;
                 default:
                     CryptographicOperations.ZeroMemory(token);
