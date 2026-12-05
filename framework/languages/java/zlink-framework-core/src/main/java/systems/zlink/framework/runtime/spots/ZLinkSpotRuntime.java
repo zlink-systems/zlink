@@ -4450,12 +4450,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkSpotLifecycle.PreparedUserSpot preparedSpot,
             ZLinkActorRuntime.PreparedTransferredActor preparedActor,
             ZLinkActorAcceptedJournal.Record record) {
-        ZLinkActor actor = preparedActor.actor();
         Object spotSurface = spotLifecycle.preparedSpot(preparedSpot);
-        return replayPreparedActorOnSurface(spotSurface, preparedActor, record);
+        return replayPreparedActorOnSurface(spotSurface, preparedActor, record)
+                .thenApply(ZLinkSpotRuntime::takeReplayPayloadBytes);
     }
 
-    CompletionStage<Optional<byte[]>> replayPreparedActorAtSpot(
+    CompletionStage<Optional<LocalActorReply>> replayPreparedActorAtSpot(
             String spotId,
             ZLinkActorRuntime.PreparedTransferredActor preparedActor,
             ZLinkActorAcceptedJournal.Record record) {
@@ -4469,7 +4469,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return replayPreparedActorOnSurface(spotSurface, preparedActor, record);
     }
 
-    private CompletionStage<Optional<byte[]>> replayPreparedActorOnSurface(
+    private CompletionStage<Optional<LocalActorReply>> replayPreparedActorOnSurface(
             Object spotSurface,
             ZLinkActorRuntime.PreparedTransferredActor preparedActor,
             ZLinkActorAcceptedJournal.Record record) {
@@ -4506,16 +4506,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             payload.close();
             return CompletableFuture.failedFuture(failure);
         }
-        return dispatched
-                .thenApply(
-                        reply ->
-                                reply.map(
-                                        value -> {
-                                            try (Message replyPayload = value.payload()) {
-                                                return replyPayload.toByteArray();
-                                            }
-                                        }))
-                .whenComplete((ignored, failure) -> payload.close());
+        return dispatched.whenComplete((ignored, failure) -> payload.close());
+    }
+
+    static Optional<byte[]> takeReplayPayloadBytes(Optional<LocalActorReply> reply) {
+        return reply.map(
+                value -> {
+                    try (Message payload = value.payload()) {
+                        return payload.toByteArray();
+                    }
+                });
     }
 
     CompletionStage<Optional<LocalActorReply>> replyTransferredRequestDirect(
