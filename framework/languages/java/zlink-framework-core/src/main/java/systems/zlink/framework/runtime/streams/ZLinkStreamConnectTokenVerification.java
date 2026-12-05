@@ -33,6 +33,11 @@ final class ZLinkStreamConnectTokenVerification {
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkStreamConnectTokenVerification.class.getName());
 
+    // Spent key covers only the AEAD-authenticated nonce + sealed private block (37..1085);
+    // create_timestamp, timeout, addresses, keys and padding are unauthenticated.
+    private static final int SEALED_OFFSET = 13 + 8 + 8 + 8;
+    private static final int SEALED_LENGTH = 24 + 1024;
+
     private final byte[] key;
     private final byte[] previousKey;
     private final long protocolId;
@@ -100,9 +105,11 @@ final class ZLinkStreamConnectTokenVerification {
                         + " for node " + nodeName + ".", null);
     }
 
-    private static String digest(byte[] token) {
+    private static String digest(byte[] token, int offset, int length) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token));
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            sha.update(token, offset, length);
+            return HexFormat.of().formatHex(sha.digest());
         } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("SHA-256 is unavailable", failure);
         }
@@ -145,7 +152,7 @@ final class ZLinkStreamConnectTokenVerification {
                 byte[] snapshot = token.clone();
                 try {
                     opened = ZLinkUdpConnectTokenOpener.open(protocolId, snapshot, key, previousKey);
-                    if (opened != null) hash = digest(snapshot);
+                    if (opened != null) hash = digest(snapshot, SEALED_OFFSET, SEALED_LENGTH);
                 } finally {
                     java.util.Arrays.fill(snapshot, (byte) 0);
                 }
