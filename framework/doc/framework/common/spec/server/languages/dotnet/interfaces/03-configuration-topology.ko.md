@@ -270,6 +270,7 @@ public interface IZLinkStreamNodeBuilder
     int? AdmissionGlobalLimit { get; set; }
     string? AdmissionQueueMeshName { get; set; }
     TimeSpan AuthenticationRetryDelay { get; set; }
+    ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; }
     IZLinkStreamSocketConfig ConfigureSocket();
     IZLinkStreamNodeBuilder EnableActorDispatch();
     IZLinkStreamNodeBuilder SetTlsServer(
@@ -280,6 +281,22 @@ public interface IZLinkStreamNodeBuilder
         where TSession : class, IZLinkSession;
 }
 
+public sealed record ZLinkConnectTokenVerificationOptions(
+    bool Enabled = false,
+    byte[]? Key = null,
+    byte[]? PreviousKey = null,
+    ulong? ProtocolId = null,
+    string? SpotAddress = null)
+{
+    public override string ToString() => nameof(ZLinkConnectTokenVerificationOptions);
+}
+```
+
+`ConnectTokenVerification`은 기본적으로 비활성화되어 있습니다. 활성화하려면 32바이트 키가 필요하며,
+`PreviousKey`는 선택 사항이고 지정하면 32바이트여야 합니다. 또한 protocol ID, 정규화된 Spot 주소와
+인증 packet 이름이 필요합니다. 값이 유효하지 않으면 시작 시 설정 오류가 발생합니다.
+
+```csharp
 public interface IZLinkStreamCompressionBuilder
 {
     IZLinkStreamCompressionBuilder UseDefault();
