@@ -421,6 +421,7 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/streams/admission_queue_setup.cpp
   framework/src/runtime/streams/admission_queue_node.cpp
   framework/src/runtime/streams/stream_runtime.cpp
+  framework/src/runtime/streams/connect_token_verification.cpp
   framework/src/runtime/streams/stream_host_core.cpp
   framework/src/runtime/streams/stream_host_service.cpp
   framework/src/runtime/streams/stream_host_session.cpp
@@ -505,6 +506,19 @@ target_compile_definitions(zlink_framework PRIVATE
   ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL)
 target_link_libraries(zlink_framework PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
+# The issuer is a separate Core library. Existing prefixes support STREAM with
+# verification disabled until the issuer header and library are supplied.
+if(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX)
+  find_path(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE zlink_udp_issuer.h
+    PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/include" NO_DEFAULT_PATH)
+  find_library(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY NAMES zlink_udp_issuer
+    PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib" NO_DEFAULT_PATH)
+  if(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE AND ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY)
+    target_compile_definitions(zlink_framework PRIVATE ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER)
+    target_include_directories(zlink_framework PRIVATE "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE}")
+    target_link_libraries(zlink_framework PRIVATE "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY}")
+  endif()
+endif()
 
 add_library(zlink_http_client ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   http-client/src/client.cpp
@@ -3657,6 +3671,46 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER contract
       TIMEOUT 30)
   endforeach()
+  if(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE AND ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY)
+    add_executable(test_cpp_framework_stream_connect_tokens
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_validation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_completion.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_configuration.cpp
+      tests/support/stream_connect_token_fixture.cpp)
+    zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_connect_tokens)
+    target_include_directories(test_cpp_framework_stream_connect_tokens PRIVATE
+      framework/src tests/support tests/Zlink.Framework.UnitTests
+      "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE}")
+    target_link_libraries(test_cpp_framework_stream_connect_tokens PRIVATE
+      zlink::framework zlink::stream_connector opentelemetry-cpp::metrics ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_cpp_framework_stream_connect_tokens PRIVATE
+      ZLINK_FRAMEWORK_STREAM_TEST_CERT="${ZLINK_HTTP_CLIENT_TEST_CERT}"
+      ZLINK_FRAMEWORK_STREAM_TEST_KEY="${ZLINK_HTTP_CLIENT_TEST_KEY}")
+    foreach(case IN ITEMS validation sealed_identity completion configuration)
+      zlink_framework_cpp_add_test(
+        NAME test_cpp_framework_stream_connect_tokens_${case}
+        COMMAND test_cpp_framework_stream_connect_tokens ${case}
+        LABELS "framework-unit;framework-contract;stream;stream-session"
+        TIER contract
+        TIMEOUT 30)
+    endforeach()
+    foreach(transport IN ITEMS tls websocket)
+      zlink_framework_cpp_add_test(
+        NAME test_cpp_framework_stream_connect_tokens_${transport}
+        COMMAND test_cpp_framework_stream_connect_tokens ${transport}
+        LABELS "framework-integration;stream;stream-session"
+        TIER contract
+        TIMEOUT 30)
+    endforeach()
+  else()
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_connect_tokens
+      COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: Core prefix has no zlink_udp_issuer header or library"
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30
+      PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+  endif()
   add_zlink_framework_test(
     test_cpp_framework_stream_framework
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_framework.cpp

@@ -1297,6 +1297,14 @@ class stream_node_options_builder_t
         return *this;
     }
 
+    stream_node_options_builder_t &set_connect_token_verification (
+      connect_token_verification_options_t options)
+    {
+        _authentication.connect_token_verification = std::move (options);
+        apply ();
+        return *this;
+    }
+
     stream_node_options_builder_t &set_admission_queue_enabled (bool value)
     {
         _authentication.queue_enabled = value;

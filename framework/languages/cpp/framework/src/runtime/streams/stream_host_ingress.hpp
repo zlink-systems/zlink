@@ -183,7 +183,8 @@ class stream_host_ingress_t
             schedule ([queue = _queue, runtime, session = &session, stream, header, payload, epoch,
                        connection = std::move (*connection), completion = std::move (completion),
                        cancelled = std::move (cancelled), permit = std::move (permit),
-                       lease = std::move (lease)] (std::shared_ptr<void> listener) mutable {
+                       lease = std::move (lease),
+                       authentication] (std::shared_ptr<void> listener) mutable {
                 const auto closed = runtime.session_closed (stream);
                 if (closed.stop_requested () || cancelled ())
                     return;
@@ -194,7 +195,7 @@ class stream_host_ingress_t
                                listener = std::move (listener), completion = std::move (completion),
                                cancelled = std::move (cancelled), queued = std::move (queued),
                                closed, connection = std::move (connection),
-                               lease = std::move (lease)] (
+                               lease = std::move (lease), authentication] (
                                 const result_t<std::shared_ptr<void>> &admission) mutable {
                     if (closed.stop_requested () || cancelled ())
                         return;
@@ -216,7 +217,8 @@ class stream_host_ingress_t
                                 std::move (handled), std::move (cancelled), std::move (lease),
                                 admission.value (), [queue, connection = std::move (connection)] {
                                     queue->used (connection);
-                                });
+                                },
+                                authentication);
                     if (!submitted)
                         completion (submitted);
                 };
@@ -233,7 +235,7 @@ class stream_host_ingress_t
         }
         return dispatch (runtime, session, stream, header, payload, std::move (permit),
                          std::move (completion), std::move (cancelled), std::move (lease), {},
-                         std::move (used));
+                         std::move (used), authentication);
     }
 
   private:
@@ -284,7 +286,8 @@ class stream_host_ingress_t
               detail::stream_runtime_t::async_dispatch_cancel_t cancelled,
               std::shared_ptr<void> lease,
               std::shared_ptr<void> global_permit,
-              detail::stream_runtime_t::async_dispatch_started_t used)
+              detail::stream_runtime_t::async_dispatch_started_t used,
+              bool authentication)
     {
         detail::stream_runtime_t::async_dispatch_started_t started;
         if (header.kind () == detail::stream_message_kind_t::send
@@ -301,7 +304,8 @@ class stream_host_ingress_t
         runtime.set_session_codec (stream, header.codec ());
         return runtime.dispatch_packet_async (
           session, stream, header, payload, std::move (completion), std::move (started),
-          std::move (cancelled), std::move (lease), std::move (global_permit), std::move (used));
+          std::move (cancelled), std::move (lease), std::move (global_permit), std::move (used),
+          authentication);
     }
 
     std::shared_ptr<void> try_enter () const
