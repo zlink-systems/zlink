@@ -52,9 +52,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.Equal("match"u8.ToArray(), claims.ApplicationData.ToArray());
         Assert.False(context.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
         context.TokenLifecycle.Bound();
-        Assert.Equal(claims, context.VerifiedConnectTokenClaims);
         context.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
-        Assert.Equal(claims, context.VerifiedConnectTokenClaims);
         context.ExitDispatch();
         admission.Release();
 

@@ -29,16 +29,14 @@ internal sealed class ZLinkSessionConnectTokens(
 ) : IZLinkConnectTokens
 {
     private ZLinkUdpConnectTokenRegistry.Reservation? _reservation;
-    private ZLinkConnectTokenClaims _claims;
     private int _closed;
-    private bool _bound;
-    private bool _errorReply;
+    private int _bound;
+    private int _errorReply;
 
     internal bool Enabled => verification is not null;
-    internal ZLinkConnectTokenClaims? VerifiedClaims => _bound ? _claims : null;
     internal bool CanBind =>
         Volatile.Read(ref _closed) == 0
-        && (Volatile.Read(ref _reservation) is not null || _bound);
+        && (Volatile.Read(ref _reservation) is not null || Volatile.Read(ref _bound) != 0);
 
     public bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims)
     {
@@ -47,7 +45,7 @@ internal sealed class ZLinkSessionConnectTokens(
             return false;
 
         var result = ZLinkUdpTokenValidation.InvalidOrExpired;
-        if (Volatile.Read(ref _reservation) is not null || _bound)
+        if (Volatile.Read(ref _reservation) is not null || Volatile.Read(ref _bound) != 0)
             result = ZLinkUdpTokenValidation.Spent;
         else if (
             ZLinkUdpConnectTokenOpener.TryOpen(
@@ -85,13 +83,12 @@ internal sealed class ZLinkSessionConnectTokens(
                 }
                 else
                 {
-                    _claims = new ZLinkConnectTokenClaims(
+                    claims = new ZLinkConnectTokenClaims(
                         tokenClientId,
                         spotAddress,
                         issuedAt,
                         application
                     );
-                    claims = _claims;
                 }
             }
         }
@@ -119,25 +116,29 @@ internal sealed class ZLinkSessionConnectTokens(
     {
         if (Volatile.Read(ref _reservation) is null || Volatile.Read(ref _closed) != 0)
             return;
-        _bound = true;
+        Volatile.Write(ref _bound, 1);
     }
 
-    internal void ErrorReplied() => _errorReply = true;
+    internal void ErrorReplied() => Volatile.Write(ref _errorReply, 1);
 
     internal void FinishAuthentication(bool handlerSucceeded)
     {
         var reservation = Interlocked.Exchange(ref _reservation, null);
         if (reservation is null)
             return;
-        if (handlerSucceeded && _bound && !_errorReply && Volatile.Read(ref _closed) == 0)
+        if (
+            handlerSucceeded
+            && Volatile.Read(ref _bound) != 0
+            && Volatile.Read(ref _errorReply) == 0
+            && Volatile.Read(ref _closed) == 0
+        )
             verification!.Registry.Commit(reservation);
         else
         {
             verification!.Registry.Release(reservation);
-            _bound = false;
-            _claims = default;
+            Volatile.Write(ref _bound, 0);
         }
-        _errorReply = false;
+        Volatile.Write(ref _errorReply, 0);
     }
 
     internal void Close()
@@ -146,7 +147,6 @@ internal sealed class ZLinkSessionConnectTokens(
         var reservation = Interlocked.Exchange(ref _reservation, null);
         if (reservation is not null)
             verification!.Registry.Release(reservation);
-        _bound = false;
-        _claims = default;
+        Volatile.Write(ref _bound, 0);
     }
 }

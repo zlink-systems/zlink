@@ -44,7 +44,6 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     internal ZLinkStreamSessionRuntime? SessionRuntime { get; set; }
     internal string? StreamNodeName { get; }
     internal bool IsAuthenticationDispatch => _authenticationAdmission is not null;
-    internal ZLinkConnectTokenClaims? VerifiedConnectTokenClaims => _connectTokens.VerifiedClaims;
     internal ZLinkSessionConnectTokens TokenLifecycle => _connectTokens;
 
     internal ZLinkCodecRegistryBuilder Codecs => Runtime.Registration.Codecs;
