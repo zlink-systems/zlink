@@ -1,6 +1,5 @@
 //! Shared perf utilities - metric header, latency stats, phase control.
 
-use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -166,12 +165,6 @@ pub struct TlsPaths {
     pub ca: String,
 }
 
-pub struct TlsPem {
-    pub cert: String,
-    pub key: String,
-    pub ca: String,
-}
-
 pub trait RawTlsSocket {
     fn set_tls_cert(&self, cert: &str) -> Result<(), ZlinkError>;
     fn set_tls_key(&self, key: &str) -> Result<(), ZlinkError>;
@@ -289,14 +282,6 @@ pub fn setup_raw_tls_client<S: RawTlsSocket>(socket: &S, tls: &TlsPaths) -> Resu
     socket.set_tls_hostname("localhost")?;
     socket.set_tls_trust_system(false)?;
     Ok(())
-}
-
-pub fn load_tls_pem(tls: &TlsPaths) -> TlsPem {
-    TlsPem {
-        cert: fs::read_to_string(&tls.cert).expect("read tls cert"),
-        key: fs::read_to_string(&tls.key).expect("read tls key"),
-        ca: fs::read_to_string(&tls.ca).expect("read tls ca"),
-    }
 }
 
 pub fn emit_unsupported(pattern: &str, transport: &str, reason: &str) {
@@ -1091,10 +1076,6 @@ macro_rules! impl_single_socket_hwm_options {
 
 impl_single_socket_hwm_options!(PairSocket, PubSocket, DealerSocket, RouterSocket, SubSocket);
 
-pub fn resolve_single_idle_drain_ms() -> u64 {
-    env_or_u64("PERF_SINGLE_RCVTIMEO_MS", DEFAULT_TIMEOUT_MS)
-}
-
 pub fn resolve_single_send_timeout() -> Option<std::time::Duration> {
     let ms = env_or_u64("PERF_SINGLE_SNDTIMEO_MS", DEFAULT_TIMEOUT_MS);
     let _: i32 = ms
@@ -1110,19 +1091,8 @@ pub fn is_single_send_retry_error(err: &SubmitError) -> bool {
     )
 }
 
-pub fn resolve_single_pubsub_idle_drain_ms() -> u64 {
-    env_or_u64(
-        "PERF_SINGLE_PUBSUB_RCVTIMEO_MS",
-        resolve_single_idle_drain_ms(),
-    )
-}
-
 pub fn resolve_single_pubsub_ready_settle() -> Duration {
     Duration::from_millis(env_or_u64("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000))
-}
-
-pub fn resolve_single_stop_wait() -> Duration {
-    Duration::from_millis(env_or_u64("PERF_SINGLE_STOP_WAIT_MS", 20_000))
 }
 
 pub fn resolve_single_ready_timeout() -> Duration {

@@ -9,7 +9,6 @@ pub use measurement::*;
 pub use send_phase::*;
 
 use std::collections::{HashMap, VecDeque};
-use std::fs;
 use std::future::Future;
 use std::io;
 use std::marker::PhantomData;
@@ -447,12 +446,6 @@ pub struct TlsPaths {
     pub ca: String,
 }
 
-pub struct TlsPem {
-    pub cert: String,
-    pub key: String,
-    pub ca: String,
-}
-
 pub trait RawTlsSocket {
     fn set_tls_cert(&self, cert: &str) -> Result<(), ZlinkError>;
     fn set_tls_key(&self, key: &str) -> Result<(), ZlinkError>;
@@ -577,14 +570,6 @@ pub fn setup_raw_tls_client<S: RawTlsSocket>(socket: &S, tls: &TlsPaths) -> Resu
     socket.set_tls_hostname("localhost")?;
     socket.set_tls_trust_system(false)?;
     Ok(())
-}
-
-pub fn load_tls_pem(tls: &TlsPaths) -> TlsPem {
-    TlsPem {
-        cert: fs::read_to_string(&tls.cert).expect("read tls cert"),
-        key: fs::read_to_string(&tls.key).expect("read tls key"),
-        ca: fs::read_to_string(&tls.ca).expect("read tls ca"),
-    }
 }
 
 pub fn emit_unsupported(pattern: &str, transport: &str, reason: &str) {
@@ -1055,26 +1040,6 @@ pub fn wait_monitor_ready_count(
         ready >= expected,
         "{name} connection-ready count {ready}/{expected} timed out after {timeout:?}"
     );
-}
-
-pub fn wait_control_readable_until(poller: &Poller, events: &mut [PollEvent], deadline: Instant) {
-    wait_poller_until(poller, events, deadline, Duration::from_millis(50));
-}
-
-fn wait_poller_until(
-    poller: &Poller,
-    events: &mut [PollEvent],
-    deadline: Instant,
-    max_wait: Duration,
-) {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return;
-    }
-    let wait_ms = remaining.min(max_wait).as_millis().max(1) as i64;
-    if let Err(err) = poller.wait(events, wait_ms) {
-        panic!("perf poller wait failed: {err}");
-    }
 }
 
 fn perf_context_with_env(primary_env: &str) -> Context {
