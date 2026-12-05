@@ -12,7 +12,10 @@ namespace Zlink.HttpClient.UnitTests;
 /// <summary>Generates self-signed certificates for TLS tests.</summary>
 internal static class TestCertificates
 {
-    public static X509Certificate2 CreateSelfSigned(string commonName)
+    public static X509Certificate2 CreateSelfSigned(
+        string commonName,
+        TestCertificatePurpose purpose
+    )
     {
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest(
@@ -22,6 +25,15 @@ internal static class TestCertificates
             RSASignaturePadding.Pkcs1
         );
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        var enhancedKeyUsages = new OidCollection
+        {
+            new(
+                purpose == TestCertificatePurpose.Server ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2"
+            ),
+        };
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(enhancedKeyUsages, false)
+        );
         var san = new SubjectAlternativeNameBuilder();
         san.AddIpAddress(IPAddress.Loopback);
         san.AddDnsName("localhost");
@@ -35,6 +47,14 @@ internal static class TestCertificates
             (string?)null,
             X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable
         );
+    }
+
+    /// <summary>Writes only the certificate (PEM) to a temp file, for peers that need trust but no key.</summary>
+    public static string WriteCertificatePem(X509Certificate2 certificate)
+    {
+        var certPath = Path.GetTempFileName();
+        File.WriteAllText(certPath, certificate.ExportCertificatePem());
+        return certPath;
     }
 
     /// <summary>Writes the certificate (PEM) and its private key (PKCS#8 PEM) to two temp files.</summary>
@@ -56,12 +76,17 @@ internal static class TestCertificates
         using var portableRsa = RSA.Create();
         portableRsa.ImportFromEncryptedPem(encryptedKey, transferPassword);
         var privateKeyPem = portableRsa.ExportPkcs8PrivateKeyPem();
-        var certPath = Path.GetTempFileName();
+        var certPath = WriteCertificatePem(certificate);
         var keyPath = Path.GetTempFileName();
-        File.WriteAllText(certPath, certificate.ExportCertificatePem());
         File.WriteAllText(keyPath, privateKeyPem);
         return (certPath, keyPath);
     }
+}
+
+internal enum TestCertificatePurpose
+{
+    Server,
+    Client,
 }
 
 /// <summary>
