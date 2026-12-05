@@ -31,7 +31,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
     private const string Prefix = "zlink:v11:";
     private const long MaximumGeneration = long.MaxValue;
     private const int MaximumDescriptorWriteRetries = 3;
-    private static readonly ZLinkStoreKey OwnerCounterKey = Key($"{Prefix}owner-counter");
+    internal static readonly ZLinkStoreKey OwnerCounterKey = Key($"{Prefix}owner-counter");
 
     public async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
         string ownerId,
