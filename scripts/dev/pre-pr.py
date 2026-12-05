@@ -356,7 +356,9 @@ def dotnet(temp, selected, results):
                    "Prepare the Core release runtime for this platform"):
         results["dotnet" if "dotnet" in selected else "dotnet-contract"] = "fail"
         return
+    # pre-pr runs on linux-x64: skip steps the workflow limits to the Windows/macOS matrix targets.
     tests = [step["name"] for step in job.steps
+             if "matrix.target.name == 'win-x64'" not in step.get("if", "")
              if step.get("run", "").startswith(("bash scripts/ci/dotnet-test.sh ",
                                                 "bash scripts/ci/dotnet-run-check.sh "))]
     contracts = [name for name in tests if name.startswith("Run framework contract tests")]
