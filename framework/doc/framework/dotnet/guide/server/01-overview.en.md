@@ -547,6 +547,10 @@ What you declare, and where, comes down to three spots.
 | `options.AddRouteMesh(...)` / `AddFanoutChannel(...)` | Declare RouteMesh/fanout | [Chapter 5](20-channel-messaging.en.md) |
 | `IZLink*Runtime` status | Status observation and diagnostics | [Chapter 11](26-monitoring.en.md) |
 
+The generated wire format does not appear in the application public API.
+The Runtime references the generated modules in the zlink-wire repository, pinned by version tag.
+[Section 5.2](#52-the-wire-repository-and-generated-modules) describes how the reference works.
+
 ## 4. The Four Integration Axes, Summarized
 
 <iframe class="zlink-diagram" src="/common/diagrams/01-lang-dotnet-en.html" title="ZLink layers — .NET" style="width:100%;border:0"></iframe>
@@ -613,6 +617,26 @@ playOptions.AddRouteMesh("game").Listen(playMeshEndpoint).Objects().Server();
 // api
 apiOptions.AddRouteMesh("game").Listen(apiMeshEndpoint).Objects().Client();
 ```
+
+### 5.2 The Wire Repository and Generated Modules
+
+The Runtime build takes the wire format from the generated modules in the zlink-wire repository.
+The basis is [Repository Boundary and Version Pinning](../../../common/spec/server/02-channel-transport/06-wire-protocol.en.md#repository-boundary-and-version-pinning).
+
+```text
+ [zlink-wire repository]  schema/ golden/ gen/ + CI(schema self-test, generated-output comparison)
+        | generate + version tag (pinned)
+        v
+ generated modules (generated files only, no hand-written code)  C++ | .NET | Java | Node
+        ^ reference (Runtime -> generated code, one direction)
+ [zlink repository] framework/languages/<lang>/ Runtime + per-language codec tests (read golden)
+```
+
+The zlink-wire repository owns the normative schema and the golden files and runs the generated-output comparison check in its own CI.
+The Runtime references the generated modules by a pinned version tag instead of a path.
+
+The Runtime decides Message ownership, relocation state, and completion and cancellation.
+The public API that applications use and the wire format do not depend on this repository structure.
 
 ## 6. Who This Guide Is for, and Its Scope
 
