@@ -187,6 +187,15 @@ languages you use.
 | [`doc/`](./doc/) | Repository documentation — [index](./doc/README.md), design principles, build and release |
 | [`scripts/`](./scripts/) | Local packaging, gates, and performance measurement tooling |
 
+The canonical wire (the service wire schema and the golden fixtures that fix
+its bytes) is not stored under `framework/`. The separate
+[`zlink-wire`](https://github.com/zlink-systems/zlink-wire) repository owns the
+schema, the golden fixtures, the generator settings, and the check that compares
+generated output with the committed files. Each language Runtime under
+`framework/languages/` references the generated module of that repository at a
+pinned version tag. See
+[Repository boundary and version pinning](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.en.md).
+
 Framework samples run clients and multiple server roles to validate complete
 application scenarios rather than individual API calls; read the
 [common sample contract](./framework/doc/framework/common/sample/README.en.md)
