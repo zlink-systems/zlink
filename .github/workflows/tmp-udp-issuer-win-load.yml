@@ -1,0 +1,43 @@
+name: tmp UDP issuer Windows load check
+# Temporary draft-PR check for #6533: never merge, close after the run.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/tmp-udp-issuer-win-load.yml'
+jobs:
+  load:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/msvc-env
+      - id: issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: windows-x64
+      - name: LoadLibrary the issuer and call its ABI version
+        shell: pwsh
+        env:
+          ISSUER_PREFIX: ${{ steps.issuer.outputs.issuer_prefix }}
+        run: |
+          $dll = (Resolve-Path (Join-Path (cygpath -w $env:ISSUER_PREFIX) 'bin\zlink_udp_issuer.dll')).Path
+          Write-Host $dll
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class IssuerProbe {
+              [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+              [DllImport("kernel32")]
+              static extern IntPtr GetProcAddress(IntPtr module, string name);
+              [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+              delegate uint AbiVersion();
+              public static uint Run(string dll) {
+                  IntPtr h = LoadLibraryEx(dll, IntPtr.Zero, 0x8);
+                  if (h == IntPtr.Zero) throw new Exception("LoadLibrary failed: " + Marshal.GetLastWin32Error());
+                  IntPtr f = GetProcAddress(h, "zlink_udp_issuer_abi_version");
+                  if (f == IntPtr.Zero) throw new Exception("zlink_udp_issuer_abi_version not exported");
+                  return ((AbiVersion)Marshal.GetDelegateForFunctionPointer(f, typeof(AbiVersion)))();
+              }
+          }
+          "@
+          Write-Host "issuer abi version: $([IssuerProbe]::Run($dll))"
