@@ -178,7 +178,7 @@ canonical wire(service wire schema와 그 bytes를 고정하는 golden fixture)�
 않는다. 별도 저장소 [`zlink-wire`](https://github.com/zlink-systems/zlink-wire)가 schema, golden fixture,
 생성기 설정, 생성 결과 대조 검사를 소유한다. `framework/languages/` 아래 각 언어 Runtime은 그 저장소의
 생성 모듈을 버전 tag로 고정해 참조한다. 자세한 규칙은
-[저장소 경계와 버전 고정](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md#저장소-경계와-버전-고정)에 있다.
+[저장소 경계와 버전 고정](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)에 있다.
 
 Framework 샘플은 개별 API 호출이 아니라 완결된 애플리케이션 시나리오를 검증하기
 위해 client와 여러 서버 역할을 함께 실행합니다. 언어 구현을 고르기 전에

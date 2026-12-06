@@ -1,6 +1,6 @@
 # Fetching the Generated wire Module
 
-This document explains how a person who builds the Runtime fetches the generated modules of the `zlink-wire` repository, how the tag is pinned and updated, and what to check when fetching fails. The contract for the repository boundary is owned by [Repository Boundary and Version Pinning](../../framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.en.md#repository-boundary-and-version-pinning); this document defines only the build procedure that keeps that contract.
+This document explains how a person who builds the Runtime fetches the generated modules of the `zlink-wire` repository, how the tag is pinned and updated, and what to check when fetching fails. The contract for the repository boundary is owned by [Repository Boundary and Version Pinning](../../framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.en.md); this document defines only the build procedure that keeps that contract.
 
 ## How the Modules Are Fetched
 

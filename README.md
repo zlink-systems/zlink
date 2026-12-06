@@ -194,7 +194,7 @@ schema, the golden fixtures, the generator settings, and the check that compares
 generated output with the committed files. Each language Runtime under
 `framework/languages/` references the generated module of that repository at a
 pinned version tag. See
-[Repository boundary and version pinning](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.en.md#repository-boundary-and-version-pinning).
+[Repository boundary and version pinning](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.en.md).
 
 Framework samples run clients and multiple server roles to validate complete
 application scenarios rather than individual API calls; read the

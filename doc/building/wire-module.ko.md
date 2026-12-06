@@ -1,6 +1,6 @@
 # wire 생성 모듈 가져오기
 
-이 문서는 Runtime을 빌드하는 사람이 `zlink-wire` 저장소의 생성 모듈을 어떻게 가져오고, tag를 어떻게 고정하고 갱신하며, 가져오기가 실패하면 무엇을 보는지 설명한다. 저장소 경계의 계약은 [저장소 경계와 버전 고정](../../framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md#저장소-경계와-버전-고정)이 소유하며, 이 문서는 그 계약을 지키는 빌드 절차만 정한다.
+이 문서는 Runtime을 빌드하는 사람이 `zlink-wire` 저장소의 생성 모듈을 어떻게 가져오고, tag를 어떻게 고정하고 갱신하며, 가져오기가 실패하면 무엇을 보는지 설명한다. 저장소 경계의 계약은 [저장소 경계와 버전 고정](../../framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)이 소유하며, 이 문서는 그 계약을 지키는 빌드 절차만 정한다.
 
 ## 가져오는 방식
 
