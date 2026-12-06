@@ -636,6 +636,16 @@ bool verify_relocation_target_eligibility_applies_full_narrowing ()
         }
     }
 
+    {
+        auto candidate = make_eligible ();
+        candidate.object_capabilities.erase (candidate.object_capabilities.begin ());
+        if (!relocation_unit_target_eligible (source, candidate, 7, std::nullopt, {"player"})
+            || relocation_unit_target_eligible (source, candidate, 7, room, {"player"})) {
+            std::cerr << "unit eligibility must require only the unit's capabilities\n";
+            return false;
+        }
+    }
+
     // Spec step 6: deterministic weighted draw over the eligible set. A higher
     // weight is preferred, the result is order-independent, and a zero weight is
     // excluded.

@@ -96,57 +96,6 @@ struct shutdown_forced_t
 
 using shutdown_progress_t = std::variant<shutdown_completed_t, shutdown_forced_t>;
 
-bool capacity_available_for_relocation (const capacity_usage_t &usage)
-{
-    return usage.limit == 0
-           || usage.active + usage.reserved < static_cast<std::uint64_t> (usage.limit);
-}
-
-bool supports_relocation_source (const mesh_node_descriptor_t &source,
-                                 const mesh_node_descriptor_t &candidate,
-                                 std::int64_t target_application_version)
-{
-    if (candidate.state != framework_runtime_state_t::serving
-        || candidate.object_role != object_role_t::server || candidate.placement_weight <= 0
-        || candidate.application_version != target_application_version
-        || (source.maintenance_wave && candidate.maintenance_wave == source.maintenance_wave)) {
-        return false;
-    }
-    for (const auto &required : source.object_capabilities) {
-        const auto supported = std::find_if (
-          candidate.object_capabilities.begin (), candidate.object_capabilities.end (),
-          [&] (const object_capability_t &value) {
-              return value.object_kind == required.object_kind
-                     && value.stable_type == required.stable_type
-                     && (required.policy != maintenance_policy_kind_t::snapshot
-                         || (value.policy == maintenance_policy_kind_t::snapshot
-                             && value.has_snapshot_adapter));
-          });
-        if (supported == candidate.object_capabilities.end ())
-            return false;
-        if (required.object_kind == placement_object_kind_t::actor) {
-            if (!capacity_available_for_relocation (candidate.capacity.actors))
-                return false;
-        } else {
-            if (!capacity_available_for_relocation (candidate.capacity.spots))
-                return false;
-            const auto typed = std::find_if (
-              candidate.capacity.spot_types.begin (), candidate.capacity.spot_types.end (),
-              [&] (const spot_type_capacity_t &value) {
-                  return value.object_kind == required.object_kind
-                         && value.stable_type == required.stable_type;
-              });
-            if (typed != candidate.capacity.spot_types.end ()
-                && !capacity_available_for_relocation (typed->usage)) {
-                return false;
-            }
-        }
-    }
-    return candidate.activation_concurrency.limit <= 0
-           || candidate.activation_concurrency.active
-                < static_cast<std::uint32_t> (candidate.activation_concurrency.limit);
-}
-
 struct relocation_preflight_t
 {
     std::optional<relocation_reason_t> blocker;
@@ -273,7 +222,8 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
                 const auto candidate_lifetime =
                   co_await live.owner_admission_lifetime (candidate.owner_id);
                 if (candidate_lifetime
-                    && supports_relocation_source (*source, candidate, target_application_version)
+                    && relocation_host_target_eligible (*source, candidate,
+                                                        target_application_version)
                     && node->has_admitted_peer (candidate.rid, candidate.lifecycle_generation)) {
                     replacement = true;
                     break;
@@ -341,7 +291,6 @@ relocation_topology_preflight_until (detail::app_state_t &state,
     }
 }
 
-template <typename Predicate>
 task_t<std::optional<mesh_node_descriptor_t>>
 wait_for_relocation_target (runtime::store_location_resolvers_t &peers,
                             detail::delay_owner_t &delays,
@@ -349,7 +298,11 @@ wait_for_relocation_target (runtime::store_location_resolvers_t &peers,
                             std::chrono::steady_clock::time_point deadline_at,
                             std::chrono::milliseconds polling_interval,
                             const std::function<bool ()> &shutdown_requested,
-                            Predicate &&eligible,
+                            const detail::mesh_node_runtime_t &node,
+                            const mesh_node_descriptor_t &source,
+                            std::int64_t effective_target_application_version,
+                            std::optional<relocation_spot_requirement_t> spot,
+                            const std::vector<std::string> &actor_types,
                             relocation_reason_t &failure_reason)
 {
     for (;;) {
@@ -365,7 +318,10 @@ wait_for_relocation_target (runtime::store_location_resolvers_t &peers,
         };
         std::vector<std::pair<std::string, std::uint32_t>> eligible_by_weight;
         for (const auto &candidate : live) {
-            if (eligible (candidate) && candidate.placement_weight > 0) {
+            if (candidate.rid != source.rid
+                && relocation_unit_target_eligible (
+                  source, candidate, effective_target_application_version, spot, actor_types)
+                && node.has_admitted_peer (candidate.rid, candidate.lifecycle_generation)) {
                 eligible_by_weight.emplace_back (
                   candidate_key (candidate),
                   static_cast<std::uint32_t> (candidate.placement_weight));
@@ -760,22 +716,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     complete (terminal);
                     co_return;
                 }
+                const std::vector<std::string> actor_types{
+                  std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor))};
                 const auto target = co_await wait_for_relocation_target (
                   peers->get (), state.delays, node_mesh, deadline_at, topology_poll_interval,
-                  shutdown_requested,
-                  [&] (const mesh_node_descriptor_t &peer) {
-                      if (local_rid && peer.rid.to_hex () == local_rid->to_hex ())
-                          return false;
-                      // Single-Actor relocation target: same frozen narrowing as
-                      // the shared path, with no user Spot requirement.
-                      return relocation_unit_target_eligible (
-                               source_descriptor, peer,
-                               terminal.effective_target_application_version, {},
-                               {std::string (
-                                 ::zlink::framework::detail::actor_ref_access_t::actor_type (
-                                   actor))})
-                             && node->has_admitted_peer (peer.rid, peer.lifecycle_generation);
-                  },
+                  shutdown_requested, *node, source_descriptor,
+                  terminal.effective_target_application_version, std::nullopt, actor_types,
                   terminal.reason);
                 if (!target) {
                     complete (terminal);
@@ -840,26 +786,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                       ::zlink::framework::detail::actor_ref_access_t::actor_type (actor));
                 const auto target = co_await wait_for_relocation_target (
                   peers->get (), state.delays, node_mesh, deadline_at, topology_poll_interval,
-                  shutdown_requested,
-                  [&] (const mesh_node_descriptor_t &peer) {
-                      if (local_rid && peer.rid.to_hex () == local_rid->to_hex ())
-                          return false;
-                      // The actual target selection applies the same frozen
-                      // candidate narrowing the preflight applies
-                      // (supports_relocation_source): a serving Object Server on
-                      // the effective version, excluded from source's non-empty
-                      // maintenance wave, with relocation-policy/adapter
-                      // compatibility, positive placement weight, and
-                      // population/reservation capacity; and, like the preflight,
-                      // the candidate's RID/generation must be an admitted Core
-                      // peer.
-                      return relocation_unit_target_eligible (
-                               source_descriptor, peer,
-                               terminal.effective_target_application_version,
-                               relocation_spot_requirement_t{unit.kind, unit.spot_type},
-                               actor_types)
-                             && node->has_admitted_peer (peer.rid, peer.lifecycle_generation);
-                  },
+                  shutdown_requested, *node, source_descriptor,
+                  terminal.effective_target_application_version,
+                  relocation_spot_requirement_t{unit.kind, unit.spot_type}, actor_types,
                   terminal.reason);
                 if (!target) {
                     complete (terminal);

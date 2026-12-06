@@ -34,6 +34,9 @@ int main (int argc, char **argv)
                                                                        : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "empty-host-relocation")
         return verify_host_relocation_needs_target_only_for_units () ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "relocation-target-eligibility")
+        return verify_relocation_target_eligibility_applies_full_narrowing () ? EXIT_SUCCESS
+                                                                              : EXIT_FAILURE;
 
     if (argc == 2 && std::string_view (argv[1]) == "relocation-topology")
         return verify_relocation_topology ();
