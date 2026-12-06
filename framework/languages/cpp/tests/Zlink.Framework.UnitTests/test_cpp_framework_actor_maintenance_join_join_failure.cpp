@@ -166,8 +166,7 @@ TEST (ActorMaintenanceJoin, NotifyFailureDoesNotChangeSuccessfulJoinCompletion)
     fw::detail::spot_node_runtime_t runtime (node);
     const auto result =
       runtime
-        .deliver_actor_join_completion (actor, fw::actor_join_accepted_t{1, 2, actor, std::nullopt},
-                                        std::nullopt)
+        .deliver_actor_join_completion (actor, fw::actor_join_accepted_t{1, 2, actor, std::nullopt})
         .result ()
         .value ();
     native->close ();
@@ -213,7 +212,7 @@ TEST (ActorMaintenanceJoin, SpotDrainLogsUnfinishedJoinDelivery)
 
     fw::detail::spot_node_runtime_t runtime (node);
     auto delivery = runtime.deliver_actor_join_completion (
-      actor, fw::actor_join_failed_t{1, 2, fw::framework_error_kind_t::unavailable}, std::nullopt);
+      actor, fw::actor_join_failed_t{1, 2, fw::framework_error_kind_t::unavailable});
     std::jthread drain (
       [&] { fw::detail::drain_spot_node_executors (*node, std::chrono::steady_clock::now ()); });
     const auto ready = diagnostic.wait_for (wait_budget);
@@ -287,7 +286,7 @@ TEST (ActorMaintenanceJoin, SpotDrainWaitsForNativeReadyAfterJoinCompletion)
       });
 
     auto delivery = runtime.deliver_actor_join_completion (
-      actor, fw::actor_join_accepted_t{1, 2, actor, std::nullopt}, std::nullopt);
+      actor, fw::actor_join_accepted_t{1, 2, actor, std::nullopt});
     ASSERT_EQ (ready_entered.wait_for (wait_budget), std::future_status::ready);
     ASSERT_EQ (ready_entered.get (), actor_id);
     std::packaged_task<bool ()> drain ([&] {
@@ -467,7 +466,7 @@ TEST (ActorMaintenanceJoin, HostedReadyRejectedControlSettlesJoinDrain)
           });
 
         auto joined = fixture.runtime.deliver_actor_join_completion (
-          actor, fw::actor_join_accepted_t{1, 2, actor, std::nullopt}, std::nullopt);
+          actor, fw::actor_join_accepted_t{1, 2, actor, std::nullopt});
         ASSERT_EQ (arrived.wait_for (wait_budget), std::future_status::ready);
         const auto result = joined.result_for (wait_budget);
         ASSERT_TRUE (result && *result && result->value ());
@@ -506,7 +505,7 @@ TEST (ActorMaintenanceJoin, CompletionCallbackPreservesStandardException)
     };
     node->actor_factories.emplace (actor_type, std::move (factory));
     auto delivery = runtime.deliver_actor_join_completion (
-      actor, fw::actor_join_failed_t{1, 2, fw::framework_error_kind_t::unavailable}, std::nullopt);
+      actor, fw::actor_join_failed_t{1, 2, fw::framework_error_kind_t::unavailable});
     release->complete (fw::result_t<void>::success ());
     const auto result = delivery.result ().value ();
     ASSERT_FALSE (result);

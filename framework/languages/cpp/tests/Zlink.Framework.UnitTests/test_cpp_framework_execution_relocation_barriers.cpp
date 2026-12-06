@@ -968,8 +968,7 @@ bool verify_real_join_completion_callback_owner (int policy,
             auto runtime = std::make_shared<detail::spot_node_runtime_t> (node);
             auto pending = std::make_shared<fw::task_t<fw::result_t<void>>> (
               runtime->deliver_actor_join_completion (
-                actor_ref, fw::actor_join_accepted_t{11, 12, actor_ref, std::nullopt},
-                spot->spot_id));
+                actor_ref, fw::actor_join_accepted_t{11, 12, actor_ref, std::nullopt}));
             detail::observe_task_completion (
               *pending, [runtime, pending, complete = std::move (complete)] (
                           const fw::result_t<fw::result_t<void>> &result) mutable {
@@ -1121,8 +1120,8 @@ int verify_actor_join_completion_observations ()
       zlink::framework::actor_join_rejected_t{97, 101, std::nullopt};
     auto entered = suspended_completion_entered.get_future ();
     auto delivery = std::async (std::launch::async, [&] {
-        return completion_runtime.deliver_actor_join_completion (
-          completion_actor, suspended_result, zlink::framework::spot_id_t ("source-spot"));
+        return completion_runtime.deliver_actor_join_completion (completion_actor,
+                                                                 suspended_result);
     });
     entered.wait ();
     const bool returned_before_callback =
@@ -1146,14 +1145,10 @@ int verify_actor_join_completion_observations ()
       zlink::framework::actor_join_rejected_t{
         first_operation.first, first_operation.second,
         zlink::framework::message_t::from (std::string ("rejected"))};
-    if (!completion_runtime
-           .deliver_actor_join_completion (completion_actor, rejected_completion,
-                                           zlink::framework::spot_id_t ("source-spot"))
+    if (!completion_runtime.deliver_actor_join_completion (completion_actor, rejected_completion)
            .result ()
            .value ()
-        || !completion_runtime
-              .deliver_actor_join_completion (completion_actor, rejected_completion,
-                                              zlink::framework::spot_id_t ("source-spot"))
+        || !completion_runtime.deliver_actor_join_completion (completion_actor, rejected_completion)
               .result ()
               .value ()
         || completion_callback_count != 1
@@ -1168,15 +1163,11 @@ int verify_actor_join_completion_observations ()
         second_operation.first, second_operation.second,
         zlink::framework::framework_error_kind_t::internal_failure};
     const auto first_failed_delivery =
-      completion_runtime
-        .deliver_actor_join_completion (completion_actor, failed_completion,
-                                        zlink::framework::spot_id_t ("source-spot"))
+      completion_runtime.deliver_actor_join_completion (completion_actor, failed_completion)
         .result ()
         .value ();
     const auto repeated_failed_delivery =
-      completion_runtime
-        .deliver_actor_join_completion (completion_actor, failed_completion,
-                                        zlink::framework::spot_id_t ("source-spot"))
+      completion_runtime.deliver_actor_join_completion (completion_actor, failed_completion)
         .result ()
         .value ();
     zlink::framework::test::acknowledge_delivery ();
@@ -1226,9 +1217,7 @@ int verify_actor_join_completion_observations ()
       zlink::framework::actor_join_rejected_t{
         successor_operation.first, successor_operation.second,
         zlink::framework::message_t::from (std::string ("successor"))};
-    if (!completion_runtime
-           .deliver_actor_join_completion (completion_actor, successor_completion,
-                                           zlink::framework::spot_id_t ("source-spot"))
+    if (!completion_runtime.deliver_actor_join_completion (completion_actor, successor_completion)
            .result ()
            .value ()
         || completion_callback_count != 4
