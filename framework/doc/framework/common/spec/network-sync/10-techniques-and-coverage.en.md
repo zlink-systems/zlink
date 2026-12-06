@@ -10,7 +10,7 @@ title: "Techniques and coverage"
 
 ## 1. Verdict summary
 
-There are three verdicts. Adopted means this package defined and implemented it. Excluded means this package decided not to do it. Deferred means it is to be started when the need is confirmed and is not implemented now.
+There are four verdicts. Adopted means this package defined and implemented it. Excluded means this package decided not to do it. Required means this package is to provide it but has not implemented it yet. Deferred means it is to be started when the need is confirmed and is not implemented now. A technique with no verdict is written as "Not decided".
 
 | Technique | Verdict | Current status | Details |
 |---|---|---|---|
@@ -21,11 +21,11 @@ There are three verdicts. Adopted means this package defined and implemented it.
 | Reconnect | Adopted | Implemented and tested (server has only the disconnect hook) | [§3.5](#35-reconnect) |
 | Deterministic lockstep | Excluded | None | [§4.1](#41-deterministic-lockstep) |
 | Built-in physics engine | Excluded | None | [§4.2](#42-built-in-physics-engine) |
-| Delta snapshot | Deferred | None (full snapshot only) | [§5.1](#51-delta-snapshot) |
+| Delta snapshot | Required | None (full snapshot only) | [§5.1](#51-delta-snapshot) |
 | State definition code generation | Deferred | None | [§5.2](#52-state-definition-code-generation) |
 | Server physics integration | Deferred | None | [§5.3](#53-server-physics-integration) |
 | UDP unreliable transport | Deferred | None | [§5.4](#54-udp-unreliable-transport) |
-| Area of interest | Not decided | None | [§6](#6-techniques-with-no-verdict) |
+| Area of interest | Required | None | [§5.5](#55-area-of-interest) |
 | Common types and quantization | Not decided | Partial (quantization only in `fraction_q16`) | [§6](#6-techniques-with-no-verdict) |
 
 "Implemented and tested" in the current status means that an implementation exists in the server plugin or the Unity connector and a test exists in the same repository.
@@ -33,7 +33,7 @@ There are three verdicts. Adopted means this package defined and implemented it.
 ## 2. Lower layer and upper layer
 
 - The lower layer does not know what the game state is and handles only bytes and tick numbers. Time synchronization, the match timeline, the tick loop, the input buffer, the snapshot record, the interpolation ratio, the rollback loop, and the lag compensation record are the lower layer. Sections 01 to 09 of this package define it.
-- The upper layer is a convenience feature that a game chooses to use. State definition code generation, common types and quantization, the pattern that records hitbox shapes, and area of interest are upper layer candidates. The record keeping used for lag compensation is the lower layer ([§3.4](#34-hitbox-record)). If the upper layer is removed, the behavior of the lower layer stays the same. The upper layer only builds the lower layer's callbacks on its behalf.
+- The upper layer is a convenience feature that a game chooses to use. State definition code generation, common types and quantization, and the pattern that records hitbox shapes are upper layer candidates. The record keeping used for lag compensation is the lower layer ([§3.4](#34-hitbox-record)). If the upper layer is removed, the behavior of the lower layer stays the same. The upper layer only builds the lower layer's callbacks on its behalf.
 - A game can use every feature with the lower layer alone.
 
 ## 3. Adopted techniques
@@ -87,13 +87,14 @@ There are three verdicts. Adopted means this package defined and implemented it.
 - Reason: The game chooses the physics used for server judgment. The integration method is covered separately in [§5.3](#53-server-physics-integration).
 - Current status: No implementation.
 
-## 5. Deferred techniques and start conditions
+## 5. Techniques not implemented and start conditions
 
-The start conditions are proposals. Each technique is a large independent task, so its priority and start time are decided separately outside the phase.
+The required and deferred techniques are all not implemented now. The start conditions are proposals. Each technique is a large independent task, so its priority and start time are decided separately outside the phase.
 
 ### 5.1 Delta snapshot
 
 - Definition: A method that sends only the changed state.
+- Verdict: Required.
 - Reason: A delta can be resolved only when there is a base snapshot that the client has confirmed receiving. The snapshot number, base number, receipt confirmation, base retention, and full resend request must be decided together.
 - Current status: The server sends the same single full state to all receivers. There is no delta field in the wire.
 - Start condition (proposal): When the send volume budget cannot be met with full snapshots.
@@ -118,14 +119,21 @@ The start conditions are proposals. Each technique is a large independent task, 
 - Current status: This package has no UDP path, and all packets go through STREAM. The behavior of this package does not wait for a UDP transport.
 - Direction (proposal): When a UDP transport is introduced, the held input and snapshots move to the unreliable transport, and one-shot actions such as firing are sent through the reliable path. A separate document defines the transport contract.
 
+### 5.5 Area of interest
+
+- Definition: A filter that sends only the objects near the player.
+- Verdict: Required.
+- Current status: No implementation. The server sends the same single full state to all receivers without a filter. Sending a different state to each receiver requires changing this structure.
+- Start condition (proposal): The same as [delta snapshot](#51-delta-snapshot). Whether it belongs to the lower layer or the upper layer is not decided ([§7](#7-undecided)).
+
 ## 6. Techniques with no verdict
 
-- Area of interest (a filter that sends only the objects near the player): The verdict and start condition are not decided. The classification as required, optional, or excluded is not decided yet. It is an upper layer candidate. The current server sends the same snapshot to all receivers without a filter.
 - Common types and quantization (interpolation of common types such as position and rotation, and quantization, which reduces size by reducing precision): The verdict and start condition are not decided. The classification as required, optional, or excluded is not decided yet. It is an upper layer candidate. In the current wire, quantization is used only for the display time ratio (`fraction_q16`). Common types are not in this package.
 
 ## 7. Undecided
 
-- Adoption, exclusion, or deferral of area of interest and of common types and quantization, and their start conditions
+- Adoption, exclusion, requirement, or deferral of common types and quantization, and their start conditions
+- Whether area of interest belongs to the lower layer or the upper layer
 - Whether to separately provide the upper layer's hitbox record pattern, or whether the current capture registration method fills that role
 
 ## 8. Verification requirements
