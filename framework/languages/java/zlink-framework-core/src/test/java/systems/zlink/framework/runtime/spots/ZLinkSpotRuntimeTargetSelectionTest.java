@@ -16,6 +16,7 @@ import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.locations.ZLinkSpotTypeCapacity;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
@@ -422,6 +423,14 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
                     0L,
                     0,
                     0L);
+        }
+
+        @Override
+        public RouteMeshTopology readRouteMeshTopology(
+                List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+            var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+            for (var peer : peers()) topology.addPeer(peer.routingId(), peer.state());
+            return topology.finish(status().state());
         }
 
         @Override

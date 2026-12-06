@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
@@ -151,6 +152,13 @@ final class ZLinkRouteMeshRuntimeOptionsRuntimeTest {
         @Override
         public MeshNodeStatus status() {
             return null;
+        }
+
+        @Override
+        public RouteMeshTopology readRouteMeshTopology(
+                List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+            var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+            return topology.finish(status().state());
         }
 
         @Override

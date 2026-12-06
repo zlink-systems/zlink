@@ -3,8 +3,11 @@ package systems.zlink.framework.runtime.host;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.management.ThreadMXBean;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -26,6 +29,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
+import java.lang.management.ManagementFactory;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -44,6 +48,74 @@ import java.util.function.Predicate;
 final class ZLinkRouteMeshRuntimeViewTest {
     private static final String MESH = "mesh";
     private static final Duration WAIT = Duration.ofSeconds(30);
+
+    private static final int SNAPSHOT_ITERATIONS = 10_000;
+    private static final long MAX_PEER_ALLOCATION_GROWTH_BYTES = 256;
+
+    @Test
+    void snapshotAllocationDoesNotGrowWithFixedPeerMembership() {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0");
+        try (var runtime = start(options)) {
+            addNotRequiredPeers(runtime, 0, 4);
+            long small = snapshotBytesPerCall(runtime, 4);
+            addNotRequiredPeers(runtime, 4, 64);
+            long large = snapshotBytesPerCall(runtime, 64);
+            assertTrue(
+                    large - small <= MAX_PEER_ALLOCATION_GROWTH_BYTES,
+                    () ->
+                            "Snapshot B/call: 4 peers="
+                                    + small
+                                    + ", 64 peers="
+                                    + large
+                                    + ", growth="
+                                    + (large - small));
+        }
+    }
+
+    @Test
+    void replacingAPeerAtTheSameCountAdvancesSequence() {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0");
+        try (var runtime = start(options)) {
+            addNotRequiredPeers(runtime, 0, 1);
+            var view = runtime.routeMeshRuntime();
+            var original = view.snapshot(MESH);
+            assertEquals(1, original.peers().size());
+            runtime.monitoringMeshNode(MESH)
+                    .clearPeerConnectionNotRequired(original.peers().getFirst().nodeRid());
+            addNotRequiredPeers(runtime, 1, 2);
+            var replaced = view.snapshot(MESH);
+            assertEquals(1, replaced.peers().size());
+            assertEquals(RoutingId.from("status-peer-1"), replaced.peers().getFirst().nodeRid());
+            assertTrue(replaced.sequence() > original.sequence());
+        }
+    }
+
+    private static void addNotRequiredPeers(ZLinkFrameworkRuntime runtime, int from, int to) {
+        var node = runtime.monitoringMeshNode(MESH);
+        for (int index = from; index < to; index++) {
+            node.markPeerConnectionNotRequired(
+                    RoutingId.from("status-peer-" + index), "tcp://127.0.0.1:1", 1);
+        }
+    }
+
+    private static long snapshotBytesPerCall(ZLinkFrameworkRuntime runtime, int peers) {
+        var view = runtime.routeMeshRuntime();
+        var published = view.snapshot(MESH);
+        assertEquals(peers, published.peers().size());
+        for (int i = 0; i < SNAPSHOT_ITERATIONS; i++) {
+            assertSame(published, view.snapshot(MESH));
+        }
+        var allocation = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+        long before = allocation.getThreadAllocatedBytes(thread);
+        assertTrue(before >= 0, "Thread allocation accounting must be enabled");
+        for (int i = 0; i < SNAPSHOT_ITERATIONS; i++) {
+            assertSame(published, view.snapshot(MESH));
+        }
+        return (allocation.getThreadAllocatedBytes(thread) - before) / SNAPSHOT_ITERATIONS;
+    }
 
     @Test
     void registeredStatusPrecedesStartupAndRetainsThePublisherAfterShutdown() throws Exception {
@@ -175,6 +247,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
             throw new AssertionError("terminal observation failed", observationFailure.get());
         }
         assertEquals(terminal.get(), view.snapshot(MESH));
+        assertSame(terminal.get(), view.snapshot(MESH));
         var late = new AtomicReference<ZLinkMeshNodeSnapshot>();
         CountDownLatch delivered = new CountDownLatch(1);
         view.observe(MESH, 8)
@@ -187,6 +260,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
                                 1));
         assertTrue(delivered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
         assertEquals(terminal.get(), late.get());
+        assertSame(terminal.get(), late.get());
         assertThrows(
                 systems.zlink.framework.errors.ZLinkConfigurationException.class,
                 () -> view.snapshot("missing-mesh"));
@@ -443,6 +517,26 @@ final class ZLinkRouteMeshRuntimeViewTest {
                 assertTrue(snapshot.isReady());
                 assertEquals(0, snapshot.channels().getFirst().readyTargetCount());
                 assertTrue(sourceRuntime.routeMeshRuntime().isReady(MESH));
+
+                ((ZLinkRouteMeshRuntimeOptions) targetRuntime.routeMeshRuntime())
+                        .channel(MESH, "work")
+                        .weight(100);
+                var positive =
+                        awaitSnapshot(
+                                sourceRuntime, status -> status.channels().getFirst().isReady());
+                assertEquals(1, positive.channels().getFirst().readyTargetCount());
+                assertEquals(snapshot.peers(), positive.peers());
+                assertTrue(positive.sequence() > snapshot.sequence());
+
+                ((ZLinkRouteMeshRuntimeOptions) targetRuntime.routeMeshRuntime())
+                        .channel(MESH, "work")
+                        .weight(0);
+                var zero =
+                        awaitSnapshot(
+                                sourceRuntime, status -> !status.channels().getFirst().isReady());
+                assertEquals(0, zero.channels().getFirst().readyTargetCount());
+                assertEquals(positive.peers(), zero.peers());
+                assertTrue(zero.sequence() > positive.sequence());
             }
         }
     }
@@ -452,7 +546,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0");
         try (var runtime = start(options)) {
-            awaitSnapshot(runtime, ZLinkMeshNodeSnapshot::isReady);
+            var queried = awaitSnapshot(runtime, ZLinkMeshNodeSnapshot::isReady);
             CountDownLatch received = new CountDownLatch(1);
             AtomicReference<ZLinkMeshNodeSnapshot> status = new AtomicReference<>();
             runtime.routeMeshRuntime()
@@ -468,6 +562,8 @@ final class ZLinkRouteMeshRuntimeViewTest {
             assertTrue(received.await(2, TimeUnit.SECONDS));
             assertEquals(ZLinkTopologyState.READY, status.get().state());
             assertTrue(status.get().isReady());
+            assertEquals(queried.sequence(), status.get().sequence());
+            assertSame(queried, status.get());
         }
     }
 
@@ -641,8 +737,8 @@ final class ZLinkRouteMeshRuntimeViewTest {
                         ZLinkFrameworkLocationRuntimeTest.LocationActorFactory.class,
                         factory -> factory.disableRelocation());
         try (var runtime = start(options)) {
-            var initial =
-                    awaitSnapshot(runtime, status -> status.placement().isAvailable()).placement();
+            var initialStatus = awaitSnapshot(runtime, status -> status.placement().isAvailable());
+            var initial = initialStatus.placement();
             assertEquals(0, initial.activeActorCount());
             assertEquals(0, initial.activeSpotCount());
             assertTrue(initial.unavailableReason().isEmpty());
@@ -686,6 +782,8 @@ final class ZLinkRouteMeshRuntimeViewTest {
                             .get(10, TimeUnit.SECONDS);
 
             assertTrue(changed.await(5, TimeUnit.SECONDS));
+            assertTrue(changedStatus.get().sequence() > initialStatus.sequence());
+            assertEquals(0, changedStatus.get().peers().size());
             var exhausted = changedStatus.get().placement();
             assertFalse(exhausted.isAvailable());
             assertEquals(

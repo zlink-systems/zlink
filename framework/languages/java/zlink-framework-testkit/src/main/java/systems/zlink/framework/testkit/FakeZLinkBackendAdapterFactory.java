@@ -6,6 +6,7 @@ import systems.zlink.contracts.errors.ZlinkConfigException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
@@ -692,6 +693,13 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                     0,
                     0,
                     System.currentTimeMillis());
+        }
+
+        @Override
+        public RouteMeshTopology readRouteMeshTopology(
+                List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+            var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+            return topology.finish(status().state());
         }
 
         @Override

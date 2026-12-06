@@ -3,10 +3,15 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
+import systems.zlink.framework.monitoring.ZLinkPeerState;
+import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeMonitor;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
@@ -22,6 +27,7 @@ import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketCon
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -207,6 +213,94 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     MeshNodeStatus status();
 
     List<MeshPeerEntry> peers();
+
+    /** Reads monitoring facts from the node's published state and reuses an unchanged peer list. */
+    RouteMeshTopology readRouteMeshTopology(
+            List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames);
+
+    record RouteMeshTopology(
+            MeshNodeState state,
+            List<ZLinkMeshPeerSnapshot> peers,
+            int readyPeerCount,
+            boolean requiredPeerUnavailable,
+            List<Integer> readyTargets) {
+        public RouteMeshTopology {
+            peers = List.copyOf(peers);
+            readyTargets = List.copyOf(readyTargets);
+        }
+
+        /** Collects one node read. The peer list is materialized at its first difference. */
+        public static final class Builder {
+            private final List<ZLinkMeshPeerSnapshot> previous;
+            private final int[] readyTargets;
+            private List<ZLinkMeshPeerSnapshot> changed;
+            private int peerCount;
+            private int readyPeerCount;
+            private boolean requiredPeerUnavailable;
+
+            public Builder(List<ZLinkMeshPeerSnapshot> previous, int channelCount) {
+                this.previous = previous;
+                readyTargets = new int[channelCount];
+            }
+
+            public void addPeer(RoutingId rid, MeshPeerState state) {
+                ZLinkPeerState publicState =
+                        switch (state) {
+                            case CONNECTING -> ZLinkPeerState.CONNECTING;
+                            case ADMITTED -> ZLinkPeerState.READY;
+                            case DRAINING -> ZLinkPeerState.DRAINING;
+                            case NOT_REQUIRED -> ZLinkPeerState.NOT_REQUIRED;
+                            default -> ZLinkPeerState.NOT_CONNECTED;
+                        };
+                if (publicState == ZLinkPeerState.READY) readyPeerCount++;
+                if (publicState == ZLinkPeerState.CONNECTING
+                        || publicState == ZLinkPeerState.NOT_CONNECTED) {
+                    requiredPeerUnavailable = true;
+                }
+                ZLinkMeshPeerSnapshot old =
+                        peerCount < previous.size() ? previous.get(peerCount) : null;
+                boolean same =
+                        old != null && old.nodeRid().equals(rid) && old.state() == publicState;
+                if (!same && changed == null) {
+                    changed = new ArrayList<>(previous.subList(0, peerCount));
+                }
+                if (changed != null) {
+                    changed.add(
+                            same
+                                    ? old
+                                    : new ZLinkMeshPeerSnapshot(
+                                            rid, publicState, reason(publicState)));
+                }
+                peerCount++;
+            }
+
+            public void addReadyTarget(int channelIndex) {
+                readyTargets[channelIndex]++;
+            }
+
+            public RouteMeshTopology finish(MeshNodeState state) {
+                var counts = new ArrayList<Integer>(readyTargets.length);
+                for (int targets : readyTargets) counts.add(targets);
+                var peers = changed;
+                if (peers == null) {
+                    peers =
+                            peerCount == previous.size()
+                                    ? previous
+                                    : previous.subList(0, peerCount);
+                }
+                return new RouteMeshTopology(
+                        state, peers, readyPeerCount, requiredPeerUnavailable, counts);
+            }
+
+            private static Optional<ZLinkTopologyReason> reason(ZLinkPeerState state) {
+                return switch (state) {
+                    case READY, NOT_REQUIRED -> Optional.empty();
+                    case DRAINING -> Optional.of(ZLinkTopologyReason.DRAINING);
+                    default -> Optional.of(ZLinkTopologyReason.NO_READY_PEER);
+                };
+            }
+        }
+    }
 
     /**
      * Returns the current descriptor-backed peer identities for metric collection. This is internal

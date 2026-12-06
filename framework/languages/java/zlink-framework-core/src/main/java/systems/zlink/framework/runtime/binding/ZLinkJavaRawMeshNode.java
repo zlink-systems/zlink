@@ -17,6 +17,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
@@ -100,6 +101,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -114,6 +116,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -172,7 +175,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     final LongSupplier nanoTime;
     private final Supplier<Runnable> pumpManagement;
     private final Map<String, Integer> channelWeights = new ConcurrentHashMap<>();
-    private final Map<Long, PeerIntent> peerIntents = new ConcurrentHashMap<>();
+    private final Map<Long, PeerIntent> peerIntents = new ConcurrentSkipListMap<>();
     private final Map<RoutingId, PeerAdmissionExpectation> peerAdmissionExpectations =
             new ConcurrentHashMap<>();
     final Map<RoutingId, Map<String, Integer>> knownPeerChannels = new ConcurrentHashMap<>();
@@ -182,7 +185,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final Set<Long> closeRequestedPeerIntents = ConcurrentHashMap.newKeySet();
     final Map<Long, RoutingId> peerIntentRoutingIds = new ConcurrentHashMap<>();
     private final Map<RoutingId, AutomaticNotRequiredPeer> automaticNotRequiredPeers =
-            new ConcurrentHashMap<>();
+            new ConcurrentSkipListMap<>(
+                    (left, right) -> Arrays.compareUnsigned(left.toBytes(), right.toBytes()));
     private final AtomicLong nextIntent = new AtomicLong(1);
     private final AtomicLong nextCorrelation = new AtomicLong(1);
     private final long preStartBindingGenerationSeed = positiveRandomLong();
@@ -792,7 +796,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                        + " descriptor is not live"))));
+                                                                    + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
@@ -1959,82 +1963,145 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     @Override
     public List<MeshPeerEntry> peers() {
         List<MeshPeerEntry> peers = new ArrayList<>();
-        PeerObservationRoot observation = peerObservation;
-        var observed = observation.peers().values();
-        for (var peer : observed) {
-            var descriptor = peer.descriptor();
-            var intent =
-                    findExpectedPeer(descriptor.nodeRoutingId(), descriptor.advertisedEndpoint());
-            // The topology supplies admission facts; an intent supplies registration metadata.
-            peers.add(
-                    new MeshPeerEntry(
-                            descriptor.nodeRoutingId(),
-                            intent == null
-                                    ? descriptor.advertisedEndpoint()
-                                    : intent.getValue().endpoint(),
-                            intent == null ? 0 : intent.getKey(),
-                            intent == null ? MeshPeerSource.DISCOVERY : MeshPeerSource.MANUAL,
-                            observation.ready().contains(descriptor.nodeRoutingId())
-                                    ? MeshPeerState.ADMITTED
-                                    : MeshPeerState.CONNECTING,
-                            descriptor.lifecycleGeneration(),
-                            descriptor.descriptorRevision(),
-                            descriptor.channels().size(),
-                            0,
-                            currentTimeMillis.getAsLong()));
-        }
-        peerIntents.entrySet().stream()
-                .filter(entry -> entry.getValue().expectedRoutingId() != null)
-                .sorted(Comparator.comparingLong(Map.Entry::getKey))
-                .forEach(
-                        entry -> {
-                            RoutingId rid = entry.getValue().expectedRoutingId();
-                            if (observed.stream()
-                                    .anyMatch(
-                                            peer -> peer.descriptor().nodeRoutingId().equals(rid)))
-                                return;
-                            // CLOSED records intent closure (mesh-node §7.1), not route absence.
-                            peers.add(
-                                    new MeshPeerEntry(
-                                            rid,
-                                            entry.getValue().endpoint(),
-                                            entry.getKey(),
-                                            MeshPeerSource.MANUAL,
-                                            notRequiredPeers.contains(rid)
-                                                    ? MeshPeerState.NOT_REQUIRED
-                                                    : rejectedPeers.contains(rid)
-                                                            ? MeshPeerState.ERROR
-                                                            : closedPeerIntents.contains(
-                                                                            entry.getKey())
-                                                                    ? MeshPeerState.CLOSED
-                                                                    : MeshPeerState.CONNECTING,
-                                            0,
-                                            0,
-                                            0,
-                                            0,
-                                            entry.getValue().createdAtMs()));
-                        });
-        automaticNotRequiredPeers.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey(Comparator.comparing(RoutingId::toHex)))
-                .forEach(
-                        entry -> {
-                            if (peers.stream()
-                                    .anyMatch(peer -> peer.routingId().equals(entry.getKey())))
-                                return;
-                            peers.add(
-                                    new MeshPeerEntry(
-                                            entry.getKey(),
-                                            entry.getValue().endpoint(),
-                                            0,
-                                            MeshPeerSource.DISCOVERY,
-                                            MeshPeerState.NOT_REQUIRED,
-                                            entry.getValue().lifecycleGeneration(),
-                                            0,
-                                            0,
-                                            0,
-                                            entry.getValue().observedAtMs()));
-                        });
+        visitPeers(
+                peerObservation,
+                (rid, peerState, descriptor, intentId, intent, automatic) -> {
+                    if (descriptor != null) {
+                        var matchingIntent = findExpectedPeer(rid, descriptor.advertisedEndpoint());
+                        peers.add(
+                                new MeshPeerEntry(
+                                        rid,
+                                        matchingIntent == null
+                                                ? descriptor.advertisedEndpoint()
+                                                : matchingIntent.getValue().endpoint(),
+                                        matchingIntent == null ? 0 : matchingIntent.getKey(),
+                                        matchingIntent == null
+                                                ? MeshPeerSource.DISCOVERY
+                                                : MeshPeerSource.MANUAL,
+                                        peerState,
+                                        descriptor.lifecycleGeneration(),
+                                        descriptor.descriptorRevision(),
+                                        descriptor.channels().size(),
+                                        0,
+                                        currentTimeMillis.getAsLong()));
+                    } else if (intent != null) {
+                        peers.add(
+                                new MeshPeerEntry(
+                                        rid,
+                                        intent.endpoint(),
+                                        intentId,
+                                        MeshPeerSource.MANUAL,
+                                        peerState,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        intent.createdAtMs()));
+                    } else {
+                        peers.add(
+                                new MeshPeerEntry(
+                                        rid,
+                                        automatic.endpoint(),
+                                        0,
+                                        MeshPeerSource.DISCOVERY,
+                                        peerState,
+                                        automatic.lifecycleGeneration(),
+                                        0,
+                                        0,
+                                        0,
+                                        automatic.observedAtMs()));
+                    }
+                });
         return List.copyOf(peers);
+    }
+
+    @Override
+    public RouteMeshTopology readRouteMeshTopology(
+            List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+        // No lane: the observation root is a volatile immutable value, and the intent, not-required,
+        // rejected and closed sets are concurrent collections written from the descriptor lane, the
+        // transport lane and caller threads. No single lane owns them, so this reads them the same
+        // way peers() does.
+        var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+        visitPeers(
+                peerObservation,
+                (rid, peerState, descriptor, ignoredId, ignoredIntent, ignoredAutomatic) -> {
+                    topology.addPeer(rid, peerState);
+                    if (peerState == MeshPeerState.ADMITTED) {
+                        var channels = descriptor.channels();
+                        for (int index = 0; index < channelNames.size(); index++) {
+                            String name = channelNames.get(index);
+                            for (int channelIndex = 0;
+                                    channelIndex < channels.size();
+                                    channelIndex++) {
+                                var channel = channels.get(channelIndex);
+                                if (channel.name().equals(name)) {
+                                    if (channel.weight() > 0) topology.addReadyTarget(index);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+        return topology.finish(state);
+    }
+
+    @FunctionalInterface
+    private interface PeerVisitor {
+        void accept(
+                RoutingId rid,
+                MeshPeerState state,
+                ZLinkServiceNodeDescriptor descriptor,
+                long intentId,
+                PeerIntent intent,
+                AutomaticNotRequiredPeer automatic);
+    }
+
+    private void visitPeers(PeerObservationRoot observation, PeerVisitor visitor) {
+        for (var peer : observation.peers().values()) {
+            var descriptor = peer.descriptor();
+            var rid = descriptor.nodeRoutingId();
+            visitor.accept(
+                    rid,
+                    observation.ready().contains(rid)
+                            ? MeshPeerState.ADMITTED
+                            : MeshPeerState.CONNECTING,
+                    descriptor,
+                    0,
+                    null,
+                    null);
+        }
+        // The intent and automatic maps retain the public list's existing sort orders.
+        peerIntents.forEach(
+                (id, intent) -> {
+                    var rid = intent.expectedRoutingId();
+                    if (rid != null && !observation.peers().containsKey(rid)) {
+                        visitor.accept(rid, unadmittedPeerState(rid, id), null, id, intent, null);
+                    }
+                });
+        automaticNotRequiredPeers.forEach(
+                (rid, peer) -> {
+                    if (!observation.peers().containsKey(rid) && !hasExpectedPeer(rid)) {
+                        visitor.accept(rid, MeshPeerState.NOT_REQUIRED, null, 0, null, peer);
+                    }
+                });
+    }
+
+    private MeshPeerState unadmittedPeerState(RoutingId rid, Long intentId) {
+        if (notRequiredPeers.contains(rid)) return MeshPeerState.NOT_REQUIRED;
+        if (rejectedPeers.contains(rid)) return MeshPeerState.ERROR;
+        // CLOSED records intent closure (mesh-node §7.1), not route absence.
+        return closedPeerIntents.contains(intentId)
+                ? MeshPeerState.CLOSED
+                : MeshPeerState.CONNECTING;
+    }
+
+    private boolean hasExpectedPeer(RoutingId rid) {
+        if (peerIntents.isEmpty()) return false;
+        for (var intent : peerIntents.values()) {
+            if (rid.equals(intent.expectedRoutingId())) return true;
+        }
+        return false;
     }
 
     Optional<Integer> classifyNodeSendTarget(RoutingId targetNodeRid) {
