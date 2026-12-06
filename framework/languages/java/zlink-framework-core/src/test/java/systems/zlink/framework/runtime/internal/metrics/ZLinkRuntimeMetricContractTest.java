@@ -54,7 +54,8 @@ final class ZLinkRuntimeMetricContractTest {
                 .put("name", "zlink.stream.connect_token.validations")
                 .put("kind", "counter")
                 .put("unit", "{validation}")
-                .putArray("labels").add("result");
+                .putArray("labels")
+                .add("result");
         Set<String> expected = new HashSet<>();
         metrics.forEach(metric -> expected.add(metric.path("name").asText()));
         Set<String> actual = new HashSet<>();

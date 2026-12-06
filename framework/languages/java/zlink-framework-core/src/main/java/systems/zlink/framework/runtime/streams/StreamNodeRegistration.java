@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import io.netty.util.NetUtil;
+
 import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
 import systems.zlink.framework.configuration.ZLinkStreamSocketConfig;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
@@ -337,20 +338,26 @@ public final class StreamNodeRegistration {
         byte[] previousKey = options.previousKey();
         boolean validKeys;
         try {
-            validKeys = key != null && key.length == ZLinkUdpConnectTokenOpener.KEY_BYTES
-                    && (previousKey == null || previousKey.length == ZLinkUdpConnectTokenOpener.KEY_BYTES);
+            validKeys =
+                    key != null
+                            && key.length == ZLinkUdpConnectTokenOpener.KEY_BYTES
+                            && (previousKey == null
+                                    || previousKey.length == ZLinkUdpConnectTokenOpener.KEY_BYTES);
         } finally {
             if (key != null) java.util.Arrays.fill(key, (byte) 0);
             if (previousKey != null) java.util.Arrays.fill(previousKey, (byte) 0);
         }
-        if (!validKeys || options.protocolId() == null || options.protocolId().isEmpty()
+        if (!validKeys
+                || options.protocolId() == null
+                || options.protocolId().isEmpty()
                 || !isCanonicalSpotAddress(options.spotAddress())) {
             throw new ZLinkConfigurationException(
                     "STREAM node has invalid connect token verification settings: " + name);
         }
         if (authenticationPacketName == null) {
             throw new ZLinkConfigurationException(
-                    "AuthenticationPacketName is required for STREAM connect token verification: " + name);
+                    "AuthenticationPacketName is required for STREAM connect token verification: "
+                            + name);
         }
     }
 
@@ -377,7 +384,9 @@ public final class StreamNodeRegistration {
                 String id = literal.substring(scope + 1);
                 try {
                     long scopeId = Long.parseUnsignedLong(id);
-                    if (scopeId == 0 || scopeId > 0xffff_ffffL || !id.equals(Long.toString(scopeId))) {
+                    if (scopeId == 0
+                            || scopeId > 0xffff_ffffL
+                            || !id.equals(Long.toString(scopeId))) {
                         return false;
                     }
                 } catch (NumberFormatException ignored) {
@@ -385,12 +394,12 @@ public final class StreamNodeRegistration {
                 }
                 literal = literal.substring(0, scope);
             }
-            return literal.equals(NetUtil.toAddressString(
-                    NetUtil.getByName(literal), true));
+            return literal.equals(NetUtil.toAddressString(NetUtil.getByName(literal), true));
         }
-        byte[] ip = NetUtil.isValidIpV4Address(host)
-                ? NetUtil.createByteArrayFromIpAddressString(host)
-                : null;
+        byte[] ip =
+                NetUtil.isValidIpV4Address(host)
+                        ? NetUtil.createByteArrayFromIpAddressString(host)
+                        : null;
         return ip != null && host.equals(NetUtil.bytesToIpAddress(ip));
     }
 

@@ -3,7 +3,11 @@ package systems.zlink.framework.configuration;
 import java.util.OptionalLong;
 
 public record ZLinkConnectTokenVerificationOptions(
-        boolean enabled, byte[] key, byte[] previousKey, OptionalLong protocolId, String spotAddress) {
+        boolean enabled,
+        byte[] key,
+        byte[] previousKey,
+        OptionalLong protocolId,
+        String spotAddress) {
     public ZLinkConnectTokenVerificationOptions {
         key = key == null ? null : key.clone();
         previousKey = previousKey == null ? null : previousKey.clone();

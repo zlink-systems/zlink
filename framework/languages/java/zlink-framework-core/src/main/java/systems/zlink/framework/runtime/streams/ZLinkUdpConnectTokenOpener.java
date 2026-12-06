@@ -1,5 +1,11 @@
 package systems.zlink.framework.runtime.streams;
 
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+import static java.lang.foreign.ValueLayout.JAVA_SHORT;
+
 import systems.zlink.framework.streams.ZLinkConnectTokenClaims;
 
 import java.lang.foreign.Arena;
@@ -13,12 +19,6 @@ import java.lang.invoke.MethodType;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.time.Instant;
-
-import static java.lang.foreign.ValueLayout.ADDRESS;
-import static java.lang.foreign.ValueLayout.JAVA_BYTE;
-import static java.lang.foreign.ValueLayout.JAVA_INT;
-import static java.lang.foreign.ValueLayout.JAVA_LONG;
-import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
 final class ZLinkUdpConnectTokenOpener {
     static final int TOKEN_BYTES = 2048;
@@ -54,12 +54,21 @@ final class ZLinkUdpConnectTokenOpener {
     }
 
     private static boolean open(
-            long protocolId, MemorySegment input, MemorySegment nativeKey, byte[] key,
+            long protocolId,
+            MemorySegment input,
+            MemorySegment nativeKey,
+            byte[] key,
             MemorySegment output) {
         nativeKey.copyFrom(MemorySegment.ofArray(key));
         try {
-            return (int) Native.OPEN.invokeExact(
-                    protocolId, input, input.byteSize(), nativeKey, nativeKey.byteSize(), output)
+            return (int)
+                            Native.OPEN.invokeExact(
+                                    protocolId,
+                                    input,
+                                    input.byteSize(),
+                                    nativeKey,
+                                    nativeKey.byteSize(),
+                                    output)
                     == 0;
         } catch (RuntimeException | Error failure) {
             throw failure;
@@ -81,21 +90,27 @@ final class ZLinkUdpConnectTokenOpener {
         MemorySegment userData = output.asSlice(USER_DATA_OFFSET, USER_DATA_BYTES);
         long issued = userData.get(JAVA_LONG.withOrder(ByteOrder.LITTLE_ENDIAN), 0);
         long expires = output.get(JAVA_LONG, 2L * Long.BYTES);
-        int length = Short.toUnsignedInt(
-                userData.get(JAVA_SHORT.withOrder(ByteOrder.LITTLE_ENDIAN), Long.BYTES));
+        int length =
+                Short.toUnsignedInt(
+                        userData.get(JAVA_SHORT.withOrder(ByteOrder.LITTLE_ENDIAN), Long.BYTES));
         int applicationOffset = Long.BYTES + Short.BYTES;
-        if (issued < 0 || issued > MAX_UNIX_SECONDS
-                || expires < 0 || expires > MAX_UNIX_SECONDS
+        if (issued < 0
+                || issued > MAX_UNIX_SECONDS
+                || expires < 0
+                || expires > MAX_UNIX_SECONDS
                 || length > USER_DATA_BYTES - applicationOffset) {
             return null;
         }
-        // The Framework issuer defines the length prefix and padding inside authenticated user data.
+        // The Framework issuer defines the length prefix and padding inside authenticated user
+        // data.
         for (int i = applicationOffset + length; i < USER_DATA_BYTES; i++) {
             if (userData.get(JAVA_BYTE, i) != 0) return null;
         }
         return new Opened(
                 new ZLinkConnectTokenClaims(
-                        output.get(JAVA_LONG, 0), address.getString(0), Instant.ofEpochSecond(issued),
+                        output.get(JAVA_LONG, 0),
+                        address.getString(0),
+                        Instant.ofEpochSecond(issued),
                         userData.asSlice(applicationOffset, length).toArray(JAVA_BYTE)),
                 Instant.ofEpochSecond(expires));
     }
@@ -120,12 +135,21 @@ final class ZLinkUdpConnectTokenOpener {
             }
             Linker linker = Linker.nativeLinker();
             var size = linker.canonicalLayouts().get("size_t");
-            MethodHandle open = linker.downcallHandle(
-                    lookup.findOrThrow("zlink_udp_open_connect_token"),
-                    FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS, size, ADDRESS, size, ADDRESS));
-            return MethodHandles.explicitCastArguments(open, MethodType.methodType(
-                    int.class, long.class, MemorySegment.class, long.class, MemorySegment.class,
-                    long.class, MemorySegment.class));
+            MethodHandle open =
+                    linker.downcallHandle(
+                            lookup.findOrThrow("zlink_udp_open_connect_token"),
+                            FunctionDescriptor.of(
+                                    JAVA_INT, JAVA_LONG, ADDRESS, size, ADDRESS, size, ADDRESS));
+            return MethodHandles.explicitCastArguments(
+                    open,
+                    MethodType.methodType(
+                            int.class,
+                            long.class,
+                            MemorySegment.class,
+                            long.class,
+                            MemorySegment.class,
+                            long.class,
+                            MemorySegment.class));
         }
     }
 }

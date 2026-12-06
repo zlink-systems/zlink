@@ -49,12 +49,15 @@ final class ZLinkStreamConnectTokenVerification {
 
     // The same monitor protects session reservations and both indexes of the consumption record.
     private final Map<String, Reservation> tokens = new HashMap<>();
-    private final NavigableSet<Reservation> byExpiry = new TreeSet<>(
-            Comparator.comparing(Reservation::expiresAt).thenComparing(Reservation::hash));
+    private final NavigableSet<Reservation> byExpiry =
+            new TreeSet<>(
+                    Comparator.comparing(Reservation::expiresAt).thenComparing(Reservation::hash));
 
     ZLinkStreamConnectTokenVerification(
-            ZLinkConnectTokenVerificationOptions options, String nodeName,
-            Clock clock, ZLinkMessageFlowTracer flow) {
+            ZLinkConnectTokenVerificationOptions options,
+            String nodeName,
+            Clock clock,
+            ZLinkMessageFlowTracer flow) {
         this.key = options.key();
         this.previousKey = options.previousKey();
         this.protocolId = options.protocolId().orElseThrow();
@@ -66,7 +69,9 @@ final class ZLinkStreamConnectTokenVerification {
     }
 
     private Result reserve(
-            Authentication authentication, String hash, ZLinkUdpConnectTokenOpener.Opened opened,
+            Authentication authentication,
+            String hash,
+            ZLinkUdpConnectTokenOpener.Opened opened,
             long clientId) {
         Instant now = clock.instant();
         while (!byExpiry.isEmpty() && !byExpiry.first().expiresAt().isAfter(now)) {
@@ -79,8 +84,10 @@ final class ZLinkStreamConnectTokenVerification {
         Instant expiresAt = opened.expiresAt();
         Duration lifetime = Duration.between(issuedAt, expiresAt);
         long allowance = Math.max(1, Math.min(5, lifetime.toSeconds()));
-        if (lifetime.isNegative() || lifetime.compareTo(Duration.ofSeconds(61)) > 0
-                || !expiresAt.isAfter(now) || issuedAt.isBefore(startedAt.minusSeconds(allowance))
+        if (lifetime.isNegative()
+                || lifetime.compareTo(Duration.ofSeconds(61)) > 0
+                || !expiresAt.isAfter(now)
+                || issuedAt.isBefore(startedAt.minusSeconds(allowance))
                 || issuedAt.isAfter(now.plusSeconds(allowance))) {
             return Result.INVALID_OR_EXPIRED;
         }
@@ -99,10 +106,17 @@ final class ZLinkStreamConnectTokenVerification {
         ZLinkRuntimeMetrics.increment(
                 ZLinkRuntimeMetrics.Metric.STREAM_CONNECT_TOKEN_VALIDATIONS.metricName(),
                 result.tags);
-        ZLinkTelemetryOwner.log(flow.telemetryHost(), LOGGER,
+        ZLinkTelemetryOwner.log(
+                flow.telemetryHost(),
+                LOGGER,
                 result == Result.ACCEPTED ? Level.INFO : Level.WARNING,
-                () -> "STREAM connect token validation result " + result.label
-                        + " for node " + nodeName + ".", null);
+                () ->
+                        "STREAM connect token validation result "
+                                + result.label
+                                + " for node "
+                                + nodeName
+                                + ".",
+                null);
     }
 
     private static String digest(byte[] token, int offset, int length) {
@@ -151,7 +165,8 @@ final class ZLinkStreamConnectTokenVerification {
             if (token != null && token.length == ZLinkUdpConnectTokenOpener.TOKEN_BYTES) {
                 byte[] snapshot = token.clone();
                 try {
-                    opened = ZLinkUdpConnectTokenOpener.open(protocolId, snapshot, key, previousKey);
+                    opened =
+                            ZLinkUdpConnectTokenOpener.open(protocolId, snapshot, key, previousKey);
                     if (opened != null) hash = digest(snapshot, SEALED_OFFSET, SEALED_LENGTH);
                 } finally {
                     java.util.Arrays.fill(snapshot, (byte) 0);
@@ -178,16 +193,20 @@ final class ZLinkStreamConnectTokenVerification {
                 current = active;
                 if (closed.getAsBoolean()
                         || (!consumed && (current == null || current.reservation == null))) {
-                    return CompletableFuture.failedFuture(new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.INVALID_OPERATION, "Authentication failed."));
+                    return CompletableFuture.failedFuture(
+                            new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                                    "Authentication failed."));
                 }
             }
-            return bind.get().thenApply(actor -> {
-                synchronized (ZLinkStreamConnectTokenVerification.this) {
-                    if (current != null && active == current) current.bound = true;
-                }
-                return actor;
-            });
+            return bind.get()
+                    .thenApply(
+                            actor -> {
+                                synchronized (ZLinkStreamConnectTokenVerification.this) {
+                                    if (current != null && active == current) current.bound = true;
+                                }
+                                return actor;
+                            });
         }
 
         void reject(ZLinkStreamHeader header) {
