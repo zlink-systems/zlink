@@ -10,6 +10,9 @@ Network sync is the contract of a plugin that aligns the screens of multiple cli
 | [02. Time synchronization](02-time-synchronization.en.md) | RTT measurement, sample rules, delay and jitter estimation |
 | [03. Timeline anchor](03-timeline-anchor.en.md) | Anchor fields, epoch, server tick estimation |
 | [04. Tick loop](04-tick-loop.en.md) | Tick numbers, wake-up, execution budget, Spot registration |
+| [05. Input and snapshot](05-input-and-snapshot.en.md) | Input acceptance order, deciding tick inputs, snapshot |
+| [06. Prediction and rollback](06-prediction-and-rollback.en.md) | Input target tick, tick rate adjustment, interpolation, prediction and rewind |
+| [07. Lag compensation](07-lag-compensation.en.md) | Display-time validation, failure policy, past state record |
 
 ## Transport used
 

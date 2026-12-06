@@ -27,7 +27,7 @@ title: "시간 동기화"
 
 - Spot은 ping의 `match_id`가 자기 매치와 같고 보낸 Actor의 수신자가 등록돼 있을 때만 pong을 보낸다.
 - 보낼 스냅샷이 대기 중이거나 같은 수신자에게 보낸 이전 패킷의 전송 승인이 끝나지 않았으면 pong을 보내지 않는다. 이때 client의 다음 probe가 표본을 대신한다.
-- 입력을 받으면 서버는 다음 스냅샷의 `input_feedback`에 `arrival_margin_us`(그 입력 틱의 논리 시작 시각에서 도착 시각을 뺀 값)와 `disposition`을 담는다. 입력이 도착했을 때 그 틱의 논리 시작 시각이 지났거나 같으면(`arrival_margin_us`가 0 이하) `Late`로 알린다. `disposition`의 값과 판정은 입력과 스냅샷이 소유한다.
+- 입력을 받으면 서버는 다음 스냅샷의 `input_feedback`에 `arrival_margin_us`(그 입력 틱의 논리 시작 시각에서 도착 시각을 뺀 값)와 `disposition`을 담는다. 입력이 도착했을 때 그 틱의 논리 시작 시각이 지났거나 같으면(`arrival_margin_us`가 0 이하) `Late`로 알린다. `disposition`의 값과 판정은 [입력과 스냅샷](05-input-and-snapshot.ko.md)이 소유한다.
 
 ## 4. RTT 표본
 

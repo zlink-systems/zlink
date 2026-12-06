@@ -2,7 +2,7 @@
 title: "Tick loop"
 ---
 
-[Network sync table of contents](README.en.md) · [Previous: 03. Timeline anchor](03-timeline-anchor.en.md)
+[Network sync table of contents](README.en.md) · [Previous: 03. Timeline anchor](03-timeline-anchor.en.md) · [Next: 05. Input and snapshot](05-input-and-snapshot.en.md)
 
 # Tick loop
 
@@ -40,8 +40,8 @@ Each builder option can be set only once. A setting that fails value validation 
 ## 4. Simulation calls
 
 - The simulation's one-tick execution (`Step`) is a synchronous call. It does not wait inside the call.
-- When it executes a tick, the server decides each player's input and passes it in. The input is one of the input received for that tick, the previous input held over, and the missing-input substitute value. Input and snapshot owns the rules for deciding it.
-- If the game has registered a lag compensation record (RewindHistory), the server records that tick immediately after executing one tick (Lag compensation).
+- When it executes a tick, the server decides each player's input and passes it in. The input is one of the input received for that tick, the previous input held over, and the missing-input substitute value. [Input and snapshot](05-input-and-snapshot.en.md) owns the rules for deciding it.
+- If the game has registered a lag compensation record (RewindHistory), the server records that tick immediately after executing one tick ([Lag compensation](07-lag-compensation.en.md)).
 
 ## 5. Spot registration
 

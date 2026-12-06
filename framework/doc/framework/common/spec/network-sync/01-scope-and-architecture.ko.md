@@ -15,9 +15,9 @@ title: "범위와 구성"
 - 매치 Spot과 client 사이의 시간 측정과 지연 추정([시간 동기화](02-time-synchronization.ko.md))
 - 서버 틱과 client 시각의 대응([타임라인 앵커](03-timeline-anchor.ko.md))
 - 서버의 틱 실행 규칙([틱 루프](04-tick-loop.ko.md))
-- 입력과 스냅샷의 wire와 처리(입력과 스냅샷)
-- client의 예측과 되감기(예측과 롤백)
-- 서버의 지연 보상(지연 보상)
+- 입력과 스냅샷의 wire와 처리([입력과 스냅샷](05-input-and-snapshot.ko.md))
+- client의 예측과 되감기([예측과 롤백](06-prediction-and-rollback.ko.md))
+- 서버의 지연 보상([지연 보상](07-lag-compensation.ko.md))
 - 끊겼다 다시 붙을 때의 동작(재접속)
 - 서버가 틱을 따라가지 못할 때와 늦게 온 행동의 기본 동작(과부하와 늦은 행동)
 
