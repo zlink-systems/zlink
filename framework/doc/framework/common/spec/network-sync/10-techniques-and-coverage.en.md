@@ -10,6 +10,8 @@ title: "Techniques and coverage"
 
 ## 1. Verdict summary
 
+Product-scope features (per-engine clients, matchmaking, and so on) are not covered by this document.
+
 There are four verdicts. Adopted means this package defined and implemented it. Excluded means this package decided not to do it. Required means this package is to provide it but has not implemented it yet. Deferred means it is to be started when the need is confirmed and is not implemented now. A technique with no verdict is written as "Not decided".
 
 | Technique | Verdict | Current status | Details |
@@ -26,6 +28,8 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 | Server physics integration | Deferred | None | [§5.3](#53-server-physics-integration) |
 | UDP unreliable transport | Deferred | None | [§5.4](#54-udp-unreliable-transport) |
 | Area of interest | Required | None | [§5.5](#55-area-of-interest) |
+| Desync checksum | Required | None | [§5.6](#56-desync-checksum) |
+| Network condition simulator | Required | None | [§5.7](#57-network-condition-simulator) |
 | Common types and quantization | Not decided | Partial (quantization only in `fraction_q16`) | [§6](#6-techniques-with-no-verdict) |
 
 "Implemented and tested" in the current status means that an implementation exists in the server plugin or the Unity connector and a test exists in the same repository.
@@ -125,6 +129,19 @@ The required and deferred techniques are all not implemented now. The start cond
 - Verdict: Required.
 - Current status: No implementation. The server sends the same single full state to all receivers without a filter. Sending a different state to each receiver requires changing this structure.
 - Start condition (proposal): The same as [delta snapshot](#51-delta-snapshot). Whether it belongs to the lower layer or the upper layer is not decided ([§7](#7-undecided)).
+
+### 5.6 Desync checksum
+
+- Definition: A method that compares checksums computed by the server and the client from the state of the same tick to detect that the two states have diverged.
+- Verdict: Required. Basis issue: #6612.
+- Current status: No implementation. The wire has no checksum field. A prediction mismatch is found only by comparing the whole snapshot.
+
+### 5.7 Network condition simulator
+
+- Definition: A tool that deliberately injects delay, jitter, loss, and reordering so that bad network conditions can be reproduced in tests and development.
+- Verdict: Required. Basis issue: #6613.
+- Current status: No implementation. Tests build virtual delay on their own inside the test code.
+
 
 ## 6. Techniques with no verdict
 
