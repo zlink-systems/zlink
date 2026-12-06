@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
@@ -343,6 +344,145 @@ public sealed class CanonicalActorAcceptedJournalTests
         Assert.Equal("{}"u8.ToArray(), decoded.Frame.Body);
         Assert.Equal(0, decoded.Frame.RouteContext.MessageFollowHopCount);
         Assert.Equal(3L, decoded.Frame.ArrivalIndex);
+    }
+
+    [Theory]
+    [InlineData(16, false)] // Binding generation.
+    [InlineData(8, false)] // Session sequence.
+    [InlineData(16, true)] // Binding generation followed by a truncated session sequence.
+    public void Frozen_readers_reject_a_malformed_bound_session_source(
+        int bytesBeforeSourceEnd,
+        bool truncateSequence
+    )
+    {
+        var source = SourceFence("session-owner", 41);
+        var target = new ZLinkBackendActorRef(RoutingId.From("target-node"), "actor-1", 17);
+        var frame = Frame(source);
+        frame = frame with
+        {
+            BoundSessionSource = new(target.ActorId, 16, RoutingId.From([0xff]), "token", 43, 47),
+            RouteContext = frame.RouteContext with { IsBoundSessionRoute = true },
+        };
+        var encoded = ZLinkCanonicalActorAcceptedJournal.Encode(new(frame, source), target);
+        var sourceEnd = 4 + BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(2));
+        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        Assert.Equal(
+            frame.BoundSessionSource,
+            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1).Frame.BoundSessionSource
+        );
+        Assert.NotNull(
+            ZLinkRelocationEnvelopeCodec
+                .DecodeCanonicalSavedWork(
+                    1,
+                    encoded,
+                    new(1, "ActorType", target.ActorId, target.Generation, 4)
+                )
+                .CanonicalRequest
+        );
+
+        encoded.AsSpan(sourceEnd - bytesBeforeSourceEnd, sizeof(ulong)).Clear();
+        if (truncateSequence)
+        {
+            encoded = encoded[..(sourceEnd - 1)];
+            BinaryPrimitives.WriteUInt16BigEndian(encoded.AsSpan(2), (ushort)(sourceEnd - 5));
+        }
+
+        Assert.False(
+            ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(
+                encoded,
+                out var truncated
+            )
+        );
+        Assert.False(truncated);
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
+                1,
+                encoded,
+                new(1, "ActorType", target.ActorId, target.Generation, 4)
+            )
+        );
+    }
+
+    [Fact]
+    public void Frozen_readers_reject_trailing_bytes_inside_the_source_block()
+    {
+        var encoded = ReadSavedWorkFixture("actor-saved-work-cpp.hex");
+        var sourceLength = BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(2));
+        BinaryPrimitives.WriteUInt16BigEndian(encoded.AsSpan(2), (ushort)(sourceLength + 1));
+
+        Assert.False(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
+                1,
+                encoded,
+                new(1, "ActorType", "target-actor", 4, 6)
+            )
+        );
+    }
+
+    [Theory]
+    [InlineData(0)] // Operation identity.
+    [InlineData(22)] // Reply route.
+    [InlineData(38)] // Target Actor generation.
+    public void Frozen_projection_preserves_fields_that_validation_and_replay_reject(int offset)
+    {
+        var source = SourceFence("source-owner", 41);
+        var target = new ZLinkBackendActorRef(RoutingId.From("target-node"), "actor-1", 17);
+        var encoded = ZLinkCanonicalActorAcceptedJournal.Encode(new(Frame(source), source), target);
+        var operationStart = 5 + BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(2));
+        encoded
+            .AsSpan(operationStart + offset, offset == 0 ? 2 * sizeof(ulong) : sizeof(ulong))
+            .Clear();
+
+        Assert.False(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
+        );
+        var projection = ZLinkRelocationEnvelopeCodec
+            .DecodeCanonicalSavedWork(
+                1,
+                encoded,
+                new(1, "ActorType", target.ActorId, target.Generation, 4)
+            )
+            .CanonicalRequest!;
+        Assert.Equal(offset == 0 ? 0UL : 2UL, projection.OperationLow);
+        Assert.Equal(offset == 22 ? 0UL : 7UL, projection.ReplyRouteId);
+        Assert.Equal(offset == 38 ? 0UL : target.Generation, projection.TargetSpotGeneration);
+    }
+
+    [Fact]
+    public void Frozen_replay_applies_mesh_metadata_rules_to_decoded_metadata()
+    {
+        var fixture = ReadSavedWorkFixture("actor-saved-work-cpp.hex");
+        var metadataStart = 4 + BinaryPrimitives.ReadUInt16BigEndian(fixture.AsSpan(2));
+        byte[] encoded =
+        [
+            .. fixture.AsSpan(0, metadataStart),
+            1,
+            1,
+            1,
+            1,
+            (byte)'k',
+            0,
+            1,
+            0,
+            .. fixture.AsSpan(metadataStart + 1),
+        ];
+
+        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        var projected = ZLinkRelocationEnvelopeCodec
+            .DecodeCanonicalSavedWork(1, encoded, new(1, "ActorType", "target-actor", 4, 6))
+            .CanonicalRequest!;
+        Assert.Equal("\0", projected.Metadata.Find("k"));
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
+        );
     }
 
     private static byte[] ReadSavedWorkFixture(string fileName)
