@@ -80,7 +80,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
                                                                  "Actor entry Spot join failed");
     auto reply = co_await joined->task ();
     const auto delivered =
-      co_await deliver_actor_join (actor, source, operation.id.high, operation.id.low, reply);
+      co_await deliver_actor_join (actor, operation.id.high, operation.id.low, reply);
     if (!delivered)
         co_return detail::propagate_failure<actor_join_reply_t> (
           delivered, "Entry Actor Join completion callback failed");
@@ -203,8 +203,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
           reserved ? *reserved : spot_runtime.next_actor_transfer_id ());
         const auto failure = detail::result_access_t::failure<actor_join_reply_t> (
           spot_context_state_t::target_not_found ("target Spot location was not found"));
-        const auto delivered = co_await deliver_actor_join (
-          actor, completion_source_spot, operation.first, operation.second, failure);
+        const auto delivered =
+          co_await deliver_actor_join (actor, operation.first, operation.second, failure);
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "Actor Join resolution failure callback failed");
@@ -244,8 +244,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
         auto joined =
           actor_join_reply_from_completion (completed.record, completed.parts, actor, _state);
         runtime::invalidate_stale_spot_route (*resolver, target_spot, joined.error ());
-        const auto delivered = co_await deliver_actor_join (
-          actor, completion_source_spot, operation.id.high, operation.id.low, joined);
+        const auto delivered =
+          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, joined);
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "local Actor Join completion callback failed");
@@ -289,7 +289,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
 
 task_t<result_t<void>>
 mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
-                                         std::optional<spot_id_t> source_spot,
                                          std::uint64_t operation_high,
                                          std::uint64_t operation_low,
                                          const result_t<actor_join_reply_t> &r)
@@ -297,20 +296,17 @@ mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
     spot_node_runtime_t spot (_state->spot_state);
     if (!r)
         co_return co_await spot.deliver_actor_join_completion (
-          actor,
-          actor_join_failed_t{operation_high, operation_low,
-                              r.error () ? r.error ()->kind ()
-                                         : framework_error_kind_t::internal_failure},
-          source_spot);
+          actor, actor_join_failed_t{operation_high, operation_low,
+                                     r.error () ? r.error ()->kind ()
+                                                : framework_error_kind_t::internal_failure});
     const auto reply =
       r.value ().reply.is_empty ()
         ? std::optional<message_t>{}
         : std::make_optional (message_t::from_raw (r.value ().reply, _serializers));
     if (r.value ().result_code == 0)
         co_return co_await spot.deliver_actor_join_completion (
-          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor, reply},
-          source_spot);
+          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor, reply});
     co_return co_await spot.deliver_actor_join_completion (
-      actor, actor_join_rejected_t{operation_high, operation_low, reply}, source_spot);
+      actor, actor_join_rejected_t{operation_high, operation_low, reply});
 }
 } // namespace zlink::framework::detail
