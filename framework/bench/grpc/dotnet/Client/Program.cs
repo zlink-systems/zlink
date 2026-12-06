@@ -191,14 +191,18 @@ internal static class BenchTransport
                 frameworkTarget: Environment.GetEnvironmentVariable("ZLINK_DOTNET_RAW_TARGET")
                     == "framework"
             ),
-#if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
+#if ZLINK_DOTNET_LADDER_L0
+            "zlink-framework-dotnet" => new RawBenchTransport(options, frameworkTarget: true),
+#elif ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
                 when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
                     && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7" =>
                 new RawBenchTransport(options, frameworkTarget: true),
 #endif
             "zlink-dotnet-json" => new RawBenchTransport(options),
+#if !ZLINK_DOTNET_LADDER_L0
             "zlink-framework-dotnet" => await FrameworkBenchTransport.CreateAsync(options),
+#endif
             "zlink-framework-dotnet-json" => await FrameworkBenchTransport.CreateAsync(options),
             _ => throw new InvalidOperationException(
                 $"Unknown implementation {options.Implementation}."
