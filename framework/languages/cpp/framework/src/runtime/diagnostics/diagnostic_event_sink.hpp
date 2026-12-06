@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <optional>
 #include <regex>
@@ -17,6 +18,8 @@
 namespace zlink::framework::detail
 {
 
+struct logging_configuration_t;
+
 class diagnostic_event_sink_t
 {
   public:
@@ -27,6 +30,25 @@ class diagnostic_event_sink_t
         std::string type;
         std::string message;
     };
+
+    static std::exception_ptr innermost_exception (std::exception_ptr exception) noexcept
+    {
+        while (exception) {
+            try {
+                std::rethrow_exception (exception);
+            }
+            catch (const std::nested_exception &error) {
+                if (auto nested = error.nested_ptr ()) {
+                    exception = std::move (nested);
+                    continue;
+                }
+            }
+            catch (...) {
+            }
+            break;
+        }
+        return exception;
+    }
 
     static exception_summary_t exception_summary (const std::exception_ptr &exception)
     {
@@ -70,25 +92,26 @@ class diagnostic_event_sink_t
         fields.push_back (log_field_t{key, std::move (value)});
     }
 
-    static bool log_if_configured (const std::optional<logger_t<>> &logger,
+    static void bind_log_registration (logger_t<> &logger, std::uint64_t registration);
+
+    static void log_host_termination (const logger_t<> &logger,
+                                      std::string message,
+                                      std::vector<log_field_t> fields);
+
+    static void write_log_record (logging_configuration_t &configuration,
+                                  const log_record_t &record,
+                                  void (*failure) () noexcept);
+
+    static void write_event_log (const logger_t<> &logger,
+                                 log_level_t level,
+                                 std::string message,
+                                 std::vector<log_field_t> fields,
+                                 void (*failure) () noexcept);
+
+    static void log_if_configured (const std::optional<logger_t<>> &logger,
                                    log_level_t level,
                                    std::string_view message,
-                                   std::vector<log_field_t> fields,
-                                   void (*failure) () noexcept = nullptr) noexcept
-    {
-        if (!logger)
-            return true;
-        try {
-            emit_log (logger->_state, static_cast<int> (level), logger->_category,
-                      std::string (message), std::move (fields), failure);
-            return true;
-        }
-        catch (...) {
-            if (failure)
-                failure ();
-            return false;
-        }
-    }
+                                   std::vector<log_field_t> fields) noexcept;
 };
 
 } // namespace zlink::framework::detail

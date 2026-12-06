@@ -131,11 +131,12 @@ final class PerfPubSub {
                 }
             }, "single-pubsub-recv");
             recvThread.start();
-            Message active = PerfUtil.payloadTemplate(config.size());
+            byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
+            Message active = null;
             long sequence = PerfUtil.nextSequence();
             try {
                 while (System.nanoTime() < activeEnd) {
-                    active = PerfUtil.resetAndWritePayload(active, config.size(),
+                    active = PerfUtil.resetAndWritePayload(active, payloadBuffer, config.size(),
                         (byte) PerfUtil.PHASE_ACTIVE, sequence, System.nanoTime());
                     if (!tryPublishBlocking(pub, active)) {
                         PerfUtil.pauseOneWaySendRetry("pubsub");
@@ -144,7 +145,9 @@ final class PerfPubSub {
                     }
                 }
             } finally {
-                active.close();
+                if (active != null) {
+                    active.close();
+                }
             }
             // PERF_SINGLE_TEST_POLICY § 1.4: signal phase end with stop token
             // published on the same topic so the subscriber's filter delivers it.

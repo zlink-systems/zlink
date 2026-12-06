@@ -16,7 +16,10 @@ from pathlib import Path
 DEFAULT_READY_TIMEOUT_MS = 1000
 HEADER_MAGIC = 0x5A4C4E4B
 HEADER_FORMAT = "<IIBIQq"
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+_HEADER_STRUCT = struct.Struct(HEADER_FORMAT)
+_HEADER_PACK_INTO = _HEADER_STRUCT.pack_into
+_HEADER_UNPACK_FROM = _HEADER_STRUCT.unpack_from
+HEADER_SIZE = _HEADER_STRUCT.size
 HEADER_MAGIC_BYTES = struct.pack("<I", HEADER_MAGIC)
 _zlink = None
 _seq = 0
@@ -37,6 +40,28 @@ def env_int(name, default):
     return _env_int(name, default)
 
 
+def resolve_auto_hwm_profile(zlink_mod, value):
+    profiles = {
+        "compact": zlink_mod.AutoHwmProfile.COMPACT,
+        "low_latency": zlink_mod.AutoHwmProfile.LOW_LATENCY,
+        "balanced": zlink_mod.AutoHwmProfile.BALANCED,
+        "throughput": zlink_mod.AutoHwmProfile.THROUGHPUT,
+    }
+    try:
+        return profiles[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"unsupported auto-HWM profile: {value}") from None
+
+
+def resolve_multi_latency_duration(duration, *, cli_value=None):
+    latency = cli_value
+    if latency is None:
+        latency = os.environ.get("PERF_MULTI_LATENCY_DURATION_SECONDS") or duration
+    if not latency.isascii() or not latency.isdecimal() or not latency.lstrip("0"):
+        raise ValueError("--latency-duration must be a positive integer")
+    return latency
+
+
 def benchmark_run_id():
     run_id = _env_int("PERF_RUN_ID", 1)
     if run_id <= 0:
@@ -52,11 +77,10 @@ def _next_seq():
 
 
 def decode_header(data):
-    if len(data) < HEADER_SIZE:
+    fields = _decode_header_fields(data)
+    if fields is None:
         return None
-    magic, run_id, phase, msg_size, seq, sent_ts_ns = struct.unpack_from(
-        HEADER_FORMAT, data, 0
-    )
+    magic, run_id, phase, msg_size, seq, sent_ts_ns = fields
     return {
         "magic": magic,
         "run_id": run_id,
@@ -65,6 +89,12 @@ def decode_header(data):
         "seq": seq,
         "sent_ts_ns": sent_ts_ns,
     }
+
+
+def _decode_header_fields(data):
+    if len(data) < HEADER_SIZE:
+        return None
+    return _HEADER_UNPACK_FROM(data, 0)
 
 
 def latency_ns_from_message(data):
@@ -124,9 +154,7 @@ def active_message_latency_ns(
         expected_wire_size is not None and len(data) != expected_wire_size
     ) or len(data) < HEADER_SIZE:
         return False, None
-    magic, header_run_id, phase, msg_size, _seq, sent_ts_ns = struct.unpack_from(
-        HEADER_FORMAT, data, 0
-    )
+    magic, header_run_id, phase, msg_size, _seq, sent_ts_ns = _HEADER_UNPACK_FROM(data, 0)
     if magic != HEADER_MAGIC or phase != 1:
         return False, None
     if expected_msg_size is not None and msg_size != expected_msg_size:
@@ -148,21 +176,43 @@ def payload_phase(data):
     return header["phase"]
 
 
-def stamp_payload(payload, phase=0, *, run_id=None, seq=None):
+def stamp_payload(payload, phase=0, *, run_id=None, seq=None, msg_size=None, sent_ts_ns=None):
     header_run_id = benchmark_run_id() if run_id is None else (run_id & 0xFFFFFFFF)
     header_seq = _next_seq() if seq is None else seq
-    struct.pack_into(
-        HEADER_FORMAT,
+    return _write_header(
+        payload,
+        int(phase),
+        header_run_id,
+        int(header_seq),
+        len(payload) if msg_size is None else msg_size,
+        time.monotonic_ns() if sent_ts_ns is None else sent_ts_ns,
+    )
+
+
+def _write_header(payload, phase, run_id, seq, msg_size, sent_ts_ns):
+    _HEADER_PACK_INTO(
         payload,
         0,
         HEADER_MAGIC,
-        header_run_id,
-        int(phase),
-        len(payload),
-        int(header_seq),
-        int(time.monotonic_ns()),
+        run_id,
+        phase,
+        msg_size,
+        seq,
+        sent_ts_ns,
     )
     return payload
+
+
+def stamp_single_payload(payload, run_id, seq):
+    """Stamp a single-runner active message without wrapper defaults/kwargs."""
+    return _write_header(
+        payload,
+        1,
+        run_id,
+        seq,
+        len(payload),
+        time.monotonic_ns(),
+    )
 
 
 def new_payload(size):
@@ -275,7 +325,8 @@ def result_metrics(
 def print_result_lines(pattern, transport, msg_size, metrics):
     for name in ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99"):
         precision = 6 if name.startswith("latency") else 3
-        value = f"{metrics[name]:.{precision}f}"
+        metric = metrics[name]
+        value = metric if isinstance(metric, str) else f"{metric:.{precision}f}"
         print(f"RESULT,current,{pattern},{transport},{msg_size},{name},{value}", flush=True)
 
 
@@ -408,7 +459,7 @@ def safe_poll(poller, events, timeout_ms):
     try:
         return poller.wait(events, timeout_ms)
     except zlink_mod.ZlinkError as exc:
-        if exc.native_errno == 11:
+        if exc.internal_errno == 11:
             return 0
         raise
 
@@ -440,10 +491,13 @@ def platform_name():
     return sys.platform
 
 
-def _retain_latest_report_files(report_dir, max_files):
+def _retain_latest_report_files(report_dir, max_files, report_prefix):
     if max_files <= 0 or not report_dir.exists():
         return
-    files = sorted(path for path in report_dir.iterdir() if path.is_file())
+    files = sorted(
+        path for path in report_dir.iterdir()
+        if path.is_file() and path.name.startswith(report_prefix)
+    )
     while len(files) > max_files:
         oldest = files.pop(0)
         try:
@@ -465,7 +519,7 @@ def build_report_path(*, lang, suite, results_dir=None, tag=None):
         if suite == "multi"
         else 100
     )
-    _retain_latest_report_files(report_dir, max_files)
+    _retain_latest_report_files(report_dir, max_files, f"perf_{lang}_")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = f"_{tag}" if tag else ""
     return report_dir / f"perf_{lang}_{suite}_{platform_name()}_{timestamp}{suffix}.txt"

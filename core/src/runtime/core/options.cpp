@@ -28,6 +28,7 @@ int zlink::do_getsockopt (void *const optval_,
                           const size_t value_len_)
 {
     if (*optvallen_ < value_len_) {
+        *optvallen_ = value_len_;
         return sockopt_invalid ();
     }
     memcpy (optval_, value_, value_len_);

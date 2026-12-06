@@ -4,8 +4,7 @@ import type { ActorRef, RoutingId, ZLinkActor, ZLinkActorJoinOperationId } from 
 import type { ZLinkRemoteBoundSessionTarget } from '../actors/actor-runtime-state';
 import type { ZLinkDeferredJoinCompletion } from '../actors/deferred-join-completion';
 import type { ZLinkActorRequestTerminal } from './spot-actor-packet-dispatch';
-
-const ADMISSION_RETENTION_MS = 30_000;
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 
 /**
  * One production-ingress arrival parked at the target between admission
@@ -22,6 +21,8 @@ export interface ZLinkParkedActorArrival {
   readonly remoteBoundSessionTarget?: ZLinkRemoteBoundSessionTarget;
   readonly fallbackActorRef?: ActorRef;
   readonly requestTerminal?: ZLinkActorRequestTerminal;
+  readonly messageFollowOrigin?: import('../foundation/service-runtime-contracts').ZLinkMessageFollowOrigin;
+  readonly preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation;
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
 }
@@ -111,18 +112,21 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
   //  the older attempt — newest attempt wins.
   private readonly byObject = new Map<string, string>();
 
+  constructor(private readonly defaultRequestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {}
+
   get(transferId: string): ZLinkFormalRemoteActorAdmissionEntry | undefined {
     return this.admissions.get(transferId);
   }
 
   /** PREPARE transfers prepared resources to the target attempt until its terminal. */
-  beginRestore(transferId: string): void {
+  beginRestore(transferId: string): ZLinkFormalRemoteActorAdmissionRecord | undefined {
     const entry = this.admissions.get(transferId);
     if (entry === undefined || (entry.state !== 'admitted' && entry.state !== 'restoring')) {
-      throw new Error(`Remote actor admission '${transferId}' is not ready to restore.`);
+      return undefined;
     }
     clearTimeout(entry.timer);
     entry.state = 'restoring';
+    return entry;
   }
 
   /** Retains successful commit replay; unsuccessful attempts release their resources now. */
@@ -130,18 +134,29 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const entry = this.admissions.get(transferId);
     if (entry === undefined) return;
     if (entry.state === 'committed') {
-      clearTimeout(entry.timer);
-      entry.timer = this.scheduleExpiry(transferId);
+      this.restartExpiry(entry, transferId);
     } else {
       this.abort(transferId);
       this.delete(transferId);
     }
   }
 
+  /** The shutdown seal releases Accepted admissions still awaiting PREPARE. */
+  discardUnclaimedAccepted(): void {
+    for (const [transferId, entry] of this.admissions) {
+      if (entry.state === 'admitted') this.delete(transferId);
+    }
+  }
+
   private scheduleExpiry(transferId: string): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => this.delete(transferId), ADMISSION_RETENTION_MS);
+    const timer = setTimeout(() => this.delete(transferId), this.defaultRequestTimeoutMs);
     timer.unref();
     return timer;
+  }
+
+  private restartExpiry(entry: ZLinkFormalRemoteActorAdmissionEntry, transferId: string): void {
+    clearTimeout(entry.timer);
+    entry.timer = this.scheduleExpiry(transferId);
   }
 
   begin(input: ZLinkFormalRemoteActorAdmission): {
@@ -219,6 +234,8 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const resultTask = new Promise<ZLinkFormalRemoteActorAdmissionResult>((resolve) => {
       resolveResult = resolve;
     });
+    //  A pending admission is bounded from creation; the terminal restarts the
+    //  same lifetime, so retention of an Accepted preparation starts there.
     const timer = this.scheduleExpiry(input.transferId);
     const entry = {
       admission: input,
@@ -311,6 +328,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     const entry = this.admissions.get(transferId);
     if (entry === undefined || entry.state === 'aborted' || entry.state === 'committed') return;
     entry.state = outcome.accepted ? 'admitted' : 'rejected';
+    this.restartExpiry(entry, transferId);
     entry.result = {
       accepted: outcome.accepted,
       actorRef: { ...outcome.actorRef },
@@ -337,6 +355,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     entry.state = 'failed';
     entry.result = { error };
     entry.resolveResult(entry.result);
+    this.restartExpiry(entry, transferId);
     this.failParked(entry, error);
   }
 
@@ -374,6 +393,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
       };
       entry.resolveResult(entry.result);
     }
+    this.restartExpiry(entry, transferId);
     //  Spec 15 §4.2: Rejected admission or an explicit target abort
     //  removes the relocation temporary queue and fails whatever it was
     //  still holding, exactly once.

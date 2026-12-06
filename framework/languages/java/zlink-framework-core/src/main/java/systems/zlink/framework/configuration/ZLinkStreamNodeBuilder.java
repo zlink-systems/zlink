@@ -19,6 +19,24 @@ public interface ZLinkStreamNodeBuilder {
 
     ZLinkStreamNodeBuilder idleTimeout(Duration timeout);
 
+    ZLinkStreamNodeBuilder authenticationPacketName(String packetName);
+
+    ZLinkStreamNodeBuilder maxConcurrentAuthentications(int limit);
+
+    ZLinkStreamNodeBuilder authenticationRetryDelay(Duration delay);
+
+    ZLinkStreamNodeBuilder connectTokenVerification(ZLinkConnectTokenVerificationOptions options);
+
+    ZLinkStreamNodeBuilder admissionQueueEnabled(boolean enabled);
+
+    ZLinkStreamNodeBuilder admissionQueueKey(String key);
+
+    ZLinkStreamNodeBuilder admissionQueuePreviousKey(String key);
+
+    ZLinkStreamNodeBuilder admissionQueueMeshName(String meshName);
+
+    ZLinkStreamNodeBuilder admissionGlobalLimit(int limit);
+
     ZLinkStreamSocketConfig configureSocket();
 
     ZLinkStreamNodeBuilder setTlsServer(String certificatePath, String keyPath);

@@ -1,3 +1,7 @@
+import type {
+  ServiceActorRouteFence,
+  ServiceSpotRouteFence
+} from '../../foundation/service-stateful-wire-codec';
 import type { PendingOperation } from '../../foundation/operation-registry';
 import type { RequestRuntime } from '../../foundation/request-runtime';
 import type {
@@ -74,6 +78,13 @@ export type ZLinkBackendRequestSourceAcceptance = (
   | Promise<import('../../locations/request-source-resolver').ZLinkRequestSourceFence | undefined>;
 
 export interface ZLinkBackendMeshNode {
+  /**
+   * True when this node's channel send/request encoders accept the channel
+   * envelope already packed into one service multipart frame
+   * (`encodeChannelMultipartApplicationPayload`). Other nodes receive the
+   * header and payload as separate parts.
+   */
+  readonly acceptsPackedChannelFrames?: true;
   setRequestRuntime?(requests: RequestRuntime): void;
   acceptRelocatedActorTerminal?(
     operation: { readonly high: bigint; readonly low: bigint },
@@ -182,6 +193,7 @@ export interface ZLinkBackendMeshNode {
     request: Omit<ServiceUserSpotCloseRecord, 'kind' | 'correlation' | 'operation'>,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult>;
+  sendActorDestroy(fence: ServiceActorRouteFence): Promise<void>;
   requestActorCreate(
     targetNodeRid: string,
     request: Omit<ServiceActorCreateRecord, 'kind' | 'correlation'>,
@@ -204,6 +216,7 @@ export interface ZLinkBackendMeshNode {
     }[]
   ): void;
   onPeerDisconnected?(handler: (endpoint: string) => void): void;
+  forgetPeer?(nodeRoutingId: string, lifecycleGeneration: bigint): void;
   expectPeer?(peer: {
     readonly nodeRoutingId: string;
     readonly endpoint: string;
@@ -336,11 +349,29 @@ export interface ZLinkBackendMeshNode {
     membershipEpoch: bigint
   ): ZLinkBackendActorRef;
   discardRelocatedActor?(actor: ZLinkBackendActorRef): void;
+  setActorJoinIngressRouter?(
+    route: import('../../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
+  ): void;
+  setRelocationRequestAdmission?(
+    resolve: import('../../foundation/service-stateful-runtime').ServiceRelocationRequestAdmissionResolver
+  ): void;
+  setActorMessageFollowResolver?(
+    resolver: (
+      fence: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence
+    ) => boolean
+  ): void;
+  actorSessionBinding?(
+    actor: ZLinkBackendActorRef
+  ): import('../../foundation/service-stateful-registry').ServiceSessionBinding | undefined;
   restoreActorSessionBinding?(
     actor: ZLinkBackendActorRef,
     sessionNodeRid: unknown,
     sessionRid: unknown,
-    bindingGeneration: bigint
+    bindingGeneration: bigint,
+    sessionOwner?: Pick<
+      import('../../foundation/service-stateful-registry').ServiceSessionBinding,
+      'sessionOwnerNodeGeneration' | 'sessionOwnerId' | 'sessionOwnerLeaseGeneration'
+    >
   ): void;
   actorLookup(actorId: string): {
     readonly actor: ZLinkBackendActorRef;
@@ -359,11 +390,16 @@ export interface ZLinkBackendMeshNode {
   sealSpotMessageFollowIngress?(
     source: ServiceDirectSpotRouteFence
   ): ServiceSpotMessageFollowSeal | undefined;
+  freezeSpotRelocationIngress?(
+    seal: ServiceSpotMessageFollowSeal
+  ): Promise<
+    readonly import('../../foundation/service-stateful-wire-codec').ServiceWireFrozenRecord[]
+  >;
   abortSpotMessageFollowIngress?(seal: ServiceSpotMessageFollowSeal): boolean;
   /** A null target consumes the committed seal without installing a Follow route. */
   commitSpotMessageFollowIngress?(
     seal: ServiceSpotMessageFollowSeal,
-    target: ServiceDirectSpotRouteFence | null,
+    target: (ServiceDirectSpotRouteFence & { readonly ownerId?: string }) | null,
     durationMs: number
   ): Promise<boolean>;
   joinActorSpot(
@@ -392,7 +428,8 @@ export interface ZLinkBackendMeshNode {
     actor: ZLinkBackendActorRef,
     targetNodeRid: unknown,
     request: ServiceApplicationPayload,
-    timeoutMs?: number
+    timeoutMs?: number,
+    targetFence?: ServiceSpotRouteFence
   ): MeshOperationId;
   joinActorEntrySpotCanonical(
     actor: ZLinkBackendActorRef,
@@ -404,7 +441,8 @@ export interface ZLinkBackendMeshNode {
       readonly ownerLeaseGeneration: bigint;
     },
     local: { readonly phase: 'admission'; readonly transferId: string },
-    timeoutMs?: number
+    timeoutMs?: number,
+    targetFence?: ServiceSpotRouteFence
   ): MeshOperationId;
   sendToActor(
     actor: ZLinkBackendActorRef,
@@ -459,6 +497,7 @@ export interface ZLinkBackendMeshNode {
   leaveActor(
     actor: ZLinkBackendActorRef,
     expectedMembershipEpoch: bigint,
+    expectedAuthorityOwnerGeneration: bigint,
     timeoutMs?: number
   ): MeshOperationId;
   setReadyHandler(handler: (readyDomains: number) => number): void;
@@ -672,8 +711,8 @@ export interface ZLinkBackendSubscriberSocket extends ZLinkBackendConnectableSoc
 }
 
 export interface ZLinkBackendReadablePoller {
-  wait(timeoutMs: number): boolean;
-  waitForReadable(signal?: AbortSignal): Promise<boolean>;
+  wait(timeoutMs: number, refresh?: boolean): boolean;
+  waitForReadable(signal?: AbortSignal, wakeOnly?: boolean): Promise<boolean>;
   wake(): void;
   markDrained(): void;
   dispose(): void;
@@ -868,12 +907,14 @@ export interface ZLinkMeshBackendAdapter {
     options: {
       readonly meshName: string;
       readonly routingId?: RoutingId;
+      readonly entrySpotId?: string;
       readonly sendHighWaterMark?: number;
       readonly receiveHighWaterMark?: number;
       readonly receiveTimeoutMs?: number;
       readonly trustProfile?: string;
       readonly applicationJobQueue: import('../../application-jobs/contracts').ApplicationJobQueuePort;
       readonly applicationJobReceiveFlowFailureSink?: (error: unknown) => void;
+      readonly diagnosticLease?: import('../../diagnostics/message-flow-delivery').ZLinkTelemetryLease;
       readonly infrastructureTaskRunner?: import('../../spots/spot-actor-join-dispatch').ZLinkDetachedTaskRunner;
       readonly peerAdmissionSealed?: () => boolean;
     }

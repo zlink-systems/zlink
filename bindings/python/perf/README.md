@@ -76,9 +76,11 @@ runtimes that report `protocol not supported`, are reported as
 `UNSUPPORTED,current,...`; other failures remain `fail`.
 
 The multi runner exposes the same common CLI surface plus `--clients`.
-Python multi defaults server and client context I/O threads to `1` to avoid
-native callback threads contending on the GIL. Use `--io-threads 4` or
-`PERF_IO_THREADS=4` for an explicit C-baseline resource comparison.
+Python multi defaults server and client context I/O threads to `4`, the same
+C-baseline resource condition as every other binding. `--io-threads 1` (or
+`PERF_IO_THREADS=1`) runs the one-thread variant: on ws1 it was 2-8% faster at
+1KiB and below but 1.6-2.3x slower at 16KiB and above (ab98, 2026-12-03,
+`doc/perf/PERF_POLICY.md` multi defaults).
 
 Patterns:
 

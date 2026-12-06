@@ -27,7 +27,7 @@
 > - direct message callback 경로의 동기화 비용(TSFN, GIL, mutex 등)은 언어별
 >   런타임 메커니즘이 달라 일관된 비교 기준이 불가능하므로 기본 perf 비교 surface에서
 >   제외한다. callback 정합성 검증은 `core/tests/integration`에서 수행한다.
-> - `STREAM`은 raw callback이 아니라 packet handler surface를 기준으로 테스트한다.
+> - `STREAM`은 완성된 packet 단위로 수신과 echo를 측정한다.
 > - Spot 성능 시험은 Framework 성능 시험이 소유하며 binding perf suite에는 포함하지 않는다.
 
 ---
@@ -66,6 +66,8 @@ bindings 성능 개선 계획 문서는 실행 규칙과 완료 기준을 정의
 선택 범위, duration, runs, client 수, option을 유지한다. Multi `STREAM`은 CCU를
 `100`으로 고정하며 `10000` CCU 기준은 사용하지 않는다.
 
+예외로 언어별 목표의 기준값(template §2.1 "새 크기 처리량 목표")은 `bindings/tools/baseline_campaign.py`로 전체 Single을 한 호스트에서 잰다. 칸마다 C 1회 → 언어 1회, 재실행·중앙값 없음이며, 기준값을 다시 잴 때도 이 드라이버를 쓴다.
+
 ## 1.1 공통 원칙
 
 아래 원칙은 `bindings/c/perf`를 기준으로 모든 bindings perf에 동일하게 적용한다.
@@ -76,11 +78,24 @@ bindings 성능 개선 계획 문서는 실행 규칙과 완료 기준을 정의
 handshake 의미를 바꿔야 할 때는 C perf를 먼저 수정하고, 그 변경을 본 정책과
 suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
 
+측정 구간의 송수신·poll·completion·drain에서는 기본 설정 동기 로그·console 출력을 하지 않는다. 진단은 측정 뒤 모아 출력하거나 비동기 로거를 쓴다. 프로세스 간 phase 신호(`PHASE_*` 등)는 로그와 분리된 프로토콜로 다룬다.
+
 ### PUBSUB multi latency
 
-- catch-up은 paced 시작 뒤 `max(1, target_rate × 1 ms)` 이하의 추정 in-flight가
-  연속 0.5초 유지된 시각으로 판정한다. 추정 in-flight는 목표 송신 일정의 누적 수에서
-  최소 수신 subscriber의 누적 수를 뺀 값이며, 음수는 0으로 취급한다.
+- active 이후 수신 큐를 비운 뒤 paced latency를 시작한다. drain 완료 조건과 멈춤 방지 상한은
+  [Multi 정책 §5.1](PERF_MULTI_TEST_POLICY.md#51-phase-순서)을 따른다.
+  paced 단계 상한에 도달하면 latency만 무효(`invalid:paced_drain_timeout`)로 기록하고 throughput은 유지한다.
+  case 전체 `fail`은 active 단계 상한뿐이다.
+- catch-up은 적체가 더 늘지 않는 상태로 판정한다. paced 시작 뒤 0.5초 창에서 추정 in-flight의
+  최댓값이 그 창 시작 값 이하이고, 그 창에서 최소 수신 subscriber의 수신율이 목표 송신률 이상이면
+  그 창의 끝을 catch-up 시각으로 본다. 추정 in-flight는 목표 송신 일정의 누적 수에서 최소 수신
+  subscriber의 누적 수를 뺀 값이며, 음수는 0으로 취급한다. 전송 중인 메시지도 in-flight에 들어가므로
+  정상 상태의 in-flight는 목표율 × 단방향 지연이다. 그래서 in-flight의 절대 크기로 판정하지 않는다
+  (그렇게 하면 지연 상한을 묻게 되어 fanout이 큰 작은 메시지에서 항상 실패한다). 지연은 catch-up 뒤
+  표본으로 따로 보고한다. 판정은 C `perf_multi_measurement`의 catch-up tracker 한 곳이 소유한다.
+  수신율은 같은 창에서 목표 일정이 예정한 송신 개수와 개수로 비교한다(목표율 × 경과 시간을 실수로 비교하지 않는다).
+  관측 시점이 두 도착 사이에 걸릴 수 있으므로 subscriber마다 1건 부족까지는 목표 이상으로 본다. 이 허용값은
+  tracker의 상수 하나(`receive_quantum`)가 소유한다.
   catch-up은 기존 latency duration 동안 허용하고, 도달 뒤 같은 시간만큼 표본을 수집한다.
   deadline까지 도달하지 못하면 `latency`, `latency_p95`, `latency_p99`를
   `invalid:<reason>`으로 기록하고 throughput은 유효한 측정값을 유지한다.
@@ -120,8 +135,15 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   메시지가 회수되지 않거나, Core가 backpressure를 반환하지 않아 OOM이 발생하면
   성능 시험 조건을 낮추지 않는다. 재현 test를 추가하고 Core 버그로 수정한 뒤 같은
   조건을 다시 실행한다.
-- C 기준 벤치의 p50/p95/p99는 유효 수신된 모든 메시지를 고정 log-linear histogram에 기록해 계산한다.
-  각 bucket 대표값의 상대 오차는 폭 1/128 이하이며, 평균은 전체 메시지의 정확한 합과 건수로 계산한다.
+- C single/multi socket bench는 유효 latency record를 고정 log-linear histogram에
+  기록한다. `ceil(q × count)`가 속한 bucket의 대표값으로 percentile을 보고하고
+  각 bucket 대표값의 상대 오차는 1/128 이하이며 평균은 전체 record의 합과 건수로
+  계산한다. 이는 C histogram 예외다.
+- C++·Go·Rust·Node·Java·.NET의 표본 계산은 정렬된 표본에서 `pos = (N - 1) × q`의
+  양쪽 값을 선형 보간한다. 공용 raw STREAM client도 정렬 표본에서 선형 보간한다.
+  Python의 `LatencySampler`와 `latencies_ns` 목록 경로 모두 선형 보간을 사용한다.
+  빈 표본과 thread별 표본 병합은 현행 동작을 유지하며 변경은 결과 비교 뒤 결정한다.
+
 - public API 동작에 문제가 있으면 perf 코드에서 우회하지 않고 GitHub Issue로
   버그를 레포팅한다. 버그는 회귀테스트를 작성해서 재현을 확인하고 수정한다.
   버그를 우선 수정하고 이어서 perf 작업을 계속한다.
@@ -208,7 +230,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     `bindings/c/perf/common/streamclient/perf_stream_client.cpp`에서 만든
     `perf_stream_client` 공용 바이너리를 그대로 사용할 수 있다. 이 예외는
     `STREAM` client에만 적용하며, `STREAM` server는 각 binding의
-    public STREAM server/packet handler surface를 통해 측정해야 한다.
+    public STREAM server의 packet 수신 API를 통해 측정해야 한다.
 - managed runtime 바인딩(Java, .NET 등)은 size마다 프로세스를 재시작하므로,
   런타임 옵션으로 시작 비용을 최소화해야 한다.
   - Java: `-server`, `-XX:TieredStopAtLevel=4`(C2 fully tiered) 등. 5초 이상 측정 윈도우에서는 C1 한정(`=1`)이 hot path JIT 최적화를 막아 routed 패턴 64B 같은 wrapper-bound 조합에서 큰 ratio 손실을 만들었기 때문에 fully tiered를 권장한다. 짧은 startup만 필요한 임베디드/배포용 옵션은 별도이다.
@@ -236,10 +258,14 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       binding multi는 async terminal을 사용한다.
   - send (single): **전용 thread + synchronous terminal**. raw send는 blocking
     terminal을 사용하며 HWM 도달 시 Core가 sender thread를 대기시킨다.
-    single suite에는 request/reply 패턴이 없다. 측정 구간에는 coroutine, async task,
+    Single REQREP는 [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의
+    전용 completion 모델을 따른다. raw send 측정 구간에는 coroutine, async task,
     Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
     goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
-    goroutine과 multiplex하지 못하게 한다. Node는 `worker_threads`, Python은
+    goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
+    `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
+    poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
+    goroutine에 넘기지 않는다. Node는 `worker_threads`, Python은
     `threading.Thread`에서 synchronous terminal을 호출한다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
@@ -249,12 +275,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       (호출자 소유 유지). runner가 그 소켓을 pending으로 표시했다가 poller
       `POLLOUT` readiness에서 **같은 메시지를 재제출**한다. 즉 backpressure를
       runner가 수동으로 관리한다.
-      C `STREAM` server는 이 경로의 예외다. packet handler가 전달한 echo마다
-      public `zlink_send_async()`를 한 번 호출한다. `DONTWAIT` 선행 제출과
-      `POLLOUT` pending 재제출은 사용하지 않는다. Core가 packet callback의 현재
-      pipe에서 FIFO-safe한 즉시 admission을 선택하거나, pending operation으로
-      backpressure와 전송 순서를 처리한다. operation id `0`은 즉시 완료이며 callback이
-      없고, nonzero id만 completion callback으로 한 번 완료된다.
+      C STREAM의 packet 수신과 재제출은
+      [Multi 정책 § 1.2](PERF_MULTI_TEST_POLICY.md#12-backpressure-전략)를 참조한다.
     - **C 이외의 binding (async admission 경로)**: HWM-managed send/request는 각
       언어의 async terminal 결과 객체로 제출한다. 종결자는 제출 시점 `result`
       (`OK`|`BACKPRESSURED`)를 돌려주며, `result == OK`면 기다릴 것 없이 즉시 다음을
@@ -289,7 +311,7 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     따른다.
 - **binding이 위 async admission 경로를 표현해야 한다**: C 이외의 multi 측정에서
   HWM-managed send/request는 binding 공개 async terminal을 사용한다. Go처럼 별도 async terminal이 없는
-  binding은 blocking `Submit(ctx)` 하나를 goroutine 하나가 소유하고, Go runtime이
+  binding은 각 `Submit(ctx)`와 그 결과(`Admitted(ctx)`·`Reply(ctx)`) 확인을 goroutine 하나가 소유하고, 그 소켓의 `PollCompletion` poller `Wait()`는 owner 하나가 구동하며([async-execution-model](../../bindings/doc/spec/async-execution-model.ko.md)), Go runtime이
   여러 goroutine을 concurrent하게 진행하는 방식을 동등한 비동기 실행 모델로
   사용한다. sync `DONTWAIT`와 binding-local `POLLOUT` 재제출로 C 구현을 복제하면
   정책 위반이다. 어떤 이유로든 한 소켓 송신이 admission
@@ -321,13 +343,9 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   사용하는 zero-delay cooperative yield도 sleep fallback이 아니다. 한 event-loop
   turn 안에서 `wait(..., 0)`을 연속 호출하는 tight loop, socket별 poller/progress OS
   thread, timer, pipe/eventfd wake, `setInterval`, 양수 sleep fallback은 금지한다.
-  그 밖의 busy polling도 hot path에 두면 C perf와 같은 측정 의미가 아니므로 금지한다.
-- `STREAM`은 raw callback을 제외하지만 packet handler를 정식 수신 경로로 본다.
-- `STREAM` server는 packet handler callback마다 public async terminal을 한 번
-  호출한다. C는 `zlink_send_async()`를 사용한다. Core가 immediate admission 또는
-  pending backpressure를 선택하므로 server는 `DONTWAIT`, `POLLOUT`, pending deque,
-  timer 재제출을 구현하지 않는다. operation id `0`은 callback 없이 즉시 끝나며,
-  nonzero id의 completion은 결과만 집계하고 재제출을 시작하지 않는다.
+  echo 및 STREAM 서버의 idle wait는 [Multi 정책 § 1.3.1](PERF_MULTI_TEST_POLICY.md#131-poller-wait-timeout-정책)을 참조한다.
+- STREAM은 framing이 완료된 packet 단위로 echo를 측정한다. 서버별 수신과
+  backpressure 처리는 [Multi 정책 § 1.2](PERF_MULTI_TEST_POLICY.md#12-backpressure-전략)를 참조한다.
 
 ### 1.1.1 Metric Header Wire Format
 
@@ -361,6 +379,12 @@ total: 29 bytes (고정)
 - payload가 29바이트 미만이면 metric header를 포함할 수 없으므로 perf 최소
   메시지 크기는 29바이트 이상이어야 한다. 실제 정책 기본값은 64바이트부터 시작.
 - header 이후 나머지 바이트는 패딩(0 또는 임의값)이며 측정에 사용하지 않는다.
+- sender는 C perf와 같이 payload 크기의 application 버퍼를 송신 loop 밖에서 미리 채워 둔다.
+  송신마다 그 버퍼에 header를 기록한 뒤, 버퍼 전체(header와 패딩)를 새 payload part
+  메시지에 복사해 보낸다. C는 `zlink_msg_init_size`와 `memcpy`로, bindings는 public
+  송신 API의 바이트 입력이나 메시지 생성 API로 복사한다. 메시지 할당과 전체 복사는
+  측정 비용에 포함하며, send timestamp는 복사 전에 기록한다. 메시지를 직접 할당해
+  header만 쓰고 패딩을 채우지 않는 방식은 공식 측정에 쓰지 않는다.
 - 수신 측은 `magic` 필드로 유효 perf 메시지를 판별하고, `phase == 1`(active)인
   메시지만 throughput/latency 집계에 포함한다.
 
@@ -447,8 +471,7 @@ total: 29 bytes (고정)
 ### 1.1.3 Runner Handshake Wire Contract
 
 아래 stdout/stdin token은 `bindings/c/perf`가 사용하는 benchmark orchestration
-계약이다. 모든 binding perf runner와 benchmark process는 같은 token과 방향을
-사용한다.
+계약이다. 아래 방향은 C runner 기준이다.
 
 | token | 방향 | 의미 |
 |-------|------|------|
@@ -457,6 +480,11 @@ total: 29 bytes (고정)
 | `START,<msg_size>` | runner → server/client stdin | 일반 runner barrier에서는 해당 size active 실행 시작. `STREAM`에서는 server 준비 검증 요청과 client active 시작에 각각 사용 |
 | `SERVER_START_READY,<msg_size>` | server stdout → runner | `STREAM` server가 target `CONNECTION_READY` 확인, context auto-HWM 재계산, connected snapshot 수집을 완료 |
 | `PHASE_ACTIVE,<msg_size>` | runner stdin → client | C runner 호환용 one-way 보조 token. active gate가 아니며 benchmark process가 필수 조건으로 요구하면 안 됨 |
+| `PHASE_DRAINED,<msg_size>,<count>` | receiver stdout → runner | DEALER_DEALER/PUBSUB active drain 완료와 수신 건수 보고 |
+| `PHASE_PACED,<msg_size>,<count>` | runner → sender stdin | DEALER_DEALER/PUBSUB의 `PHASE_DRAINED`를 변환해 paced latency 단계와 기준 수신 건수 전달 |
+| `PHASE_COMPLETE,<msg_size>,<count>` | receiver stdout → runner → sender stdin | DEALER_DEALER/PUBSUB paced latency 완료와 수신 건수 전달 |
+| `PHASE_CATCHUP,<msg_size>` | subscriber stdout → runner → publisher stdin | PUBSUB latency 수신자가 기준에 도달했음을 통지 |
+| `PHASE_DONE,<msg_size>,<phase>` | publisher stdout → runner → subscriber stdin | PUBSUB publisher의 phase 종료 통지. `1`은 active, `3`은 latency |
 | `CLIENT_DONE,<msg_size>` | client stdout → runner | client가 해당 size RESULT 출력까지 완료 |
 | `STOP` | runner stdin → server/client | 실패, timeout, 정리 요청 |
 | `QUIT` | runner stdin → server/client | graceful shutdown 요청 (`STOP`과 동일) |
@@ -808,22 +836,21 @@ perf/                                       # bindings/<lang>/perf/
 - unresolved 깊이 1은 고정값이며 CLI 옵션이나 환경 변수로 조절하지 않는다.
   active 종료 시 raw client는 새 packet 제출 경로가 닫혔음을 확인한 뒤 연결마다
   남을 수 있는 최대 1개의 echo를 bounded timeout까지 drain한다. drain timeout은
-  raw client의 기존 `--completion-wait-ms`를 사용하며 기본값은 500ms, 64 KiB 이상
-  case의 최솟값은 5000ms다. 새 제출 경로 닫힘 확인 또는 residual drain이 timeout
-  안에 완료되지 않으면 해당 case를 `fail`로 끝내고 shared-client run을 즉시
+  raw client의 `--completion-wait-ms`를 사용한다. 바이너리 기본값과 runner가
+  전달하는 값은 [Multi 정책 § 8.1](PERF_MULTI_TEST_POLICY.md#81-지원-패턴)을 참조한다.
+  새 제출 경로 닫힘 확인 또는 residual drain이 timeout 안에 완료되지 않으면
+  해당 case를 `fail`로 끝내고 shared-client run을 즉시
   중단한다. drain 중 완료는 active 측정 구간을 연장하거나 RESULT 집계에 추가하지
   않는다.
 - 이 예외는 일반 zlink send/send echo와 request/reply에 적용하지 않는다. 해당
   패턴은 Core HWM admission backpressure까지 연속 제출하는 기존 정책을 유지한다.
-- `STREAM`은 **packet semantics**를 측정한다. server는 `zlink_stream_packet_handler()`
-  를 사용해 packet 단위로 수신해야 하며, raw recv chunk 경계를 결과 의미로
-  노출하면 안 된다.
+- STREAM server는 framing이 완료된 packet을 수신한다. C 서버는
+  `zlink_stream_recv_packet()`으로 헤더와 본문을 읽는다.
 - 다만 packet semantics를 보존하는 범위의 fast path는 허용한다. 예를 들어 idle connection에서 단일 transport chunk가 이미 정확히 1개의 완전한 packet framing을 포함하면, 내부 조립 단계를 모두 반복할 필요는 없다.
 
 #### Wire Protocol
 
-STREAM 계열 벤치마크는 `zlink_stream_packet_handler()`가 해석하는 packet framing
-프로토콜로 통일한다.
+STREAM 계열 벤치마크는 다음 packet framing을 사용한다.
 
 ```text
 ┌──────────────┬──────────────┬──────────────┬──────────────┐
@@ -837,7 +864,7 @@ STREAM 계열 벤치마크는 `zlink_stream_packet_handler()`가 해석하는 pa
   `[2B header size][4B body size][header][body]` 형식으로 송신한다.
   수신(echo)도 동일한 framing으로 읽는다.
 - **server**: zlink STREAM 소켓으로 bind한 뒤,
-  `zlink_stream_packet_handler()`로 packet 단위 수신을 처리한다.
+  public packet 수신 API로 완성된 packet을 읽는다.
 - perf는 raw `STREAM` callback mode를 별도 테스트하지 않는다.
 - metric header는 `body`의 선두에 둔다. 즉 perf의 `msg_size`는 `body` 크기를
   뜻하며, `header`는 STREAM packet framing 검증이나 protocol 보조 정보에만
@@ -845,27 +872,25 @@ STREAM 계열 벤치마크는 `zlink_stream_packet_handler()`가 해석하는 pa
 
 #### Server Packet Delivery
 
-STREAM 소켓은 raw TCP 데이터를 수신하므로, 하나의 transport read가 packet
-경계와 일치하지 않을 수 있다. perf server는 이 내부 조립을 직접 구현하는 대신,
-`zlink_stream_packet_handler()`가 완성한 packet delivery를 기준으로 echo해야
-한다.
+하나의 transport read에 여러 packet이 포함되거나 packet 하나가 여러 read에
+나뉠 수 있다. Core가 packet을 조립하고 서버는 완성된 packet을 echo한다.
 
 ```text
-packet handler delivery:
+packet 수신:
   1. transport fragment 수신
   2. core가 packet framing 해석
-  3. packet handler callback(source_rid, header, body) 호출
-  4. server는 callback에서 동일 source_rid로 echo send
+  3. 서버에 source_rid, header, body 전달
+  4. 서버가 동일 source_rid로 echo 제출
 ```
 
 | 항목 | 규칙 |
 |------|------|
 | packet 전달 단위 | `source_rid`별 완성 packet delivery |
 | framing | `[2B header size][4B body size][header][body]` |
-| echo 시점 | packet handler가 완성 packet 1개를 전달하면 즉시 해당 `source_rid`로 echo send |
-| partial 처리 | transport fragment 경계와 packet 경계 불일치는 core packet handler 구현이 흡수 |
+| echo 시점 | 완성된 packet을 수신한 뒤 해당 `source_rid`로 echo 제출 |
+| partial 처리 | Core가 transport fragment에서 완성된 packet을 조립 |
 | connection 정리 | connection 종료 시 해당 `source_rid` state는 core가 정리 |
-| 테스트 대상 | raw callback이 아니라 packet handler delivery |
+| 테스트 대상 | 완성된 packet 단위 수신 및 echo |
 
 - client의 wire protocol을 packet framing으로 통일하는 이유:
   `STREAM` 테스트는 raw fragment가 아니라 packet receive surface를 측정하려는
@@ -1045,13 +1070,55 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
 - suite별 고유 옵션(`--clients` 등)은 개별 스크립트 호출 시 전달한다.
 - official perf runner의 기본 동작은 **현재 소스 기준 최신 벤치마크 산출물**을 사용하도록 configure/build를 수행하는 것이다. `--reuse-build`는 stale build 사용을 명시적으로 허용하는 유일한 opt-out이며, 이 플래그 없이 이전 산출물/스크립트를 그대로 실행하는 runner는 정책 위반이다.
 - 결과 의미에 직접 영향을 주는 기본값(`clients`, `stream clients`, `server/client io_threads`, `hwm`, `stream hwm`)은 baseline/full-run 계약의 일부다. 기본값을 변경하면 문서와 runner help, 예시, baseline 비교 기준을 같은 변경에서 함께 갱신해야 한다.
-- multi suite의 기본 context I/O thread 수는 server/client 모두 `4`다. C, .NET, Java 등 binding perf runner는 별도 override가 없으면 server process와 client process 양쪽에 같은 값 `4`를 적용해야 한다. Python multi perf는 예외적으로 기본값 `1`을 사용한다. Python callback은 GIL 때문에 동시에 실행되지 않으므로 native I/O thread를 기본 `4`로 열면 측정 처리량보다 thread 경합과 CPU 포화가 먼저 커진다. Python runner는 Effective Options에 실제 값을 반드시 기록하고, `--io-threads 4` 또는 `PERF_IO_THREADS=4`로 C 기준 리소스 조건을 명시 실행할 수 있어야 한다.
+- multi suite의 기본 context I/O thread 수는 server/client 모두 `4`다. C, .NET, Java, Python 등 모든 binding perf runner는 별도 override가 없으면 server process와 client process 양쪽에 같은 값 `4`를 적용해야 한다. Python도 예외가 아니다: ws1 측정(2026-12-03, ab98)에서 1은 1KiB 이하가 4보다 2~8% 빨랐지만 16KiB 이상은 4가 1.6~2.3배 빨라, 기준 리소스 조건을 C와 같게 둔다. 모든 runner는 Effective Options에 실제 값을 기록하고, `--io-threads N` 또는 `PERF_IO_THREADS=N`으로 다른 값을 명시 실행할 수 있어야 한다.
 - 연결 수가 auto-HWM 계획에 포함되는 multi 패턴은 각 size 케이스의 target 연결이
   준비된 뒤 context auto-HWM을 다시 계산해야 한다. 연결 전 계획값을 최종값으로
   사용하면 실제 물리 queue/연결 수가 반영되지 않아 HWM/버퍼 조건 비교가 무효가
   된다.
 
 ---
+
+### 3.5 측정 환경과 준비
+
+공식 측정(숫자를 비교·기록하는 실행)은 아래 세 가지를 확인한 뒤 시작한다. 측정 종류·횟수·판정은
+[성능 측정 가이드](https://kairos-docs.kairoscode.dev/handbook/performance-measurement/)를 따른다.
+
+**1. 머신 조건**
+
+- CPU 주파수를 고정하고 값을 기록한다. 노트북급 CPU(예: Ryzen 7 5825U)는 활성 코어 수에 따라
+  2.0~4.4 GHz로 움직여 언어 간 비교가 흔들린다. 예: governor `performance`, `scaling_min_freq`=`scaling_max_freq`=고정값.
+- 고정이 실제로 걸렸는지 확인한다. CPU 수만큼 busy loop을 걸고 `scaling_cur_freq`가 고정값 ±60 MHz 안인지 본다.
+  벗어나면 측정하지 않는다. 확인 전에 `taskset -pc $$`가 모든 CPU(예: 0-15)인지 본다. 셸이 일부 CPU로
+  제한되어 있으면(측정 guard의 CPU 분리가 풀리지 않은 경우 등) busy loop이 일부 CPU에서만 돌아
+  나머지 CPU가 유휴 주파수(400 MHz)로 읽혀 고정이 실패한 것처럼 보인다.
+- 시작 직전 1분 load가 1.0 미만이 되도록 기다린다. 기록에 시작 load와 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
+- 끝나면 governor와 min/max를 원래 값으로 복구한다.
+- 기록에 머신(CPU 모델·코어·RAM·OS·커널), 측정 commit, Core 버전, 고정 주파수를 적는다.
+
+**2. 측정 중 금지**
+
+- 같은 머신에서 빌드·컴파일·시험·다른 에이전트 작업을 하지 않는다. 한 번 겹치면 처리량이 눈에 띄게 떨어진다
+  (DEALER_DEALER TCP 4096B: 약 31만 → 약 28만 msg/s, 컴파일이 겹친 run).
+- .NET 빌드 서버(VBCSCompiler 등)가 측정 lock fd를 물고 남으면 guard가 측정이 끝나지 않은 것으로 보고
+  CPU 배치를 계속 제한한다. 측정 전에 `dotnet build-server shutdown`을 하고, 측정 wrapper는
+  `DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false MSBUILDDISABLENODEREUSE=1`을 설정한다.
+- 빌드·시험이 필요하면 측정이 없는 시간이나 다른 머신에서 한다.
+
+**3. 작업 폴더 표준 경로**
+
+새 worktree·새 머신에서 시작하기 전에 runner가 기대하는 산출물이 있는지 확인한다. runner는 없는 것을
+스스로 찾아 주지 않거나 다른 폴더에 빌드한다.
+
+| 산출물 | 표준 경로 | 쓰는 곳 |
+|---|---|---|
+| 공용 STREAM client | `bindings/c/build/perf/perf_stream_client` | C++ (`run_binding_multi.sh`, `prepare_cpp_runtime.py`), Java·.NET·Node multi runner |
+| Core release runtime | `~/.cache/zlink/core/<버전>/<플랫폼>/lib/` | 모든 binding (`--core-version`) |
+
+- C를 `bindings/c/build-release-<버전>`처럼 다른 폴더에 빌드했다면 `bindings/c/build`가 그 폴더를 가리키게 링크한다.
+  (.NET은 `PERF_STREAM_CLIENT`로 경로를 줄 수 있다.)
+- 시작 전 `test -x bindings/c/build/perf/perf_stream_client`로 확인한다. 이 파일이 없으면
+  C++ multi는 `missing benchmark binaries ... current missing: STREAM`, Node multi는
+  `shared perf_stream_client not found`로 멈춘다.
 
 ## 4. 결과 파일 형식 (공통)
 
@@ -1068,7 +1135,7 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
 - runs: 1
 - patterns: PAIR, PUBSUB
 - transports: tcp, tls, ws, wss
-- msg_sizes: 64, 256, 1024, 65536, 131072, 262144
+- msg_sizes: 64, 256, 1024, 4096, 16384, 65536
 - pin_cpu: off
 
 ===============================================================================
@@ -1141,7 +1208,7 @@ RESULT,<lib>,<pattern>,<transport>,<size>,<metric>,<value>
 - runs: 1
 - patterns: PAIR, PUBSUB
 - transports: tcp, tls, ws, wss
-- msg_sizes: 64, 256, 1024, 65536, 131072, 262144
+- msg_sizes: 64, 256, 1024, 4096, 16384, 65536
 - pin_cpu: off
 
 ===============================================================================
@@ -1452,7 +1519,7 @@ client는 zlink socket client가 아니라 외부 raw TCP/TLS/WS/WSS peer 역할
   이것은 C perf 결과를 중계하는 우회가 아니라 STREAM server 측 binding surface를
   동일한 raw peer 조건으로 검증하기 위한 정책상 허용된 구조다.
 - STREAM server는 이 예외에 포함되지 않는다. 각 binding의 STREAM server
-  benchmark는 해당 binding의 public server/packet handler surface를 사용해야 한다.
+  benchmark는 해당 binding의 public STREAM server의 packet 수신 API를 사용해야 한다.
 - raw peer에는 Core HWM admission이 없으므로 공용 client는 연결당 unresolved
   echo를 최대 1개로 고정한다. 이 transport 비교 조건은 설정 가능한 inflight
   옵션이 아니며 STREAM server나 다른 zlink 패턴의 flow control로 재사용하지
@@ -1545,8 +1612,8 @@ perf 벤치마크 코드와 실행 인프라를 리팩토링할 때는 아래 �
 | 변수 | 설명 | 기본값 |
 |------|------|--------|
 | `PERF_DEBUG` | 디버그 로그 | unset |
-| `PERF_IO_THREADS` | context I/O threads. single 기본값은 모든 패턴에서 1이다. multi 기본값은 server/client 모두 4다. Python multi는 GIL 기반 callback 경합을 피하기 위해 기본값 1을 사용하되, 이 변수를 설정하면 명시값을 따른다. | suite별 기본값 |
-| `PERF_MSG_SIZES` | 테스트 size 목록이며 runner가 size별 case로 나누어 실행한다. single 기본값은 `64,256,1024,65536,131072,262144`, multi 기본값은 `64,256,1024,4096,65536,131072`, multi STREAM 기본값은 `64,256,1024,65536`이다. | suite/패턴별 기본값 |
+| `PERF_IO_THREADS` | context I/O threads. single 기본값은 모든 패턴에서 1이다. multi 기본값은 모든 binding(Python 포함) server/client 모두 4다. 이 변수를 설정하면 명시값을 따른다. | suite별 기본값 |
+| `PERF_MSG_SIZES` | 테스트 size 목록이며 runner가 size별 case로 나누어 실행한다. single 기본값은 `64,256,1024,4096,16384,65536`, multi 기본값은 `64,256,1024,4096,16384,65536`, multi STREAM 기본값은 `64,256,1024,65536`이다. | suite/패턴별 기본값 |
 | `PERF_TRANSPORTS` | 테스트 transport 목록 | suite/패턴별 기본값 |
 | `PERF_TASKSET` | CPU pinning (`1`로 활성화, Linux: taskset, Windows: processor affinity) | 0 |
 | `PERF_FAIL_FAST` | 실패 시 즉시 중단 | 0 |

@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -902,27 +903,11 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     }
 
     private static JsonNode fixture(String file) throws Exception {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/golden/" + file);
-            if (Files.isRegularFile(candidate)) {
-                return JSON.readTree(Files.readString(candidate));
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared fixture was not found: " + file);
+        return JSON.readTree(Files.readString(ZLinkWireFiles.golden(file)));
     }
 
     private static JsonNode fixtureIndex() throws Exception {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/generated/fixtures/index.json");
-            if (Files.isRegularFile(candidate)) {
-                return JSON.readTree(Files.readString(candidate));
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared fixture index was not found");
+        return JSON.readTree(Files.readString(ZLinkWireFiles.generated("fixtures/index.json")));
     }
 
     private static byte[] pointedHex(JsonNode fixture, JsonNode pointers, String name) {

@@ -1315,8 +1315,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
 
     private static JsonDocument ReadJson(string relativePath)
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var path = Path.GetFullPath($"../../runtime/protocol/{relativePath}", frameworkRoot);
+        var path = Common.FrameworkTestEnvironment.GetWirePath(relativePath);
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 

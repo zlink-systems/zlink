@@ -18,6 +18,7 @@ const path = require('node:path');
 const {
   resolveLatencyTriplet,
   fixed,
+  isInvalidMetric,
   padStart,
   padEnd
 } = require('./perf_c_format');
@@ -149,9 +150,9 @@ function multiTableRowLine(pattern, size, status, record) {
     );
     tp = multiFormatThroughput(pattern, record.throughput !== undefined ? record.throughput : 0.0);
     bw = multiFormatBandwidth(record.bandwidth !== undefined ? record.bandwidth : 0.0);
-    lat = `${fixed(mean !== undefined && mean !== null ? mean : 0.0, 3, 9)} ms`;
-    lat95 = `${fixed(p95 !== undefined && p95 !== null ? p95 : 0.0, 3, 9)} ms`;
-    lat99 = `${fixed(p99 !== undefined && p99 !== null ? p99 : 0.0, 3, 9)} ms`;
+    [lat, lat95, lat99] = [mean, p95, p99].map(
+      (value) => isInvalidMetric(value) ? value : `${fixed(value ?? 0, 3, 9)} ms`
+    );
   } else {
     const token = status === 'unsupported' ? 'UNSUPPORTED' : 'FAIL';
     tp = bw = lat = lat95 = lat99 = token;
@@ -396,7 +397,7 @@ function buildMultiOptionItems(opts) {
     ['rcvtimeo_ms', optionValue(opts.recvTimeoutMs, 'PERF_MULTI_RCVTIMEO_MS', 200)],
     ['connect_concurrency', connectDisplay],
     ['connect_ready_timeout_ms', String(resolveMultiConnectReadyTimeoutMs(opts.connectReadyTimeoutMs))],
-    ['monitor_hwm_bytes', optionValue(opts.monitorHwm, 'PERF_MULTI_MONITOR_HWM', 4096000)],
+    ['monitor_hwm_bytes', optionValue(opts.monitorHwm, 'PERF_MULTI_MONITOR_HWM_BYTES', 4096000)],
     ['server_ready_timeout_ms', optionValue(opts.serverReadyTimeoutMs, 'PERF_MULTI_SERVER_READY_TIMEOUT_MS', parseEnvInt('PERF_SERVER_READY_TIMEOUT_MS', 10000))],
     ['server_shutdown_timeout_ms', optionValue(opts.serverShutdownTimeoutMs, 'PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS', parseEnvInt('PERF_SERVER_SHUTDOWN_TIMEOUT_MS', 5000))],
     ['server_bind_port', optionValue(opts.serverBindPort, 'PERF_MULTI_SERVER_BIND_PORT', 0)],
