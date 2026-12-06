@@ -2,7 +2,7 @@
 title: "과부하와 늦은 행동"
 ---
 
-[네트워크 동기화 목차](README.ko.md) · [이전: 08. 재접속](08-reconnect.ko.md)
+[네트워크 동기화 목차](README.ko.md) · [이전: 08. 재접속](08-reconnect.ko.md) · [다음: 10. 기법과 적용 범위](10-techniques-and-coverage.ko.md)
 
 # 과부하와 늦은 행동
 

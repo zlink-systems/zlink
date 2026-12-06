@@ -2,7 +2,7 @@
 title: "Overload and late actions"
 ---
 
-[Network sync table of contents](README.en.md) · [Previous: 08. Reconnect](08-reconnect.en.md)
+[Network sync table of contents](README.en.md) · [Previous: 08. Reconnect](08-reconnect.en.md) · [Next: 10. Techniques and coverage](10-techniques-and-coverage.en.md)
 
 # Overload and late actions
 
