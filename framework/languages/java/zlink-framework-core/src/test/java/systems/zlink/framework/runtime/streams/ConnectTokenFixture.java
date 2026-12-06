@@ -81,8 +81,17 @@ final class ConnectTokenFixture {
         assumeTrue(
                 directory != null && !directory.isBlank(),
                 "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
-        Path library =
-                Path.of(directory, System.mapLibraryName("zlink_udp_issuer")).toAbsolutePath();
+        return issue(
+                Path.of(directory, System.mapLibraryName("zlink_udp_issuer")).toAbsolutePath(),
+                key,
+                clientId,
+                address,
+                issuedAt);
+    }
+
+    static byte[] issue(
+            Path library, byte[] key, long clientId, String address, Instant issuedAt)
+            throws Throwable {
         assertTrue(Files.isRegularFile(library), "Core UDP issuer missing at " + library);
         try (Arena arena = Arena.ofConfined()) {
             var lookup = SymbolLookup.libraryLookup(library, arena);
