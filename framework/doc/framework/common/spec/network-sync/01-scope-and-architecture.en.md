@@ -18,8 +18,8 @@ Network sync is the set of rules that aligns the screens of multiple clients to 
 - The wire and processing of inputs and snapshots ([Input and snapshot](05-input-and-snapshot.en.md))
 - The client's prediction and rewind ([Prediction and rollback](06-prediction-and-rollback.en.md))
 - The server's lag compensation ([Lag compensation](07-lag-compensation.en.md))
-- The behavior when a connection drops and reattaches (Reconnect)
-- The default behavior when the server cannot keep up with ticks and for actions that arrive late (Overload and late actions)
+- The behavior when a connection drops and reattaches ([Reconnect](08-reconnect.en.md))
+- The default behavior when the server cannot keep up with ticks and for actions that arrive late ([Overload and late actions](09-overload-and-late-actions.en.md))
 
 ## 2. What it does not define
 

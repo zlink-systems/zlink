@@ -6,7 +6,7 @@ title: "Tick loop"
 
 # Tick loop
 
-> This document defines the rules by which the server plugin counts and executes simulation ticks. Overload and late actions owns the default behavior when the server cannot keep up with ticks.
+> This document defines the rules by which the server plugin counts and executes simulation ticks. [Overload and late actions](09-overload-and-late-actions.en.md) owns the default behavior when the server cannot keep up with ticks.
 
 ## 1. Ownership of the tick number
 
@@ -50,7 +50,7 @@ Each builder option can be set only once. A setting that fails value validation 
 
 ## 6. Undecided
 
-- Whether to export tick execution time, the number of backlog ticks, and the number of skipped ticks as observation metrics is not decided. The only metric exported now is the one that Overload and late actions lists.
+- Whether to export tick execution time, the number of backlog ticks, and the number of skipped ticks as observation metrics is not decided. The only metric exported now is the one that [Overload and late actions](09-overload-and-late-actions.en.md) lists.
 
 ## 7. Verification requirements
 

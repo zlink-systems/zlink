@@ -13,6 +13,8 @@
 | [05. 입력과 스냅샷](05-input-and-snapshot.ko.md) | 입력 수용 순서, 틱 입력 정하기, 스냅샷 |
 | [06. 예측과 롤백](06-prediction-and-rollback.ko.md) | 입력 목표 틱, 틱 속도 조절, 보간, 예측과 되감기 |
 | [07. 지연 보상](07-lag-compensation.ko.md) | 화면 시점 검증, 실패 정책, 과거 상태 기록 |
+| [08. 재접속](08-reconnect.ko.md) | 끊김, 다시 붙을 때, 행동 번호 이어받기 |
+| [09. 과부하와 늦은 행동](09-overload-and-late-actions.ko.md) | 재동기화, 늦은 일회성 행동 정책, 지표 |
 
 ## 사용하는 전송
 

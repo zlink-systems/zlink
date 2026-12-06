@@ -13,6 +13,8 @@ Network sync is the contract of a plugin that aligns the screens of multiple cli
 | [05. Input and snapshot](05-input-and-snapshot.en.md) | Input acceptance order, deciding tick inputs, snapshot |
 | [06. Prediction and rollback](06-prediction-and-rollback.en.md) | Input target tick, tick rate adjustment, interpolation, prediction and rewind |
 | [07. Lag compensation](07-lag-compensation.en.md) | Display-time validation, failure policy, past state record |
+| [08. Reconnect](08-reconnect.en.md) | Disconnect, reattach, action number resume |
+| [09. Overload and late actions](09-overload-and-late-actions.en.md) | Resynchronization, late one-shot action policy, metrics |
 
 ## Transport used
 
