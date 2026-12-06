@@ -504,6 +504,10 @@ connection도 자동으로 새로 연결되거나 정리된다 — 설정 파일
 | `options.AddRouteMesh(...)` / `addFanoutChannel(...)` | RouteMesh·fanout 선언 | [5장](20-channel-messaging.ko.md) |
 | `IZLink*Runtime` status | 상태 관측과 진단 | [11장](26-monitoring.ko.md) |
 
+생성된 wire 형식은 애플리케이션 공개 API에 나타나지 않는다.
+Runtime은 zlink-wire 저장소의 생성 모듈을 버전 tag로 고정해 참조한다.
+참조 방식은 [5.2](#52-wire-저장소와-생성-모듈)에서 설명한다.
+
 ## 4. 통합 4축 요약
 
 <iframe class="zlink-diagram" src="/common/diagrams/01-lang-node.html" title="ZLink 계층 — NestJS" style="width:100%;border:0"></iframe>
@@ -572,6 +576,26 @@ playOptions.addRouteMesh('game').listen(playMeshEndpoint).objects().server();
 // api
 apiOptions.addRouteMesh('game').listen(apiMeshEndpoint).objects().client();
 ```
+
+### 5.2 wire 저장소와 생성 모듈
+
+Runtime 빌드는 wire 형식을 zlink-wire 저장소의 생성 모듈에서 가져온다.
+근거는 [저장소 경계와 버전 고정](../../../common/spec/server/02-channel-transport/06-wire-protocol.ko.md#저장소-경계와-버전-고정)다.
+
+```text
+ [zlink-wire 저장소]  schema/ golden/ gen/ + CI(schema self-test, 생성 결과 대조)
+        | 생성 + 버전 tag (고정)
+        v
+ 생성 모듈 (생성한 파일만, 손코드 없음)  C++ | .NET | Java | Node
+        ^ 참조 (Runtime -> 생성 코드, 한 방향)
+ [zlink 저장소] framework/languages/<lang>/ Runtime + 언어별 codec 시험(golden 읽기)
+```
+
+zlink-wire 저장소는 규범 schema와 golden 파일을 소유하고 생성 결과 대조 검사를 자체 CI에서 실행한다.
+Runtime은 생성 모듈을 경로가 아니라 고정된 버전 tag로 참조한다.
+
+Runtime은 Message 소유권, relocation 상태, 완료와 취소를 결정한다.
+애플리케이션이 쓰는 공개 API와 wire 형식은 이 저장소 구조와 무관하다.
 
 ## 6. 가이드의 대상과 범위
 

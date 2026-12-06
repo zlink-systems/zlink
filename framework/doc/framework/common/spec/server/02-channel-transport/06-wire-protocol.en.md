@@ -86,6 +86,16 @@ Golden fixtures are the reference files that confirm every language produces the
 - **A golden fixture fixes only bytes and their decode results (normal values and failures).** Which value the Runtime picks at which moment is confirmed by the spec that owns that behavior and by each runtime's tests.
 - **When fixing a wire defect where the bytes or decode result are wrong, first add an input to the golden fixture that fails on the implementation before the fix.** If the existing inputs passed even before the fix, the tests cannot catch the same defect if it returns. If an existing input already caught the defect, no new input is needed.
 
+### Repository Boundary and Version Pinning
+
+The `zlink-wire` repository owns the canonical wire and its generated output, and each language Runtime references a generated module of that repository.
+
+- **The service wire schema, the golden fixtures, and the per-language generator settings are owned by the `zlink-wire` repository, and the Runtime repository holds no copy.** With the normative files in two places, only one place might change and the four languages could follow different bytes.
+- **The per-language generated module, that is, the unit built separately from the Runtime above, is owned by the `zlink-wire` repository, and the Runtime side holds it as a dependency reference.** If the Runtime repository held a copy of a generated module, a hand edit to that copy would escape the comparison check.
+- **Each language Runtime references only the generated module pinned to a version tag of `zlink-wire`.** Referencing a branch or a path would let a Runtime build accept a schema change without review. To change the wire, the schema change is reviewed in `zlink-wire`, a new tag is made, and the Runtime raises its reference to that tag. If the pinned tag is moved to point at a different commit, the Runtime build fails.
+- **The generated-output comparison check and the schema self-test run in the checks of `zlink-wire`.** Keeping the generator and its generated files in one repository lets the check find a hand-edited generated file at the point of the change.
+- **The per-language codec tests in the Runtime repository read the golden fixtures of the pinned tag and confirm the same bytes and results.** Because these tests confirm each codec's conformance, the cross-language tests confirm behavior such as relocation order and reply arrival, not the format.
+
 ### Normative Format by Layer
 
 | Layer | Normative format | Owner and interpretation |
@@ -918,6 +928,8 @@ checked-in codec tables alone confirm the following.
 **Schema and Codec**
 - The generated output and the checked-in codec tables match the schema.
 - Every runtime produces the same value and failure from the `framework-json-v1` golden fixture for typed application messages.
+- The checks of `zlink-wire` run the schema self-test and the generated-output comparison check, and a hand edit to a generated file fails that check.
+- The codec tests of each language Runtime read the golden fixtures of the pinned `zlink-wire` tag and confirm the same bytes and results.
 
 **Decode and Admission**
 - A record with an incomplete length, item count, UTF-8 validity, enum/flag value, or topology direction is rejected as a protocol error before application dispatch and never reaches the application.
