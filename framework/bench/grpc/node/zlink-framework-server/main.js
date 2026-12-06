@@ -143,186 +143,95 @@ if (l0Server) {
     return Buffer.concat([Buffer.from([0xf2]), Buffer.from(JSON.stringify(header), 'utf8')]);
   }
 
-  function pump() {
+  function pump(socket, targetReceived, label, permit) {
+    const limit = permit === undefined ? batch : 1;
+    const acceptsRequests = label === 'request';
     let handled = 0;
-    while (handled < batch) {
+    while (handled < limit) {
       let hasMessage;
       try {
-        hasMessage = router.recv(received, zlink.RecvFlags.DontWait);
+        hasMessage = socket.recv(targetReceived, zlink.RecvFlags.DontWait);
       } catch (error) {
-        if (error instanceof zlink.RecvError && error.result === zlink.RecvResult.NoData) break;
-        metrics.recordError();
-        console.error(`ladder L0 recv failed: ${error.message}`);
-        break;
+        if (!(error instanceof zlink.RecvError && error.result === zlink.RecvResult.NoData)) {
+          metrics.recordError();
+          console.error(`ladder ${l1Permit ? 'L1' : 'L0'} ${label} recv failed: ${error.message}`);
+        }
+      } finally {
+        if (!hasMessage) permit?.releaseUnqueued();
       }
       if (!hasMessage) break;
       handled += 1;
+
       let decoded;
       try {
-        decoded = decodeLadderParts(received);
+        decoded = decodeLadderParts(targetReceived);
         const parts = decoded.parts;
         const channelHeader = l2Envelope || l3ServiceWireEnabled
           ? rawWire.decodeProductionChannelHeader(parts)
           : null;
-        const header = frameworkWire ? parts[0].data() : null;
+        const header = acceptsRequests && frameworkWire ? parts[0].data() : null;
         const payload = l4TypedPayload
           ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
           : decodeBenchPayloadBody(parts[parts.length - 1].data());
         if (payload === null) throw new Error('invalid benchmark payload');
-        if (received.replyToken !== null) {
-          echoHandler.handleL0(payload);
-          if (l3ServiceWireEnabled) submitLadderReply(received, decoded, payload, channelHeader);
+        const isRequest = acceptsRequests && targetReceived.replyToken !== null;
+        const handler = isRequest ? echoHandler : commandHandler;
+        permit?.markApplicationQueued();
+        permit?.releaseBeforeHandler();
+        handler.handleL0(payload);
+        if (isRequest) {
+          if (l3ServiceWireEnabled) submitLadderReply(targetReceived, decoded, payload, channelHeader);
           else {
             const reply = l2Envelope
               ? ladderReplyParts(channelHeader, payload)
               : [frameworkWire ? frameworkResponseHeader(header) : RESPONSE_ENVELOPE,
                 encodeBenchPayloadMessage(payload)];
-            received.reply().message(reply[0]).message(reply[1]).submit();
+            targetReceived.reply().message(reply[0]).message(reply[1]).submit();
           }
-        } else {
-          commandHandler.handleL0(payload);
         }
       } catch (error) {
         metrics.recordError();
-        console.error(`ladder L0 handler failed: ${error.message}`);
+        console.error(`ladder ${l1Permit ? 'L1' : 'L0'} ${label} handler failed: ${error.message}`);
       } finally {
-        if (decoded !== undefined) closeLadderParts(decoded);
-      }
-    }
-    return handled;
-  }
-
-  function pumpCommands() {
-    if (commandRouter === null) return 0;
-    let handled = 0;
-    while (handled < batch) {
-      let hasMessage;
-      try {
-        hasMessage = commandRouter.recv(commandReceived, zlink.RecvFlags.DontWait);
-      } catch (error) {
-        if (error instanceof zlink.RecvError && error.result === zlink.RecvResult.NoData) break;
-        metrics.recordError();
-        console.error(`ladder L0 command recv failed: ${error.message}`);
-        break;
-      }
-      if (!hasMessage) break;
-      handled += 1;
-      let decoded;
-      try {
-        decoded = decodeLadderParts(commandReceived);
-        const parts = decoded.parts;
-        const channelHeader = l2Envelope || l3ServiceWireEnabled
-          ? rawWire.decodeProductionChannelHeader(parts)
-          : null;
-        const payload = l4TypedPayload
-          ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
-          : decodeBenchPayloadBody(parts[parts.length - 1].data());
-        if (payload === null) throw new Error('invalid benchmark payload');
-        commandHandler.handleL0(payload);
-      } catch (error) {
-        metrics.recordError();
-        console.error(`ladder L0 command handler failed: ${error.message}`);
-      } finally {
-        if (decoded !== undefined) closeLadderParts(decoded);
-      }
-    }
-    return handled;
-  }
-
-  async function pumpWithPermits(socket, targetReceived, processMessage, label) {
-    let handled = 0;
-    while (handled < batch) {
-      const permit = await applicationJobQueue.acquire(undefined, 'remote');
-      let hasMessage;
-      try {
-        hasMessage = socket.recv(targetReceived, zlink.RecvFlags.DontWait);
-      } catch (error) {
-        permit.releaseUnqueued();
-        if (error instanceof zlink.RecvError && error.result === zlink.RecvResult.NoData) break;
-        metrics.recordError();
-        console.error(`ladder L1 ${label} recv failed: ${error.message}`);
-        break;
-      }
-      if (!hasMessage) {
-        permit.releaseUnqueued();
-        break;
-      }
-      handled += 1;
-      try {
-        processMessage(permit);
-      } catch (error) {
-        permit.releaseAfterInternalProcessing();
-        metrics.recordError();
-        console.error(`ladder L1 ${label} handler failed: ${error.message}`);
-      }
-    }
-    return handled;
-  }
-
-  async function pumpRequestsWithPermits() {
-    return pumpWithPermits(router, received, (permit) => {
-      const decoded = decodeLadderParts(received);
-      const parts = decoded.parts;
-      try {
-        const channelHeader = l2Envelope || l3ServiceWireEnabled
-          ? rawWire.decodeProductionChannelHeader(parts)
-          : null;
-        const payload = l4TypedPayload
-          ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
-          : decodeBenchPayloadBody(parts[parts.length - 1].data());
-        if (payload === null) throw new Error('invalid benchmark payload');
-        if (received.replyToken !== null) {
-          permit.releaseBeforeHandler();
-          echoHandler.handleL0(payload);
-          submitLadderReply(received, decoded, payload, channelHeader);
-        } else {
-          permit.releaseBeforeHandler();
-          commandHandler.handleL0(payload);
+        try {
+          if (decoded !== undefined) closeLadderParts(decoded);
+        } finally {
+          if (permit !== undefined && !permit.isReleased) permit.releaseAfterInternalProcessing();
         }
-      } finally {
-        closeLadderParts(decoded);
       }
-    }, 'request');
-  }
-
-  async function pumpCommandsWithPermits() {
-    return pumpWithPermits(commandRouter, commandReceived, (permit) => {
-      const decoded = decodeLadderParts(commandReceived);
-      const parts = decoded.parts;
-      try {
-        const channelHeader = l2Envelope || l3ServiceWireEnabled
-          ? rawWire.decodeProductionChannelHeader(parts)
-          : null;
-        const payload = l4TypedPayload
-          ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
-          : decodeBenchPayloadBody(parts[parts.length - 1].data());
-        if (payload === null) throw new Error('invalid benchmark payload');
-        permit.releaseBeforeHandler();
-        commandHandler.handleL0(payload);
-      } finally {
-        closeLadderParts(decoded);
-      }
-    }, 'command');
-  }
-
-  async function schedulePermittedPump() {
-    const handled = await pumpRequestsWithPermits() + await pumpCommandsWithPermits();
-    if (handled > 0) {
-      idleSpins = 0;
-      setImmediate(schedulePump);
-      return;
     }
-    idleSpins += 1;
-    if (idleSpins < IDLE_SPIN_LIMIT) setImmediate(schedulePump);
-    else setTimeout(schedulePump, 1);
+    return handled;
+  }
+
+  async function runPermittedPump(socket, targetReceived, label, signal) {
+    const { setImmediate: immediate, setTimeout: delay } = require('node:timers/promises');
+    let idleSpins = 0;
+    while (!signal.aborted) {
+      let handled = 0;
+      while (handled < batch) {
+        let permit;
+        try {
+          permit = await applicationJobQueue.acquire(signal, 'remote');
+        } catch (error) {
+          if (signal.aborted && error === signal.reason) return;
+          throw error;
+        }
+        if (signal.aborted) {
+          permit.releaseUnqueued();
+          return;
+        }
+        if (pump(socket, targetReceived, label, permit) === 0) break;
+        handled += 1;
+      }
+      idleSpins = handled > 0 ? 0 : idleSpins + 1;
+      if (idleSpins < IDLE_SPIN_LIMIT) await immediate();
+      else await delay(1);
+    }
   }
 
   function schedulePump() {
-    if (l1Permit) {
-      void schedulePermittedPump();
-      return;
-    }
-    const handled = twoRouters ? pump() + pumpCommands() : pump();
+    const handled = pump(router, received, 'request')
+      + (commandRouter === null ? 0 : pump(commandRouter, commandReceived, 'command'));
     if (handled > 0) {
       idleSpins = 0;
       setImmediate(schedulePump);
@@ -333,14 +242,35 @@ if (l0Server) {
     else setTimeout(schedulePump, 1);
   }
 
-  process.stderr.write(`[framework-server-l0] endpoint=${endpoint} stats=${metricsUrl}\n`);
-  process.on('SIGTERM', () => {
+  function close(exitCode) {
     router.close();
     if (commandRouter !== null) commandRouter.close();
     ctx.close();
-    process.exit(0);
-  });
-  setImmediate(schedulePump);
+    process.exit(exitCode);
+  }
+
+  process.stderr.write(`[framework-server-l0] endpoint=${endpoint} stats=${metricsUrl}\n`);
+  if (l1Permit) {
+    const shutdown = new AbortController();
+    // A capacity wait suspends only the socket that requested the permit.
+    const pumps = [runPermittedPump(router, received, 'request', shutdown.signal)];
+    if (commandRouter !== null) {
+      pumps.push(runPermittedPump(commandRouter, commandReceived, 'command', shutdown.signal));
+    }
+    process.once('SIGTERM', () => shutdown.abort());
+    void Promise.all(pumps).then(
+      () => close(0),
+      async (error) => {
+        shutdown.abort();
+        await Promise.allSettled(pumps);
+        console.error(`ladder L1 pump failed: ${error.message}`);
+        close(1);
+      }
+    );
+  } else {
+    process.once('SIGTERM', () => close(0));
+    setImmediate(schedulePump);
+  }
 } else {
 const packetName = jsonBody ? 'BenchGameMessage' : contract.PACKET_NAME;
 const requestHandler = jsonBody
