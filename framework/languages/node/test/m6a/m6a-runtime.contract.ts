@@ -8,7 +8,7 @@ import {
   SERVICE_WIRE_MAJOR,
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from '../../../../runtime/protocol/generated/node/service_wire_constants';
+} from '../../../../runtime/wire/generated/node/service_wire_constants';
 import { meshRequestFailure } from '../../packages/framework/src/runtime/channels/channel-transports';
 import { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import {
@@ -57,8 +57,8 @@ import {
   encodeReplyHeader,
   encodeRouteMeshAdmission
 } from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
-import { encodeActorJoin28 } from '../../../../runtime/protocol/generated/node/service_wire_pilot_codec.generated';
-import { enumWireRejectReason } from '../../../../runtime/protocol/generated/node/service_wire_codec.generated';
+import { encodeActorJoin28 } from '../../../../runtime/wire/generated/node/service_wire_pilot_codec.generated';
+import { enumWireRejectReason } from '../../../../runtime/wire/generated/node/service_wire_codec.generated';
 
 function descriptor(
   nodeRoutingId: string,

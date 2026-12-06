@@ -1,3 +1,4 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
 const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
@@ -38,7 +39,7 @@ const encodeObjectEntry = (entry) => ({
 test('store record golden fixture: key derivation and value byte vectors decode as pinned', async () => {
   const fixture = JSON.parse(
     fs.readFileSync(
-      path.resolve(__dirname, '../../../../runtime/protocol/golden/store-record-v1.json'),
+      goldenPath('store-record-v1.json'),
       'utf8'
     )
   );
@@ -126,7 +127,7 @@ test('store record golden fixture: key derivation and value byte vectors decode 
 test('store record golden fixture: creation content references accept and reject as pinned', () => {
   const fixture = JSON.parse(
     fs.readFileSync(
-      path.resolve(__dirname, '../../../../runtime/protocol/golden/store-record-v1.json'),
+      goldenPath('store-record-v1.json'),
       'utf8'
     )
   );
@@ -162,7 +163,7 @@ test('store record golden fixture: creation content references accept and reject
 test('authority key codec consumes the shared fixture and rejects non-canonical input', () => {
   const fixture = JSON.parse(
     fs.readFileSync(
-      path.resolve(__dirname, '../../../../runtime/protocol/golden/authority-key-v1.json'),
+      goldenPath('authority-key-v1.json'),
       'utf8'
     )
   );

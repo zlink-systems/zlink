@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -81,7 +82,7 @@ function relocationGolden(): {
   readonly malformed: readonly MalformedEntry[];
 } {
   return JSON.parse(
-    readFileSync('../../runtime/protocol/golden/relocation-control-v1.json', 'utf8')
+    readFileSync(goldenPath('relocation-control-v1.json'), 'utf8')
   ) as {
     readonly canonical: readonly GoldenEntry[];
     readonly malformed: readonly MalformedEntry[];
@@ -91,7 +92,7 @@ function relocationGolden(): {
 function sessionGolden(): readonly GoldenEntry[] {
   return (
     JSON.parse(
-      readFileSync('../../runtime/protocol/golden/session-relocation-barrier-v1.json', 'utf8')
+      readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
     ) as { readonly canonical: readonly GoldenEntry[] }
   ).canonical;
 }
@@ -122,7 +123,7 @@ function actorJoinReplyGolden(): {
   readonly malformed: readonly ActorJoinMalformedEntry[];
 } {
   return JSON.parse(
-    readFileSync('../../runtime/protocol/golden/actor-join-reply-v1.json', 'utf8')
+    readFileSync(goldenPath('actor-join-reply-v1.json'), 'utf8')
   ) as {
     readonly canonical: readonly ActorJoinGoldenEntry[];
     readonly malformed: readonly ActorJoinMalformedEntry[];
@@ -748,7 +749,7 @@ test('restoreRelocationAdapterState restores through the adapter and returns the
 
 test('command 43 rejects the shared malformed sealResult bytes', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/session-relocation-barrier-v1.json', 'utf8')
+    readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
   ) as {
     readonly malformed: readonly { readonly name: string; readonly hex: string }[];
   };

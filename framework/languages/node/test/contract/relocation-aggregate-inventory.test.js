@@ -1,6 +1,7 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const golden = require('../../../../runtime/protocol/golden/aggregate-storage-v1.json');
+const golden = require(goldenPath('aggregate-storage-v1.json'));
 const schema = require('../../../../runtime/protocol/service-wire-v1.schema.json');
 const { fixtureInventory } = require('./helpers/aggregate-inventory-golden');
 const {

@@ -1,5 +1,6 @@
 'use strict';
 
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -330,10 +331,7 @@ test('typed framework payload decode returns the requested DTO type after schema
 });
 
 test('typed framework-json-v1 schema consumes every shared golden vector', () => {
-  const fixture = JSON.parse(fs.readFileSync(path.resolve(
-    __dirname,
-    '../../../../runtime/protocol/golden/framework-json-v1.json'
-  ), 'utf8'));
+  const fixture = JSON.parse(fs.readFileSync(goldenPath('framework-json-v1.json'), 'utf8'));
   const schema = {
     type: 'object',
     required: fixture.contract.requiredProperties,

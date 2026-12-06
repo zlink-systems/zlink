@@ -1,3 +1,4 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
@@ -7,7 +8,7 @@ const {
 } = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
 const {
   cases: aggregateGolden
-} = require('../../../../runtime/protocol/golden/authority-aggregate-relocation-v2.json');
+} = require(goldenPath('authority-aggregate-relocation-v2.json'));
 const {
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
@@ -223,7 +224,7 @@ for (const vector of aggregateGolden.filter(
   });
 }
 
-const storageGolden = require('../../../../runtime/protocol/golden/aggregate-storage-v1.json');
+const storageGolden = require(goldenPath('aggregate-storage-v1.json'));
 assert.ok(
   storageGolden.authorityReadCases.length > 0,
   'golden fixture must contain authority read cases'
