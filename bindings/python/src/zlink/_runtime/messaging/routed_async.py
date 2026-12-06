@@ -567,7 +567,6 @@ class CompletionOwner:
     def __init__(self, socket):
         self._socket = socket
         self._lock = threading.RLock()
-        self._state_changed = self._lock
         self._drain_lock = threading.Lock()
         self._inline_drain_lock = threading.Lock()
         self._entries = {}
@@ -1027,6 +1026,7 @@ class CompletionOwner:
                 loop,
                 target,
                 native_parts,
+                condition=self._lock,
             )
             with self._lock:
                 if self._shutdown:
@@ -1074,7 +1074,7 @@ class CompletionOwner:
                 )
             self._require_public_owner_locked()
         entry = _RequestEntry(
-            loop, timeout_ms, target, payload, condition=self._state_changed
+            loop, timeout_ms, target, payload, condition=self._lock
         )
         try:
             self._register(entry)

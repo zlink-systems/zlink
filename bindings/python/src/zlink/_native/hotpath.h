@@ -13,7 +13,6 @@
     X(settled) \
     X(releasable) \
     X(_shutdown) \
-    X(Condition) \
     X(ConfigError) \
     X(Message) \
     X(RecvError) \
@@ -52,7 +51,6 @@
     X(_router_socket) \
     X(_settled) \
     X(_socket) \
-    X(_state_changed) \
     X(_submit_parts) \
     X(_submit_send) \
     X(_thread_id) \
@@ -84,7 +82,6 @@
     X(kind) \
     X(lib) \
     X(loop) \
-    X(notify_all) \
     X(parts) \
     X(payload) \
     X(release) \
@@ -1027,6 +1024,17 @@ static PyMethodDef entry_init_def = {"__init__", (PyCFunction) entry_init, METH_
 static PyMethodDef entry_clone_def = {"clone_payload", entry_clone_payload, METH_NOARGS, NULL};
 static PyMethodDef send_succeed_def = {"succeed_send", send_entry_succeed, METH_NOARGS, NULL};
 
+/* Lock-free reads of the entry state; this relies on a GIL-enabled CPython (the module declares
+ * no Py_mod_gil slot, so importing it keeps or re-enables the GIL) and on the monotonic order
+ * writers keep under the entry lock: `_settled` goes False -> True once, and `_native_wait`
+ * is set True only while `_settled` is still False (publish and await_writable return early
+ * when settled) and is cleared when the native token is retired. The two attributes are read
+ * one after the other, so a reader can see:
+ *   settled False                       -> "not settled" (a writer settling right now is seen on the next read)
+ *   settled True,  native_wait True     -> "not releasable" (late completion still pending)
+ *   settled True,  native_wait False    -> "releasable", and it stays so
+ * A stale answer is therefore always the conservative one (not settled / not releasable);
+ * the reader never reports "releasable" while the native token is still outstanding. */
 static PyObject *entry_state (PyObject *entry, void *closure)
 {
     PyObject *field = closure ? *(PyObject **) closure : hp__settled;
@@ -1447,6 +1455,10 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         || !send_type || !request_type || !retries || !flags)
         goto done;
     while (1) {
+        /* `_public_owner` and the `entries` lookup below are read without the owner lock: each is a
+         * single attribute or dict operation under a GIL-enabled CPython (the module declares no
+         * Py_mod_gil slot). Writers take the owner lock, and the value is read again on the next
+         * loop turn, so a stale read only delays the transfer by one record. */
         PyObject *public_owner = PyObject_GetAttr (owner, hp__public_owner);
         int authorized = public_owner && (public_owner == Py_None || public_owner == caller);
         Py_XDECREF (public_owner);
@@ -1848,7 +1860,7 @@ static PyObject *py_start_send (PyObject *self, PyObject *args)
     PyObject *module = PyImport_ImportModule ("zlink._runtime.messaging.routed_async");
     PyObject *type = module ? PyObject_GetAttr (module, hp__SendEntry) : NULL;
     Py_XDECREF (module);
-    PyObject *condition = PyObject_GetAttr (owner, hp__state_changed);
+    PyObject *condition = PyObject_GetAttr (owner, hp__lock);
     PyObject *entry_args = PyTuple_Pack (3, loop, target, parts);
     PyObject *entry_kwargs = condition ? Py_BuildValue ("{s:O}", "condition", condition) : NULL;
     PyObject *entry = type && entry_args && entry_kwargs ? PyObject_Call (type, entry_args, entry_kwargs) : NULL;
