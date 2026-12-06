@@ -35,7 +35,8 @@ internal sealed record TestHostOptions(
     string? ActorDestroyRunId = null,
     string? ActorDestroyControlPrefix = null,
     string? AdvertiseHost = null,
-    string? PeerStreamEndpoint = null
+    string? PeerStreamEndpoint = null,
+    EntrySpotJoinOptions? EntrySpotJoin = null
 )
 {
     public static TestHostOptions Parse(string[] args)
@@ -77,6 +78,8 @@ internal sealed record TestHostOptions(
         public string? OutageRunId { get; set; }
         public string? OutageOrder { get; set; }
         public string? StartFilePath { get; set; }
+        public string? RestartFilePath { get; set; }
+        public string? EntryJoinValue { get; set; }
         public string? Mode { get; set; }
         public string? ReadyFilePath { get; set; }
         public string? StopFilePath { get; set; }
@@ -132,6 +135,12 @@ internal sealed record TestHostOptions(
                     break;
                 case "--start-file":
                     StartFilePath = readValue();
+                    break;
+                case "--restart-file":
+                    RestartFilePath = readValue();
+                    break;
+                case "--entry-join":
+                    EntryJoinValue = readValue();
                     break;
                 case "--ready-file":
                     ReadyFilePath = readValue();
@@ -251,8 +260,18 @@ internal sealed record TestHostOptions(
                 ActorDestroyRunId,
                 ActorDestroyControlPrefix,
                 AdvertiseHost,
-                PeerStreamEndpoint
+                PeerStreamEndpoint,
+                EntryJoinValue == "1" ? new EntrySpotJoinOptions(RestartFilePath) : null
             );
         }
     }
+}
+
+internal sealed record EntrySpotJoinOptions(string? RestartFilePath)
+{
+    public string RequireRestartFile() =>
+        RestartFilePath
+        ?? throw new InvalidOperationException("--entry-join requires --restart-file.");
+
+    public static string RestartActorId(string actorId) => actorId + "-restart";
 }
