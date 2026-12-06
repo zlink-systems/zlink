@@ -24,7 +24,7 @@ This template is a reference. To build a new game, create a new project and desi
 
 Default execution requires Docker Linux containers; no host .NET SDK is needed.
 
-.NET SDK 8 or later, Docker with Compose v2 and PowerShell 7 or Bash. Public NuGet packages are pinned in `Directory.Packages.props`: Framework and Stream Connector 0.34.1, binding 1.26.0. The template builds independently of the ZLink repository.
+.NET SDK 8 or later, Docker with Compose v2 and PowerShell 7 or Bash. Public NuGet packages are pinned in `Directory.Packages.props`: Framework and Stream Connector 0.35.0, binding 1.27.0. The template builds independently of the ZLink repository.
 
 ## Build
 
@@ -200,7 +200,7 @@ Run domain checks before scenario nodes with `./run-e2e.sh --check-domain` or `.
 
 Drain confirmation takes about 30 seconds, so a turn clock may expire during the wait. For an update scenario in a game with turn clocks, finish the round before relocating it. Verify that relocation preserves the remaining time in a domain check with a controlled clock.
 
-Validated against the published Framework 0.34.1 packages.
+Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 

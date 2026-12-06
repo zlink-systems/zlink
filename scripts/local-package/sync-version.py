@@ -1117,6 +1117,27 @@ TEMPLATE_DOCUMENT_MENTIONS = {
     "framework/languages/node/templates/starter": ((1, 0), (0, 0)),
 }
 
+# Korean template READMEs that contain package pins. Counts follow the same
+# (Framework, binding) convention as TEMPLATE_DOCUMENT_MENTIONS.
+TEMPLATE_KO_README_MENTIONS = {
+    **{
+        f"framework/languages/cpp/templates/{name}": (1, 0)
+        for name in (
+            "fps-entry-lobby", "fps-http-lobby", "match-entry-lobby",
+            "match-http-lobby", "mmo-megaserver", "mmo-seamless", "mmo-world-channels",
+            "morpg-channel-town", "morpg-fields-instances", "morpg-lobby-instances", "starter",
+        )
+    },
+    **{
+        f"framework/languages/dotnet/templates/{name}": (1, 1) if name == "starter" else (2, 1)
+        for name in (
+            "fps-entry-lobby", "fps-http-lobby", "match-entry-lobby", "match-http-lobby",
+            "mmo-megaserver", "mmo-seamless", "mmo-world-channels", "morpg-channel-town",
+            "morpg-fields-instances", "morpg-lobby-instances", "starter",
+        )
+    },
+}
+
 
 def template_directories(language: str) -> list[str]:
     """Registered template directories of one language; unregistered ones are an error."""
@@ -1207,6 +1228,14 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
                         update_template_document(
                             source, relative, kinds, pins[language], expected
                         )
+                    ),
+                )
+            if template in TEMPLATE_KO_README_MENTIONS:
+                document = f"{game}/README.ko.md"
+                sync.transform(
+                    document,
+                    lambda source, relative=document, expected=TEMPLATE_KO_README_MENTIONS[template]: (
+                        update_template_document(source, relative, kinds, pins[language], expected)
                     ),
                 )
 
