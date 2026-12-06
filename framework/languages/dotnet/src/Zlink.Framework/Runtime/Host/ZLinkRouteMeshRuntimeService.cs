@@ -1,20 +1,21 @@
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using TopologyPeers = Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode.TopologyPeers;
 
 namespace Zlink.Framework.Runtime.Host;
 
 /// <summary>
-/// IZLinkRouteMeshRuntime over the registered MeshNodes (spec 50). Snapshots
-/// read the Core status/peer tables directly; the event stream consumes the
-/// independent Core MeshNode monitor, so event handlers never sit on the
+/// Publishes RouteMesh status from the registered MeshNodes and host state.
+/// The topology monitor wakes the publisher without putting observers on the
 /// dispatch path.
-/// Peer ChannelName sets and channel readiness are derived from the Core peer
-/// and peer-channel snapshots.
 /// </summary>
 internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAsyncDisposable
 {
@@ -62,156 +63,6 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
     {
         return GetOrCreateHub(meshName).GetStatus();
     }
-
-    private ZLinkRouteMeshStatus BuildStatus(
-        string meshName,
-        ZLinkSpotNodeRuntime nodeRuntime,
-        MonitorHub hub
-    )
-    {
-        var status = nodeRuntime.Node.MeshTopology();
-        var physicalPeers = status.Peers;
-        var peerChannels = status.PeerChannels;
-        var placement = hub.LocalDescriptor(status.RoutingId);
-        var capacity = placement?.Capacity;
-        var activeActors = _runtime.GetActiveActorCount(meshName);
-        var activeSpots = nodeRuntime.ActiveSpotCount;
-        var locationUnavailable = _storeHealth?.GetSnapshot() is { Healthy: false };
-        var hostState = _hostLifecycle.State;
-        var state = ApplyHostState(MapTopologyState(status.State), hostState);
-        var localPlacementReady =
-            state == ZLinkTopologyState.Ready
-            && hostState == ZLinkFrameworkRuntimeState.Serving
-            && !locationUnavailable;
-        var previous = hub.LastStatus;
-        var peers = ProjectPeers(nodeRuntime, hub, status.RoutingId, physicalPeers);
-        var projectedPeers = previous?.Peers;
-        var samePeers = SamePeers(
-            projectedPeers,
-            peers,
-            physicalPeers,
-            out var readyPeerCount,
-            out var requiredPeerUnavailable
-        );
-        if (state == ZLinkTopologyState.Ready && (locationUnavailable || requiredPeerUnavailable))
-            state = ZLinkTopologyState.Degraded;
-        var isReady =
-            state == ZLinkTopologyState.Ready && hostState == ZLinkFrameworkRuntimeState.Serving;
-        if (projectedPeers is null || !samePeers)
-        {
-            var changedPeers = peers.ToList();
-            changedPeers.Sort(
-                static (left, right) => ZLinkRoutingIdOrder.Instance.Compare(left.Rid, right.Rid)
-            );
-            var rebuiltPeers = changedPeers
-                .Select(static peer => new ZLinkPeerStatus(
-                    peer.Rid,
-                    peer.State,
-                    MapPeerReason(peer.State)
-                ))
-                .ToArray();
-            projectedPeers =
-                projectedPeers is not null && projectedPeers.SequenceEqual(rebuiltPeers)
-                    ? projectedPeers
-                    : rebuiltPeers;
-        }
-        var projectedChannels = previous?.Channels;
-        var channelNames = ChannelNames(nodeRuntime, peerChannels);
-        if (
-            projectedChannels is null
-            || !SameChannels(projectedChannels, channelNames, physicalPeers, peerChannels, isReady)
-        )
-            projectedChannels = ChannelReadyCounts(nodeRuntime, physicalPeers, peerChannels)
-                .Select(channel => new ZLinkChannelStatus(
-                    channel.Name,
-                    isReady && channel.ReadyMembers > 0,
-                    channel.ReadyMembers
-                ))
-                .ToArray();
-        var placementAvailable =
-            localPlacementReady
-            && nodeRuntime.Registration.ObjectRole == ZLinkMeshNodeObjectRole.Server
-            && nodeRuntime.Registration.PlacementWeight > 0
-            && (
-                HasRemainingCapacity(
-                    activeActors,
-                    capacity?.Actors.Reserved ?? 0,
-                    capacity?.Actors.Limit ?? nodeRuntime.Registration.ActorLimit
-                )
-                || HasRemainingCapacity(
-                    activeSpots,
-                    capacity?.Spots.Reserved ?? 0,
-                    capacity?.Spots.Limit ?? nodeRuntime.Registration.SpotLimit
-                )
-            )
-            && HasRemainingCapacity(
-                nodeRuntime.ActivationAdmission.Active,
-                0,
-                nodeRuntime.ActivationAdmission.Limit
-            );
-        var placementReason = PlacementUnavailableReason(
-            placementAvailable,
-            hostState,
-            locationUnavailable
-        );
-        if (
-            previous is not null
-            && SameStatus(
-                previous,
-                state,
-                isReady,
-                readyPeerCount,
-                projectedChannels,
-                projectedPeers,
-                placementAvailable,
-                activeActors,
-                activeSpots,
-                placementReason
-            )
-        )
-            return previous;
-        return new ZLinkRouteMeshStatus(
-            meshName,
-            state,
-            isReady,
-            readyPeerCount,
-            projectedChannels,
-            projectedPeers,
-            new ZLinkPlacementStatus(
-                placementAvailable,
-                activeActors,
-                activeSpots,
-                placementReason
-            ),
-            previous?.Sequence ?? 0,
-            DateTimeOffset.UtcNow
-        );
-    }
-
-    private static bool SameStatus(
-        ZLinkRouteMeshStatus previous,
-        ZLinkTopologyState state,
-        bool isReady,
-        int readyPeerCount,
-        IReadOnlyList<ZLinkChannelStatus> channels,
-        IReadOnlyList<ZLinkPeerStatus> peers,
-        bool placementAvailable,
-        int activeActors,
-        int activeSpots,
-        ZLinkTopologyReason? placementReason
-    ) =>
-        previous.State == state
-        && previous.IsReady == isReady
-        && previous.ReadyPeerCount == readyPeerCount
-        && (
-            ReferenceEquals(previous.Channels, channels)
-            || previous.Channels.SequenceEqual(channels)
-        )
-        && (ReferenceEquals(previous.Peers, peers) || previous.Peers.SequenceEqual(peers))
-        && previous.Placement.IsAvailable == placementAvailable
-        && previous.Placement.ActiveActorCount == activeActors
-        && previous.Placement.ActiveSpotCount == activeSpots
-        && previous.Placement.UnavailableReason == placementReason;
 
     private static ZLinkTopologyReason? PlacementUnavailableReason(
         bool available,
@@ -273,9 +124,10 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
             .Registration.SpotNodes.Keys.Select(meshName =>
             {
                 var nodeRuntime = _runtime.GetMeshNodeRuntime(meshName);
-                var topology = nodeRuntime.Node.MeshTopology();
-                var peers = topology.Peers;
-                var peerChannels = topology.PeerChannels;
+                var topology = nodeRuntime.Node.RequestOperations.ReadTopology(
+                    static (memberships, _, _, peers) => ReadMetricTopology(memberships, peers),
+                    nodeRuntime.Registration.ChannelMemberships
+                );
                 var source = DescriptorSources(nodeRuntime).FirstOrDefault() ?? "manual";
                 var capacity = _runtime.ConfirmedCapacity(
                     new(meshName, nodeRuntime.Node.RoutingId),
@@ -284,20 +136,10 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                 return new ZLinkRuntimeMetricMeshSnapshot(
                     meshName,
                     source,
-                    peers.Count,
-                    peers.Count(static peer =>
-                        peer.State
-                            is MeshPeerState.Connecting
-                                or MeshPeerState.Admitted
-                                or MeshPeerState.Draining
-                    ),
-                    peers.Count(static peer => peer.State == MeshPeerState.Admitted),
-                    ChannelReadyCounts(nodeRuntime, peers, peerChannels)
-                        .Select(static channel => new ZLinkRuntimeMetricChannel(
-                            channel.Name,
-                            channel.ReadyMembers
-                        ))
-                        .ToArray(),
+                    topology.Count,
+                    topology.Connected,
+                    topology.Ready,
+                    topology.Channels,
                     capacity is null
                         ? null
                         : new ZLinkRuntimeMetricCapacity(
@@ -344,7 +186,12 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
     {
         if (_lane.IsOnLane)
             return GetOrCreateHubOnLane(meshName);
-        return AwaitStateLane(_lane.RunAsync(() => GetOrCreateHubOnLane(meshName)));
+        return AwaitStateLane(
+            _lane.RunAsync(
+                static args => args.Owner.GetOrCreateHubOnLane(args.MeshName),
+                (Owner: this, MeshName: meshName)
+            )
+        );
     }
 
     private MonitorHub GetOrCreateHubOnLane(string meshName)
@@ -501,72 +348,119 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
         };
     }
 
+    private static (
+        int Count,
+        int Connected,
+        int Ready,
+        ZLinkRuntimeMetricChannel[] Channels
+    ) ReadMetricTopology(List<ZLinkMeshChannelMembership> memberships, TopologyPeers peers)
+    {
+        var count = 0;
+        var connected = 0;
+        var ready = 0;
+        foreach (var peer in peers)
+        {
+            count++;
+            if (
+                peer.State
+                is MeshPeerState.Connecting
+                    or MeshPeerState.Admitted
+                    or MeshPeerState.Draining
+            )
+                connected++;
+            if (peer.State == MeshPeerState.Admitted)
+                ready++;
+        }
+        var channels = ChannelReadyCounts(memberships, peers)
+            .Select(static channel => new ZLinkRuntimeMetricChannel(
+                channel.Name,
+                channel.ReadyMembers
+            ))
+            .ToArray();
+        return (count, connected, ready, channels);
+    }
+
     private static IEnumerable<(string Name, int ReadyMembers)> ChannelReadyCounts(
-        ZLinkSpotNodeRuntime nodeRuntime,
-        IReadOnlyList<MeshNodePeer> peers,
-        IReadOnlyList<MeshPeerChannel>[] peerChannels
+        List<ZLinkMeshChannelMembership> memberships,
+        TopologyPeers peers
     )
     {
         foreach (
-            var channelName in ChannelNames(nodeRuntime, peerChannels)
+            var name in ChannelNames(memberships, peers)
                 .Distinct(StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal)
         )
-            yield return (channelName, ReadyMembers(channelName, peers, peerChannels));
+            yield return (name, ReadChannel(name, memberships, peers).ReadyMembers);
     }
 
     private static IEnumerable<string> ChannelNames(
-        ZLinkSpotNodeRuntime nodeRuntime,
-        IReadOnlyList<MeshPeerChannel>[] peerChannels
+        List<ZLinkMeshChannelMembership> memberships,
+        TopologyPeers peers
     )
     {
-        foreach (var membership in nodeRuntime.Registration.ChannelMemberships)
+        foreach (var membership in memberships)
             yield return membership.ChannelName;
-        foreach (var channels in peerChannels)
-        foreach (var channel in channels)
-            yield return channel.Name;
+        foreach (var peer in peers)
+            if (peer.Channels is { } channels)
+                foreach (var name in channels.Keys)
+                    yield return name;
     }
 
-    private static int ReadyMembers(
-        string channelName,
-        IReadOnlyList<MeshNodePeer> peers,
-        IReadOnlyList<MeshPeerChannel>[] peerChannels
+    private static (bool Present, int ReadyMembers) ReadChannel(
+        string name,
+        List<ZLinkMeshChannelMembership> memberships,
+        TopologyPeers peers
     )
     {
-        // The local membership is published to remote callers; it is not a peer target.
-        var readyMembers = 0;
-        for (var index = 0; index < peers.Count; index++)
-        {
-            if (peers[index].State != MeshPeerState.Admitted)
-                continue;
-            foreach (var channel in peerChannels[index])
+        var present = false;
+        foreach (var membership in memberships)
+            if (string.Equals(name, membership.ChannelName, StringComparison.Ordinal))
             {
-                if (
-                    channel.Weight > 0
-                    && string.Equals(channel.Name, channelName, StringComparison.Ordinal)
-                )
-                {
-                    readyMembers++;
-                    break;
-                }
+                present = true;
+                break;
             }
-        }
-        return readyMembers;
+
+        // Local membership is advertised to other nodes and does not contribute a target.
+        var ready = 0;
+        foreach (var peer in peers)
+            if (peer.Channels is { } channels && channels.TryGetValue(name, out var weight))
+            {
+                present = true;
+                if (peer.State == MeshPeerState.Admitted && weight > 0)
+                    ready++;
+            }
+        return (present, ready);
     }
 
     private static bool SameChannels(
         IReadOnlyList<ZLinkChannelStatus> previous,
-        IEnumerable<string> names,
-        IReadOnlyList<MeshNodePeer> peers,
-        IReadOnlyList<MeshPeerChannel>[] peerChannels,
+        List<ZLinkMeshChannelMembership> memberships,
+        TopologyPeers peers,
         bool isReady
     )
     {
-        foreach (var name in names)
+        for (var index = 0; index < previous.Count; index++)
+        {
+            var channel = previous[index];
+            var (present, ready) = ReadChannel(channel.ChannelName, memberships, peers);
+            if (
+                !present
+                || channel.ReadyTargetCount != ready
+                || channel.IsReady != (isReady && ready > 0)
+            )
+                return false;
+        }
+        foreach (var membership in memberships)
         {
             var found = false;
             for (var index = 0; index < previous.Count; index++)
-                if (string.Equals(previous[index].ChannelName, name, StringComparison.Ordinal))
+                if (
+                    string.Equals(
+                        previous[index].ChannelName,
+                        membership.ChannelName,
+                        StringComparison.Ordinal
+                    )
+                )
                 {
                     found = true;
                     break;
@@ -574,109 +468,18 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
             if (!found)
                 return false;
         }
-        foreach (var channel in previous)
+        foreach (var peer in peers)
         {
-            if (!names.Contains(channel.ChannelName, StringComparer.Ordinal))
-                return false;
-            var count = ReadyMembers(channel.ChannelName, peers, peerChannels);
-            if (channel.ReadyTargetCount != count || channel.IsReady != (isReady && count > 0))
+            if (peer.Channels is not { } channels)
+                continue;
+            var knownChannels = 0;
+            for (var index = 0; index < previous.Count; index++)
+                if (channels.ContainsKey(previous[index].ChannelName))
+                    knownChannels++;
+            if (knownChannels != channels.Count)
                 return false;
         }
         return true;
-    }
-
-    private static IEnumerable<(RoutingId Rid, ZLinkPeerState State)> ProjectPeers(
-        ZLinkSpotNodeRuntime nodeRuntime,
-        MonitorHub hub,
-        RoutingId localRid,
-        IReadOnlyList<MeshNodePeer> physicalPeers
-    )
-    {
-        foreach (var peer in physicalPeers)
-            yield return (peer.RoutingId, MapPeerState(peer.State));
-        var localHasServerChannel = nodeRuntime.Registration.ChannelMemberships.Any(
-            static membership => membership.IsServer
-        );
-        foreach (var descriptor in hub.Descriptors())
-        {
-            if (descriptor.Rid == localRid)
-                continue;
-            var physical = false;
-            for (var index = 0; index < physicalPeers.Count; index++)
-                if (physicalPeers[index].RoutingId == descriptor.Rid)
-                {
-                    physical = true;
-                    break;
-                }
-            if (physical)
-                continue;
-            var notRequired = ZLinkRouteMeshConnectionPolicy.IsNotRequired(
-                nodeRuntime.Registration.ObjectRole,
-                localHasServerChannel,
-                descriptor.ObjectRole,
-                descriptor.ChannelWeights.Count != 0
-            );
-            yield return (
-                descriptor.Rid,
-                notRequired ? ZLinkPeerState.NotRequired : ZLinkPeerState.NotConnected
-            );
-        }
-    }
-
-    private static bool SamePeers(
-        IReadOnlyList<ZLinkPeerStatus>? previous,
-        IEnumerable<(RoutingId Rid, ZLinkPeerState State)> peers,
-        IReadOnlyList<MeshNodePeer> physicalPeers,
-        out int readyPeerCount,
-        out bool requiredPeerUnavailable
-    )
-    {
-        readyPeerCount = 0;
-        requiredPeerUnavailable = false;
-        var same = previous is not null;
-        // Multiple physical intents can project the same RID. Rebuild those
-        // inputs with the existing sort before comparing their ordered values.
-        for (var index = 0; same && index < physicalPeers.Count; index++)
-        for (var other = 0; same && other < index; other++)
-            if (physicalPeers[index].RoutingId == physicalPeers[other].RoutingId)
-                same = false;
-        var count = 0;
-        foreach (var peer in peers)
-        {
-            count++;
-            if (peer.State == ZLinkPeerState.Ready)
-                readyPeerCount++;
-            if (peer.State is ZLinkPeerState.Connecting or ZLinkPeerState.NotConnected)
-                requiredPeerUnavailable = true;
-            if (!same || previous is null)
-                continue;
-            var low = 0;
-            var high = previous.Count - 1;
-            while (low <= high)
-            {
-                var middle = low + (high - low) / 2;
-                var comparison = ZLinkRoutingIdOrder.Instance.Compare(
-                    previous[middle].NodeRid,
-                    peer.Rid
-                );
-                if (comparison < 0)
-                    low = middle + 1;
-                else if (comparison > 0)
-                    high = middle - 1;
-                else
-                {
-                    low = middle;
-                    break;
-                }
-            }
-            if (
-                low >= previous.Count
-                || previous[low].NodeRid != peer.Rid
-                || previous[low].State != peer.State
-            )
-                same = false;
-        }
-        return same && count == previous!.Count;
     }
 
     private static ZLinkTopologyState MapTopologyState(MeshNodeState state) =>
@@ -710,12 +513,12 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
         private readonly ZLinkRouteMeshRuntimeService _owner;
         private readonly ZLinkMeshName _meshName;
         private ZLinkSpotNodeRuntime? _nodeRuntime;
-        private IMeshNodeMonitor? _monitor;
         private readonly CancellationTokenSource _stop = new();
         private readonly ZLinkStateLane _lane = new();
         private Task? _pump;
         private readonly List<ZLinkObservationQueue<ZLinkRouteMeshStatus>> _observers = [];
-        private readonly Dictionary<RoutingId, ZLinkMeshNodeDescriptor> _descriptors = [];
+        private ImmutableDictionary<RoutingId, ZLinkMeshNodeDescriptor> _descriptors =
+            ImmutableDictionary<RoutingId, ZLinkMeshNodeDescriptor>.Empty;
         private ZLinkRouteMeshStatus? _lastStatus;
 
         public MonitorHub(ZLinkRouteMeshRuntimeService owner, ZLinkMeshName meshName)
@@ -729,35 +532,31 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
             AwaitStateLane(
                 _lane.RunAsync(() =>
                 {
-                    if (_monitor is not null)
+                    if (_pump is not null)
                         return;
                     _nodeRuntime = nodeRuntime;
-                    _monitor = nodeRuntime.Node.OpenMeshMonitor(TopologyMonitorEvents);
+                    var monitor = nodeRuntime.Node.OpenMeshMonitor(TopologyMonitorEvents);
                     if (_owner._storeHealth is not null)
                         _owner._storeHealth.Changed += PublishCurrentStatus;
-                    _pump = StartPump();
+                    _pump = StartPump(monitor, nodeRuntime.Node.RoutingId, _stop.Token);
                 })
             );
         }
 
-        private Task StartPump()
+        private Task StartPump(
+            IMeshNodeMonitor monitor,
+            RoutingId sourceRid,
+            CancellationToken cancellationToken
+        )
         {
             if (ExecutionContext.IsFlowSuppressed())
-                return Task.Run(PumpAsync);
+                return Task.Run(() => PumpAsync(monitor, sourceRid, cancellationToken));
             using (ExecutionContext.SuppressFlow())
-                return Task.Run(PumpAsync);
+                return Task.Run(() => PumpAsync(monitor, sourceRid, cancellationToken));
         }
 
-        public ZLinkMeshNodeDescriptor? LocalDescriptor(RoutingId rid) =>
-            _descriptors.GetValueOrDefault(rid);
-
-        public Dictionary<RoutingId, ZLinkMeshNodeDescriptor>.ValueCollection Descriptors() =>
-            _descriptors.Values;
-
-        public ZLinkRouteMeshStatus? LastStatus => _lastStatus;
-
         public ZLinkRouteMeshStatus GetStatus() =>
-            AwaitStateLane(_lane.RunAsync(PublishCurrentStatusOnLane));
+            AwaitStateLane(_lane.RunAsync(static hub => hub.PublishCurrentStatusOnLane(), this));
 
         public ZLinkObservationQueue<ZLinkRouteMeshStatus> Subscribe()
         {
@@ -791,23 +590,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                 .RunAsync(() =>
                 {
                     _stop.Cancel();
-                    var current = _lastStatus ?? BuildHostStatus();
-                    PublishStatusOnLane(
-                        current with
-                        {
-                            State = ZLinkTopologyState.Stopped,
-                            IsReady = false,
-                            Channels = current
-                                .Channels.Select(static channel => channel with { IsReady = false })
-                                .ToArray(),
-                            Placement = current.Placement with
-                            {
-                                IsAvailable = false,
-                                UnavailableReason = ZLinkTopologyReason.RuntimeNotReady,
-                            },
-                            ObservedAt = DateTimeOffset.UtcNow,
-                        }
-                    );
+                    PublishCurrentStatusOnLane();
                     _observers.Clear();
                     return _pump;
                 })
@@ -823,14 +606,18 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
             PublishCurrentStatus();
         }
 
-        private async Task PumpAsync()
+        private async Task PumpAsync(
+            IMeshNodeMonitor monitor,
+            RoutingId sourceRid,
+            CancellationToken cancellationToken
+        )
         {
             var projectionPending = false;
             Task<bool>? monitorReady = null;
             Task? descriptorDue = null;
             try
             {
-                while (!_stop.IsCancellationRequested)
+                while (!cancellationToken.IsCancellationRequested)
                 {
                     try
                     {
@@ -842,14 +629,16 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
 
                         if (_owner._locationQuery is not null && descriptorDue is null)
                         {
-                            descriptorDue = Task.Delay(DescriptorPollInterval, _stop.Token);
-                            await PublishDescriptorChangesAsync(_stop.Token).ConfigureAwait(false);
+                            descriptorDue = Task.Delay(DescriptorPollInterval, cancellationToken);
+                            await PublishDescriptorChangesAsync(sourceRid, cancellationToken)
+                                .ConfigureAwait(false);
                         }
-                        while (_monitor!.Recv(RecvFlags.DontWait) is { } monitorEvent)
+                        while (monitor.Recv(RecvFlags.DontWait) is { } monitorEvent)
                             if (UpdatesStatus(monitorEvent.Kind))
                                 PublishCurrentStatus();
                     }
-                    catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+                    catch (OperationCanceledException)
+                        when (cancellationToken.IsCancellationRequested)
                     {
                         throw;
                     }
@@ -861,7 +650,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                         projectionPending = true;
                         ZLinkFrameworkDebugLog.TaskFailure("route-mesh-monitor-pump", error);
                     }
-                    monitorReady ??= _monitor!.WaitAsync(_stop.Token).AsTask();
+                    monitorReady ??= monitor.WaitAsync(cancellationToken).AsTask();
                     if (descriptorDue is null)
                         await monitorReady.ConfigureAwait(false);
                     else
@@ -879,14 +668,17 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                     }
                 }
             }
-            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             finally
             {
-                _monitor!.Dispose();
+                monitor.Dispose();
             }
         }
 
-        private async ValueTask PublishDescriptorChangesAsync(CancellationToken cancellationToken)
+        private async ValueTask PublishDescriptorChangesAsync(
+            RoutingId sourceRid,
+            CancellationToken cancellationToken
+        )
         {
             ZLinkLocationPage<ZLinkMeshNodeDescriptor> current;
             try
@@ -914,15 +706,17 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                 await _lane
                     .RunAsync(() =>
                     {
-                        foreach (var descriptor in current.Items)
-                            _descriptors[descriptor.Rid] = descriptor;
+                        _descriptors = _descriptors.SetItems(
+                            current.Items.Select(static descriptor =>
+                                KeyValuePair.Create(descriptor.Rid, descriptor)
+                            )
+                        );
                     })
                     .ConfigureAwait(false);
                 PublishCurrentStatus();
                 return;
             }
 
-            var sourceRid = _nodeRuntime!.Node.RoutingId;
             foreach (var descriptor in current.Items)
             {
                 var previous = await _lane
@@ -935,7 +729,9 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                 if (previous is null)
                 {
                     await _lane
-                        .RunAsync(() => _descriptors[descriptor.Rid] = descriptor)
+                        .RunAsync(() =>
+                            _descriptors = _descriptors.SetItem(descriptor.Rid, descriptor)
+                        )
                         .ConfigureAwait(false);
                     if (descriptor.Rid != sourceRid)
                         PublishCurrentStatus();
@@ -949,7 +745,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                     || previous.PlacementWeight != descriptor.PlacementWeight
                     || previous.ObjectRole != descriptor.ObjectRole;
                 await _lane
-                    .RunAsync(() => _descriptors[descriptor.Rid] = descriptor)
+                    .RunAsync(() => _descriptors = _descriptors.SetItem(descriptor.Rid, descriptor))
                     .ConfigureAwait(false);
                 var channelsChanged =
                     previous.ChannelWeights.Count != descriptor.ChannelWeights.Count
@@ -971,8 +767,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                     var removed = _descriptors
                         .Keys.Where(rid => !currentIds.Contains(rid))
                         .ToArray();
-                    foreach (var descriptor in removed)
-                        _descriptors.Remove(descriptor);
+                    _descriptors = _descriptors.RemoveRange(removed);
                     return removed;
                 })
                 .ConfigureAwait(false);
@@ -990,71 +785,356 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
 
         private void PublishCurrentStatus()
         {
-            _ = _lane.IsOnLane
-                ? PublishCurrentStatusOnLane()
-                : AwaitStateLane(_lane.RunAsync(PublishCurrentStatusOnLane));
+            _ = _lane.IsOnLane ? PublishCurrentStatusOnLane() : GetStatus();
         }
 
         private ZLinkRouteMeshStatus PublishCurrentStatusOnLane()
         {
-            if (_stop.IsCancellationRequested && _lastStatus is { } stopped)
-                return stopped;
             if (_lastStatus is { } terminal && terminal.State.IsTerminal())
                 return terminal;
-            var status = _nodeRuntime is { } nodeRuntime
-                ? _owner.BuildStatus(_meshName.Value, nodeRuntime, this)
-                : BuildHostStatus();
-            return PublishStatusOnLane(status);
-        }
 
-        private ZLinkRouteMeshStatus BuildHostStatus() =>
-            new ZLinkRouteMeshStatus(
-                _meshName.Value,
-                ApplyHostState(ZLinkTopologyState.Starting, _owner._hostLifecycle.State),
-                false,
-                0,
-                _owner
-                    ._runtime.Registration.SpotNodes[_meshName.Value]
-                    .ChannelMemberships.Select(static channel => new ZLinkChannelStatus(
-                        channel.ChannelName,
-                        false,
-                        0
-                    ))
-                    .ToArray(),
-                [],
-                new ZLinkPlacementStatus(false, 0, 0, ZLinkTopologyReason.RuntimeNotReady),
-                0,
-                DateTimeOffset.UtcNow
-            );
+            var status = ReadStatus();
+            if (status is null)
+                return _lastStatus!;
 
-        private ZLinkRouteMeshStatus PublishStatusOnLane(ZLinkRouteMeshStatus status)
-        {
-            if (
-                _lastStatus is { } previous
-                && (previous.State.IsTerminal() || ReferenceEquals(previous, status))
-            )
-                return previous;
-            if (
-                _lastStatus is { } current
-                && SameStatus(
-                    current,
-                    status.State,
-                    status.IsReady,
-                    status.ReadyPeerCount,
-                    status.Channels,
-                    status.Peers,
-                    status.Placement.IsAvailable,
-                    status.Placement.ActiveActorCount,
-                    status.Placement.ActiveSpotCount,
-                    status.Placement.UnavailableReason
-                )
-            )
-                return current;
-            status = status with { Sequence = (_lastStatus?.Sequence ?? 0) + 1 };
             _lastStatus = status;
             foreach (var observer in _observers)
                 observer.Publish(status, status.State.IsTerminal());
             return status;
+        }
+
+        private readonly record struct StatusInputs(
+            string MeshName,
+            ZLinkRouteMeshStatus? Previous,
+            ImmutableDictionary<RoutingId, ZLinkMeshNodeDescriptor> Descriptors,
+            ZLinkFrameworkRuntimeState Host,
+            bool Stopping,
+            List<ZLinkMeshChannelMembership> Memberships
+        )
+        {
+            public ZLinkMeshNodeObjectRole? LocalRole { get; init; }
+            public int PlacementWeight { get; init; }
+            public int ActorLimit { get; init; }
+            public int SpotLimit { get; init; }
+            public bool LocationUnavailable { get; init; }
+            public int ActiveActors { get; init; }
+            public int ActiveSpots { get; init; }
+            public int ActiveActivations { get; init; }
+            public int ActivationLimit { get; init; }
+        }
+
+        private ZLinkRouteMeshStatus? ReadStatus()
+        {
+            var meshName = _meshName.Value;
+            var nodeRuntime = _nodeRuntime;
+            var registration =
+                nodeRuntime?.Registration ?? _owner._runtime.Registration.SpotNodes[meshName];
+            // Channel names and roles are fixed at registration. Copy the live
+            // placement values before entering the node lane.
+            var inputs = new StatusInputs(
+                meshName,
+                _lastStatus,
+                _descriptors,
+                _owner._hostLifecycle.State,
+                _stop.IsCancellationRequested,
+                registration.ChannelMemberships
+            );
+            // Start assigns the node once. Until then any previous status has
+            // only host state and the configured channel names.
+            if (inputs.Stopping || nodeRuntime is null)
+                return ProjectStatus(inputs, MeshNodeState.Created, default, default);
+
+            inputs = inputs with
+            {
+                LocalRole = registration.ObjectRole,
+                PlacementWeight = registration.PlacementWeight,
+                ActorLimit = registration.ActorLimit,
+                SpotLimit = registration.SpotLimit,
+                LocationUnavailable = _owner._storeHealth?.GetSnapshot() is { Healthy: false },
+                ActiveActors = _owner._runtime.GetActiveActorCount(meshName),
+                ActiveSpots = nodeRuntime.ActiveSpotCount,
+                ActiveActivations = nodeRuntime.ActivationAdmission.Active,
+                ActivationLimit = nodeRuntime.ActivationAdmission.Limit,
+            };
+            return nodeRuntime.Node.RequestOperations.ReadTopology(
+                static (values, state, rid, peers) => ProjectStatus(values, state, rid, peers),
+                inputs
+            );
+        }
+
+        private static ZLinkRouteMeshStatus? ProjectStatus(
+            StatusInputs inputs,
+            MeshNodeState nodeState,
+            RoutingId rid,
+            TopologyPeers physical
+        )
+        {
+            var previous = inputs.Previous;
+            var state = inputs.Stopping
+                ? ZLinkTopologyState.Stopped
+                : ApplyHostState(MapTopologyState(nodeState), inputs.Host);
+            var peers = previous?.Peers;
+            var channels = previous?.Channels ?? [];
+            var samePeers = peers is not null;
+            var sameChannels = previous is not null;
+            var readyCount = previous?.ReadyPeerCount ?? 0;
+            var activeActors = previous?.Placement.ActiveActorCount ?? 0;
+            var activeSpots = previous?.Placement.ActiveSpotCount ?? 0;
+            var placementAvailable = false;
+            ZLinkTopologyReason? placementReason = ZLinkTopologyReason.RuntimeNotReady;
+            var isReady = false;
+            var peerCount = 0;
+            var localHasServerChannel = false;
+            if (inputs.LocalRole is { } localRole)
+            {
+                localHasServerChannel = inputs.Memberships.Exists(static membership =>
+                    membership.IsServer
+                );
+                (peerCount, readyCount, var requiredPeerUnavailable) = ReadPeers(
+                    physical,
+                    inputs.Descriptors,
+                    rid,
+                    localRole,
+                    localHasServerChannel
+                );
+                var localReady =
+                    state == ZLinkTopologyState.Ready
+                    && inputs.Host == ZLinkFrameworkRuntimeState.Serving;
+                if (
+                    state == ZLinkTopologyState.Ready
+                    && (inputs.LocationUnavailable || requiredPeerUnavailable)
+                )
+                    state = ZLinkTopologyState.Degraded;
+                isReady =
+                    state == ZLinkTopologyState.Ready
+                    && inputs.Host == ZLinkFrameworkRuntimeState.Serving;
+
+                activeActors = inputs.ActiveActors;
+                activeSpots = inputs.ActiveSpots;
+                var capacity = inputs.Descriptors.GetValueOrDefault(rid)?.Capacity;
+                placementAvailable =
+                    localReady
+                    && !inputs.LocationUnavailable
+                    && localRole == ZLinkMeshNodeObjectRole.Server
+                    && inputs.PlacementWeight > 0
+                    && (
+                        HasRemainingCapacity(
+                            activeActors,
+                            capacity?.Actors.Reserved ?? 0,
+                            capacity?.Actors.Limit ?? inputs.ActorLimit
+                        )
+                        || HasRemainingCapacity(
+                            activeSpots,
+                            capacity?.Spots.Reserved ?? 0,
+                            capacity?.Spots.Limit ?? inputs.SpotLimit
+                        )
+                    )
+                    && HasRemainingCapacity(inputs.ActiveActivations, 0, inputs.ActivationLimit);
+                placementReason = PlacementUnavailableReason(
+                    placementAvailable,
+                    inputs.Host,
+                    inputs.LocationUnavailable
+                );
+
+                samePeers =
+                    peers is not null
+                    && peers.Count == peerCount
+                    && SamePeers(
+                        peers,
+                        physical,
+                        inputs.Descriptors,
+                        rid,
+                        localRole,
+                        localHasServerChannel
+                    );
+                sameChannels =
+                    previous is not null
+                    && SameChannels(channels, inputs.Memberships, physical, isReady);
+            }
+            else if (inputs.Stopping && previous is not null)
+                sameChannels = !channels.Any(static channel => channel.IsReady);
+
+            if (
+                previous is not null
+                && previous.State == state
+                && previous.IsReady == isReady
+                && previous.ReadyPeerCount == readyCount
+                && samePeers
+                && sameChannels
+                && previous.Placement.IsAvailable == placementAvailable
+                && previous.Placement.ActiveActorCount == activeActors
+                && previous.Placement.ActiveSpotCount == activeSpots
+                && previous.Placement.UnavailableReason == placementReason
+            )
+                return null;
+
+            if (inputs.LocalRole is { } currentRole)
+            {
+                if (!samePeers)
+                {
+                    ZLinkPeerStatus[] changed =
+                        peerCount == 0 ? [] : new ZLinkPeerStatus[peerCount];
+                    ReadPeers(
+                        physical,
+                        inputs.Descriptors,
+                        rid,
+                        currentRole,
+                        localHasServerChannel,
+                        changed
+                    );
+                    Array.Sort(
+                        changed,
+                        static (left, right) =>
+                            ZLinkRoutingIdOrder.Instance.Compare(left.NodeRid, right.NodeRid)
+                    );
+                    peers = Array.AsReadOnly(changed);
+                }
+                if (!sameChannels)
+                    channels = Array.AsReadOnly(
+                        ChannelReadyCounts(inputs.Memberships, physical)
+                            .Select(channel => new ZLinkChannelStatus(
+                                channel.Name,
+                                isReady && channel.ReadyMembers > 0,
+                                channel.ReadyMembers
+                            ))
+                            .ToArray()
+                    );
+            }
+            else if (previous is null)
+                channels = Array.AsReadOnly(
+                    inputs
+                        .Memberships.Select(static channel => new ZLinkChannelStatus(
+                            channel.ChannelName,
+                            false,
+                            0
+                        ))
+                        .ToArray()
+                );
+            else if (!sameChannels)
+                channels = Array.AsReadOnly(
+                    channels.Select(static channel => channel with { IsReady = false }).ToArray()
+                );
+
+            return new ZLinkRouteMeshStatus(
+                inputs.MeshName,
+                state,
+                isReady,
+                readyCount,
+                channels,
+                peers ?? [],
+                new ZLinkPlacementStatus(
+                    placementAvailable,
+                    activeActors,
+                    activeSpots,
+                    placementReason
+                ),
+                (previous?.Sequence ?? 0) + 1,
+                DateTimeOffset.UtcNow
+            );
+        }
+
+        private static (int Count, int ReadyCount, bool RequiredUnavailable) ReadPeers(
+            TopologyPeers physical,
+            ImmutableDictionary<RoutingId, ZLinkMeshNodeDescriptor> descriptors,
+            RoutingId localRid,
+            ZLinkMeshNodeObjectRole localRole,
+            bool localHasServerChannel,
+            ZLinkPeerStatus[]? projection = null
+        )
+        {
+            var count = 0;
+            var readyCount = 0;
+            var requiredUnavailable = false;
+            foreach (var peer in physical)
+                Add(peer.Rid, MapPeerState(peer.State));
+            foreach (var (_, descriptor) in descriptors)
+                if (
+                    descriptor.Rid != localRid
+                    && !physical.WithRid(descriptor.Rid).GetEnumerator().MoveNext()
+                )
+                    Add(
+                        descriptor.Rid,
+                        DescriptorPeerState(descriptor, localRole, localHasServerChannel)
+                    );
+            return (count, readyCount, requiredUnavailable);
+
+            void Add(RoutingId rid, ZLinkPeerState state)
+            {
+                if (projection is not null)
+                    projection[count] = new(rid, state, MapPeerReason(state));
+                count++;
+                if (state == ZLinkPeerState.Ready)
+                    readyCount++;
+                if (state is ZLinkPeerState.Connecting or ZLinkPeerState.NotConnected)
+                    requiredUnavailable = true;
+            }
+        }
+
+        private static ZLinkPeerState DescriptorPeerState(
+            ZLinkMeshNodeDescriptor descriptor,
+            ZLinkMeshNodeObjectRole localRole,
+            bool localHasServerChannel
+        ) =>
+            ZLinkRouteMeshConnectionPolicy.IsNotRequired(
+                localRole,
+                localHasServerChannel,
+                descriptor.ObjectRole,
+                descriptor.ChannelWeights.Count != 0
+            )
+                ? ZLinkPeerState.NotRequired
+                : ZLinkPeerState.NotConnected;
+
+        private static bool SamePeers(
+            IReadOnlyList<ZLinkPeerStatus> previous,
+            TopologyPeers physical,
+            ImmutableDictionary<RoutingId, ZLinkMeshNodeDescriptor> descriptors,
+            RoutingId localRid,
+            ZLinkMeshNodeObjectRole localRole,
+            bool localHasServerChannel
+        )
+        {
+            Span<int> stateCounts = stackalloc int[(int)ZLinkPeerState.NotRequired + 1];
+            for (var start = 0; start < previous.Count; )
+            {
+                var rid = previous[start].NodeRid;
+                var end = start + 1;
+                while (end < previous.Count && previous[end].NodeRid == rid)
+                    end++;
+
+                var peers = physical.WithRid(rid).GetEnumerator();
+                if (!peers.MoveNext())
+                {
+                    if (
+                        end != start + 1
+                        || rid == localRid
+                        || !descriptors.TryGetValue(rid, out var descriptor)
+                        || previous[start].State
+                            != DescriptorPeerState(descriptor, localRole, localHasServerChannel)
+                    )
+                        return false;
+                }
+                else
+                {
+                    // Each physical intent is visible, including intents that share a RID.
+                    // Retain the published order of equal-RID entries when their states match.
+                    stateCounts.Clear();
+                    for (var index = start; index < end; index++)
+                        stateCounts[(int)previous[index].State]++;
+                    var remaining = end - start;
+                    do
+                    {
+                        if (--stateCounts[(int)MapPeerState(peers.Current.State)] < 0)
+                            return false;
+                        remaining--;
+                    } while (peers.MoveNext());
+                    if (remaining != 0)
+                        return false;
+                }
+                start = end;
+            }
+            // The caller has checked the total count, so a missing entry cannot
+            // be replaced by an extra one after every RID group has matched.
+            return true;
         }
     }
 }

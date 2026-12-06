@@ -321,6 +321,165 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     }
 
     [Fact]
+    public async Task UnchangedPhysicalPeersDoNotIncreaseAllocationPerStatusQuery()
+    {
+        const int queries = 256;
+        const int allocationGrowthLimitBytesPerQuery = 64;
+        await using var fixture = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            registerServerChannel: true
+        );
+        await fixture.WithAdmittedPeersAsync(async node =>
+        {
+            async Task<long> MeasureAsync(int peerCount)
+            {
+                await node._lane.RunAsync(() =>
+                {
+                    node._peersByRid.Clear();
+                    for (var index = 0; index < peerCount; index++)
+                    {
+                        var rid = RoutingId.From($"allocation-peer-{index:D2}");
+                        RuntimeFixture.AddAdmittedPeerOnLane(
+                            node,
+                            rid,
+                            (ulong)index + 1,
+                            new Dictionary<string, uint> { [RuntimeFixture.MeshName] = 100 }
+                        );
+                    }
+                });
+                var status = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+                Assert.Equal(peerCount, status.Peers.Count);
+                Assert.Equal(peerCount, status.ReadyPeerCount);
+                Assert.Equal(peerCount, Assert.Single(status.Channels).ReadyTargetCount);
+                return PerCallAllocation.MinWindow(
+                    () => Assert.Same(status, fixture.Runtime.GetStatus(RuntimeFixture.MeshName)),
+                    queries,
+                    warmup: queries
+                );
+            }
+
+            var small = await MeasureAsync(4);
+            var large = await MeasureAsync(64);
+            var growth = (double)(large - small) / queries;
+            output.WriteLine(
+                $"GetStatus B/call: 4 peers = {(double)small / queries}, 64 peers = {(double)large / queries}; growth = {growth}"
+            );
+            Assert.True(
+                growth <= allocationGrowthLimitBytesPerQuery,
+                $"GetStatus allocation grew by {growth} B/call; limit is {allocationGrowthLimitBytesPerQuery} B/call."
+            );
+        });
+    }
+
+    [Fact]
+    public async Task SameCountPhysicalPeerReplacementPublishesNextSequence()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        await fixture.WithAdmittedPeersAsync(async node =>
+        {
+            var firstRid = RoutingId.From("first-physical-peer");
+            var replacementRid = RoutingId.From("replacement-physical-peer");
+            var channels = new Dictionary<string, uint>();
+            await node._lane.RunAsync(() =>
+                RuntimeFixture.AddAdmittedPeerOnLane(node, firstRid, 1, channels)
+            );
+            var initial = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(firstRid, Assert.Single(initial.Peers).NodeRid);
+
+            await node._lane.RunAsync(() =>
+            {
+                Assert.True(node._peersByRid.Remove(firstRid));
+                RuntimeFixture.AddAdmittedPeerOnLane(node, replacementRid, 2, channels);
+            });
+            var changed = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(initial.Sequence + 1, changed.Sequence);
+            Assert.Equal(replacementRid, Assert.Single(changed.Peers).NodeRid);
+            Assert.Equal(initial.ReadyPeerCount, changed.ReadyPeerCount);
+            Assert.Same(initial.Channels, changed.Channels);
+        });
+    }
+
+    [Fact]
+    public async Task PeerChannelWeightCrossingZeroChangesPublicReadiness()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
+        await fixture.WithAdmittedPeersAsync(async node =>
+        {
+            var rid = RoutingId.From("weight-peer");
+            var weights = new Dictionary<string, uint> { ["remote-channel"] = 100 };
+            await node._lane.RunAsync(() =>
+                RuntimeFixture.AddAdmittedPeerOnLane(node, rid, 1, weights)
+            );
+            var ready = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(
+                new ZLinkChannelStatus("remote-channel", true, 1),
+                Assert.Single(ready.Channels)
+            );
+
+            await node._lane.RunAsync(() => weights["remote-channel"] = 0);
+            var unavailable = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(ready.Sequence + 1, unavailable.Sequence);
+            Assert.Same(ready.Peers, unavailable.Peers);
+            Assert.Equal(
+                new ZLinkChannelStatus("remote-channel", false, 0),
+                Assert.Single(unavailable.Channels)
+            );
+
+            await node._lane.RunAsync(() => weights["remote-channel"] = 1);
+            var recovered = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+            Assert.Equal(unavailable.Sequence + 1, recovered.Sequence);
+            Assert.Same(unavailable.Peers, recovered.Peers);
+            Assert.Equal(Assert.Single(ready.Channels), Assert.Single(recovered.Channels));
+        });
+    }
+
+    [Fact]
+    public async Task LocalActorAndSpotCountsPublishWithUnchangedMembership()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            configureObjects: server =>
+            {
+                server.AddEntrySpot<BoundSessionDisconnect.DEntry>();
+                server.AddActorFactory<
+                    BoundSessionDisconnect.DActor,
+                    BoundSessionDisconnect.DFactory
+                >("actor", factory => factory.DisableRelocation());
+                server.AddSpotFactory<BoundSessionDisconnect.DRoom>(
+                    "room",
+                    factory => factory.DisableRelocation()
+                );
+            }
+        );
+        var initial = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+        var actor = await fixture
+            .FrameworkRuntime.Services.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate("status-actor", "actor")
+            .InMesh(RuntimeFixture.MeshName)
+            .Async();
+        Assert.IsType<ZLinkActorCreateResult.Created>(actor);
+        var withActor = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+        Assert.True(withActor.Sequence > initial.Sequence);
+        Assert.Equal(initial.Placement.ActiveActorCount + 1, withActor.Placement.ActiveActorCount);
+        Assert.Equal(initial.Placement.ActiveSpotCount, withActor.Placement.ActiveSpotCount);
+        Assert.Same(initial.Peers, withActor.Peers);
+        Assert.Same(initial.Channels, withActor.Channels);
+
+        var spot = await fixture
+            .FrameworkRuntime.Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate("status-room", "room")
+            .InMesh(RuntimeFixture.MeshName)
+            .Async();
+        Assert.Equal(ZLinkSpotCreateState.Created, spot.State);
+        var withSpot = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
+        Assert.True(withSpot.Sequence > withActor.Sequence);
+        Assert.Equal(withActor.Placement.ActiveActorCount, withSpot.Placement.ActiveActorCount);
+        Assert.Equal(withActor.Placement.ActiveSpotCount + 1, withSpot.Placement.ActiveSpotCount);
+        Assert.Same(withActor.Peers, withSpot.Peers);
+        Assert.Same(withActor.Channels, withSpot.Channels);
+    }
+
+    [Fact]
     public async Task UnchangedStatusQueriesReuseGraphWithBoundedAllocation()
     {
         await using var fixture = await RuntimeFixture.StartAsync(ZLinkMeshNodeObjectRole.Server);
@@ -517,6 +676,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             .GetAsyncEnumerator(timeout.Token);
         Assert.True(await observer.MoveNextAsync());
         Assert.Equal(initial.Sequence, observer.Current.Status.Sequence);
+        Assert.Same(initial, observer.Current.Status);
 
         fixture.SetHostState(ZLinkFrameworkRuntimeState.Relocating);
         Assert.True(await observer.MoveNextAsync());
@@ -533,8 +693,10 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         fixture.SetHostState(ZLinkFrameworkRuntimeState.Stopped);
         var terminal = fixture.Runtime.GetStatus(RuntimeFixture.MeshName);
         Assert.Equal(ZLinkTopologyState.Stopped, terminal.State);
+        Assert.True(terminal.State.IsTerminal());
         fixture.SetHostState(ZLinkFrameworkRuntimeState.Serving);
         Assert.Equal(terminal, fixture.Runtime.GetStatus(RuntimeFixture.MeshName));
+        Assert.Same(terminal, fixture.Runtime.GetStatus(RuntimeFixture.MeshName));
     }
 
     [Fact]
@@ -1624,7 +1786,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             bool registerServerChannel = false,
             int channelWeight = 100,
             RoutingId? routingId = null,
-            TimeSpan? pollingInterval = null
+            TimeSpan? pollingInterval = null,
+            Action<IZLinkMeshObjectServerBuilder>? configureObjects = null
         )
         {
             listenEndpoint ??= $"inproc://route-runtime-{Guid.NewGuid():N}";
@@ -1650,7 +1813,10 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 if (objectRole == ZLinkMeshNodeObjectRole.Client)
                     node.Objects().Client();
                 else
-                    node.Objects().Server();
+                {
+                    var server = node.Objects().Server();
+                    configureObjects?.Invoke(server);
+                }
             });
             return await StartProviderAsync(services, listenEndpoint, fixedRid);
         }
@@ -1835,6 +2001,40 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 .GetMeshNodeRuntime(MeshName)
                 .DisposeAsync();
         }
+
+        internal async Task WithAdmittedPeersAsync(Func<ZLinkManagedMeshNode, Task> test)
+        {
+            var node = (
+                (ZLinkBackendSpotNodeWrapper)FrameworkRuntime.GetMeshNodeRuntime(MeshName).Node
+            ).NativeNode;
+            try
+            {
+                await test(node);
+            }
+            finally
+            {
+                await node._lane.RunAsync(() => node._peersByRid.Clear());
+            }
+        }
+
+        internal static void AddAdmittedPeerOnLane(
+            ZLinkManagedMeshNode node,
+            RoutingId rid,
+            ulong id,
+            IReadOnlyDictionary<string, uint> channels
+        ) =>
+            node._peersByRid.Add(
+                rid,
+                new ZLinkMeshPeer(id)
+                {
+                    RoutingId = rid,
+                    PhysicalRoutingId = rid,
+                    LifecycleGeneration = 1,
+                    State = MeshPeerState.Admitted,
+                    Admitted = true,
+                    Channels = channels,
+                }
+            );
 
         internal void SealApplicationAdmissionsForDrain() =>
             _provider
