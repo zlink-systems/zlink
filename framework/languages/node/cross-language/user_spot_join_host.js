@@ -341,7 +341,9 @@ class RelocationActor {
 
   async onJoinCompleted(completion) {
     if (completion.status === 'failed') {
-      appendEvent(`user-spot-join-failed|kind=${errorKindName(completion.kind)}`);
+      appendEvent(
+        `user-spot-join-failed|kind=${errorKindName(completion.kind)}|actor=${this.actorId}`
+      );
       return;
     }
     if (failJoinCompletion && completion.status === 'accepted') {
@@ -394,7 +396,11 @@ class RelocationEntrySpot {
     return { accepted: true };
   }
 
-  async onJoinedActor() {}
+  // The Framework calls this after committing an existing Actor's Entry Spot membership.
+  async onJoinedActor(actor) {
+    appendEvent(`entry-spot-joined|actor=${actor.actorId}|nodeRid=${require_('node-rid')}`);
+    resolveUserSpotTargetJoined?.();
+  }
   async onLeaveActor() {}
   async onDisconnectActor() {}
 }
@@ -444,6 +450,37 @@ nestjs.zlinkEntrySpotActorRequestHandler({
   entrySpot: () => RelocationEntrySpot,
   packetName: 'BeginUserSpotJoinReq'
 })(BeginUserSpotJoinHandler);
+
+class BeginEntrySpotJoinReq {
+  constructor(marker) {
+    this.marker = marker;
+  }
+}
+
+class EntrySpotJoinReq {
+  constructor(marker) {
+    this.marker = marker;
+  }
+}
+
+class BeginEntrySpotJoinHandler {
+  async handle(_spot, actor, _context, request) {
+    actor.context.joinEntrySpot(new EntrySpotJoinReq(request.marker)).timeout(30_000).defer();
+    return {
+      accepted: true,
+      actorId: actor.actorId,
+      spotId: String(actor.context.spotId),
+      nodeRid: require_('node-rid'),
+      marker: request.marker
+    };
+  }
+}
+Injectable()(BeginEntrySpotJoinHandler);
+nestjs.zlinkSpotActorRequestHandler({
+  actor: () => RelocationActor,
+  spot: () => RelocationUserSpot,
+  packetName: 'BeginEntrySpotJoinReq'
+})(BeginEntrySpotJoinHandler);
 
 class SourceProbeHandler {
   async handle(_spot, actor, _context, request) {
@@ -537,7 +574,15 @@ async function prepareJoinDiagnostics() {
   }
 }
 
-async function userSpotJoinSource() {
+async function waitForFile(file, description, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${description}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function userSpotJoinSource(afterJoin) {
   const meshName = require_('mesh-name');
   const actorId = require_('actor-id');
   const targetSpotId = require_('spot-id');
@@ -611,13 +656,7 @@ async function userSpotJoinSource() {
   appendEvent(`user-spot-source-peer-ready|ready=true|endpoint=${endpoint}`);
   const actorClient = app.get(nestjs.ZLINK_ACTOR_CLIENT, { strict: false });
   const startFile = require_('start-file');
-  const startDeadline = Date.now() + 60_000;
-  while (!fs.existsSync(startFile)) {
-    if (Date.now() >= startDeadline) {
-      throw new Error('timed out waiting for the reciprocal discovery barrier');
-    }
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
+  await waitForFile(startFile, 'the reciprocal discovery barrier', 60_000);
 
   if (lateRequestTimeout) {
     await probeSealedActor(actorClient, actorId, `${startFile}.request`);
@@ -641,26 +680,33 @@ async function userSpotJoinSource() {
     }, 'setup Actor placement descriptor');
   }
   const actorManager = app.get(nestjs.ZLINK_ACTOR_MANAGER, { strict: false });
-  const created = await actorManager
-    .getOrCreate(actorId, RELOCATION_ACTOR_TYPE)
-    .inMesh(meshName)
-    .request(new UserSpotActorCreateReq(7))
-    .timeout(15_000)
-    .submit();
-  appendEvent(`user-spot-source-actor-created|status=${created.status}|node=${created.actor?.nodeRid}`);
+  const createActor = async (id, event) => {
+    const created = await actorManager
+      .getOrCreate(id, RELOCATION_ACTOR_TYPE)
+      .inMesh(meshName)
+      .request(new UserSpotActorCreateReq(7))
+      .timeout(15_000)
+      .submit();
+    appendEvent(`${event}|status=${created.status}|node=${created.actor?.nodeRid}`);
+  };
+  const requestUserSpotJoin = async (id) => {
+    const reply = await actorClient
+      .requestToActor(id, new BeginUserSpotJoinReq(targetSpotId, 'canonical-28'))
+      .timeout(45_000)
+      .submit();
+    appendEvent(
+      `user-spot-join-request-reply|accepted=${reply.accepted === true}` +
+        `|actor=${reply.actorId}|spot=${reply.spotId}`
+    );
+  };
 
+  await createActor(actorId, 'user-spot-source-actor-created');
   if (outageStore) {
     await runOutageSource(app, actorManager, actorClient, actorId, targetSpotId);
     await new Promise(() => {});
   }
-  const reply = await actorClient
-    .requestToActor(actorId, new BeginUserSpotJoinReq(targetSpotId, 'canonical-28'))
-    .timeout(45_000)
-    .submit();
-  appendEvent(
-    `user-spot-join-request-reply|accepted=${reply.accepted === true}`
-    + `|actor=${reply.actorId}|spot=${reply.spotId}`
-  );
+  await requestUserSpotJoin(actorId);
+  await afterJoin?.({ createActor, requestUserSpotJoin, app, flowProvider });
 
   if (process.env.ZLINK_NODE_JAVA_STATEFUL_PROBE === '1') {
     const javaEvents = path.join(path.dirname(require_('event-file')), 'java-user-spot-target.events');
@@ -722,8 +768,6 @@ async function userSpotJoinSource() {
   }
 
   await new Promise(() => {});
-  await app.close();
-  await flowProvider?.shutdown();
 }
 
 class TargetResumeReader extends MetricReader {
@@ -742,7 +786,7 @@ class TargetResumeReader extends MetricReader {
   }
 }
 
-async function userSpotJoinTarget() {
+async function userSpotJoinTarget(afterProbe) {
   const meshName = require_('mesh-name');
   const spotId = require_('spot-id');
   const keyPrefix = args['redis-key-prefix'] ?? 'zlink-cross-user-spot-join';
@@ -790,6 +834,8 @@ async function userSpotJoinTarget() {
       RelocationEntrySpot,
       RelocationUserSpot,
       BeginUserSpotJoinHandler,
+      BeginEntrySpotJoinHandler,
+      SourceProbeHandler,
       TargetProbeHandler,
       ...(failJoinCompletion ? [TargetLateSendHandler] : [])
     ]
@@ -860,12 +906,66 @@ async function userSpotJoinTarget() {
     await until(() => resumeReader.published(meshName), 'Join target resume');
     appendEvent(`late-actor-owner-resumed|nodeRid=${created.spot.nodeRid}`);
   } else {
-    void probeUserSpotTarget(actorClient, created.spot.nodeRid);
+    const targetNodeRid = created.spot.nodeRid;
+    if (await probeUserSpotTarget(actorClient, targetNodeRid)) {
+      await afterProbe?.(actorClient, targetNodeRid);
+    }
   }
 
   await new Promise(() => {});
+}
+
+function restartActorId() {
+  return `${require_('actor-id')}-restart`;
+}
+
+async function joinRestartActor({ createActor, requestUserSpotJoin, app, flowProvider }) {
+  // The harness restarts the same RID after SIGTERM. Close its owner before exiting.
+  process.off('SIGTERM', exitOnTerm);
+  const shutdown = new Promise((resolve) => {
+    process.once('SIGTERM', resolve);
+  });
+
+  const actorId = restartActorId();
+  await createActor(actorId, 'entry-join-restart-actor-created');
+  await requestUserSpotJoin(actorId);
+  await shutdown;
   await app.close();
   await flowProvider?.shutdown();
+  await exitAfterEvents(143);
+}
+
+// The harness gives the User Spot node weight 0. Both Actors must join the
+// other node's Entry Spot, with a restart between the two attempts.
+async function entryJoinBack(actorClient, ownNodeRid) {
+  const actorId = require_('actor-id');
+  const begin = async (id, phase) => {
+    const reply = await actorClient
+      .requestToActor(id, new BeginEntrySpotJoinReq(phase))
+      .timeout(45_000)
+      .submit();
+    appendEvent(
+      `entry-join-request-reply|phase=${phase}|accepted=${reply.accepted === true}|actor=${reply.actorId}`
+    );
+  };
+  await begin(actorId, 'join');
+  const { reply, failure } = await probeActorOwner(
+    actorClient,
+    actorId,
+    'entry-join-probe',
+    (nodeRid) => nodeRid !== ownNodeRid
+  );
+  if (reply) {
+    appendEvent(
+      `entry-join-probe|actor=${actorId}|nodeRid=${reply.nodeRid}|originRid=${ownNodeRid}`
+    );
+  } else {
+    appendEvent(`entry-join-probe-timeout|actor=${actorId}|last=${failure}`);
+  }
+  // The harness releases this barrier after the second Actor joins the User Spot
+  // and the replacement Entry Spot descriptor is published.
+  await waitForFile(require_('restart-file'), 'the home node restart barrier', 120_000);
+  await begin(restartActorId(), 'restart');
 }
 
 async function probeUserSpotTarget(actorClient, targetNodeRid) {
@@ -878,28 +978,40 @@ async function probeUserSpotTarget(actorClient, targetNodeRid) {
     return;
   }
 
+  const { reply, failure } = await probeActorOwner(
+    actorClient,
+    require_('actor-id'),
+    'target-owner-probe',
+    (nodeRid) => nodeRid === targetNodeRid
+  );
+  if (!reply) {
+    appendEvent(`user-spot-probe-timeout|targetRid=${targetNodeRid}|failure=${failure}`);
+    return false;
+  }
+  appendEvent(
+    `user-spot-probe|nodeRid=${reply.nodeRid}|targetRid=${targetNodeRid}` +
+      `|actor=${reply.actorId}|stateVersion=${reply.stateVersion}`
+  );
+  return true;
+}
+
+async function probeActorOwner(actorClient, actorId, marker, matchesOwner) {
   const deadline = Date.now() + 90_000;
-  let lastFailure = 'none';
+  let failure = 'none';
   while (Date.now() < deadline) {
     try {
       const reply = await actorClient
-        .requestToActor(require_('actor-id'), new UserSpotProbeReq('target-owner-probe'))
+        .requestToActor(actorId, new UserSpotProbeReq(marker))
         .timeout(5_000)
         .submit();
-      if (reply.nodeRid === targetNodeRid) {
-        appendEvent(
-          `user-spot-probe|nodeRid=${reply.nodeRid}|targetRid=${targetNodeRid}`
-          + `|actor=${reply.actorId}|stateVersion=${reply.stateVersion}`
-        );
-        return;
-      }
-      lastFailure = `unexpected-owner:${reply.nodeRid}`;
+      if (matchesOwner(reply.nodeRid)) return { reply };
+      failure = `unexpected-owner:${reply.nodeRid}`;
     } catch (error) {
-      lastFailure = `${errorKindName(error?.kind)}:${String(error?.message ?? error)}`;
+      failure = `${errorKindName(error?.kind)}:${String(error?.message ?? error)}`;
     }
     await new Promise(resolve => setTimeout(resolve, 500));
   }
-  appendEvent(`user-spot-probe-timeout|targetRid=${targetNodeRid}|failure=${lastFailure}`);
+  return { failure };
 }
 
 async function runOutageSource(app, actorManager, actorClient, actorId, targetSpotId) {
@@ -1042,11 +1154,13 @@ async function main() {
     && mode !== 'user-spot-target') {
     throw new Error(`unsupported mode '${mode}'`);
   }
+  const scenario =
+    args['entry-join'] === '1' ? { afterJoin: joinRestartActor, afterProbe: entryJoinBack } : {};
   if (mode === 'user-spot-target') {
-    await userSpotJoinTarget();
+    await userSpotJoinTarget(scenario.afterProbe);
     return;
   }
-  await userSpotJoinSource();
+  await userSpotJoinSource(scenario.afterJoin);
 }
 
 async function exitAfterEvents(status) {
@@ -1059,7 +1173,11 @@ async function exitAfterEvents(status) {
   process.exit(status);
 }
 
-process.once('SIGTERM', () => void exitAfterEvents(143));
+function exitOnTerm() {
+  void exitAfterEvents(143);
+}
+
+process.once('SIGTERM', exitOnTerm);
 
 main().then(flushEvents).catch(error => {
   const kind = error instanceof framework.ZLinkFrameworkException
