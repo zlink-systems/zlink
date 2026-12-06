@@ -506,18 +506,48 @@ target_compile_definitions(zlink_framework PRIVATE
   ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL)
 target_link_libraries(zlink_framework PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
-# The issuer is a separate Core library. Existing prefixes support STREAM with
-# verification disabled until the issuer header and library are supplied.
-if(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX)
-  find_path(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE zlink_udp_issuer.h
-    PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/include" NO_DEFAULT_PATH)
-  find_library(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY NAMES zlink_udp_issuer
-    PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib" NO_DEFAULT_PATH)
-  if(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE AND ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY)
-    target_compile_definitions(zlink_framework PRIVATE ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER)
-    target_include_directories(zlink_framework PRIVATE "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE}")
-    target_link_libraries(zlink_framework PRIVATE "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY}")
+# The UDP issuer (core/udp) is neither part of Core's packages nor of zlink_cpp:
+# it is a separate shared library with its own package config, found as the
+# zlink::udp_issuer imported target. The Core prefix is searched first, so a
+# Core package that starts shipping it takes precedence.
+if(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT)
+  set(_zlink_default_udp_issuer_prefix
+    "${ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer")
+else()
+  set(_zlink_default_udp_issuer_prefix "")
+endif()
+set(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX "${_zlink_default_udp_issuer_prefix}" CACHE PATH
+  "Install prefix holding zlink_udp_issuer (lib/cmake/zlink_udp_issuer); empty: CMAKE_PREFIX_PATH")
+option(ZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER
+  "Fail configuration when zlink_udp_issuer is not found" OFF)
+if(WIN32)
+  set(_zlink_udp_issuer_file "zlink_udp_issuer.dll")
+elseif(APPLE)
+  set(_zlink_udp_issuer_file "libzlink_udp_issuer.dylib")
+else()
+  set(_zlink_udp_issuer_file "libzlink_udp_issuer.so")
+endif()
+if(NOT TARGET zlink::udp_issuer)
+  find_package(zlink_udp_issuer CONFIG QUIET
+    HINTS "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX}")
+endif()
+if(TARGET zlink::udp_issuer)
+  target_compile_definitions(zlink_framework PRIVATE ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER)
+  target_link_libraries(zlink_framework PRIVATE zlink::udp_issuer)
+else()
+  string(CONCAT _zlink_udp_issuer_missing
+    "STREAM connect token verification is unavailable: find_package(zlink_udp_issuer CONFIG) "
+    "found no ${_zlink_udp_issuer_file} package (lib/cmake/zlink_udp_issuer). Build core/udp with "
+    "-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl, install it, and pass "
+    "-DZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX=<install prefix>.")
+  if(ZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER)
+    message(FATAL_ERROR "${_zlink_udp_issuer_missing}")
   endif()
+  message(STATUS "${_zlink_udp_issuer_missing}")
+  # The runtime not_configured error names the same file and platform.
+  target_compile_definitions(zlink_framework PRIVATE
+    ZLINK_FRAMEWORK_CPP_UDP_ISSUER_FILE="${_zlink_udp_issuer_file}"
+    ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PLATFORM="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
 add_library(zlink_http_client ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
@@ -902,6 +932,19 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Framework)
   zlink_framework_cpp_stage_debug_counterparts(
     "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}" "${_core_libraries}")
+
+  # libzlink_framework links the issuer, so the archive must carry it. Core does
+  # not ship it today; if it ever does, this file lands at the same path as
+  # Core's, so the archive still holds one copy.
+  if(TARGET zlink::udp_issuer)
+    if(WIN32)
+      set(_zlink_issuer_destination "${CMAKE_INSTALL_BINDIR}")
+    else()
+      set(_zlink_issuer_destination "${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    install(FILES "$<TARGET_FILE:zlink::udp_issuer>"
+      DESTINATION "${_zlink_issuer_destination}" COMPONENT Framework)
+  endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   install(DIRECTORY common/include/
@@ -1061,6 +1104,9 @@ function(zlink_framework_cpp_add_test)
     # prefix/triplet would put the network path //bin in the DLL search path.
     if(VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
       list(APPEND test_path "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+    endif()
+    if(TARGET zlink::udp_issuer)
+      list(APPEND test_path "$<TARGET_FILE_DIR:zlink::udp_issuer>")
     endif()
     list(APPEND test_path "$ENV{PATH}")
     string(REPLACE ";" "\\;" test_path "${test_path}")
@@ -3693,7 +3739,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER contract
       TIMEOUT 30)
   endforeach()
-  if(ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE AND ZLINK_FRAMEWORK_CPP_UDP_ISSUER_LIBRARY)
+  if(TARGET zlink::udp_issuer)
     add_executable(test_cpp_framework_stream_connect_tokens
       tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_validation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token_completion.cpp
@@ -3701,17 +3747,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/stream_connect_token_fixture.cpp)
     zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_connect_tokens)
     target_include_directories(test_cpp_framework_stream_connect_tokens PRIVATE
-      framework/src tests/support tests/Zlink.Framework.UnitTests
-      "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_INCLUDE}")
+      framework/src tests/support tests/Zlink.Framework.UnitTests)
     target_link_libraries(test_cpp_framework_stream_connect_tokens PRIVATE
-      zlink::framework zlink::stream_connector opentelemetry-cpp::metrics ${CMAKE_DL_LIBS})
+      zlink::framework zlink::stream_connector zlink::udp_issuer
+      opentelemetry-cpp::metrics ${CMAKE_DL_LIBS})
     target_compile_definitions(test_cpp_framework_stream_connect_tokens PRIVATE
       ZLINK_FRAMEWORK_STREAM_TEST_CERT="${ZLINK_HTTP_CLIENT_TEST_CERT}"
       ZLINK_FRAMEWORK_STREAM_TEST_KEY="${ZLINK_HTTP_CLIENT_TEST_KEY}")
+    # The fixture loads the issuer by file name from this directory; an
+    # environment that already names one wins.
+    set(zlink_udp_issuer_test_environment
+      "ZLINK_UDP_NATIVE_DIR=$<TARGET_FILE_DIR:zlink::udp_issuer>")
+    if(DEFINED ENV{ZLINK_UDP_NATIVE_DIR})
+      set(zlink_udp_issuer_test_environment "ZLINK_UDP_NATIVE_DIR=$ENV{ZLINK_UDP_NATIVE_DIR}")
+    endif()
     foreach(case IN ITEMS validation sealed_identity completion configuration)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_connect_tokens_${case}
         COMMAND test_cpp_framework_stream_connect_tokens ${case}
+        ENVIRONMENT ${zlink_udp_issuer_test_environment}
         LABELS "framework-unit;framework-contract;stream;stream-session"
         TIER contract
         TIMEOUT 30)
@@ -3720,6 +3774,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_connect_tokens_${transport}
         COMMAND test_cpp_framework_stream_connect_tokens ${transport}
+        ENVIRONMENT ${zlink_udp_issuer_test_environment}
         LABELS "framework-integration;stream;stream-session"
         TIER contract
         TIMEOUT 30)
@@ -3727,7 +3782,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   else()
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_stream_connect_tokens
-      COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: Core prefix has no zlink_udp_issuer header or library"
+      COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: zlink::udp_issuer package not found (${_zlink_udp_issuer_file})"
       LABELS "framework-unit;framework-contract;stream;stream-session"
       TIER contract
       TIMEOUT 30
