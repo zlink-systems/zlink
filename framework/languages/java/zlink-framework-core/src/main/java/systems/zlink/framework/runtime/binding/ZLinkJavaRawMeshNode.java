@@ -2018,15 +2018,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     @Override
     public RouteMeshTopology readRouteMeshTopology(
             List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
-        if (descriptorStateLane.isOnLane()) {
-            return readRouteMeshTopologyOnLane(previousPeers, channelNames);
-        }
-        return inDescriptorStateLane(
-                () -> readRouteMeshTopologyOnLane(previousPeers, channelNames));
-    }
-
-    private RouteMeshTopology readRouteMeshTopologyOnLane(
-            List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+        // No lane: the observation root is a volatile immutable value, and the intent, not-required,
+        // rejected and closed sets are concurrent collections written from the descriptor lane, the
+        // transport lane and caller threads. No single lane owns them, so this reads them the same
+        // way peers() does.
         var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
         visitPeers(
                 peerObservation,

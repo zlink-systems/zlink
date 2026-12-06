@@ -214,7 +214,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     List<MeshPeerEntry> peers();
 
-    /** Reads monitoring facts on the node owner and reuses an unchanged published peer list. */
+    /** Reads monitoring facts from the node's published state and reuses an unchanged peer list. */
     RouteMeshTopology readRouteMeshTopology(
             List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames);
 
