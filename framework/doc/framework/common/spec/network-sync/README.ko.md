@@ -10,6 +10,9 @@
 | [02. 시간 동기화](02-time-synchronization.ko.md) | RTT 측정, 표본 규칙, 지연과 지터 추정 |
 | [03. 타임라인 앵커](03-timeline-anchor.ko.md) | 기준점 필드, epoch, 서버 틱 추정 |
 | [04. 틱 루프](04-tick-loop.ko.md) | 틱 번호, 깨어남, 실행 예산, Spot 등록 |
+| [05. 입력과 스냅샷](05-input-and-snapshot.ko.md) | 입력 수용 순서, 틱 입력 정하기, 스냅샷 |
+| [06. 예측과 롤백](06-prediction-and-rollback.ko.md) | 입력 목표 틱, 틱 속도 조절, 보간, 예측과 되감기 |
+| [07. 지연 보상](07-lag-compensation.ko.md) | 화면 시점 검증, 실패 정책, 과거 상태 기록 |
 
 ## 사용하는 전송
 

@@ -15,9 +15,9 @@ Network sync is the set of rules that aligns the screens of multiple clients to 
 - Time measurement and delay estimation between the match Spot and the client ([Time synchronization](02-time-synchronization.en.md))
 - The correspondence between server ticks and client time ([Timeline anchor](03-timeline-anchor.en.md))
 - The server's tick execution rules ([Tick loop](04-tick-loop.en.md))
-- The wire and processing of inputs and snapshots (Input and snapshot)
-- The client's prediction and rewind (Prediction and rollback)
-- The server's lag compensation (Lag compensation)
+- The wire and processing of inputs and snapshots ([Input and snapshot](05-input-and-snapshot.en.md))
+- The client's prediction and rewind ([Prediction and rollback](06-prediction-and-rollback.en.md))
+- The server's lag compensation ([Lag compensation](07-lag-compensation.en.md))
 - The behavior when a connection drops and reattaches (Reconnect)
 - The default behavior when the server cannot keep up with ticks and for actions that arrive late (Overload and late actions)
 

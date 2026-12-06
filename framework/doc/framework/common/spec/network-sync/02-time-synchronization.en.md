@@ -27,7 +27,7 @@ title: "Time synchronization"
 
 - The Spot sends a pong only when the `match_id` of the ping equals its own match and the receiver of the sending Actor is registered.
 - The Spot does not send a pong when a snapshot to send is pending or when the transmission acknowledgment of the previous packet sent to the same receiver has not finished. In this case the client's next probe replaces the sample.
-- When it receives an input, the server puts `arrival_margin_us` (the arrival time subtracted from the logical start time of that input's tick) and `disposition` in the `input_feedback` of the next snapshot. If the logical start time of the tick has passed or equals the arrival time when the input arrives (`arrival_margin_us` is 0 or less), the server reports it as `Late`. Input and snapshot owns the values and the decision of `disposition`.
+- When it receives an input, the server puts `arrival_margin_us` (the arrival time subtracted from the logical start time of that input's tick) and `disposition` in the `input_feedback` of the next snapshot. If the logical start time of the tick has passed or equals the arrival time when the input arrives (`arrival_margin_us` is 0 or less), the server reports it as `Late`. [Input and snapshot](05-input-and-snapshot.en.md) owns the values and the decision of `disposition`.
 
 ## 4. RTT samples
 
