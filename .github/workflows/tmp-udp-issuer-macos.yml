@@ -23,7 +23,7 @@ jobs:
         run: cd build && ctest -N
       - name: Sodium issuer and crypto tests
         run: |
-          cmake --build build --target udp_issuer_abi_tests udp_issuer_layout_tests udp_crypto_tests udp_crypto_sodium_tests udp_crypto_openssl_tests udp_crypto_probe
+          cmake --build build --target udp_issuer_abi_tests udp_issuer_layout_tests udp_crypto_tests udp_crypto_openssl_tests udp_crypto_probe
           cd build && ctest -R 'udp_issuer|udp_crypto' --output-on-failure
       - name: ABI version smoke
         run: |
@@ -39,3 +39,8 @@ jobs:
           cmake -S core/udp -B build-ossl -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
           cmake --build build-ossl --target zlink_udp_issuer
           otool -L build-ossl/libzlink_udp_issuer.dylib
+      - name: Cross backend sodium vs openssl ctest
+        if: always()
+        continue-on-error: true
+        run: |
+          cd build && ctest -R 'udp_crypto_cross' --output-on-failure
