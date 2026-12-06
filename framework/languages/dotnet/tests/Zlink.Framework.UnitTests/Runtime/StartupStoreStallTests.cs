@@ -360,10 +360,7 @@ public sealed class StartupStoreStallTests
         )
         {
             await PassGateAsync();
-            if (
-                ExhaustOwnerGenerations
-                && key.Value.EndsWith("owner-counter", StringComparison.Ordinal)
-            )
+            if (ExhaustOwnerGenerations && key == ZLinkProviderLocationRepository.OwnerCounterKey)
                 return Found(long.MaxValue.ToString(CultureInfo.InvariantCulture));
             if (
                 ReportOwnerLeaseOnce
