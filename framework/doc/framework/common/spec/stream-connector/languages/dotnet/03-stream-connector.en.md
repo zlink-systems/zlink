@@ -535,3 +535,40 @@ clean consumer all have the same public contract.
 <!-- framework-adapter-nav:bottom:end -->
 
 Admission waiting and its default deadline are defined by [common spec §5.8](../../32-stream-connector.en.md#58-admission-wait-and-automatic-retry).
+
+## 14. Payload Limits And Additional Contract Surfaces
+
+`MaxSendPayloadSize` is the maximum outbound payload size, and `MaxReceivePayloadSize` is the maximum inbound payload size. Both default to 64 KiB and values at or below zero are rejected with `ValidationFailed` when the connector factory creates the connector. Exceeding the limit is reported as `ValidationFailed` on send and `FrameTooLarge` on receive. Receive size is also checked after decompression.
+
+```csharp
+public int MaxSendPayloadSize { get; init; } = 64 * 1024;
+public int MaxReceivePayloadSize { get; init; } = 64 * 1024;
+```
+
+`ZlinkStreamAssert` provides assertions independent of connector state. `Ensure` throws `ArgumentException` when its message is blank and throws `InvalidOperationException` with that message when the condition is false. `ExpectFailureAsync` throws `InvalidOperationException` if the action succeeds; when `errorKind` is supplied, it compares the error code name using ordinal comparison. An exception other than `ZlinkStreamException` is rethrown unchanged. `ExpectTimeoutAsync` accepts only `RequestTimeout` or `ConnectTimeout` as success and propagates other exceptions.
+
+```csharp
+public static void Ensure(bool condition, string message);
+public static ValueTask<ZlinkStreamError> ExpectFailureAsync(
+    Func<CancellationToken, ValueTask> action,
+    string? errorKind = null);
+public static ValueTask ExpectTimeoutAsync(Func<CancellationToken, ValueTask> action);
+```
+
+`ZlinkStreamJsonExtensions` converts encoded payloads to and from JSON. `FromJson<T>` throws `InvalidOperationException` when the payload codec is not JSON, and `ToJson<T>` serializes with the framework JSON settings. Typed `Send<TPayload>` is an extension on a connector or Actor and returns `ZlinkStreamTypedSendBuilder`. Set the packet name, metadata, or compression, then complete the one-way send with `Async`.
+
+```csharp
+T FromJson<T>(this ZlinkStreamEncodedPayload payload);
+ZlinkStreamEncodedPayload ToJson<T>(this T value);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector, TPayload payload);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
+```
+
+```csharp
+await connector.Send(new { Text = "ready" })
+    .PacketName("notice")
+    .Metadata("source", "worker")
+    .Async(cancellationToken);
+```
+
+An anonymous payload type can also be used for a typed send. If the packet name is omitted, the configured name resolver derives it from the payload type.

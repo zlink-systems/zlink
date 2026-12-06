@@ -459,3 +459,40 @@ package와 clean consumer가 모두 같은 공개 계약인지 확인한다.
 <!-- framework-adapter-nav:bottom:end -->
 
 입장 대기와 기본 마감은 [공통 스펙 §5.8](../../32-stream-connector.ko.md#58-입장-대기와-자동-재시도)이 정한다.
+
+## 14. Payload 크기 제한과 추가 contract 표면
+
+`MaxSendPayloadSize`는 송신 payload의 최대 크기이며 `MaxReceivePayloadSize`는 수신 payload의 최대 크기다. 두 옵션의 기본값은 각각 64 KiB이고, 0 이하이면 factory 생성 단계에서 `ValidationFailed`로 거부한다. 크기 제한 초과는 송신 시 `ValidationFailed`, 수신 시 `FrameTooLarge` 오류로 전달한다. 압축 수신은 압축 해제 뒤에도 수신 크기 제한을 적용한다.
+
+```csharp
+public int MaxSendPayloadSize { get; init; } = 64 * 1024;
+public int MaxReceivePayloadSize { get; init; } = 64 * 1024;
+```
+
+`ZlinkStreamAssert`는 connector 상태에 의존하지 않는 assertion helper다. `Ensure`는 메시지가 공백이면 `ArgumentException`, 조건이 false이면 전달된 메시지의 `InvalidOperationException`을 던진다. `ExpectFailureAsync`는 동작이 실패하지 않으면 `InvalidOperationException`을 던지고, `errorKind`가 지정되면 오류 코드 이름과 ordinal 비교한다. `ZlinkStreamException`이 아닌 예외는 그대로 다시 던진다. `ExpectTimeoutAsync`는 `RequestTimeout` 또는 `ConnectTimeout`만 성공으로 취급하며 다른 예외는 전파한다.
+
+```csharp
+public static void Ensure(bool condition, string message);
+public static ValueTask<ZlinkStreamError> ExpectFailureAsync(
+    Func<CancellationToken, ValueTask> action,
+    string? errorKind = null);
+public static ValueTask ExpectTimeoutAsync(Func<CancellationToken, ValueTask> action);
+```
+
+`ZlinkStreamJsonExtensions`는 encoded payload의 JSON 변환을 제공한다. `FromJson<T>`는 payload codec이 JSON이 아니면 `InvalidOperationException`을 던지고, `ToJson<T>`는 framework JSON 설정으로 payload를 직렬화한다. typed `Send<TPayload>`는 connector 또는 Actor extension이며 `ZlinkStreamTypedSendBuilder`를 반환한다. packet 이름, metadata, compression을 설정한 뒤 `Async`로 one-way 전송을 완료한다.
+
+```csharp
+T FromJson<T>(this ZlinkStreamEncodedPayload payload);
+ZlinkStreamEncodedPayload ToJson<T>(this T value);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector, TPayload payload);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
+```
+
+```csharp
+await connector.Send(new { Text = "ready" })
+    .PacketName("notice")
+    .Metadata("source", "worker")
+    .Async(cancellationToken);
+```
+
+익명 payload 타입도 typed send의 payload로 사용할 수 있다. packet 이름을 생략하면 configured name resolver가 payload 타입에서 이름을 정한다.

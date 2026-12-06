@@ -115,3 +115,62 @@ public ValueTask<T> Fetch<T>(
 
 `Zlink.HttpClient.UnitTests`의 `HttpClientContractTests`가 전송 계약 시나리오를 검증한다. chunked 업로드는 managed Linux `HttpListener`가 chunked 요청
 본문을 못 받으므로 raw-socket 서버(`RawCaptureServer`)로 검증한다.
+
+## 8. 실행 turn과 추가 호출 표면
+
+`IZLinkHttpExecutionScheduler`는 현재 framework 실행 turn을 캡처한다. 실행 turn 안에서 만든 HTTP 호출은 `YieldAsync`로 작업 중 turn을 반납하고 같은 실행 줄에 continuation을 예약한다. `Post`는 완료 callback을 새 turn으로 예약하며, 분리된 작업이나 callback의 예외는 `ReportError`로 framework 오류 경계에 전달한다. `Capture`는 framework turn 밖에서 `null`을 반환한다.
+
+```csharp
+public interface IZLinkHttpExecutionScheduler
+{
+    IZLinkHttpExecutionTurn? Capture();
+}
+
+public interface IZLinkHttpExecutionTurn
+{
+    ValueTask<TResult> YieldAsync<TResult>(
+        Func<CancellationToken, ValueTask<TResult>> operation,
+        CancellationToken cancellationToken = default);
+    void Post(Action callback);
+    void ReportError(Exception exception);
+}
+```
+
+Builder의 fluent 설정 메서드는 `ZLinkHttpClientBuilder`를 반환한다. `Build`와 `BuildServer`는 각각 client와 server client를 만든다. 기본값과 공통 의미는 [client builder 계약](../../02-client-builder.ko.md)이 정한다.
+
+```csharp
+BaseUrl(string value)
+Codecs(Action<IZLinkCodecRegistryBuilder> configure)
+Timeout(TimeSpan value)
+DefaultHeader(string name, string value)
+BasicAuth(string user, string password)
+BearerToken(string token)
+MaxResponseBodySize(long bytes)
+TrustCertificateFile(string path)
+ClientCertificateFile(string certificatePath, string keyPath)
+FollowRedirects(int maxRedirects = 5)
+Retry(int attempts)
+Cookies()
+Proxy(string url)
+ProxyBasicAuth(string user, string password)
+Compression()
+Build()
+BuildServer(IZLinkHttpExecutionScheduler scheduler)
+Get(string path) / Post(string path) / Put(string path) / Delete(string path)
+Patch(string path) / Head(string path) / Options(string path)
+```
+
+`AsyncRaw`는 원시 응답을, `DownloadAsync`는 body chunk를 sink에 전달하고 빈 body의 status·header 응답을 반환한다. `Fetch<T>`는 decoded body만 반환한다. 다운로드 chunk는 받은 그대로 전달하며 content-encoding 압축 해제를 하지 않는다.
+
+```csharp
+using var client = new ZLinkHttpClientBuilder()
+    .BaseUrl("https://api.example.com")
+    .Build();
+
+RawHttpResponse raw = await client.Get("/health").AsyncRaw();
+RawHttpResponse downloaded = await client.Get("/archive")
+    .DownloadAsync(_ => { });
+string reply = await client.Get("/item").Fetch<string>();
+```
+
+위 호출은 `ZLinkHttpRequestBuilder`의 실제 비동기 시그니처를 사용한다.
