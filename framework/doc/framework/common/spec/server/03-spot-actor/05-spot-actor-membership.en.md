@@ -613,7 +613,9 @@ period passes. The preparation validity period is the target's own default
 request timeout, counted from when the target approves that Join as
 `Accepted`. The `actorJoin` (28) request carries no deadline, so the target
 doesn't use the source's deadline, and it keeps no separate retention time
-or copied constant. There's no path where a merely-prepared target becomes
+or copied constant. An Actor Restore request that arrives after the preparation
+validity period has passed ends with `Unavailable`, because the target has already
+removed the preparation. There's no path where a merely-prepared target becomes
 owner, and even with the temporary queue registered, no application
 handler runs before the Location Store CAS.
 
