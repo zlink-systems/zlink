@@ -9,7 +9,7 @@ vcpkg_download_distfile(ARCHIVE
     SHA512 5c59df6eb5c991d5bb979c683364ec3e87778ec9c31edab07721192cf134a107053f414f7bb7d8a501972d5a9da4026e0d75de3a987a47844512686db419bce1
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
-if(NOT EXISTS "${SOURCE_PATH}/runtime/protocol/generated/cpp/service_wire_constants.hpp")
+if(NOT EXISTS "${SOURCE_PATH}/runtime/wire/generated/cpp/service_wire_constants.hpp")
     message(FATAL_ERROR "The framework release archive is incomplete. Rebuild it with framework/languages/cpp/scripts/package-source.py.")
 endif()
 
