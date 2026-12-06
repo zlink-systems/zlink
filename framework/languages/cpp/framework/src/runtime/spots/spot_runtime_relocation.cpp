@@ -1010,8 +1010,9 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
           runtime::stateful::object_ref_t target, runtime::protocol::relocation_prepare_t prepare,
           std::chrono::steady_clock::time_point deadline,
           std::stop_token cancellation) -> task_t<bool> {
-        const auto rejected = [] {
-            return framework_exception_t (framework_error_kind_t::protocol_error,
+        const auto rejected = [] (framework_error_kind_t kind =
+                                    framework_error_kind_t::protocol_error) {
+            return framework_exception_t (kind,
                                           "Actor Join relocation preparation is stale or invalid");
         };
         std::optional<runtime::protocol::actor_join_recovery_t> recovery;
@@ -1055,7 +1056,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         } else {
             admission = co_await coordinator->admission_async (handoff);
             if (!admission)
-                throw rejected ();
+                throw rejected (framework_error_kind_t::unavailable);
         }
         bool valid = true;
         if (recovery)
