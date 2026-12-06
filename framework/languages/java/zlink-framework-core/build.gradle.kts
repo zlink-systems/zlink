@@ -70,18 +70,19 @@ val prepareUdpIssuerResources by tasks.registering(Sync::class) {
     }
 }
 
+val zlinkWireDir = rootProject.extra["zlinkWireDir"] as File
+
 sourceSets {
     val main by getting {
-        java.srcDir("../../../runtime/protocol/generated/jvm")
+        java.srcDir(File(zlinkWireDir, "generated/jvm"))
         resources.srcDir(prepareUdpIssuerResources)
         proto {
-            srcDir("../../../runtime/protocol")
+            srcDir(File(zlinkWireDir, "schema"))
             include("channel-header-v1.proto")
-            exclude("etcd/**")
         }
     }
     test {
-        resources.srcDir("../../../runtime/protocol/golden")
+        resources.srcDir(File(zlinkWireDir, "golden"))
     }
 
     named("integrationTest") {

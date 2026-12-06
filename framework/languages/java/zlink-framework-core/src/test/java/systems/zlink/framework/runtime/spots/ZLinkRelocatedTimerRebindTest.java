@@ -13,6 +13,7 @@ import systems.zlink.framework.spots.ZLinkTimer;
 import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -222,14 +223,8 @@ final class ZLinkRelocatedTimerRebindTest {
     }
 
     private static JsonNode goldenFixture() throws Exception {
-        var current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            var path = current.resolve("runtime/protocol/golden/relocation-envelope-v1.json");
-            if (Files.isRegularFile(path))
-                return new ObjectMapper().readTree(Files.readString(path));
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared relocation envelope golden fixture was not found");
+        var path = ZLinkWireFiles.golden("relocation-envelope-v1.json");
+        return new ObjectMapper().readTree(Files.readString(path));
     }
 
     @Test

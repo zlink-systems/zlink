@@ -105,6 +105,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Fetch zlink-wire
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Setup JDK 25
         if: ${{ !inputs.skip_tests }}
         uses: actions/setup-java@v5

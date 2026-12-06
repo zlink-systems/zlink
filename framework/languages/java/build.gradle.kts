@@ -10,6 +10,10 @@ plugins {
     id("dev.detekt") version "2.0.0-alpha.3" apply false
 }
 
+// The single place that names the fetched zlink-wire folder (scripts/wire/fetch-wire.sh).
+val zlinkWireDir = layout.projectDirectory.dir("../../runtime/wire").asFile
+extra["zlinkWireDir"] = zlinkWireDir
+
 val singleWorker = providers.environmentVariable("ZLINK_SINGLE_WORKER").orNull == "true"
 
 group = "systems.zlink"
@@ -155,6 +159,7 @@ subprojects {
 
         tasks.withType<Test>().configureEach {
             useJUnitPlatform()
+            systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
             val testEvents = layout.buildDirectory.file("test-events/$name.log").get().asFile
             val crashDirectory = layout.buildDirectory.dir("jvm-crashes/$name").get().asFile

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.io.IOException;
@@ -172,23 +173,17 @@ final class ZLinkAggregateRelocationCoordinatorTest {
     }
 
     private static byte[] goldenRoot() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture = current.resolve("runtime/protocol/golden/relocation-envelope-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                try {
-                    String json = Files.readString(fixture);
-                    int start = json.indexOf("\"logicalHex\": \"");
-                    if (start >= 0) {
-                        start += "\"logicalHex\": \"".length();
-                        return HexFormat.of()
-                                .parseHex(json.substring(start, json.indexOf('"', start)));
-                    }
-                } catch (IOException failure) {
-                    throw new IllegalStateException(failure);
-                }
+        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
+        try {
+            String json = Files.readString(fixture);
+            int start = json.indexOf("\"logicalHex\": \"");
+            if (start >= 0) {
+                start += "\"logicalHex\": \"".length();
+                return HexFormat.of()
+                        .parseHex(json.substring(start, json.indexOf('"', start)));
             }
-            current = current.getParent();
+        } catch (IOException failure) {
+            throw new IllegalStateException(failure);
         }
         throw new IllegalStateException("shared relocation fixture was not found");
     }

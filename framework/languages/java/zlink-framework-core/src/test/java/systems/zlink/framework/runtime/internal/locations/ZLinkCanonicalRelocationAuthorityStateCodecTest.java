@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -333,16 +334,7 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
     }
 
     private static Path authorityRelocationFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture =
-                    current.resolve("runtime/protocol/golden/authority-relocation-state-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                return fixture;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared authority relocation fixture was not found");
+        return ZLinkWireFiles.golden("authority-relocation-state-v1.json");
     }
 
     private static ZLinkAggregateRelocationCoordinator.Request request(
@@ -397,22 +389,16 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
     }
 
     private static byte[] goldenRoot() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture = current.resolve("runtime/protocol/golden/relocation-envelope-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                try {
-                    var match =
-                            Pattern.compile("\\\"logicalHex\\\"\\s*:\\s*\\\"([0-9a-f]+)\\\"")
-                                    .matcher(Files.readString(fixture));
-                    if (match.find()) {
-                        return HexFormat.of().parseHex(match.group(1));
-                    }
-                } catch (IOException failure) {
-                    throw new IllegalStateException(failure);
-                }
+        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
+        try {
+            var match =
+                    Pattern.compile("\\\"logicalHex\\\"\\s*:\\s*\\\"([0-9a-f]+)\\\"")
+                            .matcher(Files.readString(fixture));
+            if (match.find()) {
+                return HexFormat.of().parseHex(match.group(1));
             }
-            current = current.getParent();
+        } catch (IOException failure) {
+            throw new IllegalStateException(failure);
         }
         throw new IllegalStateException("shared relocation fixture was not found");
     }

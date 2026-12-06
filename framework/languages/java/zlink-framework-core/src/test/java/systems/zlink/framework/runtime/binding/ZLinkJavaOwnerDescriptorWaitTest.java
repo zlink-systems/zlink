@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -423,19 +424,13 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
     }
 
     private static byte[] prepareCommand() throws Exception {
-        for (Path current = Path.of("").toAbsolutePath();
-                current != null;
-                current = current.getParent()) {
-            var file =
-                    current.resolve("framework/runtime/protocol/golden/relocation-control-v1.json");
-            if (!java.nio.file.Files.isRegularFile(file)) continue;
-            for (var entry :
-                    new com.fasterxml.jackson.databind.ObjectMapper()
-                            .readTree(java.nio.file.Files.readString(file))
-                            .path("canonical")) {
-                if (entry.path("command").asInt() == 40)
-                    return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
-            }
+        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        for (var entry :
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(java.nio.file.Files.readString(file))
+                        .path("canonical")) {
+            if (entry.path("command").asInt() == 40)
+                return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
         }
         throw new IllegalStateException("PREPARE golden missing");
     }
