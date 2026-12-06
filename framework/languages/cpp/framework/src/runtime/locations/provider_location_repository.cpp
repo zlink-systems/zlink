@@ -2185,10 +2185,8 @@ bool provider_location_repository_t::matches_aggregate_source_preserve (
                                               location_record_fields::aggregateGeneration)
              != aggregate_inventory::sealed_inventory_generation)
         return false;
-    auto relocation = snapshot.aggregate->encoded.at (location_record_fields::relocation);
-    relocation["phase"] = "aborted";
     return (*put->replace_aggregate)->encoded
-           == json_t{{location_record_fields::relocation, std::move (relocation)}};
+           == authority_aggregate_codec::aborted_participant_record<json_t> (*snapshot.aggregate);
 }
 
 void provider_location_repository_t::append_aggregate_abort (store_write_request_t &write,

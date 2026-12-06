@@ -665,13 +665,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     {
         authority_put_t preserved{snapshot.payload};
         if (snapshot.aggregate && snapshot.aggregate->relocation) {
-            authority_aggregate_codec::json_t relocation = nullptr;
-            if (snapshot.aggregate->encoded.contains (location_record_fields::aggregateId)) {
-                relocation = snapshot.aggregate->encoded.at (location_record_fields::relocation);
-                relocation["phase"] = "aborted";
-            }
             preserved.replace_aggregate =
-              authority_aggregate_codec::replace (nullptr, std::move (relocation));
+              authority_aggregate_codec::preserve_source_replacement (*snapshot.aggregate);
         } else {
             clear_legacy_capture (preserved.payload);
         }
