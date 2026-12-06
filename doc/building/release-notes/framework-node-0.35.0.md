@@ -59,3 +59,5 @@ npm install @zlink-systems/framework@0.35.0 @zlink-systems/http-client@0.35.0
 ```
 
 The release tag is [`framework-node/v0.35.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-node%2Fv0.35.0).
+
+The `zlink-node-examples` mirror follows `main` for this release, not the `v0.35.0` tag tree: the tag tree pinned a stale tutorial lockfile (fixed in #6571), so the Node examples mirror is built from `main`.

@@ -59,3 +59,5 @@ npm install @zlink-systems/framework@0.35.0 @zlink-systems/http-client@0.35.0
 ```
 
 릴리스 태그는 [`framework-node/v0.35.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-node%2Fv0.35.0)입니다.
+
+`zlink-node-examples` 미러는 이번 릴리스에서 `v0.35.0` 태그 tree가 아니라 `main` 기준입니다. 태그 tree의 튜토리얼 lockfile이 이전 버전을 가리켜(#6571에서 수정) Node 예제 미러는 `main`으로 만들었습니다.
