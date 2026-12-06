@@ -13,7 +13,6 @@
     X(settled) \
     X(releasable) \
     X(_shutdown) \
-    X(Condition) \
     X(ConfigError) \
     X(Message) \
     X(RecvError) \
@@ -52,7 +51,6 @@
     X(_router_socket) \
     X(_settled) \
     X(_socket) \
-    X(_state_changed) \
     X(_submit_parts) \
     X(_submit_send) \
     X(_thread_id) \
@@ -84,7 +82,6 @@
     X(kind) \
     X(lib) \
     X(loop) \
-    X(notify_all) \
     X(parts) \
     X(payload) \
     X(release) \
@@ -808,9 +805,8 @@ static PyObject *py_build_received_parts (PyObject *self, PyObject *args)
     return build_received_parts (owner, type);
 }
 
-/* Entry synchronization stays on its existing Condition/RLock. Calling its
- * acquire/release attributes uses the same lock without Python context-manager
- * frames. No native registry or parallel copy of entry state is introduced. */
+/* Entry state keeps one RLock. Calling its acquire/release attributes
+ * avoids Python context-manager frames. The synchronous waiter uses Event. */
 static PyObject *lock_attribute (PyObject *entry, PyObject *name)
 {
     PyObject *condition = PyObject_GetAttr (entry, name);
@@ -862,11 +858,21 @@ static PyObject *entry_init (PyObject *entry, PyObject *args, PyObject *kwargs)
     PyObject *owned_condition = NULL, *future = NULL, *admitted = NULL;
     if (condition == Py_None) {
         PyObject *threading = PyImport_ImportModule ("threading");
-        owned_condition = threading ? hot_call (threading, hp_Condition, NULL) : NULL;
+        owned_condition = threading ? PyObject_CallMethod (threading, "RLock", NULL) : NULL;
         Py_XDECREF (threading);
         if (!owned_condition)
             return NULL;
         condition = owned_condition;
+    }
+    PyObject *settled_event = NULL;
+    if (loop == Py_None) {
+        PyObject *threading = PyImport_ImportModule ("threading");
+        settled_event = threading ? PyObject_CallMethod (threading, "Event", NULL) : NULL;
+        Py_XDECREF (threading);
+        if (!settled_event) {
+            Py_XDECREF (owned_condition);
+            return NULL;
+        }
     }
     admitted = loop != Py_None
       ? hot_call (loop, hp_create_future, NULL) : Py_NewRef (Py_None);
@@ -881,7 +887,8 @@ static PyObject *entry_init (PyObject *entry, PyObject *args, PyObject *kwargs)
         || PyObject_SetAttr (entry, hp_loop, loop) < 0
         || PyObject_SetAttr (entry, hp_future, future) < 0
         || PyObject_SetAttr (entry, hp_admitted, admitted) < 0
-        || PyObject_SetAttr (entry, hp_condition, condition) < 0)
+        || PyObject_SetAttr (entry, hp_condition, condition) < 0
+        || (settled_event && PyObject_SetAttrString (entry, "_settled_event", settled_event) < 0))
         goto done;
     PyObject *false_fields[] = {hp__published, hp__captured, hp__settled, hp__detached, hp__native_wait, NULL};
     PyObject *none_fields[] = {hp__value, hp__error, NULL};
@@ -896,6 +903,7 @@ static PyObject *entry_init (PyObject *entry, PyObject *args, PyObject *kwargs)
         if (PyObject_SetAttr (entry, *field, zero) < 0)
             goto done;
 done:
+    Py_XDECREF (settled_event);
     Py_XDECREF (owned_condition);
     Py_XDECREF (future);
     Py_XDECREF (admitted);
@@ -1016,11 +1024,19 @@ static PyMethodDef entry_init_def = {"__init__", (PyCFunction) entry_init, METH_
 static PyMethodDef entry_clone_def = {"clone_payload", entry_clone_payload, METH_NOARGS, NULL};
 static PyMethodDef send_succeed_def = {"succeed_send", send_entry_succeed, METH_NOARGS, NULL};
 
+/* Lock-free reads of the entry state; this relies on a GIL-enabled CPython (the module declares
+ * no Py_mod_gil slot, so importing it keeps or re-enables the GIL) and on the monotonic order
+ * writers keep under the entry lock: `_settled` goes False -> True once, and `_native_wait`
+ * is set True only while `_settled` is still False (publish and await_writable return early
+ * when settled) and is cleared when the native token is retired. The two attributes are read
+ * one after the other, so a reader can see:
+ *   settled False                       -> "not settled" (a writer settling right now is seen on the next read)
+ *   settled True,  native_wait True     -> "not releasable" (late completion still pending)
+ *   settled True,  native_wait False    -> "releasable", and it stays so
+ * A stale answer is therefore always the conservative one (not settled / not releasable);
+ * the reader never reports "releasable" while the native token is still outstanding. */
 static PyObject *entry_state (PyObject *entry, void *closure)
 {
-    PyObject *condition = lock_entry (entry);
-    if (!condition)
-        return NULL;
     PyObject *field = closure ? *(PyObject **) closure : hp__settled;
     PyObject *result = PyObject_GetAttr (entry, field);
     if (!closure && result && PyObject_IsTrue (result)) {
@@ -1029,7 +1045,6 @@ static PyObject *entry_state (PyObject *entry, void *closure)
         if (waiting >= 0)
             result = PyBool_FromLong (!waiting);
     }
-    unlock_entry (condition);
     return result;
 }
 
@@ -1096,9 +1111,14 @@ static PyObject *entry_settle (PyObject *entry, PyObject *Py_UNUSED (unused))
         Py_RETURN_NONE;
     if (PyObject_SetAttr (entry, hp__settled, Py_True) < 0)
         return NULL;
-    PyObject *condition = PyObject_GetAttr (entry, hp_condition);
-    PyObject *notified = condition ? hot_call (condition, hp_notify_all, NULL) : NULL;
-    Py_XDECREF (condition);
+    PyObject *loop = PyObject_GetAttr (entry, hp_loop);
+    if (!loop)
+        return NULL;
+    PyObject *event = loop == Py_None ? PyObject_GetAttrString (entry, "_settled_event") : NULL;
+    Py_DECREF (loop);
+    PyObject *notified = event ? PyObject_CallMethod (event, "set", NULL)
+      : PyErr_Occurred () ? NULL : Py_NewRef (Py_None);
+    Py_XDECREF (event);
     if (!notified)
         return NULL;
     Py_DECREF (notified);
@@ -1118,11 +1138,7 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
     PyObject *deliver = PyTuple_GET_ITEM (state, 1);
     PyObject *value = PyTuple_GET_ITEM (deliver, 0);
     PyObject *error = PyTuple_GET_ITEM (deliver, 1);
-    PyObject *condition = lock_entry (entry);
-    if (!condition)
-        return NULL;
     int detached = entry_truth (entry, hp__detached);
-    unlock_entry (condition);
     if (detached < 0)
         return NULL;
     PyObject *future = PyObject_GetAttr (entry, hp_future);
@@ -1439,14 +1455,13 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         || !send_type || !request_type || !retries || !flags)
         goto done;
     while (1) {
-        guard = lock_attribute (owner, hp__lock);
-        if (!guard)
-            goto done;
+        /* `_public_owner` and the `entries` lookup below are read without the owner lock: each is a
+         * single attribute or dict operation under a GIL-enabled CPython (the module declares no
+         * Py_mod_gil slot). Writers take the owner lock, and the value is read again on the next
+         * loop turn, so a stale read only delays the transfer by one record. */
         PyObject *public_owner = PyObject_GetAttr (owner, hp__public_owner);
         int authorized = public_owner && (public_owner == Py_None || public_owner == caller);
         Py_XDECREF (public_owner);
-        unlock_entry (guard);
-        guard = NULL;
         if (!authorized)
             break;
         completion = PyObject_CallObject (completion_type, NULL);
@@ -1493,8 +1508,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         live = 1;
         id = PyLong_FromUnsignedLongLong (record.completion_id);
         PyObject *context = PyLong_FromVoidPtr (record.user_context);
-        guard = lock_attribute (owner, hp__lock);
-        if (!id || !context || !guard) {
+        if (!id || !context) {
             Py_XDECREF (context);
             goto done;
         }
@@ -1502,8 +1516,6 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         entry = entries ? hot_call (entries, hp_get, "(O)", context) : NULL;
         Py_XDECREF (entries);
         Py_DECREF (context);
-        unlock_entry (guard);
-        guard = NULL;
         if (!entry)
             goto done;
         if (entry == Py_None) {
@@ -1579,17 +1591,6 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             }
         }
         ++processed;
-        guard = lock_attribute (owner, hp__lock);
-        if (!guard)
-            goto done;
-        PyObject *condition = PyObject_GetAttr (owner, hp__state_changed);
-        PyObject *notified = condition ? hot_call (condition, hp_notify_all, NULL) : NULL;
-        Py_XDECREF (condition);
-        unlock_entry (guard);
-        guard = NULL;
-        if (!notified)
-            goto done;
-        Py_DECREF (notified);
         Py_CLEAR (completion);
         Py_CLEAR (pointer);
         Py_CLEAR (entry);
@@ -1859,7 +1860,7 @@ static PyObject *py_start_send (PyObject *self, PyObject *args)
     PyObject *module = PyImport_ImportModule ("zlink._runtime.messaging.routed_async");
     PyObject *type = module ? PyObject_GetAttr (module, hp__SendEntry) : NULL;
     Py_XDECREF (module);
-    PyObject *condition = PyObject_GetAttr (owner, hp__state_changed);
+    PyObject *condition = PyObject_GetAttr (owner, hp__lock);
     PyObject *entry_args = PyTuple_Pack (3, loop, target, parts);
     PyObject *entry_kwargs = condition ? Py_BuildValue ("{s:O}", "condition", condition) : NULL;
     PyObject *entry = type && entry_args && entry_kwargs ? PyObject_Call (type, entry_args, entry_kwargs) : NULL;
