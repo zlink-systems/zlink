@@ -39,6 +39,32 @@ final class ZLinkAggregateInventoryStoreTest {
     private static final JsonNode GOLDEN = ZLinkLocationGolden.readAggregateStorage();
 
     @Test
+    void singletonSpotRootMatchesCanonicalWireRegression() throws Exception {
+        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        Path fixture = null;
+        while (current != null && fixture == null) {
+            Path candidate = current.resolve(
+                    "framework/runtime/protocol/golden/canonical-wire-regressions-v1.json");
+            if (java.nio.file.Files.isRegularFile(candidate)) fixture = candidate;
+            current = current.getParent();
+        }
+        if (fixture == null) throw new IllegalStateException("shared canonical wire fixture missing");
+        var vector = new ObjectMapper().readTree(java.nio.file.Files.readString(fixture)).path("E");
+        var input = vector.path("input");
+        var expected = vector.path("expected");
+        var participant = new ZLinkAggregateParticipant(
+                input.path("authorityKey").asText(), 1, 1,
+                input.path("expectedStoreVersion").asText(),
+                ZLinkAuthorityGenerationTransition.PRESERVE,
+                HEX.parseHex(input.path("authorityPayloadHex").asText()),
+                HEX.parseHex(input.path("membershipMutationHex").asText()));
+        assertEquals(expected.path("digestSha256").asText(),
+                HEX.formatHex(ZLinkAggregateInventoryStore.digest(List.of(participant))));
+        assertEquals(expected.path("sourceInventorySha256").asText(),
+                expected.path("digestSha256").asText());
+    }
+
+    @Test
     void exportStandaloneActorCommitGolden() throws java.io.IOException {
         var vector = GOLDEN.required("standaloneActorCommit");
         var input = vector.required("input");
