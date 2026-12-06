@@ -1116,13 +1116,16 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
 - 두 줄의 cpuset은 물리 코어와 L3 캐시가 겹치지 않게 잡고(`thread_siblings_list`·`cache/index3/shared_cpu_list`로
   확인), 각 줄은 `taskset -c`로 고정해 자식 프로세스가 같은 집합을 상속하게 한다. 각 코어의 SMT 짝 스레드는 비워 둔다.
   줄 하나가 한 L3 안에 들어가게 한다. ws1(Ryzen 9 8945HX, 32스레드)의 예: 줄 A `0-7`(L3 #0, 짝 16-23 비움), 줄 B `8-15`(L3 #1, 짝 24-31 비움).
-- 게이트는 줄마다 `BASELINE_GATE_IGNORE_CPUS`(검증 스크립트는 `GATE_IGNORE_CPUS`)에 다른 줄의 cpuset과 그 SMT 짝을 적어
+- 게이트는 줄마다 `BASELINE_GATE_IGNORE_CPUS`에 다른 줄의 cpuset과 그 SMT 짝을 적어
   다른 줄을 무시하되, 그 밖의 측정·빌드 프로세스와 줄 밖 코어의 busy는 그대로 확인한다. 세 줄 이상은 새 검증 전에는 하지 않는다.
 - 판정은 6회 이상 교대 측정의 중앙값으로 한다. 개별 회차 값으로 판정하지 않는다.
 - 근거(ws1, 2026-12-06): 같은 A/B(Go PUBSUB 64B tcp, base/new 12회 교대, 줄 A=`0-7`)를 단독으로 돌릴 때와 줄 B(`8-15`,
   Python Multi DEALER_ROUTER_REQREP 1024B)가 같은 시간에 도는 동시일 때 new/base 중앙값이 105.45%와 104.10%(차 −1.35%p, ±3% 이내),
   base/C 중앙값 38.10 대 38.25, new/C 중앙값 40.25 대 40.25였다. 같은 칸을 6회씩 돌린 첫 대조는 106.45%와 104.15%(차 −2.3%p)였다.
   동시일 때 개별 회차의 폭은 3.9%p(103.7~107.6)에서 7.0%p(102.0~109.0)로 커졌다. 그래서 병렬 줄의 값은 중앙값으로만 판정한다.
+- 검증 범위는 ws1 한 머신에서 Go PUBSUB 64B(줄 A)와 Python Multi DEALER_ROUTER_REQREP 1024B(줄 B) 한 쌍뿐이다. 다른 머신이나
+  두 줄 모두 큰 payload·네트워크 집약인 조합은 먼저 같은 A/B를 단독과 동시로 6회 이상 돌려 중앙값 차가 ±3% 이내인 것을 확인한
+  뒤에 병렬로 쓴다.
 - 병렬 줄에서 얻은 PR 근거에는 '병렬 줄', 이 정책의 PR 번호, 줄의 cpuset을 적는다. 이 정책이 바뀌면 그 값은 재판정 대상이다.
 
 **3. 작업 폴더 표준 경로**
