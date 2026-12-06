@@ -126,7 +126,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var loggerFactory = services.GetService<ILoggerFactory>();
         _actorHandoffLogger = loggerFactory?.CreateLogger("Zlink.Framework.ActorHandoff");
         _timerLogger = loggerFactory?.CreateLogger("Zlink.Framework.SpotTimer");
-        _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(diagnostic: LogActorHandoff);
+        _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(
+            registration.TimeProvider,
+            LogActorHandoff,
+            registration.DefaultRequestTimeout
+        );
         _backendAdapterFactory = backendAdapterFactory;
         _autoConnect = services.GetService<ZLinkLocationAutoConnectHost>();
         Registration = registration;

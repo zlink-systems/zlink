@@ -873,6 +873,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
+    internal ValueTask BeginCanonicalRoutedActorJoinRestoreAsync(
+        string spotId,
+        ZLinkRemoteActorJoinRequest request
+    ) => _actorHandoffAdmissions.BeginRestoreAsync(request, spotId);
+
     internal async ValueTask PrepareCanonicalRoutedActorJoinTargetAsync(
         string spotId,
         ZLinkActorRuntimeState actorState,
@@ -882,7 +887,6 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var target = ResolveActorHandoffTarget(spotId);
-        await _actorHandoffAdmissions.BeginCommitAsync(request, spotId).ConfigureAwait(false);
         var import = actorState.Handoff.Import(request);
         if (!import.OwnsImport)
         {
@@ -1931,11 +1935,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken = default
     )
     {
-        var timeout =
-            Registration.DefaultRequestTimeout <= TimeSpan.Zero
-                ? TimeSpan.FromSeconds(30)
-                : Registration.DefaultRequestTimeout;
-        var deadline = TimeProvider.System.GetUtcNow().Add(timeout);
         var application =
             payload
             ?? new ZLinkApplicationPayloadEnvelope(
@@ -2025,13 +2024,12 @@ internal sealed partial class ZLinkFrameworkRuntime
             application.ContentType,
             application.Payload.ToArray(),
             handoffId,
-            deadline.ToUnixTimeMilliseconds(),
-            request.Actor.ObjectGeneration,
-            request.ActorAuthorityOwnerGeneration,
-            predictedPayloadBytes,
-            request.TargetSpotGeneration,
-            request.TargetAuthorityOwnerGeneration,
-            new ZLinkCanonicalActorJoinAdmission(request)
+            ActorGeneration: request.Actor.ObjectGeneration,
+            ActorAuthorityOwnerGeneration: request.ActorAuthorityOwnerGeneration,
+            PredictedPayloadBytes: predictedPayloadBytes,
+            TargetSpotGeneration: request.TargetSpotGeneration,
+            TargetSpotAuthorityOwnerGeneration: request.TargetAuthorityOwnerGeneration,
+            Canonical: new ZLinkCanonicalActorJoinAdmission(request)
         );
         return await AdmitRoutedActorJoinAsync(spotId, admission, cancellationToken)
             .ConfigureAwait(false);
@@ -2292,18 +2290,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ZLinkFrameworkDebugLog.SpotDiscovery(
                             $"admit_reply_built actor={request.ActorId} accepted=true"
                         );
-                        // Spec 15 §4.2: Entry and User Spot admissions register the temporary
-                        // queue before Accepted so ingress can wait for Restore/PREPARE.
-                        await RegisterActorJoinPrewarmAsync(
-                                request.HandoffId,
-                                request.ActorId,
-                                request.ActorGeneration,
-                                DateTimeOffset.FromUnixTimeMilliseconds(
-                                    request.DeadlineUnixTimeMilliseconds
-                                ),
-                                ct
-                            )
-                            .ConfigureAwait(false);
                         return ZLinkRemoteActorJoinPackets.CreateAdmissionReply(
                             true,
                             result.Reply,
@@ -2314,7 +2300,15 @@ internal sealed partial class ZLinkFrameworkRuntime
                         );
                     },
                     cancellationToken,
-                    () => target.UserSpot?.IsDisposed == true
+                    () => target.UserSpot?.IsDisposed == true,
+                    (deadline, ct) =>
+                        RegisterActorJoinPrewarmAsync(
+                            request.HandoffId,
+                            request.ActorId,
+                            request.ActorGeneration,
+                            deadline,
+                            ct
+                        )
                 )
                 .ConfigureAwait(false);
         }
