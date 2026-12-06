@@ -16,6 +16,7 @@ Network sync is the contract of a plugin that aligns the screens of multiple cli
 | [08. Reconnect](08-reconnect.en.md) | Disconnect, reattach, action number resume |
 | [09. Overload and late actions](09-overload-and-late-actions.en.md) | Resynchronization, late one-shot action policy, metrics |
 | [10. Techniques and coverage](10-techniques-and-coverage.en.md) | Adopted, excluded, required, and deferred per technique, implementation location and status, start conditions, lower and upper layer |
+| [11. Public interface](11-public-interface.en.md) | Signature, call timing, and errors of the server Spot, builder, callbacks, session connection, and client public surface, with a minimal usage example |
 
 ## Transport used
 

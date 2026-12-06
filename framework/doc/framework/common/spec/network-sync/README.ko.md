@@ -16,6 +16,7 @@
 | [08. 재접속](08-reconnect.ko.md) | 끊김, 다시 붙을 때, 행동 번호 이어받기 |
 | [09. 과부하와 늦은 행동](09-overload-and-late-actions.ko.md) | 재동기화, 늦은 일회성 행동 정책, 지표 |
 | [10. 기법과 적용 범위](10-techniques-and-coverage.ko.md) | 기법별 채택·제외·필수·보류, 구현 위치와 상태, 시작 조건, 아래층·위층 |
+| [11. 공개 인터페이스](11-public-interface.ko.md) | 서버 Spot·builder·callback, session 연결, client 공개 표면의 시그니처·호출 시점·오류와 최소 사용 예시 |
 
 ## 사용하는 전송
 
