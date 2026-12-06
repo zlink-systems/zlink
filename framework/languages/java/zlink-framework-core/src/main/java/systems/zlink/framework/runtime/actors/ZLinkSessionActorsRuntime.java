@@ -59,6 +59,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             Logger.getLogger(ZLinkSessionActorsRuntime.class.getName());
     static final Duration RELAY_SUBMIT_TIMEOUT = Duration.ofSeconds(30);
     private final ZLinkSessionRelayHeaders relayHeaders = new ZLinkSessionRelayHeaders();
+    private Function<Supplier<CompletionStage<ZLinkSessionActor>>, CompletionStage<ZLinkSessionActor>>
+            authenticationBindGuard;
     private final ZLinkBackendStreamSocket stream;
 
     private ZLinkSessionDisconnected disconnectIdentity(long generation) {
@@ -144,6 +146,12 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     @FunctionalInterface
     interface IngressAdmission {
         CompletionStage<Void> submit(LongFunction<CompletionStage<Void>> operation);
+    }
+
+    public void guardAuthenticationBind(
+            Function<Supplier<CompletionStage<ZLinkSessionActor>>,
+                    CompletionStage<ZLinkSessionActor>> guard) {
+        authenticationBindGuard = Objects.requireNonNull(guard, "guard");
     }
 
     public void observeReplyAcceptance(java.util.function.Consumer<ZLinkStreamHeader> observer) {
@@ -335,11 +343,25 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
     @Override
     public CompletionStage<ZLinkSessionActor> bind(ZLinkActor actor) {
-        return bindManagedAsyncCore(actor, nanoTime.getAsLong());
+        return bindAuthenticated(() -> bindManagedAsyncCore(actor, nanoTime.getAsLong()));
     }
 
     @Override
     public CompletionStage<ZLinkSessionActor> bind(ActorRef actor) {
+        return bindAuthenticated(() -> bindActorRef(actor));
+    }
+
+    @Override
+    public CompletionStage<ZLinkSessionActor> bindOrGet(ActorRef actor) {
+        return bind(actor);
+    }
+
+    private CompletionStage<ZLinkSessionActor> bindAuthenticated(
+            Supplier<CompletionStage<ZLinkSessionActor>> bind) {
+        return authenticationBindGuard == null ? bind.get() : authenticationBindGuard.apply(bind);
+    }
+
+    private CompletionStage<ZLinkSessionActor> bindActorRef(ActorRef actor) {
         long started = nanoTime.getAsLong();
         Optional<ZLinkSessionActor> existing =
                 bound.stream().filter(boundActor -> sameRef(boundActor.ref(), actor)).findFirst();
@@ -350,18 +372,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 new ZLinkBackendActorRef(
                         actor.nodeRid(), actor.actorId(), actor.objectGeneration());
         return bindBackendRef(ref, actor.meshName(), started);
-    }
-
-    @Override
-    public CompletionStage<ZLinkSessionActor> bindOrGet(ActorRef actor) {
-        long started = nanoTime.getAsLong();
-        ZLinkBackendActorRef ref =
-                new ZLinkBackendActorRef(
-                        actor.nodeRid(), actor.actorId(), actor.objectGeneration());
-        Optional<ZLinkSessionActor> existing =
-                bound.stream().filter(boundActor -> sameRef(boundActor.ref(), actor)).findFirst();
-        return existing.<CompletionStage<ZLinkSessionActor>>map(CompletableFuture::completedFuture)
-                .orElseGet(() -> bindBackendRef(ref, actor.meshName(), started));
     }
 
     @Override

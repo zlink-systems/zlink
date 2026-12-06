@@ -58,6 +58,7 @@ import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.streams.ZLinkStreamSessionError;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -572,8 +573,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     streamNode.actorDispatchEnabled() ? resolveActorDispatchMeshName() : null;
             ZLinkInternalMeshNode meshNode =
                     actorMeshName == null ? null : meshNodes.get(actorMeshName);
+            var options = streamNode.connectTokenVerification();
+            ZLinkStreamConnectTokenVerification verification = null;
+            if (options != null && options.enabled()) {
+                ZLinkUdpConnectTokenOpener.ensureAvailable();
+                verification = new ZLinkStreamConnectTokenVerification(
+                        options, streamNode.name(), Clock.systemUTC(), flow);
+            }
             ZLinkBackendStreamSocket stream = streamAdapter.createStreamSocket(context, meshNode);
-            receiveLoops.put(streamNode.name(), new StreamReceiveLoop(streamNode, stream));
+            receiveLoops.put(streamNode.name(), new StreamReceiveLoop(streamNode, stream, verification));
             if (streamNode.tlsServer() != null) {
                 stream.setTlsServer(
                         streamNode.tlsServer().certificatePath(),
@@ -1355,6 +1363,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
         private final StreamNodeRegistration streamNode;
         private final ZLinkBackendStreamSocket stream;
+        private final ZLinkStreamConnectTokenVerification connectTokenVerification;
         private volatile boolean closed;
         private volatile boolean livenessWakePending;
         private final java.util.concurrent.atomic.AtomicReference<
@@ -1368,9 +1377,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 new java.util.concurrent.atomic.AtomicLong();
 
         private StreamReceiveLoop(
-                StreamNodeRegistration streamNode, ZLinkBackendStreamSocket stream) {
+                StreamNodeRegistration streamNode, ZLinkBackendStreamSocket stream,
+                ZLinkStreamConnectTokenVerification connectTokenVerification) {
             this.streamNode = streamNode;
             this.stream = stream;
+            this.connectTokenVerification = connectTokenVerification;
         }
 
         private void start() {
@@ -2022,7 +2033,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                             .dispatchStage(
                                                                     dispatchHeader,
                                                                     sessionPayload,
-                                                                    state.session());
+                                                                    state.session(), lease != null);
                                                 });
                                     }
                                 });
@@ -2498,7 +2509,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return CompletableFuture.completedFuture(null);
                         },
                         forcedStop::isDone,
-                        serials);
+                        serials,
+                        receiveLoops.get(streamNode.name()).connectTokenVerification);
         try {
             ZLinkHandlerActivator.MutableServices sessionFactory =
                     ZLinkHandlerActivator.services(handlerFactory);

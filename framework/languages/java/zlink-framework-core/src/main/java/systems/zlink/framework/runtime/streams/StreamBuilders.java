@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.streams;
 
+import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
 import systems.zlink.framework.configuration.ZLinkStreamNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkStreamSocketConfig;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
@@ -94,6 +95,13 @@ public final class StreamBuilders {
         @Override
         public ZLinkStreamNodeBuilder authenticationRetryDelay(Duration delay) {
             registration.authenticationRetryDelay(delay);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder connectTokenVerification(
+                ZLinkConnectTokenVerificationOptions options) {
+            registration.connectTokenVerification(options);
             return this;
         }
 
