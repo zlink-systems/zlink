@@ -53,14 +53,10 @@ public sealed class AuthorityAggregateRelocationTests
 
     private static JsonDocument ReadGolden()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (!Directory.Exists(Path.Combine(directory.FullName, "framework", "runtime")))
-            directory = directory.Parent!;
         return JsonDocument.Parse(
             File.ReadAllBytes(
-                Path.Combine(
-                    directory.FullName,
-                    "framework/runtime/protocol/golden/authority-aggregate-relocation-v2.json"
+                Common.FrameworkTestEnvironment.GetWirePath(
+                    "golden/authority-aggregate-relocation-v2.json"
                 )
             )
         );

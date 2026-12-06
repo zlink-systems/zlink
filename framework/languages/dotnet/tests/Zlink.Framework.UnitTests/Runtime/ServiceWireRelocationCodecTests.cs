@@ -566,8 +566,7 @@ public sealed class ServiceWireRelocationCodecTests
 
     private static byte[] ReadGolden(string file, string section, string name)
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var fixturePath = Path.GetFullPath($"../../runtime/protocol/golden/{file}", frameworkRoot);
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath($"golden/{file}");
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var fixture = document
             .RootElement.GetProperty(section)

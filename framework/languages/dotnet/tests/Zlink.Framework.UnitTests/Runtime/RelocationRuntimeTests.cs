@@ -348,7 +348,6 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task RelocationTreeReader_DecodesCanonicalGoldenManifestAndChunk()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
         static byte[] ReadHex(string path)
         {
             using var document = JsonDocument.Parse(File.ReadAllText(path));
@@ -358,16 +357,10 @@ public sealed partial class RelocationRuntimeTests
         }
 
         var manifest = ReadHex(
-            Path.GetFullPath(
-                "../../runtime/protocol/golden/relocation-manifest-v1.json",
-                frameworkRoot
-            )
+            Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-manifest-v1.json")
         );
         var chunk = ReadHex(
-            Path.GetFullPath(
-                "../../runtime/protocol/golden/relocation-data-chunk-v1.json",
-                frameworkRoot
-            )
+            Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-data-chunk-v1.json")
         );
         var store = new RecordingRelocationStore();
         store.Seed("chunk-0", chunk);
@@ -876,11 +869,7 @@ public sealed partial class RelocationRuntimeTests
 
     private static byte[] ReadCanonicalRelocationGolden()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var path = Path.GetFullPath(
-            "../../runtime/protocol/golden/relocation-envelope-v1.json",
-            frameworkRoot
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-envelope-v1.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         return Convert.FromHexString(document.RootElement.GetProperty("logicalHex").GetString()!);
     }

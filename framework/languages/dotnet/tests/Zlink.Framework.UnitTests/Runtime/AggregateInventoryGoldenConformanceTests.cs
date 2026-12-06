@@ -350,10 +350,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
     internal static JsonDocument LoadFixture() =>
         JsonDocument.Parse(
             File.ReadAllBytes(
-                Path.Combine(
-                    Common.FrameworkTestEnvironment.GetRepoRoot(),
-                    "framework/runtime/protocol/golden/aggregate-storage-v1.json"
-                )
+                Common.FrameworkTestEnvironment.GetWirePath("golden/aggregate-storage-v1.json")
             )
         );
 }

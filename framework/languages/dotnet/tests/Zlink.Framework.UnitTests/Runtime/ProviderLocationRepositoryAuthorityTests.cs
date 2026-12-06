@@ -6362,10 +6362,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         bool commit
     )
     {
-        var path = System.IO.Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/aggregate-storage-v1.json"
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/aggregate-storage-v1.json");
         using var golden = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
         var vector = golden
             .RootElement.GetProperty("cases")

@@ -365,7 +365,7 @@ def dotnet(temp, selected, results):
     contracts = [name for name in tests if name.startswith("Run framework contract tests")]
     if not contracts:
         raise ValueError("No .NET contract test steps found in framework-dotnet.yml")
-    build = ("Restore framework solution", "Build framework solution (Debug)",
+    build = ("Fetch zlink-wire", "Restore framework solution", "Build framework solution (Debug)",
              "Build framework solution (Release)")
     if not job.run(DOTNET_CONTRACT, *build):
         if job.outcomes.get(DOTNET_CONTRACT) is False or "dotnet" not in selected:
