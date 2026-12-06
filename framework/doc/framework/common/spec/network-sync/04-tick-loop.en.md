@@ -29,6 +29,7 @@ The defaults and ranges are as follows. The maximum ticks per wake-up and the al
 - Snapshots per second: 20. Must be greater than 0.
 - Maximum ticks per wake-up: 4 (fixed).
 - Execution budget: if not set, half the length of one tick. If set, that value.
+- The execution budget value must be greater than 0. A value of 0 or less makes the builder throw `ArgumentOutOfRangeException`.
 - Allowed lag: 500 milliseconds (fixed). When ticks per second is 1, the allowed lag is 0 ticks.
 
 Each builder option can be set only once. A setting that fails value validation also counts as having used that option's one time.
@@ -47,6 +48,7 @@ Each builder option can be set only once. A setting that fails value validation 
 
 - The match Spot must be registered with the SpotWide execution mode and have relocation turned off. The server plugin does not check this.
 - Input and ping packets are registered as per-Actor handlers. The input handler validates the input, puts it in the buffer, and records feedback, and the ping handler sends the pong. Neither handler changes game state. Only the tick callback changes state.
+- The packet names are `NetworkSyncInputV1` for input, `NetworkSyncPingV1` for ping, and `NetworkSyncPongV1` for pong. The server receives input and ping and sends pong. The snapshot packet is named `NetworkSyncSnapshotV1`.
 
 ## 6. Undecided
 
