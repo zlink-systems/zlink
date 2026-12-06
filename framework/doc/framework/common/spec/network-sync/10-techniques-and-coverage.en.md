@@ -25,8 +25,8 @@ There are three verdicts. Adopted means this package defined and implemented it.
 | State definition code generation | Deferred | None | [§5.2](#52-state-definition-code-generation) |
 | Server physics integration | Deferred | None | [§5.3](#53-server-physics-integration) |
 | UDP unreliable transport | Deferred | None | [§5.4](#54-udp-unreliable-transport) |
-| Area of interest | Not decided (classification awaits the owner's decision) | None | [§6](#6-techniques-with-no-verdict) |
-| Common types and quantization | Not decided (classification awaits the owner's decision) | Partial (quantization only in `fraction_q16`) | [§6](#6-techniques-with-no-verdict) |
+| Area of interest | Not decided | None | [§6](#6-techniques-with-no-verdict) |
+| Common types and quantization | Not decided | Partial (quantization only in `fraction_q16`) | [§6](#6-techniques-with-no-verdict) |
 
 "Implemented and tested" in the current status means that an implementation exists in the server plugin or the Unity connector and a test exists in the same repository.
 
@@ -120,8 +120,8 @@ The start conditions are proposals. Each technique is a large independent task, 
 
 ## 6. Techniques with no verdict
 
-- Area of interest (a filter that sends only the objects near the player): The verdict and start condition are not decided. The classification as required, optional, or excluded awaits the owner's decision. It is an upper layer candidate. The current server sends the same snapshot to all receivers without a filter.
-- Common types and quantization (interpolation of common types such as position and rotation, and quantization, which reduces size by reducing precision): The verdict and start condition are not decided. The classification as required, optional, or excluded awaits the owner's decision. It is an upper layer candidate. In the current wire, quantization is used only for the display time ratio (`fraction_q16`). Common types are not in this package.
+- Area of interest (a filter that sends only the objects near the player): The verdict and start condition are not decided. The classification as required, optional, or excluded is not decided yet. It is an upper layer candidate. The current server sends the same snapshot to all receivers without a filter.
+- Common types and quantization (interpolation of common types such as position and rotation, and quantization, which reduces size by reducing precision): The verdict and start condition are not decided. The classification as required, optional, or excluded is not decided yet. It is an upper layer candidate. In the current wire, quantization is used only for the display time ratio (`fraction_q16`). Common types are not in this package.
 
 ## 7. Undecided
 
