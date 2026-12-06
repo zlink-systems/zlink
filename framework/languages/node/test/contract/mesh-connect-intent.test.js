@@ -1,6 +1,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ZLinkLocationRole } = require('../../packages/framework/dist/internal');
+const {
+  MeshPeerRuntimeState,
+  ZLinkLocationRole,
+  ZLinkRouteMeshRuntimeCoordinator,
+  ZLinkRuntimeAdmissionGate
+} = require('../../packages/framework/dist/internal');
 const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
@@ -14,8 +19,11 @@ const {
 const {
   spotNodeAutoConnectCapability
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
+const {
+  M6aServiceWireCommand
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
-function fixture() {
+function fixture(objectRole) {
   const calls = [];
   const router = {
     setRoutingId() {},
@@ -44,6 +52,15 @@ function fixture() {
     new ApplicationJobQueue(resolveApplicationJobQueueConfiguration())
   );
   node.setBind('inproc://connect-intent-local');
+  if (objectRole !== undefined) {
+    node.configureObjectPlacement({
+      role: objectRole,
+      placementWeight: 0,
+      activeCapacityLimit: 1,
+      pendingCapacityLimit: 1,
+      objectCapabilities: []
+    });
+  }
   node.start();
   return { node, calls };
 }
@@ -184,4 +201,174 @@ test('route manual configuration uses one connect per normalized endpoint', asyn
   } finally {
     await registry.dispose();
   }
+});
+
+test('RouteMesh traversal preserves peer positions when routing IDs collate equally', async () => {
+  const { node } = fixture();
+  const composed = '\u00e9';
+  const decomposed = 'e\u0301';
+  try {
+    assert.equal(composed.localeCompare(decomposed), 0);
+    const first = await node.connectPeer({ endpoint: 'inproc://peer-first', expectedRid: composed });
+    await node.connectPeer({ endpoint: 'inproc://peer-second', expectedRid: decomposed });
+    await node.connectPeer({ endpoint: 'inproc://peer-third', expectedRid: composed });
+    const previous = node.peers().map(({ routingId }) => ({ nodeRid: routingId }));
+    assert.deepEqual(previous.map(({ nodeRid }) => nodeRid), [composed, decomposed, composed]);
+
+    const current = [];
+    const visit = (index, nodeRid) => {
+      current[index] = nodeRid;
+      return true;
+    };
+    assert.equal(node.visitRouteMeshPeers(previous, visit), 3);
+    assert.deepEqual(current, [composed, decomposed, composed]);
+    node.removePeerConnection(first);
+    assert.equal(node.visitRouteMeshPeers(previous, visit), 2);
+    assert.deepEqual(current.slice(0, 2), [decomposed, composed]);
+  } finally {
+    await node.close();
+  }
+});
+
+const composedRid = '\u00e9';
+const decomposedRid = 'e\u0301';
+const notRequiredRid = 'e\u034f\u0301';
+
+async function withMixedRouteMesh(random, check) {
+  const { node } = fixture('client');
+  const { topology } = node.runtime;
+  const local = topology.localDescriptor();
+  const admit = (rid, role = 'server') => {
+    const descriptor = {
+      ...local,
+      nodeRoutingId: rid,
+      advertisedEndpoint: `inproc://route-${rid}`,
+      objectRole: role,
+      channels: role === 'server' ? [{ name: 'orders', weight: 1 }] : []
+    };
+    assert.equal(
+      topology.admit(descriptor, `route:${rid}`, undefined, undefined, M6aServiceWireCommand.admit),
+      role === 'server' ? 'admitted' : 'notRequired'
+    );
+  };
+  const connect = (rid, endpoint) =>
+    node.connectPeer({ expectedRid: rid, endpoint: `inproc://${endpoint}` });
+  let offlineIntent;
+  const actions = [
+    () => admit(composedRid),
+    () => admit(decomposedRid),
+    () => admit('omega'),
+    () => admit(notRequiredRid, 'client'),
+    () => connect(composedRid, 'duplicate-a'),
+    () => connect(composedRid, 'duplicate-b'),
+    () => connect(decomposedRid, 'duplicate-c'),
+    async () => {
+      offlineIntent = await connect('offline', 'offline');
+    }
+  ];
+  const order = actions.map((_, index) => index);
+  try {
+    for (let index = order.length - 1; index > 0; index--) {
+      const other = Math.floor(random() * (index + 1));
+      [order[index], order[other]] = [order[other], order[index]];
+    }
+    for (const index of order) await actions[index]();
+
+    assert.equal(composedRid.localeCompare(decomposedRid), 0);
+    assert.equal(composedRid.localeCompare(notRequiredRid), 0);
+    const rows = node.peers();
+    assert.deepEqual(
+      rows.filter((row) => row.routingId === composedRid).map((row) => row.state),
+      [MeshPeerRuntimeState.Serving, 0]
+    );
+    assert.equal(
+      rows.find((row) => row.routingId === notRequiredRid)?.state,
+      MeshPeerRuntimeState.NotRequired
+    );
+    assert.equal(
+      rows.find((row) => row.routingId === 'offline')?.state,
+      MeshPeerRuntimeState.Connecting
+    );
+    check(node, `initial order ${order}`);
+
+    admit('alpha');
+    check(node, `after adding alpha, order ${order}`);
+
+    node.removePeerConnection(offlineIntent);
+    check(node, `after removing offline, order ${order}`);
+
+    assert.equal(topology.disconnect(composedRid, `route:${composedRid}`), true);
+    assert.deepEqual(
+      node.peers().filter((row) => row.routingId === composedRid).map((row) => row.state),
+      [0, 0]
+    );
+    check(node, `after disconnecting the composed RID, order ${order}`);
+    return order.join(',');
+  } finally {
+    await node.close();
+  }
+}
+
+function seededRandom() {
+  let seed = 4590;
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+}
+
+test('RouteMesh traversal matches peers() positions across mixed backend topologies', async () => {
+  const random = seededRandom();
+  const orders = new Set();
+  for (let trial = 0; trial < 24; trial++) {
+    orders.add(await withMixedRouteMesh(random, (node, stage) => {
+      const expected = node.peers();
+      const previous = expected.map((peer) => ({ nodeRid: String(peer.routingId) }));
+      const visited = new Set();
+      const count = node.visitRouteMeshPeers(previous, (index, rid, state) => {
+        assert.equal(visited.has(index), false, `${stage}: duplicate position ${index}`);
+        assert.deepEqual(
+          [rid, state],
+          [previous[index]?.nodeRid, expected[index]?.state],
+          `${stage}: wrong peer at position ${index}`
+        );
+        visited.add(index);
+        return true;
+      });
+      assert.equal(count, expected.length, stage);
+      assert.equal(visited.size, expected.length, stage);
+    }));
+  }
+  assert.equal(orders.size, 24);
+});
+
+test('RouteMesh coordinator reuses snapshots of a mixed backend topology', async () => {
+  let runtime;
+  let previous;
+  await withMixedRouteMesh(seededRandom(), (node, stage) => {
+    if (runtime === undefined) {
+      runtime = new ZLinkRouteMeshRuntimeCoordinator({
+        meshNames: ['mesh'],
+        meshOptions: new Map([['mesh', { meshChannels: { orders: { client: true } } }]]),
+        meshNode: () => node,
+        admission: new ZLinkRuntimeAdmissionGate(),
+        publishRetiring: async () => {},
+        rollbackRetiring: async () => {},
+        publishDraining: async () => {},
+        publishHostDraining: async () => {},
+        drainResources: async () => {},
+        cleanupHostResources: async () => {},
+        forceStopResources: async () => {}
+      });
+      runtime.markServing();
+    }
+    const snapshot = runtime.snapshot('mesh');
+    assert.equal(snapshot.sequence, (previous?.sequence ?? 0n) + 1n, stage);
+    for (let query = 0; query < 5; query++) {
+      const repeated = runtime.snapshot('mesh');
+      assert.equal(repeated.sequence, snapshot.sequence, stage);
+      assert.strictEqual(repeated, snapshot, stage);
+    }
+    previous = snapshot;
+  });
 });
