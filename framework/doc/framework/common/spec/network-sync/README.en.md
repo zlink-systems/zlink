@@ -15,7 +15,7 @@ Network sync is the contract of a plugin that aligns the screens of multiple cli
 | [07. Lag compensation](07-lag-compensation.en.md) | Display-time validation, failure policy, past state record |
 | [08. Reconnect](08-reconnect.en.md) | Disconnect, reattach, action number resume |
 | [09. Overload and late actions](09-overload-and-late-actions.en.md) | Resynchronization, late one-shot action policy, metrics |
-| [10. Techniques and coverage](10-techniques-and-coverage.en.md) | Adopted, excluded, and deferred per technique, implementation location and status, start conditions, lower and upper layer |
+| [10. Techniques and coverage](10-techniques-and-coverage.en.md) | Adopted, excluded, required, and deferred per technique, implementation location and status, start conditions, lower and upper layer |
 
 ## Transport used
 
