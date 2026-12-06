@@ -765,15 +765,9 @@ static PyObject *py_managed_send_op (PyObject *self, PyObject *const *args,
     return (PyObject *) op;
 }
 
-static PyObject *build_received_parts (PyObject *owner, PyTypeObject *type)
+static PyObject *build_received_parts_with_count (PyObject *owner, PyTypeObject *type,
+                                                  Py_ssize_t count)
 {
-    PyObject *size = PyObject_GetAttr (owner, hp__part_count);
-    if (!size)
-        return NULL;
-    Py_ssize_t count = PyLong_AsSsize_t (size);
-    Py_DECREF (size);
-    if (count < 0)
-        return NULL;
     PyObject *parts = PyTuple_New (count);
     if (!parts)
         return NULL;
@@ -795,13 +789,29 @@ static PyObject *build_received_parts (PyObject *owner, PyTypeObject *type)
     return parts;
 }
 
+static PyObject *build_received_parts (PyObject *owner, PyTypeObject *type)
+{
+    PyObject *size = PyObject_GetAttr (owner, hp__part_count);
+    if (!size)
+        return NULL;
+    Py_ssize_t count = PyLong_AsSsize_t (size);
+    Py_DECREF (size);
+    if (count < 0)
+        return NULL;
+    return build_received_parts_with_count (owner, type, count);
+}
+
 static PyObject *py_build_received_parts (PyObject *self, PyObject *args)
 {
     PyObject *owner;
-    PyTypeObject *type;
+    PyTypeObject *type, *native_type;
     (void) self;
-    if (!PyArg_ParseTuple (args, "OO!", &owner, &PyType_Type, &type))
+    if (!PyArg_ParseTuple (args, "OO!O!", &owner, &PyType_Type, &type,
+                           &PyType_Type, &native_type))
         return NULL;
+    if (Py_TYPE (owner) == &native_parts_owner_type)
+        return build_received_parts_with_count (
+          owner, native_type, ((native_parts_owner_t *) owner)->part_count);
     return build_received_parts (owner, type);
 }
 
@@ -1303,10 +1313,11 @@ static PyObject *receive_into (PyObject *args, int mode)
     unsigned long long handle;
     int flags;
     PyObject *out, *routing_type;
-    PyTypeObject *message_type;
+    PyTypeObject *message_type, *native_message_type;
     PyObject *socket = Py_None, *token_factory = Py_None;
-    if (!PyArg_ParseTuple (args, "KiOO!O|OO", &handle, &flags, &out,
-                          &PyType_Type, &message_type, &routing_type,
+    if (!PyArg_ParseTuple (args, "KiOO!O!O|OO", &handle, &flags, &out,
+                          &PyType_Type, &message_type,
+                          &PyType_Type, &native_message_type, &routing_type,
                           &socket, &token_factory))
         return NULL;
 
@@ -1345,7 +1356,13 @@ static PyObject *receive_into (PyObject *args, int mode)
     Py_DECREF (rid);
     PyObject *parts = NULL, *token = Py_NewRef (Py_None);
     if (routing) {
-        parts = build_received_parts (owner, message_type);
+        if (Py_TYPE (owner) == &native_parts_owner_type) {
+            parts = build_received_parts_with_count (
+              owner, native_message_type,
+              ((native_parts_owner_t *) owner)->part_count);
+        } else {
+            parts = build_received_parts (owner, message_type);
+        }
     }
     if (!routing || !parts)
         goto fail;
@@ -1363,8 +1380,14 @@ static PyObject *receive_into (PyObject *args, int mode)
     PyObject *old_owner = PyObject_GetAttr (out, hp__owner);
     if (!old_owner)
         goto fail;
-    PyObject *closed = old_owner == Py_None ? Py_NewRef (Py_None)
-      : PyObject_CallMethodNoArgs (old_owner, hp_close);
+    PyObject *closed;
+    if (Py_TYPE (old_owner) == &native_parts_owner_type) {
+        native_parts_owner_close_all ((native_parts_owner_t *) old_owner);
+        closed = Py_NewRef (Py_None);
+    } else {
+        closed = old_owner == Py_None ? Py_NewRef (Py_None)
+          : PyObject_CallMethodNoArgs (old_owner, hp_close);
+    }
     Py_DECREF (old_owner);
     if (!closed)
         goto fail;

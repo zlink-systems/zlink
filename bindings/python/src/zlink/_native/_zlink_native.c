@@ -294,40 +294,22 @@ static PyObject *native_parts_owner_to_bytes (native_parts_owner_t *owner, PyObj
     return PyBytes_FromStringAndSize ((const char *) data, (Py_ssize_t) size);
 }
 
+static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t index,
+                                     PyObject *buffer, Py_ssize_t offset);
+
 static PyObject *native_parts_owner_read_into (native_parts_owner_t *owner, PyObject *args)
 {
     Py_ssize_t index = 0;
     Py_ssize_t offset = 0;
-    Py_ssize_t count = 0;
-    Py_buffer view;
     PyObject *index_obj = NULL;
     PyObject *buffer = NULL;
-    const char *data = NULL;
-    Py_ssize_t size = 0;
 
     if (!PyArg_ParseTuple (args, "OOn", &index_obj, &buffer, &offset))
         return NULL;
-    if (native_parts_owner_index (owner, index_obj, &index) != 0)
+    index = PyLong_AsSsize_t (index_obj);
+    if (index == -1 && PyErr_Occurred ())
         return NULL;
-    if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
-        if (PyErr_ExceptionMatches (PyExc_BufferError)) {
-            PyErr_Clear ();
-            PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
-        }
-        return NULL;
-    }
-    data = zlink_msg_data (&owner->parts[index]);
-    size = (Py_ssize_t) zlink_msg_size (&owner->parts[index]);
-    if (offset < 0 || offset > size) {
-        PyBuffer_Release (&view);
-        PyErr_SetString (PyExc_ValueError, "offset is outside the message");
-        return NULL;
-    }
-    count = view.len < size - offset ? view.len : size - offset;
-    if (count > 0)
-        memcpy (view.buf, data + offset, (size_t) count);
-    PyBuffer_Release (&view);
-    return PyLong_FromSsize_t (count);
+    return received_part_copy (owner, index, buffer, offset);
 }
 
 static int init_cloned_message (zlink_msg_t *destination,
@@ -427,6 +409,110 @@ static PyTypeObject native_parts_owner_type = {
   .tp_flags = Py_TPFLAGS_DEFAULT,
   .tp_methods = native_parts_owner_methods,
   .tp_getset = native_parts_owner_getset,
+};
+
+/* The builder selects this base only for native owners. */
+static PyObject *received_owner_name;
+static PyObject *received_index_name;
+/* The part's _owner is a mutable attribute; only a native owner is safe to cast. */
+static PyObject *received_part_owner (PyObject *part)
+{
+    PyObject *owner = PyObject_GetAttr (part, received_owner_name);
+    if (owner && Py_TYPE (owner) != &native_parts_owner_type) {
+        Py_DECREF (owner);
+        PyErr_SetString (PyExc_TypeError, "received part owner is not a native owner");
+        return NULL;
+    }
+    return owner;
+}
+
+static Py_ssize_t received_part_length (PyObject *part)
+{
+    PyObject *owner = received_part_owner (part);
+    PyObject *index = NULL;
+    Py_ssize_t length = -1;
+    if (!owner)
+        return -1;
+    index = PyObject_GetAttr (part, received_index_name);
+    if (index) {
+        Py_ssize_t i;
+        if (native_parts_owner_index ((native_parts_owner_t *) owner, index, &i) == 0)
+            length = (Py_ssize_t) zlink_msg_size (
+              &((native_parts_owner_t *) owner)->parts[i]);
+    }
+    Py_XDECREF (index);
+    Py_DECREF (owner);
+    return length;
+}
+
+static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t index,
+                                     PyObject *buffer, Py_ssize_t offset)
+{
+    Py_buffer view;
+    Py_ssize_t size, count;
+    const char *data;
+    if (native_parts_owner_check_index (owner, index) != 0)
+        return NULL;
+    if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
+        if (PyErr_ExceptionMatches (PyExc_BufferError)) {
+            PyErr_Clear ();
+            PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
+        }
+        return NULL;
+    }
+    data = zlink_msg_data (&owner->parts[index]);
+    size = (Py_ssize_t) zlink_msg_size (&owner->parts[index]);
+    if (offset < 0 || offset > size) {
+        PyBuffer_Release (&view);
+        PyErr_SetString (PyExc_ValueError, "offset is outside the message");
+        return NULL;
+    }
+    count = view.len < size - offset ? view.len : size - offset;
+    if (count > 0)
+        memcpy (view.buf, data + offset, (size_t) count);
+    PyBuffer_Release (&view);
+    return PyLong_FromSsize_t (count);
+}
+
+static PyObject *received_part_read_into (PyObject *part, PyObject *args,
+                                          PyObject *kwargs)
+{
+    static char *names[] = {"buffer", "offset", NULL};
+    PyObject *buffer, *owner, *index = NULL, *result = NULL;
+    Py_ssize_t offset = 0;
+    if (!PyArg_ParseTupleAndKeywords (args, kwargs, "O|n:read_into", names,
+                                      &buffer, &offset))
+        return NULL;
+    owner = received_part_owner (part);
+    if (!owner)
+        return NULL;
+    index = PyObject_GetAttr (part, received_index_name);
+    if (index) {
+        Py_ssize_t i = PyLong_AsSsize_t (index);
+        if (i != -1 || !PyErr_Occurred ())
+            result = received_part_copy ((native_parts_owner_t *) owner,
+                                         i, buffer, offset);
+    }
+    Py_XDECREF (index);
+    Py_DECREF (owner);
+    return result;
+}
+
+static PyMethodDef received_part_methods[] = {
+  {"read_into", (PyCFunction) received_part_read_into,
+   METH_VARARGS | METH_KEYWORDS, "Copy bytes into a writable buffer."},
+  {NULL, NULL, 0, NULL},
+};
+static PySequenceMethods received_part_sequence = {
+  .sq_length = received_part_length,
+};
+static PyTypeObject received_part_base_type = {
+  PyVarObject_HEAD_INIT (NULL, 0).tp_name = "zlink._native._zlink_native.ReceivedPartBase",
+  .tp_basicsize = sizeof (PyObject),
+  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+  .tp_methods = received_part_methods,
+  .tp_as_sequence = &received_part_sequence,
+  .tp_new = PyType_GenericNew,
 };
 
 static PyObject *build_native_parts_owner (received_parts_t *received)
@@ -1691,10 +1777,18 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
         return NULL;
     if (PyType_Ready (&native_parts_owner_type) < 0)
         return NULL;
+    if (PyType_Ready (&received_part_base_type) < 0)
+        return NULL;
     module = PyModule_Create (&zlink_native_module);
     if (!module)
         return NULL;
     if (init_hotpath_names () < 0) {
+        Py_DECREF (module);
+        return NULL;
+    }
+    received_owner_name = PyUnicode_InternFromString ("_owner");
+    received_index_name = PyUnicode_InternFromString ("_index");
+    if (!received_owner_name || !received_index_name) {
         Py_DECREF (module);
         return NULL;
     }
@@ -1721,6 +1815,13 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
                             (PyObject *) &native_parts_owner_type)
         != 0) {
         Py_DECREF (&native_parts_owner_type);
+        Py_DECREF (module);
+        return NULL;
+    }
+    Py_INCREF (&received_part_base_type);
+    if (PyModule_AddObject (module, "ReceivedPartBase",
+                            (PyObject *) &received_part_base_type) != 0) {
+        Py_DECREF (&received_part_base_type);
         Py_DECREF (module);
         return NULL;
     }

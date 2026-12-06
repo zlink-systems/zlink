@@ -53,6 +53,8 @@ from ..messaging.message_materializer import (
     Message,
     Received,
     ReceivedMessage,
+    _OwnedReceivedMessage,
+    _NativeReceivedMessage,
     TopicMessage,
 )
 from ..messaging.native_parts import _payload_parts
@@ -681,7 +683,7 @@ class _MessageSocket(_Socket):
         if _native_extension is not None:
             return _native_extension.recv_into(
                 self._socket_handle.handle, int(flags), received,
-                ReceivedMessage, RoutingId,
+                _OwnedReceivedMessage, _NativeReceivedMessage, RoutingId,
             )
         try:
             routing, owner = _recv_native_parts(self._handle, flags)
@@ -737,7 +739,7 @@ class _SubscriberSocket(_Socket):
         if _native_extension is not None:
             return _native_extension.subscribe_into(
                 self._socket_handle.handle, int(flags), topic_message,
-                ReceivedMessage, RoutingId,
+                _OwnedReceivedMessage, _NativeReceivedMessage, RoutingId,
             )
         try:
             result = self._subscribe_parts_owner(flags)

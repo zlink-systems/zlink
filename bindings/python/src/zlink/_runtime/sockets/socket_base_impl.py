@@ -36,6 +36,8 @@ from ...contracts.sockets.routed_socket_contracts import RouterRoute
 from ..messaging.message_materializer import (
     Message,
     ReceivedMessage,
+    _OwnedReceivedMessage,
+    _NativeReceivedMessage,
     SubscriptionEvent,
 )
 from ..messaging.native_parts import (
@@ -576,7 +578,8 @@ class RouterSocket(
         if _native_extension is not None:
             return _native_extension.router_recv_into(
                 self._socket_handle.handle, int(flags), received,
-                ReceivedMessage, RoutingId, self, _reply_token_from_native,
+                _OwnedReceivedMessage, _NativeReceivedMessage, RoutingId,
+                self, _reply_token_from_native,
             )
         try:
             source_rid = ctypes.POINTER(ZlinkRoutingId)()
