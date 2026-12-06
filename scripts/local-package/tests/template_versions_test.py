@@ -30,7 +30,10 @@ class TemplateVersionTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
         self.root = self.temp / 'repo'
         for parent in TEMPLATE_PARENTS:
-            shutil.copytree(SOURCE / parent, self.root / parent)
+            shutil.copytree(
+                SOURCE / parent, self.root / parent,
+                ignore=shutil.ignore_patterns('.logs', 'bin', 'obj', 'node_modules'),
+            )
         bundle_files = {sync_version.CONNECTOR_EXAMPLE_VERSIONS}
         bundle_files.update(
             f'{sync_version.CONNECTOR_EXAMPLES}/{relative}'
@@ -159,7 +162,7 @@ class TemplateVersionTests(unittest.TestCase):
         readme = text('cpp/templates/board-tables/my-game/README.md')
         self.assertIn('planned for 0.31.0', readme)
         self.assertIn('not observed in 0.31.0 validation', readme)
-        self.assertIn('fixed in 0.32.0', text('node/templates/mmo-megaserver/my-game/README.md'))
+        self.assertIn('fixed in 0.34.0', text('node/templates/mmo-megaserver/my-game/README.md'))
 
     def test_connector_bundle_has_independent_pins(self):
         owner = sync_version.CONNECTOR_EXAMPLE_VERSIONS

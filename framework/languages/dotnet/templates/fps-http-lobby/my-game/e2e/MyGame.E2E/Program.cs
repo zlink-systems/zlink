@@ -118,13 +118,13 @@ async Task RunAsync()
     DomainChecks.Run();
     await WireChecks.RunAsync();
     await LobbyDomainChecks.RunAsync();
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-    deadline.CancelAfter(TimeSpan.FromMinutes(3));
-    var ct = deadline.Token;
     StructureCheck.Run(root, null);
     var endpoints = attach ? ServerHost.Read(root) : null;
     foreach (var scenario in selected)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        var ct = deadline.Token;
         log.Start(scenario);
         await using (
             var active = new MatchRun(

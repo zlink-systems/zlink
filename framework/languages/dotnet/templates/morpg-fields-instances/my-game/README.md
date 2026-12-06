@@ -23,7 +23,7 @@ This template is a reference. To build a new game, create a new project and desi
 
 Default execution requires Docker Linux containers; no host .NET SDK is needed.
 
-Docker with Compose v2 (Linux containers), and PowerShell 7 or Bash. `Directory.Packages.props` pins public ZLink Framework and Stream Connector 0.34.1 and the 1.26.0 binding. The project uses NuGet.org and requires no repository checkout.
+Docker with Compose v2 (Linux containers), and PowerShell 7 or Bash. `Directory.Packages.props` pins public ZLink Framework and Stream Connector 0.35.0 and the 1.27.0 binding. The project uses NuGet.org and requires no repository checkout.
 
 ## Build
 
@@ -198,7 +198,7 @@ Each run owns a unique Compose project, Redis key prefix and `.logs/run-<id>/` d
 
 Drain confirmation takes about 30 seconds, so a turn clock may expire during the wait. For an update scenario in a game with turn clocks, finish the round before relocating it. Verify that relocation preserves the remaining time in a domain check with a controlled clock.
 
-Validated against the published Framework 0.34.1 packages.
+Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 

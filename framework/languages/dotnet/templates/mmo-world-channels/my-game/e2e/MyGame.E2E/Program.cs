@@ -103,14 +103,15 @@ async Task RunAsync()
         return;
     }
     DomainChecks.Run();
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-    deadline.CancelAfter(TimeSpan.FromMinutes(3));
-    var ct = deadline.Token;
     StructureCheck.Run(root, null);
     await using var run = new WorldRun(root, outcome, log.DirectoryPath);
     if (attach)
         run.Attach(ServerHost.Read(root));
     else
-        await run.StartAsync(ct);
-    await Scenarios.RunAsync(run, selected, log, ct);
+    {
+        using var startupDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        startupDeadline.CancelAfter(TimeSpan.FromMinutes(3));
+        await run.StartAsync(startupDeadline.Token);
+    }
+    await Scenarios.RunAsync(run, selected, log, cancellation.Token);
 }
