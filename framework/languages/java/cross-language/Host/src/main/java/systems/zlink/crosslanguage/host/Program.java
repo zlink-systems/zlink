@@ -27,6 +27,7 @@ import systems.zlink.crosslanguage.host.SpotRouteContracts.TestHostSpotRouteRequ
 import systems.zlink.crosslanguage.host.EntryRelocationContracts.CrossLangActorCreateReq;
 import systems.zlink.crosslanguage.host.EntryRelocationContracts.CrossLangProbeReq;
 import systems.zlink.crosslanguage.host.EntryRelocationContracts.CrossLangProbeRes;
+import systems.zlink.crosslanguage.host.UserSpotJoinContracts.BeginEntrySpotJoinReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.BeginUserSpotJoinReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotCreateReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotDiscoveryProbeReq;
@@ -79,6 +80,7 @@ import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle;
 @SpringBootApplication(proxyBeanMethods = false)
 public final class Program {
     private static final String ENTRY_RELOCATION_ACTOR_TYPE = "cross-lang-relocation-actor-type";
+    private static final Duration START_FILE_TIMEOUT = Duration.ofSeconds(60);
 
     private Program() {
     }
@@ -446,7 +448,8 @@ public final class Program {
             // Optional reciprocal barrier: the harness touches this file once
             // BOTH sides have observed the peer, matching the Node source.
             String startFile = args.option("start-file", null);
-            if (startFile != null && !startFile.isBlank() && !awaitStartFile(Path.of(startFile))) {
+            if (startFile != null && !startFile.isBlank()
+                && !awaitFile(Path.of(startFile), START_FILE_TIMEOUT)) {
                 sink.append("user-spot-source-start-timeout|file=" + startFile);
                 return;
             }
@@ -457,14 +460,7 @@ public final class Program {
                 return;
             }
 
-            ZLinkActorCreateResult created = actors
-                .getOrCreate(actorId, ENTRY_RELOCATION_ACTOR_TYPE)
-                .inMesh(meshName)
-                .request(new CrossLangActorCreateReq(7, 4))
-                .timeout(Duration.ofSeconds(15))
-                .submit()
-                .toCompletableFuture()
-                .get(20, TimeUnit.SECONDS);
+            ZLinkActorCreateResult created = createJoinActor(actors, meshName, actorId);
             String createStatus = switch (created) {
                 case ZLinkActorCreateResult.Created ignored -> "created";
                 case ZLinkActorCreateResult.Existing ignored -> "existing";
@@ -483,19 +479,53 @@ public final class Program {
                 return;
             }
 
-            UserSpotJoinRes reply = actorClient
-                .requestToActor(actorId, new BeginUserSpotJoinReq(targetSpotId, "canonical-28"))
-                .timeout(Duration.ofSeconds(45))
-                .submit(UserSpotJoinRes.class)
-                .toCompletableFuture()
-                .get(50, TimeUnit.SECONDS);
-            sink.append("user-spot-join-request-reply|accepted=" + reply.accepted()
-                + "|actor=" + reply.actorId() + "|spot=" + reply.spotId());
+            requestUserSpotJoin(sink, actorClient, actorId, targetSpotId);
+            if (isEntryJoinScenario(args)) {
+                String restartActorId = restartActorId(actorId);
+                ZLinkActorCreateResult second = createJoinActor(actors, meshName, restartActorId);
+                sink.append("entry-join-restart-actor-created|status="
+                    + (second instanceof ZLinkActorCreateResult.Created ? "created" : "other"));
+                requestUserSpotJoin(sink, actorClient, restartActorId, targetSpotId);
+            }
         } catch (ExecutionException | TimeoutException error) {
             sink.append("user-spot-source-error|" + describe(error));
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static boolean isEntryJoinScenario(HostArgs args) {
+        return "1".equals(args.option("entry-join", "0"));
+    }
+
+    private static String restartActorId(String actorId) {
+        return actorId + "-restart";
+    }
+
+    private static ZLinkActorCreateResult createJoinActor(
+        ZLinkActorManager actors, String meshName, String actorId)
+        throws InterruptedException, ExecutionException, TimeoutException {
+        return actors
+            .getOrCreate(actorId, ENTRY_RELOCATION_ACTOR_TYPE)
+            .inMesh(meshName)
+            .request(new CrossLangActorCreateReq(7, 4))
+            .timeout(Duration.ofSeconds(15))
+            .submit()
+            .toCompletableFuture()
+            .get(20, TimeUnit.SECONDS);
+    }
+
+    private static void requestUserSpotJoin(
+        EventSink sink, ZLinkActorClient actorClient, String actorId, String targetSpotId)
+        throws InterruptedException, ExecutionException, TimeoutException {
+        UserSpotJoinRes reply = actorClient
+            .requestToActor(actorId, new BeginUserSpotJoinReq(targetSpotId, "canonical-28"))
+            .timeout(Duration.ofSeconds(45))
+            .submit(UserSpotJoinRes.class)
+            .toCompletableFuture()
+            .get(50, TimeUnit.SECONDS);
+        sink.append("user-spot-join-request-reply|accepted=" + reply.accepted()
+            + "|actor=" + reply.actorId() + "|spot=" + reply.spotId());
     }
 
     private static void runUserSpotTarget(
@@ -547,8 +577,13 @@ public final class Program {
             }
             if (args.option("outage-control-prefix", null) == null
                 && !SealedJoinObservation.injectsCompletionFailure()) {
-                startDaemon("user-spot-target-probe",
-                    () -> probeJoinedActor(sink, observer, actorClient, actorId, targetNodeRid));
+                startDaemon("user-spot-target-probe", () -> {
+                    if (probeJoinedActor(sink, observer, actorClient, actorId, targetNodeRid)
+                        && isEntryJoinScenario(args)) {
+                        joinEntrySpotBeforeAndAfterRestart(
+                            Path.of(args.require("restart-file")), sink, actorClient, actorId, targetNodeRid);
+                    }
+                });
             }
         } catch (ExecutionException | TimeoutException error) {
             sink.append("user-spot-target-error|" + describe(error));
@@ -659,7 +694,7 @@ public final class Program {
         sink.append("user-spot-source-peer-ready|ready=false|reason=probe-timeout");
     }
 
-    private static void probeJoinedActor(
+    private static boolean probeJoinedActor(
         EventSink sink,
         UserSpotJoinObserver observer,
         ZLinkActorClient actorClient,
@@ -670,10 +705,10 @@ public final class Program {
         } catch (ExecutionException | TimeoutException error) {
             sink.append("user-spot-probe-timeout|targetRid=" + targetNodeRid
                 + "|failure=join-not-observed");
-            return;
+            return false;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            return;
+            return false;
         }
         // One request right after joined: a retry loop would hide a first request that fails (#4743).
         String failure;
@@ -689,16 +724,75 @@ public final class Program {
                     + "|targetRid=" + targetNodeRid
                     + "|actor=" + reply.actorId()
                     + "|stateVersion=" + reply.stateVersion());
-                return;
+                return true;
             }
             failure = "unexpected-owner:" + reply.nodeRid();
         } catch (ExecutionException | TimeoutException error) {
             failure = describe(error);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            return;
+            return false;
         }
         sink.append("user-spot-probe-timeout|targetRid=" + targetNodeRid + "|failure=" + failure);
+        return false;
+    }
+
+    private static void joinEntrySpotBeforeAndAfterRestart(
+        Path restartFile, EventSink sink, ZLinkActorClient actorClient, String actorId, String ownNodeRid) {
+        try {
+            beginEntryJoin(sink, actorClient, actorId, "join");
+            observeRemoteEntryOwner(sink, actorClient, actorId, ownNodeRid);
+            // The harness signals after the second Actor joins our User Spot
+            // and the replacement node publishes its descriptor.
+            if (!awaitFile(restartFile, Duration.ofSeconds(180))) {
+                sink.append("entry-join-restart-file-timeout");
+                return;
+            }
+            beginEntryJoin(sink, actorClient, restartActorId(actorId), "restart");
+        } catch (ExecutionException | TimeoutException error) {
+            sink.append("entry-join-error|" + describe(error));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void beginEntryJoin(
+        EventSink sink, ZLinkActorClient actorClient, String id, String phase)
+        throws InterruptedException, ExecutionException, TimeoutException {
+        UserSpotJoinRes reply = actorClient
+            .requestToActor(id, new BeginEntrySpotJoinReq(phase))
+            .timeout(Duration.ofSeconds(45))
+            .submit(UserSpotJoinRes.class)
+            .toCompletableFuture()
+            .get(50, TimeUnit.SECONDS);
+        sink.append("entry-join-request-reply|phase=" + phase + "|accepted=" + reply.accepted()
+            + "|actor=" + reply.actorId());
+    }
+
+    private static void observeRemoteEntryOwner(
+        EventSink sink, ZLinkActorClient actorClient, String id, String ownNodeRid)
+        throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+        String last = "none";
+        while (System.nanoTime() < deadline) {
+            try {
+                UserSpotProbeRes reply = actorClient
+                    .requestToActor(id, new UserSpotProbeReq("entry-join-probe"))
+                    .timeout(Duration.ofSeconds(5))
+                    .submit(UserSpotProbeRes.class)
+                    .toCompletableFuture()
+                    .get(7, TimeUnit.SECONDS);
+                last = reply.nodeRid();
+                if (!ownNodeRid.equals(last)) {
+                    sink.append("entry-join-probe|actor=" + id + "|nodeRid=" + last + "|originRid=" + ownNodeRid);
+                    return;
+                }
+            } catch (ExecutionException | TimeoutException error) {
+                last = describe(error);
+            }
+            sleepQuietly(500);
+        }
+        sink.append("entry-join-probe-timeout|actor=" + id + "|last=" + last);
     }
 
     private static void startDaemon(String name, Runnable body) {
@@ -933,8 +1027,8 @@ public final class Program {
         return null;
     }
 
-    private static boolean awaitStartFile(Path path) throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+    private static boolean awaitFile(Path path, Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
         while (!Files.exists(path)) {
             if (System.nanoTime() >= deadline) {
                 return false;
@@ -961,7 +1055,7 @@ public final class Program {
             sink.append("late-actor-send|submitted=false|message=" + describe(failure));
         }
 
-        if (!awaitStartFile(requestFile)) {
+        if (!awaitFile(requestFile, START_FILE_TIMEOUT)) {
             throw new TimeoutException("Timed out waiting for " + requestFile);
         }
         Duration timeout = Duration.ofMillis(Long.parseLong(timeoutMs));

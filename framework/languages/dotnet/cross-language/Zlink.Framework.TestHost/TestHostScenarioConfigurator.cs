@@ -491,12 +491,10 @@ internal static class TestHostScenarioConfigurator
                 ?? throw new InvalidOperationException("user-spot-target mode requires --spot-id."),
             actorId,
             options.MeshName ?? "cross.user-spot-join",
-            options.PeerRid
-                ?? throw new InvalidOperationException(
-                    "user-spot-target mode requires --peer-rid."
-                ),
+            options.PeerRid,
             options.PlacementWeight ?? 0,
-            provider.GetService<SealedJoinObservation>()
+            provider.GetService<SealedJoinObservation>(),
+            options.EntrySpotJoin?.RequireRestartFile()
         ));
     }
 
@@ -576,19 +574,21 @@ internal static class TestHostScenarioConfigurator
             );
         });
 
+        var actorId = options.ActorId ?? "cross-lang-user-spot-actor";
         services.AddHostedService(provider => new UserSpotSourceHostedService(
             provider.GetRequiredService<IZLinkActorManager>(),
             provider.GetRequiredService<IZLinkActorClient>(),
             provider.GetRequiredService<IZLinkRouteMeshRuntime>(),
             provider.GetRequiredService<TestHostEventSink>(),
-            options.ActorId ?? "cross-lang-user-spot-actor",
+            actorId,
             options.SpotId
                 ?? throw new InvalidOperationException("user-spot-source mode requires --spot-id."),
             options.MeshName ?? "cross.user-spot-join",
             provider.GetRequiredService<IZLinkRouteMeshRuntimeOptions>(),
             options.PlacementWeight ?? 100,
             provider.GetService<OutageLocationStore>(),
-            options.StartFilePath
+            options.StartFilePath,
+            options.EntrySpotJoin is null ? null : EntrySpotJoinOptions.RestartActorId(actorId)
         ));
     }
 
