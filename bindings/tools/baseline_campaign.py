@@ -33,6 +33,7 @@ PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
 BUILD_COMMANDS = {'cc1plus', 'cc1', 'rustc', 'ninja', 'javac', 'csc', 'tsc', 'collect2', 'ld', 'lld', 'mold'}
 GATE_BUSY_CORES = 1.0     # other processes may use less than one core while a measurement starts
 GATE_SAMPLE_SECONDS = 3.0
+GATE_POLL_SECONDS = 5.0   # pause between gate samples while another process still uses the machine
 
 TOOLCHAIN = [('python3', ['--version']), ('java', ['-version']), ('node', ['--version']),
              ('dotnet', ['--version']), ('go', ['version']), ('cargo', ['--version']),
@@ -272,8 +273,9 @@ def case_timeout_seconds(args, pattern, transport, size, env):
 
 def gated_run(cmd, cwd, env, timeout, output):
     excluded = descendants(os.getpid()) | {os.getpid()}
-    # Parallel measurement lines each own a disjoint cpuset; the other lines' cpus (and their SMT
-    # siblings) are listed in BASELINE_GATE_IGNORE_CPUS so they do not hold this line back.
+    # Validation only, not policy: BASELINE_GATE_IGNORE_CPUS lists the cpus (and SMT siblings) of a
+    # sibling measurement line so the concurrency check in doc/perf/PERF_POLICY.md can run two
+    # lines at once. Parallel measurement itself is not allowed by the policy yet.
     ignore_cpus = parse_cpu_set(os.environ.get('BASELINE_GATE_IGNORE_CPUS', ''))
     while True:
         load, dstate, effective = load_state()
@@ -285,7 +287,7 @@ def gated_run(cmd, cwd, env, timeout, output):
             break
         output.write(f'WAIT attempt=1 load1={load:.2f} dstate={dstate} eff_load={effective:.2f} busy_cores={busy:.2f} matching_processes={len(matches)}\n')
         output.flush()
-        time.sleep(5)
+        time.sleep(GATE_POLL_SECONDS)
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
                             start_new_session=True)
     try:
