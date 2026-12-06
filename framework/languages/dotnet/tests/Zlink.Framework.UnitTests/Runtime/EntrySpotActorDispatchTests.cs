@@ -236,7 +236,8 @@ public sealed partial class EntrySpotActorDispatchTests
                     "kept-prewarm",
                     actorRef.ActorId,
                     actorRef.Generation,
-                    DateTimeOffset.UtcNow.AddSeconds(30),
+                    TimeProvider.System.GetElapsedTime(0, TimeProvider.System.GetTimestamp())
+                        + TimeSpan.FromSeconds(30),
                     default
                 );
             else

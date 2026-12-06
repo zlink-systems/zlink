@@ -2623,7 +2623,11 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     public async Task CanonicalAdmission_Retry_Reuses_Decision_When_Local_Deadline_Changes()
     {
         var time = new ManualTimeProvider();
-        var admissions = new ZLinkActorHandoffAdmissions(time);
+        var preparationTimeout = TimeSpan.FromSeconds(30);
+        var admissions = new ZLinkActorHandoffAdmissions(
+            time,
+            preparationTimeout: preparationTimeout
+        );
         var sourceNode = RoutingId.From("canonical-admission-source");
         var targetNode = RoutingId.From("canonical-admission-target");
         var canonical = new ZLinkCanonicalActorJoinAdmission(
@@ -2645,7 +2649,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         var first = AdmissionRequest(time, "handoff-canonical-retry") with
         {
             DeadlineUnixTimeMilliseconds = (
-                time.GetUtcNow() + TimeSpan.FromSeconds(30)
+                time.GetUtcNow() + preparationTimeout
             ).ToUnixTimeMilliseconds(),
             ActorGeneration = 7,
             ActorAuthorityOwnerGeneration = 13,
