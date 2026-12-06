@@ -36,6 +36,8 @@
     X(_finish_rejected_submit_locked) \
     X(_abort_rejected_submit) \
     X(_handle) \
+    X(_socket_handle) \
+    X(handle) \
     X(_index) \
     X(_keepalive) \
     X(_msg) \
@@ -622,10 +624,12 @@ static PyObject *managed_send_op_messages (managed_send_op_t *op, PyObject *args
     return managed_send_op_add (op, NULL, args);
 }
 
+static PyObject *socket_handle_object (PyObject *socket);
+
 static PyObject *managed_send_op_submit_buffers (managed_send_op_t *op,
                                                  PyObject *payload, Py_ssize_t count)
 {
-    PyObject *handle_obj = PyObject_GetAttr (op->socket, hp__handle);
+    PyObject *handle_obj = socket_handle_object (op->socket);
     if (!handle_obj)
         return NULL;
     if (!PyLong_Check (handle_obj)) {
@@ -1308,6 +1312,12 @@ static PyObject *py_install_entry_methods (PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *receive_into_impl (unsigned long long handle, int flags,
+                                    PyObject *out, PyTypeObject *message_type,
+                                    PyTypeObject *native_message_type,
+                                    PyObject *routing_type, PyObject *socket,
+                                    PyObject *token_factory, int mode);
+
 static PyObject *receive_into (PyObject *args, int mode)
 {
     unsigned long long handle;
@@ -1320,7 +1330,17 @@ static PyObject *receive_into (PyObject *args, int mode)
                           &PyType_Type, &native_message_type, &routing_type,
                           &socket, &token_factory))
         return NULL;
+    return receive_into_impl (handle, flags, out, message_type,
+                              native_message_type, routing_type, socket,
+                              token_factory, mode);
+}
 
+static PyObject *receive_into_impl (unsigned long long handle, int flags,
+                                    PyObject *out, PyTypeObject *message_type,
+                                    PyTypeObject *native_message_type,
+                                    PyObject *routing_type, PyObject *socket,
+                                    PyObject *token_factory, int mode)
+{
     int rc, err;
     PyObject *received = NULL, *owner = NULL, *rid = NULL;
     if (mode == 0) {
@@ -1435,12 +1455,6 @@ fail:;
     return NULL;
 }
 
-static PyObject *py_recv_into (PyObject *self, PyObject *args)
-{
-    (void) self;
-    return receive_into (args, 0);
-}
-
 static PyObject *py_router_recv_into (PyObject *self, PyObject *args)
 {
     (void) self;
@@ -1452,6 +1466,137 @@ static PyObject *py_subscribe_into (PyObject *self, PyObject *args)
     (void) self;
     return receive_into (args, 2);
 }
+
+/* Reads the live native handle through the socket's handle holder, the same
+ * value the `_handle` property returns, without a Python frame. */
+static PyObject *socket_handle_object (PyObject *socket)
+{
+    PyObject *holder = PyObject_GetAttr (socket, hp__socket_handle);
+    if (!holder)
+        return NULL;
+    PyObject *handle = PyObject_GetAttr (holder, hp_handle);
+    Py_DECREF (holder);
+    return handle;
+}
+
+/* Receive wrapper classes, registered once by the Python runtime so that the
+ * socket-bound recv_into needs no per-call class arguments. */
+static PyObject *bound_owned_type = NULL;
+static PyObject *bound_native_type = NULL;
+static PyObject *bound_routing_type = NULL;
+
+static PyObject *py_bind_recv_types (PyObject *self, PyObject *args)
+{
+    (void) self;
+    PyObject *owned, *native, *routing;
+    if (!PyArg_ParseTuple (args, "O!O!O", &PyType_Type, &owned, &PyType_Type,
+                           &native, &routing))
+        return NULL;
+    Py_XSETREF (bound_owned_type, Py_NewRef (owned));
+    Py_XSETREF (bound_native_type, Py_NewRef (native));
+    Py_XSETREF (bound_routing_type, Py_NewRef (routing));
+    Py_RETURN_NONE;
+}
+
+/* `recv_into(self, received, *, flags=0)` as a native method of the socket
+ * class, so a call skips the Python frame, int(flags), the argument tuple and
+ * PyArg_ParseTuple. Behavior matches the Python wrapper it replaces. */
+static PyObject *socket_recv_into (PyObject *self, PyObject *const *args,
+                                   Py_ssize_t nargs, PyObject *kwnames)
+{
+    PyObject *flags_obj = NULL, *out = NULL;
+    if (nargs > 1) {
+        PyErr_Format (PyExc_TypeError,
+                      "recv_into() takes at most one positional argument (%zd given)", nargs);
+        return NULL;
+    }
+    if (nargs == 1)
+        out = args[0];
+    if (kwnames) {
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE (kwnames); ++i) {
+            PyObject *name = PyTuple_GET_ITEM (kwnames, i);
+            if (PyUnicode_CompareWithASCIIString (name, "flags") == 0)
+                flags_obj = args[nargs + i];
+            else if (PyUnicode_CompareWithASCIIString (name, "received") == 0 && !out)
+                out = args[nargs + i];
+            else {
+                PyErr_Format (PyExc_TypeError,
+                              "recv_into() got an unexpected or duplicate keyword argument '%U'", name);
+                return NULL;
+            }
+        }
+    }
+    if (!out) {
+        PyErr_SetString (PyExc_TypeError, "recv_into() missing required argument: 'received'");
+        return NULL;
+    }
+    if (out == Py_None) {
+        PyErr_SetString (PyExc_TypeError, "received must be a Received");
+        return NULL;
+    }
+    long flags = 0;
+    if (flags_obj) {
+        PyObject *as_int = PyLong_CheckExact (flags_obj) ? Py_NewRef (flags_obj)
+                                                         : PyNumber_Long (flags_obj);
+        if (!as_int)
+            return NULL;
+        flags = PyLong_AsLong (as_int);
+        Py_DECREF (as_int);
+        if (flags == -1 && PyErr_Occurred ())
+            return NULL;
+        if (flags < INT_MIN || flags > INT_MAX) {
+            PyErr_SetString (PyExc_OverflowError, "flags out of range");
+            return NULL;
+        }
+    }
+    PyObject *handle_obj = socket_handle_object (self);
+    if (!handle_obj)
+        return NULL;
+    unsigned long long handle = PyLong_AsUnsignedLongLongMask (handle_obj);
+    Py_DECREF (handle_obj);
+    if (handle == (unsigned long long) -1 && PyErr_Occurred ())
+        return NULL;
+    return receive_into_impl (handle, (int) flags, out,
+                              (PyTypeObject *) bound_owned_type,
+                              (PyTypeObject *) bound_native_type,
+                              bound_routing_type, Py_None, Py_None, 0);
+}
+
+static PyMethodDef socket_recv_methods[] = {
+  {"recv_into", (PyCFunction) (void (*)(void)) socket_recv_into,
+   METH_FASTCALL | METH_KEYWORDS,
+   "recv_into($self, /, received, *, flags=0)\n--\n\nReceive into a caller-provided Received."},
+  {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject socket_recv_mixin_type = {
+  PyVarObject_HEAD_INIT (NULL, 0)
+  .tp_name = "zlink._native._zlink_native.SocketRecvMixin",
+  .tp_basicsize = sizeof (PyObject),
+  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+  .tp_methods = socket_recv_methods,
+};
+
+/* `send(self)` as a native method of the PAIR/DEALER socket classes. */
+static PyObject *socket_send (PyObject *self, PyObject *unused)
+{
+    (void) unused;
+    PyObject *socket = self;
+    return py_managed_send_op (NULL, &socket, 1);
+}
+
+static PyMethodDef socket_send_methods[] = {
+  {"send", socket_send, METH_NOARGS, "send($self, /)\n--\n\nBegin a send."},
+  {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject socket_send_mixin_type = {
+  PyVarObject_HEAD_INIT (NULL, 0)
+  .tp_name = "zlink._native._zlink_native.SocketSendMixin",
+  .tp_basicsize = sizeof (PyObject),
+  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+  .tp_methods = socket_send_methods,
+};
 
 static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
 {

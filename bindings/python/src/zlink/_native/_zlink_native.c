@@ -1725,7 +1725,7 @@ static PyMethodDef zlink_native_methods[] = {
   {"start_send", py_start_send, METH_VARARGS, "Materialize, submit and register one managed send."},
   {"completion_messages", py_completion_messages, METH_VARARGS, "Clone completion payload into independent Messages."},
   {"install_owner_methods", py_install_owner_methods, METH_O, "Install the native completion drain loop."},
-  {"recv_into", py_recv_into, METH_VARARGS, "Receive into public storage."},
+  {"bind_recv_types", py_bind_recv_types, METH_VARARGS, "Register the receive wrapper classes."},
   {"router_recv_into", py_router_recv_into, METH_VARARGS, "Receive routing and reply metadata into public storage."},
   {"subscribe_into", py_subscribe_into, METH_VARARGS, "Receive a topic into public storage."},
   {"install_entry_methods", py_install_entry_methods, METH_VARARGS, "Install native completion entry operations."},
@@ -1779,6 +1779,13 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
         return NULL;
     if (PyType_Ready (&received_part_base_type) < 0)
         return NULL;
+    /* Plain object layout: keep object.__new__ valid for subclasses. */
+    socket_recv_mixin_type.tp_new = PyBaseObject_Type.tp_new;
+    socket_send_mixin_type.tp_new = PyBaseObject_Type.tp_new;
+    if (PyType_Ready (&socket_recv_mixin_type) < 0)
+        return NULL;
+    if (PyType_Ready (&socket_send_mixin_type) < 0)
+        return NULL;
     module = PyModule_Create (&zlink_native_module);
     if (!module)
         return NULL;
@@ -1815,6 +1822,20 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
                             (PyObject *) &native_parts_owner_type)
         != 0) {
         Py_DECREF (&native_parts_owner_type);
+        Py_DECREF (module);
+        return NULL;
+    }
+    Py_INCREF (&socket_recv_mixin_type);
+    if (PyModule_AddObject (module, "SocketRecvMixin",
+                            (PyObject *) &socket_recv_mixin_type) != 0) {
+        Py_DECREF (&socket_recv_mixin_type);
+        Py_DECREF (module);
+        return NULL;
+    }
+    Py_INCREF (&socket_send_mixin_type);
+    if (PyModule_AddObject (module, "SocketSendMixin",
+                            (PyObject *) &socket_send_mixin_type) != 0) {
+        Py_DECREF (&socket_send_mixin_type);
         Py_DECREF (module);
         return NULL;
     }
