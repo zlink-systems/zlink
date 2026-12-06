@@ -1091,7 +1091,11 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
   벗어나면 측정하지 않는다. 확인 전에 `taskset -pc $$`가 모든 CPU(예: 0-15)인지 본다. 셸이 일부 CPU로
   제한되어 있으면(측정 guard의 CPU 분리가 풀리지 않은 경우 등) busy loop이 일부 CPU에서만 돌아
   나머지 CPU가 유휴 주파수(400 MHz)로 읽혀 고정이 실패한 것처럼 보인다.
-- 시작 직전 1분 load가 1.0 미만이 되도록 기다린다. 기록에 시작 load와 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
+- 시작 직전 다른 프로세스가 쓰는 CPU가 1코어 미만이 되도록 기다린다. 직전 측정 실행이 끝난 직후 3초 `/proc/stat`
+  표본으로 (병렬 줄이면 다른 줄의 cpuset과 그 SMT 짝을 뺀) busy 코어 수를 재고, 다른 측정 프로세스(`run_benchmarks`·`perf_*`·`pyzmq_bench`)와
+  빌드 프로세스(`cc1plus`·`rustc`·`ninja`·`javac` 등)가 0개일 때만 시작한다(`bindings/tools/baseline_campaign.py`의 `gated_run`).
+  이전 정의였던 '1분 load 평균'은 직전 자기 실행이 만든 load가 가라앉을 때까지 기다려 측정이 시간의 63~74%를 대기에 썼으므로 쓰지 않는다.
+  기록에 시작 busy 코어 수와 load, 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
 - 끝나면 governor와 min/max를 원래 값으로 복구한다.
 - 기록에 머신(CPU 모델·코어·RAM·OS·커널), 측정 commit, Core 버전, 고정 주파수를 적는다.
 
