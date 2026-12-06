@@ -390,11 +390,74 @@ jobs:
           tag_name: ${{ github.ref_name }}
           files: dist/framework-node/com.zlink.stream-connector.webgl-*.tgz
 
+  build-java-udp-issuer-windows:
+    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    name: Build the Core UDP issuer (Windows x64) for the Java framework JAR
+    runs-on: windows-2022
+    needs: resolve
+    steps:
+      - uses: actions/checkout@v5
+
+      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
+      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so the JAR carries one
+      # self-contained DLL.
+      - name: Build and check the UDP issuer
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
+          cmake -S core/udp -B $build `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
+            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build $build --config Release --target zlink_udp_issuer
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+          $issuerRoot = Join-Path $env:RUNNER_TEMP "java-win-x64-udp-issuer"
+          New-Item -ItemType Directory -Force -Path $issuerRoot | Out-Null
+          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $issuerRoot
+
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Select-Object -First 1
+          $imports = & $dumpbin.FullName /dependents (Join-Path $issuerRoot "zlink_udp_issuer.dll")
+          $imports | Write-Host
+          if ($imports -match 'libcrypto|libssl') {
+            throw "zlink_udp_issuer.dll must not import OpenSSL DLLs"
+          }
+
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class IssuerProbe {
+              [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+              [DllImport("kernel32")]
+              static extern IntPtr GetProcAddress(IntPtr module, string name);
+              [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+              delegate uint AbiVersion();
+              public static uint Run(string dll) {
+                  IntPtr h = LoadLibraryEx(dll, IntPtr.Zero, 0x8);
+                  if (h == IntPtr.Zero) throw new Exception("LoadLibrary failed: " + Marshal.GetLastWin32Error());
+                  IntPtr f = GetProcAddress(h, "zlink_udp_issuer_abi_version");
+                  if (f == IntPtr.Zero) throw new Exception("zlink_udp_issuer_abi_version not exported");
+                  return ((AbiVersion)Marshal.GetDelegateForFunctionPointer(f, typeof(AbiVersion)))();
+              }
+          }
+          "@
+          Write-Host "issuer abi version: $([IssuerProbe]::Run((Join-Path $issuerRoot 'zlink_udp_issuer.dll')))"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: framework-java-windows-udp-issuer-${{ needs.resolve.outputs.java_version }}
+          path: ${{ runner.temp }}/java-win-x64-udp-issuer
+          if-no-files-found: error
+
   release-java:
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
     name: Build and stage Java framework packages
     runs-on: ubuntu-24.04
-    needs: resolve
+    needs: [resolve, build-java-udp-issuer-windows]
     steps:
       - uses: actions/checkout@v5
 
@@ -402,6 +465,32 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+
+      # The framework core JAR carries the Core UDP issuer (native/linux-x64, native/win-x64)
+      # so connect token verification works without ZLINK_UDP_NATIVE_DIR. Every Gradle call
+      # below (assemble and both publish paths) reads these properties.
+      - name: Download the Windows x64 UDP issuer
+        uses: actions/download-artifact@v7
+        with:
+          name: framework-java-windows-udp-issuer-${{ needs.resolve.outputs.java_version }}
+          path: ${{ runner.temp }}/java-win-x64-udp-issuer
+
+      - name: Build the UDP issuer (Linux x64) and point Gradle at both libraries
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
+          test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
+          test -s "${RUNNER_TEMP}/java-win-x64-udp-issuer/zlink_udp_issuer.dll"
+          mkdir -p "${HOME}/.gradle"
+          {
+            echo "zlink.udpIssuerLinuxX64Dir=${RUNNER_TEMP}/udp-issuer-build"
+            echo "zlink.udpIssuerWinX64Dir=${RUNNER_TEMP}/java-win-x64-udp-issuer"
+            echo "zlink.requireUdpIssuer=true"
+          } >> "${HOME}/.gradle/gradle.properties"
 
       # zlink-stream-connector's JavaNodeStreamInteropTest drives the Node
       # stream-connector (packages/stream-connector/dist) with `node`, so the
@@ -456,6 +545,17 @@ jobs:
       - name: Build
         working-directory: framework/languages/java
         run: ./gradlew --no-daemon --max-workers=1 assemble -Pzlink.includeSamples=false
+
+      - name: Verify the framework core JARs carry the UDP issuer
+        shell: bash
+        run: |
+          shopt -s nullglob
+          jars=(framework/languages/java/zlink-framework-core/build/libs/zlink-framework-core-*.jar)
+          test "${#jars[@]}" -gt 0
+          for jar in "${jars[@]}"; do
+            unzip -l "${jar}" | grep -F 'native/linux-x64/libzlink_udp_issuer.so'
+            unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
+          done
 
       - name: Sign and upload a Maven Central bundle
         if: needs.resolve.outputs.publish_registry == 'true'
