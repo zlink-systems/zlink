@@ -30,7 +30,10 @@ class TemplateVersionTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
         self.root = self.temp / 'repo'
         for parent in TEMPLATE_PARENTS:
-            shutil.copytree(SOURCE / parent, self.root / parent)
+            shutil.copytree(
+                SOURCE / parent, self.root / parent,
+                ignore=shutil.ignore_patterns('.logs', 'bin', 'obj', 'node_modules'),
+            )
         bundle_files = {sync_version.CONNECTOR_EXAMPLE_VERSIONS}
         bundle_files.update(
             f'{sync_version.CONNECTOR_EXAMPLES}/{relative}'
@@ -100,12 +103,21 @@ class TemplateVersionTests(unittest.TestCase):
             path for path in self.original
             if path.partition('/my-game/')[2] in CONFIG_FILES | set(sync_version.TEMPLATE_DOCUMENTS)
         }
+        managed.update(
+            f'{template}/my-game/README.ko.md'
+            for template in sync_version.TEMPLATE_KO_README_MENTIONS
+        )
         self.assertEqual(len({path.split('/my-game/')[0] for path in managed}), 60)
         mentioned = {
             f'{template}/my-game/{document}'
             for template, counts in sync_version.TEMPLATE_DOCUMENT_MENTIONS.items()
             for document, count in zip(sync_version.TEMPLATE_DOCUMENTS, counts) if sum(count)
         }
+        mentioned.update(
+            f'{template}/my-game/README.ko.md'
+            for template, counts in sync_version.TEMPLATE_KO_README_MENTIONS.items()
+            if sum(counts)
+        )
         # Every configuration file (60 manifests and one lockfile) and every document
         # that names a pin moved.
         self.assertEqual(changed, sorted({path for path in managed if Path(path).name in CONFIG_FILES} | mentioned))
@@ -159,7 +171,23 @@ class TemplateVersionTests(unittest.TestCase):
         readme = text('cpp/templates/board-tables/my-game/README.md')
         self.assertIn('planned for 0.31.0', readme)
         self.assertIn('not observed in 0.31.0 validation', readme)
-        self.assertIn('fixed in 0.32.0', text('node/templates/mmo-megaserver/my-game/README.md'))
+        self.assertIn('fixed in 0.31.0', text('node/templates/mmo-megaserver/my-game/README.md'))
+
+        for relative in (
+            'cpp/templates/fps-entry-lobby/my-game/README.ko.md',
+            'cpp/templates/match-entry-lobby/my-game/README.ko.md',
+            'cpp/templates/mmo-megaserver/my-game/README.ko.md',
+            'cpp/templates/mmo-world-channels/my-game/README.ko.md',
+        ):
+            historical = 'Framework 0.31.0 검증에서는 재현되지 않았습니다'
+            before = self.original[f'framework/languages/{relative}'].decode('utf-8')
+            self.assertEqual(text(relative).count(historical), before.count(historical))
+
+    def test_korean_template_readme_check_detects_stale_pin(self):
+        relative = 'framework/languages/cpp/templates/starter/my-game/README.ko.md'
+        self.edit(relative, 'framework-cpp/v0.35.0', 'framework-cpp/v0.0.1')
+        with self.assertRaisesRegex(sync_version.SyncError, 'version mention'):
+            self.changed(write=False)
 
     def test_connector_bundle_has_independent_pins(self):
         owner = sync_version.CONNECTOR_EXAMPLE_VERSIONS

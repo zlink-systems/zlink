@@ -24,7 +24,7 @@ Default execution requires Docker Linux containers; no host .NET SDK is needed.
 - Bash on Linux or WSL, or PowerShell 7 on Windows.
 - An operating system and architecture supported by the published Zlink native package.
 
-`Directory.Packages.props` pins the Zlink.Framework package family and the STREAM connector to `0.34.1`. `nuget.config` uses nuget.org only. This directory can be copied and built independently.
+`Directory.Packages.props` pins the Zlink.Framework package family and the STREAM connector to `0.35.0`. `nuget.config` uses nuget.org only. This directory can be copied and built independently.
 
 ## Build
 
@@ -252,7 +252,7 @@ Node stderr records the message flow from the dispatch diagnostics `Normal` logg
 
 ## Known issues in the public package
 
-E2E runs use the published Framework 0.34.1 packages.
+E2E runs use the published Framework 0.35.0 packages.
 
 Drain confirmation takes about 30 seconds, so a turn clock may expire during the wait. For an update scenario in a game with turn clocks, finish the round before relocating it. Verify that relocation preserves the remaining time in a domain check with a controlled clock.
 

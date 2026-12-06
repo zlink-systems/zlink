@@ -173,7 +173,7 @@ Drain confirmation takes about 30 seconds, so a turn clock may expire during the
 
 Validated against the published Framework 0.34.0 packages.
 
-Node typed handler forwarding requires the packet-name-to-class table in `server/region/infrastructure/zlink/handlers.ts` until #1731 is fixed in 0.34.0. No Framework state is included in application relocation snapshots.
+Node typed handler forwarding requires the packet-name-to-class table in `server/region/infrastructure/zlink/handlers.ts` until #1731 is fixed in 0.31.0. No Framework state is included in application relocation snapshots.
 
 ## Deployment sequence
 

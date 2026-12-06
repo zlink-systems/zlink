@@ -282,7 +282,9 @@ internal static class Scenarios
             ct
         );
         var initialChannelView = a.ReceiveAsync<ChannelView>(
-            view => view.ChannelId == GameNames.FirstChannel && HasPlayers(view, a.PlayerId),
+            view =>
+                view.ChannelId == GameNames.FirstChannel
+                && view.PlayerIds.Contains(a.PlayerId, StringComparer.Ordinal),
             ct
         );
         await a.EnterAsync(ct);
@@ -290,7 +292,7 @@ internal static class Scenarios
         var before = await a.EarnAsync(EarnedGold, ct);
         Require(before.NodeId == "channelA1", "Update subject was not on channelA1.");
         Require(
-            HasPlayers(await a.ChannelViewAsync(ct), a.PlayerId),
+            (await a.ChannelViewAsync(ct)).PlayerIds.Contains(a.PlayerId, StringComparer.Ordinal),
             "Channel player list was not available before host relocation."
         );
         var binding = await a.SessionAsync(ct);
@@ -313,7 +315,7 @@ internal static class Scenarios
             "Host relocation lost Zone, Actor gold or world isolation."
         );
         Require(
-            HasPlayers(await a.ChannelViewAsync(ct), a.PlayerId),
+            (await a.ChannelViewAsync(ct)).PlayerIds.Contains(a.PlayerId, StringComparer.Ordinal),
             "Host relocation lost the Zone player list."
         );
         Require(
@@ -366,20 +368,23 @@ internal static class Scenarios
     {
         foreach (var scenario in selected)
         {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromMinutes(3));
+            var scenarioToken = deadline.Token;
             log.Start(scenario);
             switch (scenario)
             {
                 case "worlds":
-                    await WorldsAsync(run, ct);
+                    await WorldsAsync(run, scenarioToken);
                     break;
                 case "channel":
-                    await ChannelAsync(run, ct);
+                    await ChannelAsync(run, scenarioToken);
                     break;
                 case "reconnect":
-                    await ReconnectAsync(run, ct);
+                    await ReconnectAsync(run, scenarioToken);
                     break;
                 case "update":
-                    await UpdateAsync(run, ct);
+                    await UpdateAsync(run, scenarioToken);
                     break;
             }
             log.Pass(scenario);
