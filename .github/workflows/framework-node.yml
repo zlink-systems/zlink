@@ -249,6 +249,19 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-redis
 
+      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
+      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared,
+      # OpenSSL) and the addons here and point the gate at them. Other platforms keep skipping.
+      - name: Build the Core UDP issuer and the connect token addons
+        if: matrix.target.name == 'linux-x64'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          native="${RUNNER_TEMP}/zlink-udp-native"
+          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
+          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
+
       # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
       # `npm run test:samples` (scripts/gate/framework-gate.sh) and
       # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
@@ -256,6 +269,22 @@ jobs:
       - name: Run Node framework release gate
         working-directory: framework/languages/node
         run: npm run verify:ci
+
+      # The release gate reports a skipped suite as a pass, so run the connect token tests,
+      # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
+      - name: Require the connect token tests to run without skips
+        if: matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        shell: bash
+        run: |
+          test -n "${ZLINK_UDP_NATIVE_DIR}"
+          node --test --test-reporter=tap test/contract/stream-connect-token-*.test.js | tee "${RUNNER_TEMP}/connect-token-tap.txt"
+          if grep -E "# SKIP|# TODO" "${RUNNER_TEMP}/connect-token-tap.txt"; then
+            echo "::error::connect token tests were skipped"
+            exit 1
+          fi
+          grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
+          grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
 
       - name: Run Node M6B runtime gate
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'

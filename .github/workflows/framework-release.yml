@@ -155,6 +155,24 @@ jobs:
           New-Item -ItemType Directory -Force -Path $nodeDev | Out-Null
           Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/node-$nodeVersion-headers.tar.gz" -OutFile (Join-Path $nodeDev "headers.tar.gz")
           Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/win-x64/node.lib" -OutFile (Join-Path $nodeDev "node.lib")
+          # Check both downloads against nodejs.org SHASUMS256.txt for this version before
+          # anything is extracted or linked. A missing entry or a different hash fails the job.
+          # The signature of SHASUMS256.txt itself is not verified here.
+          Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/SHASUMS256.txt" -OutFile (Join-Path $nodeDev "SHASUMS256.txt")
+          $sums = @{}
+          foreach ($line in Get-Content (Join-Path $nodeDev "SHASUMS256.txt")) {
+            $parts = $line -split "  ", 2
+            if ($parts.Count -eq 2 -and $parts[0] -match "^[0-9a-f]{64}$") { $sums[$parts[1]] = $parts[0] }
+          }
+          foreach ($pair in @(
+              @{ Entry = "node-$nodeVersion-headers.tar.gz"; File = "headers.tar.gz" },
+              @{ Entry = "win-x64/node.lib"; File = "node.lib" })) {
+            $expected = $sums[$pair.Entry]
+            if (-not $expected) { throw "$($pair.Entry) is not listed in SHASUMS256.txt for $nodeVersion" }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $nodeDev $pair.File)).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "SHA256 mismatch for $($pair.Entry): expected $expected, got $actual" }
+            Write-Host "SHA256 verified: $($pair.Entry) $actual"
+          }
           tar -xzf (Join-Path $nodeDev "headers.tar.gz") -C $nodeDev
           if ($LASTEXITCODE -ne 0) { throw "node headers extract failed" }
 
