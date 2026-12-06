@@ -97,9 +97,11 @@ internal static class PerfPubSub
         long sampleSeen = 0;
         uint rng = 0xA341316Cu;
 
-        // The .NET poller completion owner is only available on async-send
-        // sockets. SUB is receive-only, so use the public blocking pull with
-        // the configured receive timeout, then drain the available burst.
+        // PERF_SINGLE_TEST_POLICY.md §1.1.4: wait for input readiness, then
+        // drain all currently available subscriptions without blocking.
+        using var poller = Zlink.CreatePoller();
+        var events = new PollEvent[1];
+        poller.Add(receiver, PollEventFlags.PollIn, 0);
         using var maybe = new TopicMessage();
         bool stopReceived = false;
         Exception? sendError = null;
@@ -138,10 +140,11 @@ internal static class PerfPubSub
         {
             while (!stopReceived)
             {
-                if (!TrySubscribe(receiver, maybe, RecvFlags.None))
+                if (!WaitForInputSignalDriven(poller, events))
                     continue;
 
-                do
+                while (!stopReceived
+                    && TrySubscribe(receiver, maybe, RecvFlags.DontWait))
                 {
                     if (string.Equals(maybe.Topic, Topic,
                             StringComparison.Ordinal))
@@ -172,8 +175,6 @@ internal static class PerfPubSub
                         }
                     }
                 }
-                while (!stopReceived
-                    && TrySubscribe(receiver, maybe, RecvFlags.DontWait));
             }
         }
         catch (Exception ex)

@@ -40,12 +40,14 @@ from perf_metrics import (
     pin_current_process_cpu0,
     render_effective_options,
     render_markdown_summary,
+    resolve_auto_hwm_profile,
     result_metrics,
     resolve_single_connect_ready_timeout_ms,
     resolve_single_timeout_seconds,
     rows_by_case,
     safe_poll,
     stamp_payload,
+    stamp_single_payload,
     status_row_text,
     table_header_lines,
     throughput_unit,
@@ -56,6 +58,7 @@ from perf_metrics import (
 
 # Read once because this value is used on every measured-message path.
 _MEASUREMENT_PART_COUNT = 1 if os.environ.get("PERF_PART_COUNT") == "1" else 2
+MEASUREMENT_EMPTY_TAIL = b""
 
 
 def parse_single_args(argv, *, pattern):
@@ -88,16 +91,38 @@ def measurement_part_count():
 
 
 def measurement_parts(payload):
-    return (payload,) if measurement_part_count() == 1 else (payload, b"")
+    return (payload,) if _MEASUREMENT_PART_COUNT == 1 else (payload, MEASUREMENT_EMPTY_TAIL)
 
 
 def measurement_payload(parts):
     """Validate the benchmark payload + empty-tail wire shape and return payload."""
-    if len(parts) != measurement_part_count():
+    if len(parts) != _MEASUREMENT_PART_COUNT:
         return None
-    if measurement_part_count() == 2 and len(parts[1]) != 0:
+    if _MEASUREMENT_PART_COUNT == 2 and len(parts[1]) != 0:
         return None
     return parts[0]
+
+
+def send_one_way_sync(sock, payload, *, routing_id=None):
+    """Submit the fixed-shape single-runner measurement frame."""
+    op = sock.send() if routing_id is None else sock.send(routing_id)
+    if _MEASUREMENT_PART_COUNT == 1:
+        op.message(payload)
+    else:
+        op.messages(payload, MEASUREMENT_EMPTY_TAIL)
+    return _submit_sync_admitted(op)
+
+
+def _submit_sync_admitted(op):
+    """Submit through the blocking public terminal; transient refusal backs off 1 ms."""
+    try:
+        op.submit_sync()
+        return True
+    except _submit_error_type() as exc:
+        if is_transient_submit_error(exc):
+            poll_idle_ms(1)
+            return False
+        raise
 
 
 def perf_context():
@@ -106,6 +131,10 @@ def perf_context():
     io_threads = _env_int("PERF_IO_THREADS", 1)
     if io_threads > 0:
         ctx.options.io_threads = io_threads
+    profile = os.environ.get("PERF_SINGLE_CTX_AUTO_HWM_PROFILE") or os.environ.get(
+        "PERF_CTX_AUTO_HWM_PROFILE", "balanced"
+    )
+    ctx.options.core_hwm_profile = resolve_auto_hwm_profile(zlink_mod, profile)
     return ctx
 
 
@@ -152,7 +181,7 @@ def resolve_single_recv_hwm():
 
 
 def resolve_single_send_timeout_ms():
-    return _env_int("PERF_SINGLE_SNDTIMEO_MS", -1)
+    return _env_int("PERF_SINGLE_SNDTIMEO_MS", 200)
 
 
 def resolve_single_recv_timeout_ms():
@@ -253,36 +282,6 @@ def recv_nonblocking(sock, *, method="recv"):
         raise
 
 
-def storage_data_part(storage):
-    """Return the bytes of the final (data) frame of a received message
-    without materializing every frame via to_bytes_list(). The metric
-    payload is always the last frame (C recv_single_part_header_flags
-    rejects extra/routing frames); router prepends only a routing frame
-    as binding metadata, never as a data frame here."""
-
-    parts = storage.parts
-    if not parts:
-        return b""
-    return parts[-1].to_bytes()
-
-
-def recv_into_storage(sock, storage, *, method="recv", blocking=True):
-    """C perf_single_one_way.hpp recv idiom: blocking first recv then a
-    DONTWAIT burst-drain, both reusing one caller-owned storage object
-    (no poller, no per-message storage allocation). Returns True on a
-    received message, False on EAGAIN/NO_DATA."""
-
-    zlink_mod = _require_zlink()
-    recv_method = sock.subscribe_into if method == "subscribe" else sock.recv_into
-    flags = 0 if blocking else int(zlink_mod.RecvFlags.DONT_WAIT)
-    try:
-        return bool(recv_method(storage, flags=flags))
-    except zlink_mod.RecvError as exc:
-        if exc.result == zlink_mod.RecvResult.NO_DATA:
-            return False
-        raise
-
-
 def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                          received, latency_sampler):
     """C perf_single_one_way.hpp run_active_phase receiver, fused for the
@@ -291,12 +290,9 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
     decoded strictly at offset 0 with an exact size check; latency = recv_ns -
     sent_ts_ns clamped to 0.0. Returns the updated received count."""
 
-    from perf_metrics import (
-        HEADER_FORMAT,
-        HEADER_MAGIC,
-        HEADER_SIZE,
-    )
+    from perf_metrics import _HEADER_UNPACK_FROM
 
+    header_buffer = bytearray(HEADER_SIZE)
     zlink_mod = _require_zlink()
     dont_wait = int(zlink_mod.RecvFlags.DONT_WAIT)
     recv_error = zlink_mod.RecvError
@@ -306,6 +302,11 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
     time_ns = time.monotonic_ns
     active_end_ns = int(active_end * 1_000_000_000)
     count = received
+    expected_size = max(msg_size, HEADER_SIZE)
+    recv_method = sock.subscribe_into if method == "subscribe" else sock.recv_into
+    frame_payload = measurement_payload
+    unpack_header = _HEADER_UNPACK_FROM
+    sampler_add = latency_sampler.add
 
     try:
         while True:
@@ -313,35 +314,32 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                 if safe_poll(poller, poll_events, -1) == 0:
                     continue
             except zlink_mod.ZlinkError as exc:
-                if exc.native_errno in (errno.EINTR, errno.EAGAIN):
+                if exc.internal_errno in (errno.EINTR, errno.EAGAIN):
                     continue
                 raise
 
             while True:
                 try:
-                    recv_method = (
-                        sock.subscribe_into if method == "subscribe" else sock.recv_into
-                    )
-                    if recv_method(storage, flags=dont_wait):
-                        parts = storage.to_bytes_list()
-                        if len(parts) == 1 and is_stop_token(parts[0]):
-                            return count
-                        data = measurement_payload(parts)
-                        if data is None:
-                            raise RuntimeError(
-                                "invalid one-way application frame shape"
-                            )
-                    else:
+                    if not recv_method(storage, flags=dont_wait):
                         break
+                    parts = storage.parts
+                    if (
+                        len(parts) == 1
+                        and len(parts[0]) == len(STOP_TOKEN)
+                        and is_stop_token(parts[0].to_bytes())
+                    ):
+                        return count
+                    header_part = frame_payload(parts)
+                    if header_part is None:
+                        raise RuntimeError("invalid one-way application frame shape")
                 except recv_error as exc:
                     if exc.result == no_data:
                         break
                     raise
-                if data is None or len(data) != max(msg_size, HEADER_SIZE):
+                if len(header_part) != expected_size:
                     continue
-                magic, hdr_run_id, phase, hdr_msg_size, _seq, sent_ts_ns = (
-                    struct.unpack_from(HEADER_FORMAT, data, 0)
-                )
+                header_part.read_into(header_buffer)
+                magic, hdr_run_id, phase, hdr_msg_size, _seq, sent_ts_ns = unpack_header(header_buffer, 0)
                 if (
                     magic != HEADER_MAGIC
                     or phase != 1
@@ -354,9 +352,9 @@ def run_one_way_receiver(sock, *, method, msg_size, run_id, active_end,
                     continue
                 count += 1
                 if sent_ts_ns > 0 and recv_ts_ns >= sent_ts_ns:
-                    latency_sampler.add(recv_ts_ns - sent_ts_ns)
+                    sampler_add(recv_ts_ns - sent_ts_ns)
                 else:
-                    latency_sampler.add(0.0)
+                    sampler_add(0.0)
     finally:
         poller.close()
 
@@ -416,7 +414,7 @@ def _submit_backpressured_result():
 
 
 def is_transient_submit_error(exc):
-    return exc.result == _submit_backpressured_result() or exc.native_errno in {
+    return exc.result == _submit_backpressured_result() or exc.internal_errno in {
         errno.EAGAIN,
         errno.EINTR,
         errno.ETIMEDOUT,
@@ -443,26 +441,17 @@ def send_nonblocking(sock, payload, *, routing_id=None, measurement=True):
         raise
 
 
-def send_routed_sync(sock, payload, *, routing_id=None, measurement=True):
-    """Submit a routed send through the synchronous blocking public terminal.
+def send_routed_sync(sock, payload, *, routing_id=None):
+    """Submit a one-part routed probe through the synchronous blocking public terminal.
 
     Single-process benchmarks deliberately keep coroutine scheduling out of
-    setup and the measured data path. Core owns HWM admission.
+    setup and the measured data path. Core owns HWM admission. Measured
+    frames use send_one_way_sync.
     """
 
     op = sock.send() if routing_id is None else sock.send(routing_id)
-    if measurement:
-        op.messages(*measurement_parts(payload))
-    else:
-        op.message(payload)
-    try:
-        op.submit_sync()
-        return True
-    except _submit_error_type() as exc:
-        if is_transient_submit_error(exc):
-            poll_idle_ms(1)
-            return False
-        raise
+    op.message(payload)
+    return _submit_sync_admitted(op)
 
 
 def publish_nonblocking(sock, topic, payload, *, measurement=True):
@@ -514,12 +503,7 @@ def single_routing_probe(sender, receiver, payload, *, run_id, msg_size,
     probe = stamp_payload(payload, phase=1, run_id=run_id, seq=0)
     try:
         while time.perf_counter() < deadline:
-            send_routed_sync(
-                sender,
-                probe,
-                routing_id=routing_id,
-                measurement=False,
-            )
+            send_routed_sync(sender, probe, routing_id=routing_id)
             probe_deadline = min(deadline, time.perf_counter() + 0.05)
             while time.perf_counter() < probe_deadline:
                 received = recv_nonblocking(receiver)

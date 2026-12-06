@@ -465,10 +465,6 @@ napi_value create_recv_message_value (napi_env env,
 
     napi_value parts_array;
     napi_create_array_with_length (env, part_count, &parts_array);
-    // Routing metadata belongs to the received message, not each part.
-    // The JS materializer freezes this shared object before exposing it.
-    napi_value properties = create_message_properties_snapshot (
-      env, &routing_id, NULL, false);
     for (size_t i = 0; i < part_count; ++i) {
         napi_value part;
         if (routing_id.size > 0) {
@@ -482,12 +478,10 @@ napi_value create_recv_message_value (napi_env env,
                 return NULL;
             napi_set_named_property (env, part, "nativeMessage", native_message);
         } else {
-            part = create_message_snapshot_value (env, NULL, &parts[i], allocator);
+            part = create_message_snapshot_value (env, &parts[i], allocator);
         }
         if (!part)
             return NULL;
-        if (properties)
-            napi_set_named_property (env, part, "properties", properties);
         napi_set_element (env, parts_array, static_cast<uint32_t> (i), part);
     }
 
@@ -681,7 +675,7 @@ napi_value create_subscribed_value (napi_env env,
         napi_value parts_array;
         napi_create_array_with_length (env, part_count, &parts_array);
         for (size_t i = 0; i < part_count; ++i) {
-            napi_value part = create_message_snapshot_value (env, &routing_id, &parts[i], allocator);
+            napi_value part = create_message_snapshot_value (env, &parts[i], allocator);
             napi_set_element (env, parts_array, static_cast<uint32_t> (i), part);
         }
         napi_set_named_property (env, obj, "parts", parts_array);
@@ -2907,6 +2901,9 @@ napi_value socket_try_subscription_event (napi_env env, napi_callback_info info)
     }
 }
 
+// Same default as the other bindings use for option and subscription queries.
+constexpr size_t k_default_option_buffer_size = 256;
+
 napi_value subscription_at (napi_env env, napi_callback_info info)
 {
     napi_value argv[2];
@@ -2922,32 +2919,34 @@ napi_value subscription_at (napi_env env, napi_callback_info info)
     uint32_t index = 0;
     napi_get_value_uint32 (env, argv[1], &index);
 
-    std::vector<char> filter (256, '\0');
+    std::vector<char> filter (k_default_option_buffer_size, '\0');
     size_t filter_len = filter.size ();
     int is_pattern = 0;
-    for (;;) {
-        zlink_config_result_t rc = zlink_subscription_at (handle, static_cast<size_t> (index),
-                                                          filter.data (), &filter_len, &is_pattern);
-        if (rc == ZLINK_CONFIG_OK) {
-            napi_value obj;
-            napi_create_object (env, &obj);
-            napi_value filter_value;
-            napi_create_string_utf8 (env, filter.data (), filter_len, &filter_value);
-            napi_set_named_property (env, obj, "filter", filter_value);
-            napi_value pattern_value;
-            napi_get_boolean (env, is_pattern != 0, &pattern_value);
-            napi_set_named_property (env, obj, "isPattern", pattern_value);
-            return obj;
-        }
-        if (rc == ZLINK_CONFIG_NOT_FOUND) {
-            napi_value none;
-            napi_get_null (env, &none);
-            return none;
-        }
-        if (rc != ZLINK_CONFIG_BUFFER_TOO_SMALL)
-            return throw_result_error (env, "subscription_at failed", rc);
-        filter.assign (filter_len > 0 ? filter_len : 1, '\0');
+    const size_t native_index = static_cast<size_t> (index);
+    zlink_config_result_t rc =
+      zlink_subscription_at (handle, native_index, filter.data (), &filter_len, &is_pattern);
+    if (rc == ZLINK_CONFIG_BUFFER_TOO_SMALL) {
+        filter.resize (filter_len);
+        rc = zlink_subscription_at (handle, native_index, filter.data (), &filter_len, &is_pattern);
     }
+
+    if (rc == ZLINK_CONFIG_NOT_FOUND) {
+        napi_value none;
+        napi_get_null (env, &none);
+        return none;
+    }
+    if (rc != ZLINK_CONFIG_OK)
+        return throw_result_error (env, "subscription_at failed", rc);
+
+    napi_value obj;
+    napi_create_object (env, &obj);
+    napi_value filter_value;
+    napi_create_string_utf8 (env, filter.data (), filter_len, &filter_value);
+    napi_set_named_property (env, obj, "filter", filter_value);
+    napi_value pattern_value;
+    napi_get_boolean (env, is_pattern != 0, &pattern_value);
+    napi_set_named_property (env, obj, "isPattern", pattern_value);
+    return obj;
 }
 
 napi_value socket_stream_recv_packet (napi_env env, napi_callback_info info)
@@ -3062,6 +3061,20 @@ napi_value socket_getopt (napi_env env, napi_callback_info info)
     napi_value buf;
     napi_create_buffer (env, len, &data, &buf);
     int rc = get_socket_option (sock, opt, data, &len);
+    if (rc != 0 && opt == ZLINK_PUB_OPT_WELCOME_MSG && len > initial_getopt_buffer_len (opt)
+        && len <= 64 * 1024) {
+        const size_t required_len = len;
+        napi_value retry_buf;
+        void *retry_data = NULL;
+        napi_create_buffer (env, required_len, &retry_data, &retry_buf);
+        len = required_len;
+        rc = get_socket_option (sock, opt, retry_data, &len);
+        if (rc == 0) {
+            napi_value out;
+            napi_create_buffer_copy (env, len, retry_data, NULL, &out);
+            return out;
+        }
+    }
     if (rc != 0)
         return throw_result_error (env, "getsockopt failed", rc);
     if (len == initial_getopt_buffer_len (opt))

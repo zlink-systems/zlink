@@ -50,7 +50,7 @@ PATTERN_TO_BINARY = {
 
 SINGLE_RECV_MODE = "recv"
 
-DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 65536, 131072, 262144]
+DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
 DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
 if not IS_WINDOWS:
@@ -411,7 +411,7 @@ def enforce_file_retention(
     excluded = set(exclude_names or [])
     files: List[Tuple[str, str]] = []
     for name in os.listdir(directory):
-        if name in excluded:
+        if name in excluded or not name.startswith(f"perf_{RESULT_LANG}_"):
             continue
         path = os.path.join(directory, name)
         if not os.path.isfile(path):

@@ -65,6 +65,12 @@ Application이 표준 metric provider나 listener로 어떤 계기의 수집을 
 세거나 metric 전용 on/off 스위치를 두지 않는다. 얼마나 자주 읽어 가는지, 값을 어떻게 합치고 내보내는지는
 §1과 §11이 정한 provider의 몫이다.
 
+**종료가 만드는 기록은 종료 완료 전에 한다.** Runtime·host·connection의 close·shutdown이 만드는 계기 기록
+(예: `zlink.stream.connections.closed`, `zlink.host.shutdown.*`, 종료로 끝난 request의 `shutdown` outcome)은
+그 close·shutdown의 완료(호출자가 기다리는 완료 신호)보다 먼저 계기에 넘긴다. 완료를 받은 호출자는 그 종료의
+기록을 다시 기다리지 않아도 되고, 그 뒤 같은 process에서 시작한 다른 runtime의 관찰에 앞 runtime의 종료
+기록이 섞이지 않는다. Host stop의 진단 레코드 순서([Host relocation과 shutdown](../05-location-relocation/05-host-relocation-flow.ko.md):820)와 같은 규칙이다.
+
 ### 2.2 어떤 계기를 제공해야 하는가
 
 **각 언어는 이 문서의 조건에 해당하는 계기를 모두 제공한다.** 수집이 켜진 동안 정의된 사건이 일어나면
@@ -122,6 +128,8 @@ handler를 순회하지 않는다.
 | `zlink.host.application_job_queue.pressure_transitions` | counter | `{transition}` | `state` | 현재 epoch에서 해당 `running`·`paused` 상태로 전이한 횟수다. |
 | `zlink.host.application_job_queue.pause_duration` | observable | `s` | `state` | `current`·`cumulative` pause 시간이다. |
 | `zlink.host.application_job_queue.flow_state_config_failures` | counter | `{failure}` | 없음 | 현재 epoch에서 Core flow 절대 상태 적용에 실패한 횟수다. |
+| `zlink.host.authentication_admission.in_flight` | observable | `{request}` | 없음 | [인증 입장 제한](../04-session/03-authentication-admission.ko.md)이 수락해 처리 중인 인증 request 수다. |
+| `zlink.host.authentication_admission.rejections` | counter | `{request}` | 없음 | 현재 epoch에서 인증 입장 제한이 거절한 request 수다. |
 
 **Reset은 pressure state와 current pause duration을 포함한 current gauge를 유지하고
 peak를 current로 재기준화하며, transition·cumulative duration·config failure를

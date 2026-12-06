@@ -4,7 +4,7 @@ mod common;
 mod one_way;
 
 use std::time::Duration;
-use zlink::{Message, Received, RoutingId, SocketMonitor, SubmitResult};
+use zlink::{Message, Received, RoutingId, SubmitResult};
 
 fn main() {
     let config = common::PerfConfig::from_env_and_args();
@@ -17,8 +17,8 @@ fn main() {
     };
 
     let ctx = common::perf_context();
-    let receiver = ctx.router_socket().expect("receiver");
-    let sender = ctx.router_socket().expect("sender");
+    let receiver = ctx.create_router_socket().expect("receiver");
+    let sender = ctx.create_router_socket().expect("sender");
     // Match C perf: numeric socket HWM remains behind the manual-override gate.
     common::apply_single_hwm(&receiver);
     common::apply_single_hwm(&sender);
@@ -52,8 +52,8 @@ fn main() {
         common::setup_raw_tls_client(&sender, &tls).expect("sender tls");
     }
 
-    let mut receiver_mon = SocketMonitor::open(&receiver).expect("receiver monitor");
-    let mut mon = SocketMonitor::open(&sender).expect("monitor");
+    let mut receiver_mon = common::open_ready_monitor(&receiver).expect("receiver monitor");
+    let mut mon = common::open_ready_monitor(&sender).expect("monitor");
     if let Err(err) = receiver.bind(&bind_endpoint) {
         if common::handle_transport_setup_error("ROUTER_ROUTER", &config.transport, "bind", err) {
             return;
@@ -72,6 +72,8 @@ fn main() {
     let target = receiver_rid.clone();
     common::wait_monitor_ready(&mut receiver_mon, ready_timeout, "router-router receiver");
     common::wait_monitor_ready(&mut mon, ready_timeout, "router-router sender");
+    receiver_mon.close().expect("close receiver_mon monitor");
+    mon.close().expect("close mon monitor");
     sender
         .send(&target)
         .message(Message::try_from(b"PING").expect("router ping"))
@@ -104,7 +106,6 @@ fn main() {
     let active_deadline = common::now_ns() + active.as_nanos() as u64;
     let send_target = target.clone();
     let send_thread = std::thread::spawn(move || {
-        common::drive_sends_with_poller(&sender);
         common::send_loop(
             active_deadline,
             config.size,
@@ -117,7 +118,11 @@ fn main() {
             },
         );
         common::send_stop_token(|msg| {
-            common::submit_now(sender.send(&send_target).message(msg).submit()).map(|()| true)
+            sender
+                .send(&send_target)
+                .message(msg)
+                .submit_sync()
+                .map(|()| true)
         });
         sender
     });

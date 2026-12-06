@@ -491,6 +491,19 @@ changes, it also records Node RID, weight, reason, and state. Payload,
 metadata, Actor ID, Spot ID, owner token, generation, raw frame, and native handle aren't
 recorded.
 
+The logs the framework writes itself (the identifiers above and the
+framework's internal warnings and errors) don't call a logger provider on a
+processing path. A log that originates on an I/O path, a lane, an application
+worker, completion processing, or the deadline scheduler is done once it hands
+an immutable snapshot of one record to the telemetry delivery boundary, and
+only that boundary's execution resource calls the logger. (It is the same
+boundary as in
+[Message flow tracing "5. Changing the Record Level at Runtime and the Cost Rule"](03-message-flow-tracing.en.md#5-changing-the-record-level-at-runtime-and-the-cost-rule).)
+Processing on that path isn't delayed when the logger provider writes
+synchronously or blocks. The capacity, saturation, provider-failure, and host
+shutdown rules are that boundary's rules; these logs get no separate limit or
+setting. A log written while the host shuts down uses the same boundary.
+
 A structured log or dedicated metric isn't recorded when work enters or
 leaves a mailbox. The framework doesn't turn a mailbox's individual
 enqueue/dequeue and turn into operational events. Operation failure is

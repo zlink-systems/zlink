@@ -21,8 +21,8 @@ from perf_common import (
     resolve_single_endpoint,
     resolve_single_connect_ready_timeout_ms,
     single_routing_probe,
-    send_routed_sync,
-    stamp_payload,
+    stamp_single_payload,
+    send_one_way_sync,
     wait_monitor_event,
 )
 
@@ -34,7 +34,8 @@ def _send_router_stop_token(router, dest_routing_id):
     single payload frame addressed to the peer.
     """
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             router.send(dest_routing_id).message(STOP_TOKEN).submit_sync()
             return
@@ -44,12 +45,9 @@ def _send_router_stop_token(router, dest_routing_id):
                 zlink.SubmitResult.NOT_CONNECTED,
             ):
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("router-router stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("router-router stop token retry exhausted")
-
-
-def _public_one_way_metrics(sender, receiver, *, msg_size, duration_s, run_id):
-    return None
 
 
 def main(argv=None):
@@ -61,13 +59,12 @@ def main(argv=None):
 
     def send_loop(router, active_end):
         # Core owns blocking HWM admission on this dedicated sender thread.
-        stamp = stamp_payload
+        stamp = stamp_single_payload
+        perf_counter = time.perf_counter
         seq = 1
-        while time.perf_counter() < active_end:
-            sent = send_routed_sync(
-                router,
-                stamp(payload, phase=1, run_id=run_id, seq=seq),
-                routing_id=b"SERVER",
+        while perf_counter() < active_end:
+            sent = send_one_way_sync(
+                router, stamp(payload, run_id, seq), routing_id=b"SERVER"
             )
             if sent:
                 seq += 1
@@ -79,6 +76,8 @@ def main(argv=None):
                 server.set_routing_id(b"SERVER")
                 client.set_routing_id(b"CLIENT")
                 client.router_options.connect_routing_id = b"SERVER"
+                client.router_options.mandatory = True
+                server.router_options.mandatory = True
                 endpoint = resolve_single_endpoint(args.transport, "router-router")
                 apply_single_socket_options(server, client)
                 configure_single_tls_server(server, args.transport)
@@ -93,8 +92,7 @@ def main(argv=None):
                     )
 
                 # C perf_router_router.cpp wait_for_router_router_ready:
-                # one-shot routed probe (addressed to the peer routing id)
-                # before phase=active.
+                # one-shot routed probe before phase=active.
                 if not single_routing_probe(
                     client,
                     server,
@@ -108,40 +106,32 @@ def main(argv=None):
                     )
 
                 active_end = time.perf_counter() + args.duration
-                metrics = _public_one_way_metrics(
-                    client,
-                    server,
-                    msg_size=args.msg_size,
-                    duration_s=args.duration,
-                    run_id=run_id,
+                sender = threading.Thread(
+                    target=send_loop, args=(client, active_end), daemon=True
                 )
-                if metrics is None:
-                    sender = threading.Thread(
-                        target=send_loop, args=(client, active_end), daemon=True
-                    )
-                    sender.start()
-                    # C perf_router_router.cpp run_active_phase receiver.
-                    received = run_one_way_receiver(
-                        server,
-                        method="recv",
-                        msg_size=args.msg_size,
-                        run_id=run_id,
-                        active_end=active_end,
-                        received=received,
-                        latency_sampler=latency_sampler,
-                    )
+                sender.start()
+                # C perf_router_router.cpp run_active_phase receiver.
+                received = run_one_way_receiver(
+                    server,
+                    method="recv",
+                    msg_size=args.msg_size,
+                    run_id=run_id,
+                    active_end=active_end,
+                    received=received,
+                    latency_sampler=latency_sampler,
+                )
 
-                    sender.join()
-                    if received == 0:
-                        raise RuntimeError(
-                            "router-router benchmark did not receive any active message"
-                        )
-                    metrics = result_metrics(
-                        count=received,
-                        msg_size=args.msg_size,
-                        elapsed_s=args.duration,
-                        latency_sampler=latency_sampler,
+                sender.join()
+                if received == 0:
+                    raise RuntimeError(
+                        "router-router benchmark did not receive any active message"
                     )
+                metrics = result_metrics(
+                    count=received,
+                    msg_size=args.msg_size,
+                    elapsed_s=args.duration,
+                    latency_sampler=latency_sampler,
+                )
                 print_result_lines("ROUTER_ROUTER", args.transport, args.msg_size, metrics)
 
 

@@ -1,13 +1,146 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class CanonicalActorJoinIngressReplyTests
+public sealed partial class CanonicalActorJoinIngressReplyTests
 {
+    [Fact]
+    public async Task Lost_command_42_expires_and_aborts_the_confirmed_seal_once()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, "mesh");
+        await using var owner = new ZLinkManagedMeshNode(context, "mesh");
+        var suffix = Guid.NewGuid().ToString("N");
+        source.SetRoutingId(RoutingId.From("seal-source"));
+        owner.SetRoutingId(RoutingId.From("seal-owner"));
+        source.SetBind($"inproc://seal-source-{suffix}");
+        var endpoint = $"inproc://seal-owner-{suffix}";
+        owner.SetBind(endpoint);
+        var order = new ConcurrentQueue<string>();
+        var receiver = new DropFirstSessionSeal(order);
+        owner.SetSessionRelocationBarrierTarget(receiver);
+        source.Start();
+        owner.Start();
+        var sourceGeneration = source.Status().LifecycleGeneration;
+        var ownerGeneration = owner.Status().LifecycleGeneration;
+        owner.SetLocalRequestSourceFence(new("session-owner", 8, owner.RoutingId, ownerGeneration));
+        source.ConnectPeer(endpoint, owner.RoutingId);
+        await WaitUntilAsync(() =>
+            source.Status().AdmittedPeerCount == 1 && owner.Status().AdmittedPeerCount == 1
+        );
+
+        var seal = new ZLinkServiceWireCodec.SessionRelocationSealRecord(
+            new(7, 9),
+            new("coordinator", 3, source.RoutingId, sourceGeneration, "store-v17"),
+            1,
+            new(new("lost-actor", 5), source.RoutingId, sourceGeneration, 11, 13),
+            new(owner.RoutingId, ownerGeneration, "session-owner", 8, RoutingId.From("session"), 6),
+            RoutingId.From("seal-target"),
+            3
+        );
+        var confirmed = seal with
+        {
+            Actor = seal.Actor with { Actor = new("confirmed-actor", 5) },
+            Session = seal.Session with { SessionRid = RoutingId.From("confirmed-session") },
+        };
+        var deadline = TimeSpan.FromMilliseconds(650);
+        var response = await source.SealSessionRelocationAsync(
+            owner.RoutingId,
+            confirmed,
+            deadline,
+            CancellationToken.None
+        );
+        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.Sealed, response.SealResult);
+
+        var elapsed = Stopwatch.StartNew();
+        var outcome = await Record.ExceptionAsync(async () =>
+            await source.SealSessionRelocationAsync(
+                owner.RoutingId,
+                seal,
+                deadline,
+                CancellationToken.None
+            )
+        );
+
+        Assert.Equal(1, receiver.Submissions);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            Assert.IsType<ZLinkFrameworkException>(outcome).Kind
+        );
+        Assert.True(elapsed.Elapsed >= deadline - TimeSpan.FromMilliseconds(15));
+        Assert.Empty(order);
+
+        var abort = new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
+            confirmed.RelocationId,
+            confirmed.Coordinator,
+            confirmed.SenderRole,
+            confirmed.Actor.Actor,
+            confirmed.Session,
+            ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(
+                confirmed.Actor.AuthorityOwnerGeneration
+            )
+        );
+        await ZLinkSpotRetireScheduler.ExecutePrecommitAbortAsync(
+            () =>
+            {
+                order.Enqueue("durable abort");
+                return ValueTask.CompletedTask;
+            },
+            static () => ValueTask.CompletedTask,
+            static () => ValueTask.CompletedTask,
+            () =>
+            {
+                order.Enqueue("source restored");
+                return ValueTask.CompletedTask;
+            },
+            () => source.RouteSessionRelocationAsync(owner.RoutingId, abort, CancellationToken.None)
+        );
+        Assert.Equal(abort, await receiver.AbortReceived.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { "durable abort", "source restored", "command 44" }, order);
+    }
+
+    private sealed class DropFirstSessionSeal(ConcurrentQueue<string> order)
+        : ISessionRelocationBarrierTarget
+    {
+        private int _submissions;
+
+        internal int Submissions => Volatile.Read(ref _submissions);
+
+        internal TaskCompletionSource<ZLinkServiceWireCodec.SessionRelocationRouteRecord> AbortReceived { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord?> SealAsync(
+            ZLinkServiceWireCodec.SessionRelocationSealRecord seal,
+            RoutingId authenticatedSourceNodeRid,
+            CancellationToken cancellationToken
+        )
+        {
+            ZLinkServiceWireCodec.SessionRelocationSealedRecord? response =
+                seal.Actor.Actor.ActorId == "lost-actor"
+                && Interlocked.Increment(ref _submissions) == 1
+                    ? null
+                    : new(seal.RelocationId, seal.Coordinator, seal.Actor, seal.Session);
+            return ValueTask.FromResult(response);
+        }
+
+        public ValueTask RouteAsync(
+            ZLinkServiceWireCodec.SessionRelocationRouteRecord route,
+            ZLinkSessionRelocationAuthenticatedRoute authenticatedRoute,
+            CancellationToken cancellationToken
+        )
+        {
+            order.Enqueue("command 44");
+            AbortReceived.TrySetResult(route);
+            return ValueTask.CompletedTask;
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -357,6 +490,14 @@ public sealed class CanonicalActorJoinIngressReplyTests
     private sealed class CountingRelocationTarget : ICanonicalRelocationTarget
     {
         internal int PrepareCount;
+
+        public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) { }
+
+        public bool TrySubmitSourceMembershipLeave(
+            RoutingId sender,
+            ulong senderGeneration,
+            ServiceWireCodec.ActorLeft29 command
+        ) => throw new InvalidOperationException("Unexpected ActorLeft in the Join ingress test.");
 
         public ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
             ZLinkServiceWireCodec.RelocationPrepareRecord prepare,

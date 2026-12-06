@@ -17,6 +17,11 @@ import java.util.function.Function;
 public interface ZLinkActorJoinRelocationPort {
     CompletionStage<Submission> relocate(Goal goal, Duration timeout);
 
+    default CompletionStage<Void> awaitTargetPublication(
+            ZLinkBackendActorRef actor, long deadlineNanos) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
     /** Joins the existing departure terminal before preparing the same incarnation again. */
     default CompletionStage<Void> awaitSourceCleanup(String actorId, long objectGeneration) {
         return java.util.concurrent.CompletableFuture.completedFuture(null);
@@ -66,9 +71,9 @@ public interface ZLinkActorJoinRelocationPort {
             requestContentType = Objects.requireNonNull(requestContentType, "requestContentType");
             rawRequest = Objects.requireNonNull(rawRequest, "rawRequest").clone();
             if (relocationId.equals(new UUID(0L, 0L))
-                    || targetSpotGeneration <= 0
+                    || targetSpotGeneration == 0
                     || targetNodeGeneration == 0
-                    || targetSpotAuthorityOwnerGeneration <= 0
+                    || targetSpotAuthorityOwnerGeneration == 0
                     || targetOwnerLeaseGeneration <= 0
                     || advertisedReceiveChunkLimitBytes < 0
                     || requestContentType.isBlank()) {
@@ -127,9 +132,9 @@ public interface ZLinkActorJoinRelocationPort {
                     || sourceAuthorityOwnerGeneration <= 0
                     || sourceOwnerLeaseGeneration <= 0
                     || targetSpotId.isBlank()
-                    || targetSpotGeneration <= 0
+                    || targetSpotGeneration == 0
                     || targetNodeGeneration == 0
-                    || targetSpotAuthorityOwnerGeneration <= 0
+                    || targetSpotAuthorityOwnerGeneration == 0
                     || targetOwnerLeaseGeneration <= 0
                     || requestContentType.isBlank()
                     || timeout == null

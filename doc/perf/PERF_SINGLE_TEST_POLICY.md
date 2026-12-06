@@ -169,6 +169,8 @@ binding의 공개 request terminal이 admission 결과를 직접 돌려주지 �
   진행시킬 때. worker의 loop를 한 턴 넘기는 것은 그 thread가 자기 completion을
   진행시키는 유일한 수단이므로 여기서 말하는 "다른 thread의 event loop"가 아니다.
 - Rust `Future` — 러너가 직접 poll하거나 러너가 소유한 단일 thread executor일 때
+- Python `asyncio` — REQREP requester worker thread에서 자체 event loop를 생성하고
+  실행한다. 공유 event loop와 다른 thread에서의 continuation에는 위 제한을 적용한다.
 
 판정 기준은 하나다. **측정 구간에서 그 역할의 진행을 실제로 밀고 있는 것이 러너가 만든
 전용 OS thread인가.** 그렇다면 통과하고, 런타임이 관리하는 다른 주체라면 위반이다.
@@ -195,7 +197,12 @@ single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-repl
 +--------------------------------------+
 ```
 - sender flow: synchronous blocking send를 연속 수행한다. HWM 도달 시 Core가
-  sender thread를 대기시킨다.
+  sender thread를 대기시킨다. Go sender는 public blocking terminal이 없으므로
+  ([비동기 완료 표면 정책](../../bindings/doc/spec/async-coroutine-policy.ko.md) §1) `Submit(ctx)` 뒤
+  admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion` poller `Wait()`를
+  구동하고 `Admitted(ctx)`로 결과를 확인한다
+  ([비동기 실행 모델](../../bindings/doc/spec/async-execution-model.ko.md)). 그 poller 구동을 다른
+  goroutine에 넘기지 않는다.
 - recv/progress flow: recv 루프 안에서 throughput/latency 집계를 수행한다.
   recv loop 구조와 active 집계 anchor는 모든 raw one-way 패턴과 바인딩에서
   동일 의미로 유지해야 한다.
@@ -586,7 +593,9 @@ perf는 추가 precondition(`FILTER_APPLIED`, quorum 완화)을 두지 않는다
 
 ### 6.2 표준 메시지 크기
 
-`[64, 256, 1024, 65536, 131072, 262144]`
+`[64, 256, 1024, 4096, 16384, 65536]`
+
+64 KiB 이상은 서버 간 통신에서 드물고 큰 payload에서는 복사·할당 비용이 binding의 메시지당 비용을 가리므로, 크기 평균이 binding 성능을 더 잘 반영하도록 측정 크기를 조정한다. 모든 언어는 새 크기로 다시 측정한다. Multi suite 크기는 별도 정책으로 유지한다.
 
 ### 6.3 transport
 
@@ -632,8 +641,8 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | C perf 엔진 외 구현이 percentile 계산에 보관할 최대 sample 수 | 1,000,000 |
 | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | PUBSUB의 `ZLINK_XPUB_NODROP` 기본값 | (바이너리별) |
 
-- C perf 엔진 외 구현의 percentile sample이 없을 때의 보고 값과 보간식은
-  [PERF_POLICY.md § 1.1](PERF_POLICY.md)의 공통 규칙을 따른다. C 기준은 전체 메시지를 histogram에 기록한다.
+- percentile 산식과 Python의 표본 입력별 동작은
+  [PERF_POLICY.md § 1.1](PERF_POLICY.md#11-공통-원칙)을 참조한다.
 - backpressure 검증은 `core/tests/integration`로 분리한다. one-way 통합 범위는
   `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`, `PUBSUB` 이며, `STREAM`, echo,
   `PAIR` 은 제외한다.

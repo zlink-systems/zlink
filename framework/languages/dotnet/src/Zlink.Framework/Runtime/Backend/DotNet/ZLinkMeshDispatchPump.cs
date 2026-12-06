@@ -393,7 +393,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
     )
     {
         var domains = TakePendingReadyDomains();
-        if (domains != MeshReadyDomains.None)
+        var startedAt = Stopwatch.GetTimestamp();
+        while (domains != MeshReadyDomains.None)
         {
             readyBatch.Reset();
             bool residue;
@@ -440,6 +441,15 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 }
             }
             readyBatch.Reset();
+            // One shared worker drain processes successive records and owners.
+            // Selecting the same owner again does not reset its time budget.
+            if (
+                cancellationToken.IsCancellationRequested
+                || Stopwatch.GetElapsedTime(startedAt)
+                    >= ZLinkExecutionLanePolicy.Default.OwnerTimeBudget
+            )
+                break;
+            domains = TakePendingReadyDomains();
         }
         return (readyBatch, receiveBatch, pending);
     }
@@ -516,6 +526,15 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     ZLinkServiceWireCodec.RequestSourceFence? requestSource;
                     try
                     {
+                        if (
+                            current.SpotTargetAdmission is { } target
+                            && !await target.Confirm().ConfigureAwait(false)
+                        )
+                        {
+                            target.Reject();
+                            receiveBatch.TakePayloadOwner(record)?.Dispose();
+                            continue;
+                        }
                         requestSource = AcceptsRequestSource(current.Kind)
                             ? await AcceptRequestSourceAsync(
                                     current.SourceNodeRid,
@@ -529,7 +548,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     {
                         // Spec 04: authority failure belongs to this record;
                         // the rest of the claim still performs its own acceptance.
-                        if (
+                        if (current.SpotTargetAdmission is { } target)
+                            target.Reject();
+                        else if (
                             current.Kind
                             is MeshRecordKind.SpotRequest
                                 or MeshRecordKind.ActorRequest
@@ -542,6 +563,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                         pending.Add(Task.FromException(error));
                         continue;
                     }
+                    current.SpotTargetAdmission?.Admission?.Complete();
                     DispatchRecord(
                         receiveBatch,
                         record,
@@ -680,7 +702,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             parts,
             record.SourceNodeRid,
             record.SourceSpotId,
-            record.OperationId == default ? null : record.OperationId.Low,
+            record.ReplyRouteId != 0 ? record.ReplyRouteId
+                : record.OperationId == default ? null
+                : record.OperationId.Low,
             reply,
             metadata: metadata,
             operationId: record.OperationId,
@@ -692,7 +716,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             requestSource: requestSource,
             deadlineUnixMs: ZLinkMeshRecordAdapters.NormalizeDeadline(record.DeadlineUnixMs),
             payloadOwner: payloadOwner,
-            instanceIntent: record.InstanceIntent
+            instanceIntent: record.InstanceIntent,
+            readyInstanceRoute: record.ReadyInstanceRoute
         );
         state.Routes.Enqueue(route);
         routeDispatch = state;
@@ -716,9 +741,12 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         if (!TryDecodeMetadata(record, out var metadata))
             return;
 
-        var reply = record.Kind is MeshRecordKind.NodeRequest or MeshRecordKind.ChannelRequest
-            ? record.CaptureReplyRoute()
-            : null;
+        var nativeReply = record.NativeApplicationReply;
+        var reply =
+            nativeReply is null
+            && record.Kind is MeshRecordKind.NodeRequest or MeshRecordKind.ChannelRequest
+                ? record.CaptureReplyRoute()
+                : null;
         var parts = record.ApplicationPayloadView is null
             ? RetainParts(batch, index)
             : Array.Empty<Message>();
@@ -740,7 +768,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             record.MessageFollowHopCount,
             record.SourceBindingGeneration,
             payloadOwner: payloadOwner,
-            applicationPayloadView: record.ApplicationPayloadView
+            applicationPayloadView: record.ApplicationPayloadView,
+            nativeApplicationReply: nativeReply
         );
         if (_nodeRouteHandler is null)
         {
@@ -751,8 +780,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         (nodeRoutes ??= new(batch.Count)).Add(received);
     }
 
-    private ValueTask DispatchNodeRoutes(
-        List<ZLinkBackendRouteReceived>? nodeRoutes,
+    internal ValueTask DispatchNodeRoutes(
+        IReadOnlyList<ZLinkBackendRouteReceived>? nodeRoutes,
         CancellationToken cancellationToken
     )
     {

@@ -2,6 +2,8 @@
 
 'use strict';
 
+const { isInvalidMetric } = require('./perf_c_format');
+
 const METRIC_MAGIC = 0x5a4c4e4b;
 const HEADER_SIZE = 29;
 const PRIMARY_METRICS = ['throughput', 'bandwidth', 'latency', 'latency_p95', 'latency_p99'];
@@ -164,13 +166,10 @@ function median(values) {
 }
 
 function medianMetrics(metricsList) {
-  return {
-    throughput: median(metricsList.map((item) => item.throughput)),
-    bandwidth: median(metricsList.map((item) => item.bandwidth)),
-    latency: median(metricsList.map((item) => item.latency)),
-    latency_p95: median(metricsList.map((item) => item.latency_p95)),
-    latency_p99: median(metricsList.map((item) => item.latency_p99))
-  };
+  return Object.fromEntries(PRIMARY_METRICS.map((metric) => {
+    const values = metricsList.map((item) => item[metric]);
+    return [metric, values.find(isInvalidMetric) ?? median(values)];
+  }));
 }
 
 function summarizeMetrics(
@@ -239,7 +238,10 @@ function collectPrimaryMetrics(pattern, msgSize, lines) {
           `duplicate RESULT metric for ${pattern} ${msgSize}B ${parts[5]}; using last value`
         );
       }
-      metrics[parts[5]] = Number(parts[6]);
+      const metric = parts[5];
+      const value = parts[6];
+      metrics[metric] = metric.startsWith('latency') && isInvalidMetric(value)
+        ? value : Number(value);
     }
   }
 
@@ -248,13 +250,13 @@ function collectPrimaryMetrics(pattern, msgSize, lines) {
 
 function hasPrimaryMetricsFromResultLines(pattern, msgSize, lines) {
   const metrics = collectPrimaryMetrics(pattern, msgSize, lines);
-  return PRIMARY_METRICS.every((metric) => typeof metrics[metric] === 'number');
+  return PRIMARY_METRICS.every((metric) => metrics[metric] !== undefined);
 }
 
 function primaryMetricsFromResultLines(pattern, msgSize, lines) {
   const metrics = collectPrimaryMetrics(pattern, msgSize, lines);
 
-  if (PRIMARY_METRICS.some((metric) => typeof metrics[metric] !== 'number')) {
+  if (PRIMARY_METRICS.some((metric) => metrics[metric] === undefined)) {
     throw new Error(`missing primary metrics for ${pattern} size ${msgSize}`);
   }
 

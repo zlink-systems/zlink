@@ -228,6 +228,9 @@ jobs:
 
       # 공유 Maven에 아직 없는 binding 버전이어도 되도록 binding 소스를 includeBuild
       # 한다(doc/building/local-core-bindings.ko.md).
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Run framework Java tests against the checkout binding
         working-directory: framework/languages/java
         run: |

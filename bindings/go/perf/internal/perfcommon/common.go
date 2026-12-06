@@ -31,11 +31,14 @@ type Stats struct {
 }
 
 type Result struct {
-	Throughput   float64
-	Bandwidth    float64
-	LatencyNs    float64
-	LatencyP95Ns float64
-	LatencyP99Ns float64
+	Count          uint64
+	LatencyP50Ns   float64
+	LatencyInvalid string
+	Throughput     float64
+	Bandwidth      float64
+	LatencyNs      float64
+	LatencyP95Ns   float64
+	LatencyP99Ns   float64
 	// Valid is false when no valid messages / latency samples were
 	// recorded. perf_single_one_way.hpp run_active_phase returns false
 	// when received==0 or latency count==0; that is a FAIL (no RESULT
@@ -82,16 +85,6 @@ func (s *Stats) AddLatencyNs(latencyNs float64) {
 	s.sumNs += latencyNs
 	s.addLatencyReservoir(latencyNs)
 	s.mu.Unlock()
-}
-
-// AddLatencyNsSingleThread records an exact mean and a bounded percentile
-// sample without taking the mutex. Multi poller receivers call it only from
-// their single application thread and snapshot after the receive loop ends.
-func (s *Stats) AddLatencyNsSingleThread(latencyNs float64) {
-	atomic.AddUint64(&s.count, 1)
-	atomic.AddUint64(&s.latencyCount, 1)
-	s.sumNs += latencyNs
-	s.addLatencyReservoir(latencyNs)
 }
 
 func (s *Stats) AddCount() uint64 {
@@ -143,6 +136,8 @@ func (s *Stats) Snapshot(duration time.Duration, msgSize int) Result {
 		latencyP99 = percentile(s.latNs, 99)
 	}
 	return Result{
+		Count:        count,
+		LatencyP50Ns: percentile(s.latNs, 50),
 		Throughput:   float64(count) / duration.Seconds(),
 		Bandwidth:    float64(count*uint64(msgSize)) / duration.Seconds() / 1_000_000.0,
 		LatencyNs:    latencyMean,
@@ -161,6 +156,12 @@ func PrintFail(pattern, transport string, msgSize int) {
 func PrintResult(pattern, transport string, msgSize int, result Result) {
 	fmt.Printf("RESULT,current,%s,%s,%d,throughput,%.3f\n", pattern, transport, msgSize, result.Throughput)
 	fmt.Printf("RESULT,current,%s,%s,%d,bandwidth,%.3f\n", pattern, transport, msgSize, result.Bandwidth)
+	if result.LatencyInvalid != "" {
+		for _, metric := range []string{"latency", "latency_p95", "latency_p99"} {
+			fmt.Printf("RESULT,current,%s,%s,%d,%s,invalid:%s\n", pattern, transport, msgSize, metric, result.LatencyInvalid)
+		}
+		return
+	}
 	fmt.Printf("RESULT,current,%s,%s,%d,latency,%.6f\n", pattern, transport, msgSize, result.LatencyNs/1_000_000.0)
 	fmt.Printf("RESULT,current,%s,%s,%d,latency_p95,%.6f\n", pattern, transport, msgSize, result.LatencyP95Ns/1_000_000.0)
 	fmt.Printf("RESULT,current,%s,%s,%d,latency_p99,%.6f\n", pattern, transport, msgSize, result.LatencyP99Ns/1_000_000.0)
@@ -677,6 +678,14 @@ func PreparePayload(size int) []byte {
 	return make([]byte, size)
 }
 
+func PrepareMeasurementPayload(size int) []byte {
+	payload := make([]byte, max(size, MetricHeaderSize))
+	for index := range payload {
+		payload[index] = 'a'
+	}
+	return payload
+}
+
 func NewMessage(payload []byte) *zlink.Message {
 	msg, err := zlink.NewMessage(payload)
 	Must(err)
@@ -689,16 +698,14 @@ func NewMessageWithSize(size int) *zlink.Message {
 	return msg
 }
 
-func NewWindowMessage(size int, activeAt time.Time) *zlink.Message {
-	msg := NewMessageWithSize(size)
-	StampWindowPayload(msg.Data(), activeAt)
-	return msg
+func NewWindowMessageFromBuffer(payload []byte, activeAt time.Time) *zlink.Message {
+	StampWindowPayload(payload, activeAt)
+	return NewMessage(payload)
 }
 
-func NewActiveMessageWithSequence(size int, sequence uint64) *zlink.Message {
-	msg := NewMessageWithSize(size)
-	StampPayloadPhaseAtSequence(msg.Data(), PhaseActive, MonotonicNowNs(), sequence)
-	return msg
+func NewActiveMessageFromBuffer(payload []byte, sequence uint64) *zlink.Message {
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), sequence)
+	return NewMessage(payload)
 }
 
 func SubmitMessage(
@@ -735,29 +742,6 @@ func SubmitRoutedPayload(
 	submit func(*zlink.Message) error,
 ) (bool, error) {
 	return SubmitRoutedMessage(NewMessage(payload), submit)
-}
-
-func SubmitRoutedWindowPayload(
-	size int,
-	activeAt time.Time,
-	submit func(*zlink.Message) error,
-) (bool, error) {
-	return SubmitRoutedMessage(NewWindowMessage(size, activeAt), submit)
-}
-
-func SubmitPayload(
-	payload []byte,
-	submit func(*zlink.Message) (bool, error),
-) (bool, error) {
-	return SubmitMessage(NewMessage(payload), submit)
-}
-
-func SubmitWindowPayload(
-	size int,
-	activeAt time.Time,
-	submit func(*zlink.Message) (bool, error),
-) (bool, error) {
-	return SubmitMessage(NewWindowMessage(size, activeAt), submit)
 }
 
 func NewSingleContext() (*zlink.Context, error) {

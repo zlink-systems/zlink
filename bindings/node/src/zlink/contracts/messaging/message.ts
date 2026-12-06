@@ -2,25 +2,20 @@
 
 import type { BufferLike } from '../core/buffer_like';
 
-/** Reserved native metadata key range; metadata lookup is not implemented yet. */
-export const METADATA_KEY_USER_MIN = 0x0100;
-/** Reserved native metadata value limit; metadata lookup is not implemented yet. */
-export const METADATA_VALUE_MAX = 65535;
-
-const EMPTY_PROPERTIES: Readonly<Record<string, string>> = Object.freeze({});
 const EMPTY_METADATA: Readonly<Map<number, Buffer>> = Object.freeze(new Map<number, Buffer>());
 const EMPTY_BUFFER = Buffer.alloc(0);
 const MESSAGE_WRAPPER_POOL_CAPACITY = 64;
 const messageWrapperPool: Message[] = [];
 
+type MessageLifecycle = 'open' | 'consumed' | 'released';
+
 type MutableMessageState = {
   _buffer: Buffer | undefined;
   _refCount: number;
-  _properties: Readonly<Record<string, string>>;
   _metadata: Readonly<Map<number, Buffer>>;
   _nativeMessage?: unknown;
   _nativeReadOnly: boolean;
-  _released: boolean;
+  _lifecycle: MessageLifecycle;
 };
 
 /** @internal */
@@ -55,15 +50,6 @@ function requireMessageNativeOperations(): MessageNativeOperations {
   return nativeOperations;
 }
 
-function normalizeMessageProperties(
-  properties?: Readonly<Record<string, string>>
-): Readonly<Record<string, string>> {
-  if (!properties) {
-    return EMPTY_PROPERTIES;
-  }
-  return Object.isFrozen(properties) ? properties : Object.freeze(properties);
-}
-
 function normalizeBufferLike(value: BufferLike, label = 'value'): Buffer {
   if (Buffer.isBuffer(value)) {
     return value;
@@ -81,21 +67,18 @@ function normalizeBufferLike(value: BufferLike, label = 'value'): Buffer {
  * A message payload owned by this wrapper. The payload can use a JavaScript
  * Buffer or native storage. A successful synchronous submit consumes the
  * message. Managed async SEND also consumes it after taking a back-pressure
- * snapshot, which can happen before the admission stage resolves. `close`
- * releases it.
- * Do not use a reference after ownership transfers or after `close`, because
- * the runtime may reuse the returned wrapper identity.
+ * snapshot, which can happen before the admission stage resolves. A consumed
+ * message reads as empty and cannot be submitted again. `close` returns the
+ * wrapper to the runtime, which may reuse its identity.
  */
 export class Message {
   private _buffer!: Buffer | undefined;
   private _refCount!: number;
-  private _properties!: Readonly<Record<string, string>>;
   /** Opaque owner when this message uses native storage. */
   private _nativeMessage?: unknown;
   /** True when a received frame remains movable until data() exposes it. */
   private _nativeReadOnly!: boolean;
-  /** True after ownership has ended and this facade has entered the pool. */
-  private _released!: boolean;
+  private _lifecycle!: MessageLifecycle;
 
   /**
    * Create a message holding an independent copy of `buffer` (a buffer-like
@@ -110,7 +93,6 @@ export class Message {
     return acquireMessageWrapper(
       nativeMessage.data,
       1,
-      undefined,
       nativeMessage.nativeMessage
     );
   }
@@ -124,7 +106,6 @@ export class Message {
     return acquireMessageWrapper(
       nativeMessage.data,
       1,
-      undefined,
       nativeMessage.nativeMessage
     );
   }
@@ -141,13 +122,15 @@ export class Message {
 
   /** Return a new message sharing this native payload by reference count. */
   copy(): Message {
+    if (!isMessageOpen(this)) {
+      return Message.allocate(0);
+    }
     const operations = requireMessageNativeOperations();
     const nativeMessage = operations.copy(this.ensureNativeMessage());
     const state = this as unknown as MutableMessageState;
     return acquireMessageWrapper(
       nativeMessage.data,
       operations.refCount(nativeMessage.nativeMessage),
-      state._properties,
       nativeMessage.nativeMessage,
       state._metadata
     );
@@ -166,7 +149,7 @@ export class Message {
     }
     const sourceState = this as unknown as MutableMessageState;
     const destinationState = destination as unknown as MutableMessageState;
-    if (sourceState._released || destinationState._released) {
+    if (!isMessageOpen(this) || !isMessageOpen(destination)) {
       throw new Error('cannot move a closed Message');
     }
 
@@ -184,12 +167,10 @@ export class Message {
 
     destinationState._buffer = undefined;
     destinationState._refCount = operations.refCount(destinationNative);
-    destinationState._properties = sourceState._properties;
     destinationState._metadata = sourceState._metadata;
     destinationState._nativeReadOnly = false;
     sourceState._buffer = undefined;
     sourceState._refCount = operations.refCount(sourceNative);
-    sourceState._properties = EMPTY_PROPERTIES;
     sourceState._metadata = EMPTY_METADATA;
     sourceState._nativeReadOnly = false;
   }
@@ -269,20 +250,6 @@ export class Message {
     return this.ensureBuffer().toString(encoding);
   }
 
-  /**
-   * Return the native message property `name`, or null when it is absent.
-   * Native message metadata is reserved in the current binding and is not
-   * populated yet, so public factory and receive paths currently return null.
-   */
-  getProperty(name: string): string | null {
-    if (typeof name !== 'string') {
-      throw new TypeError('property name must be a string');
-    }
-    return Object.prototype.hasOwnProperty.call(this._properties, name)
-      ? this._properties[name]
-      : null;
-  }
-
   /** Return the native payload reference count (a diagnostic only). */
   refCount(): number {
     return this._nativeMessage === undefined
@@ -292,13 +259,13 @@ export class Message {
 
   /** Release native storage and return this wrapper; do not use it afterward. */
   close(): void {
-    if (this._released) {
+    if (this._lifecycle === 'released') {
       return;
     }
-    if (this._nativeMessage !== undefined) {
-      requireMessageNativeOperations().close(this._nativeMessage);
+    endMessageOwnership(this, 'released');
+    if (messageWrapperPool.length < MESSAGE_WRAPPER_POOL_CAPACITY) {
+      messageWrapperPool.push(this);
     }
-    releaseMessageWrapper(this);
   }
 
   /** Return the payload decoded as a UTF-8 string. */
@@ -348,7 +315,6 @@ export class Message {
 export function acquireMessageWrapper(
   buffer: Buffer | undefined,
   refCount = 1,
-  properties?: Readonly<Record<string, string>>,
   nativeMessage?: unknown,
   metadata?: Readonly<Map<number, Buffer>>,
   nativeReadOnly = false
@@ -358,59 +324,50 @@ export function acquireMessageWrapper(
   const state = message as unknown as MutableMessageState;
   state._buffer = buffer;
   state._refCount = refCount | 0;
-  state._properties = normalizeMessageProperties(properties);
   state._metadata = metadata ?? EMPTY_METADATA;
   state._nativeMessage = nativeMessage;
   state._nativeReadOnly = nativeReadOnly;
-  state._released = false;
+  state._lifecycle = 'open';
   return message;
 }
 
-/** @internal Refill an exclusively owned receive wrapper without pool traffic. */
+/** @internal Refill a live receive wrapper or acquire a replacement. */
 export function refillMessageWrapper(
   message: Message,
-  buffer: Buffer,
-  nativeMessage?: unknown
+  buffer: Buffer
 ): Message {
   const state = message as unknown as MutableMessageState;
-  if (state._nativeMessage !== undefined && state._nativeMessage !== nativeMessage) {
+  if (!isMessageOpen(message)) {
+    return acquireMessageWrapper(buffer);
+  }
+  if (state._nativeMessage !== undefined) {
     requireMessageNativeOperations().close(state._nativeMessage);
   }
   state._buffer = buffer;
   state._refCount = 1;
-  state._properties = EMPTY_PROPERTIES;
   state._metadata = EMPTY_METADATA;
-  state._nativeMessage = nativeMessage;
+  state._nativeMessage = undefined;
   state._nativeReadOnly = false;
-  state._released = false;
   return message;
 }
 
-function releaseMessageWrapper(message: Message): void {
+function endMessageOwnership(message: Message, lifecycle: 'consumed' | 'released'): void {
   const state = message as unknown as MutableMessageState;
-  if (state._released) {
-    return;
+  if (state._nativeMessage !== undefined) {
+    requireMessageNativeOperations().close(state._nativeMessage);
   }
   state._buffer = EMPTY_BUFFER;
   state._refCount = 0;
-  state._properties = EMPTY_PROPERTIES;
   state._metadata = EMPTY_METADATA;
   state._nativeMessage = undefined;
   state._nativeReadOnly = false;
-  state._released = true;
-  if (messageWrapperPool.length < MESSAGE_WRAPPER_POOL_CAPACITY) {
-    messageWrapperPool.push(message);
-  }
+  state._lifecycle = lifecycle;
 }
 
-function markMessageConsumed(message: Message): void {
+/** @internal True while the caller owns the payload. */
+export function isMessageOpen(message: Message): boolean {
   const state = message as unknown as MutableMessageState;
-  state._buffer = EMPTY_BUFFER;
-  state._refCount = 0;
-  state._properties = EMPTY_PROPERTIES;
-  state._metadata = EMPTY_METADATA;
-  state._nativeMessage = undefined;
-  state._nativeReadOnly = false;
+  return state._lifecycle === 'open';
 }
 
 /** @internal */
@@ -425,16 +382,14 @@ export function hasObservedManagedReceiveData(message: Message): boolean {
   return state._buffer !== undefined
     && state._nativeMessage === undefined
     && state._refCount > 0
-    && !state._released;
+    && isMessageOpen(message);
 }
 
 /** @internal Mark a message whose ownership transferred to an operation empty. */
 export function consumeSubmittedMessage(message: Message): void {
-  const state = message as unknown as MutableMessageState;
-  if (state._nativeMessage !== undefined) {
-    requireMessageNativeOperations().close(state._nativeMessage);
+  if (isMessageOpen(message)) {
+    endMessageOwnership(message, 'consumed');
   }
-  markMessageConsumed(message);
 }
 
 export type MessageLike = Message | BufferLike;
