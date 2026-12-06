@@ -414,9 +414,21 @@ static PyTypeObject native_parts_owner_type = {
 /* The builder selects this base only for native owners. */
 static PyObject *received_owner_name;
 static PyObject *received_index_name;
-static Py_ssize_t received_part_length (PyObject *part)
+/* The part's _owner is a mutable attribute; only a native owner is safe to cast. */
+static PyObject *received_part_owner (PyObject *part)
 {
     PyObject *owner = PyObject_GetAttr (part, received_owner_name);
+    if (owner && Py_TYPE (owner) != &native_parts_owner_type) {
+        Py_DECREF (owner);
+        PyErr_SetString (PyExc_TypeError, "received part owner is not a native owner");
+        return NULL;
+    }
+    return owner;
+}
+
+static Py_ssize_t received_part_length (PyObject *part)
+{
+    PyObject *owner = received_part_owner (part);
     PyObject *index = NULL;
     Py_ssize_t length = -1;
     if (!owner)
@@ -471,7 +483,7 @@ static PyObject *received_part_read_into (PyObject *part, PyObject *args,
     if (!PyArg_ParseTupleAndKeywords (args, kwargs, "O|n:read_into", names,
                                       &buffer, &offset))
         return NULL;
-    owner = PyObject_GetAttr (part, received_owner_name);
+    owner = received_part_owner (part);
     if (!owner)
         return NULL;
     index = PyObject_GetAttr (part, received_index_name);

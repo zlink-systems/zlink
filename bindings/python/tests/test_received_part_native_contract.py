@@ -66,3 +66,15 @@ def test_closed_part_raises_runtime_error(part):
         len(part)
     with pytest.raises(RuntimeError):
         part.read_into(bytearray(4))
+
+
+def test_non_native_owner_is_rejected_without_native_access(part):
+    native_owner = part._owner
+    part._owner = object()
+    try:
+        with pytest.raises(TypeError):
+            len(part)
+        with pytest.raises(TypeError):
+            part.read_into(bytearray(4))
+    finally:
+        part._owner = native_owner
