@@ -149,6 +149,7 @@ class SubmitCloseRaceContractTest {
                                     == SubmitResult.TERMINATED
                                     && submit.getNativeErrno()
                                         == NativeErrno.ESHUTDOWN)
+                                    // Core 순서 gap: close 중 admitted reply가 NOT_FOUND/ENOENT를 받는다 (#5748 항목)
                                     || (operation == Operation.REPLY
                                         && submit.getResult()
                                             == SubmitResult.NOT_FOUND
