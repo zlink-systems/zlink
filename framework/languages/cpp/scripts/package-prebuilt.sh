@@ -117,6 +117,23 @@ if (( ! update_lock )); then
   cpp_input="$(normalize_path "$ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX")"
   [[ -d "$core_input" ]] || { echo "Core prefix not found: $core_input" >&2; exit 1; }
   [[ -d "$cpp_input" ]] || { echo "zlink-cpp prefix not found: $cpp_input" >&2; exit 1; }
+  # Core does not ship zlink_udp_issuer, so these platforms take it from an
+  # install of core/udp (-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl).
+  case "$platform" in
+    linux-x64) issuer_file=lib/libzlink_udp_issuer.so ;;
+    windows-x64) issuer_file=bin/zlink_udp_issuer.dll ;;
+    *) issuer_file="" ;;
+  esac
+  issuer_args=()
+  if [[ -n "$issuer_file" ]]; then
+    : "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX:?set the zlink_udp_issuer install prefix for $platform}"
+    issuer_input="$(normalize_path "$ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX")"
+    [[ -f "$issuer_input/$issuer_file" ]] || {
+      echo "zlink_udp_issuer prefix has no $issuer_file: $issuer_input" >&2; exit 1;
+    }
+    issuer_args=(-DZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX="$issuer_input"
+                 -DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=ON)
+  fi
 fi
 
 work_dir="$(mktemp -d "$output_dir/.zlink-framework-cpp-package.XXXXXXXX")"
@@ -423,6 +440,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON \
   -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX="$staged_core_prefix" \
   -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX="$staged_cpp_prefix" \
+  ${issuer_args[@]+"${issuer_args[@]}"} \
   -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF \
   -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=OFF \
   -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
@@ -470,6 +488,12 @@ case "$platform" in
       echo "unresolved dependency in clean prefix: libzlink_framework.so -> $core_needed" >&2
       exit 1
     }
+    if [[ -n "${issuer_file:-}" ]]; then
+      readelf -d "$prefix/lib/libzlink_framework.so" |
+        grep -Fq 'Shared library: [libzlink_udp_issuer.so]' || {
+        echo "libzlink_framework.so does not link libzlink_udp_issuer.so" >&2; exit 1;
+      }
+    fi
     ;;
   macos-arm64)
     verify_macos_relative_reference() {
@@ -616,6 +640,14 @@ if [[ "$platform" == macos-arm64 ]]; then
 fi
 "$tar_command" --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owner \
   -C "$work_dir" -cf - "$(basename "$prefix")" | gzip -n >"$archive"
+# The archive must carry exactly one issuer, next to the Core runtime it loads with.
+if [[ -n "${issuer_file:-}" ]]; then
+  issuer_entries="$("$tar_command" -tzf "$archive" | grep -E '(^|/)(lib)?zlink_udp_issuer[.](so|dll|dylib)$' || true)"
+  [[ "$issuer_entries" == "$(basename "$prefix")/$issuer_file" ]] || {
+    echo "archive must hold exactly $(basename "$prefix")/$issuer_file, found: ${issuer_entries:-nothing}" >&2
+    exit 1
+  }
+fi
 if [[ "$platform" == macos-arm64 ]]; then
   archive_verify_dir="$work_dir/archive-verify"
   archive_prefix="$archive_verify_dir/$(basename "$prefix")"

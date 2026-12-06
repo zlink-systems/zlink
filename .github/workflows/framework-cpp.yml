@@ -231,6 +231,13 @@ jobs:
             -DWITH_DOCS=OFF
           cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
             --parallel "${BUILD_PARALLEL}" --target install
+          # Core does not ship the UDP issuer; the Framework finds it as the
+          # zlink::udp_issuer package under the same local package root.
+          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
+          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
 
       - name: Build the checkout C++ binding package
         if: ${{ !inputs.skip_tests }}
