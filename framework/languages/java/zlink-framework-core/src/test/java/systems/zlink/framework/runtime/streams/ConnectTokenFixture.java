@@ -1,5 +1,15 @@
 package systems.zlink.framework.runtime.streams;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+import static java.lang.foreign.ValueLayout.JAVA_SHORT;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
@@ -36,21 +46,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
-import static java.lang.foreign.ValueLayout.ADDRESS;
-import static java.lang.foreign.ValueLayout.JAVA_BYTE;
-import static java.lang.foreign.ValueLayout.JAVA_INT;
-import static java.lang.foreign.ValueLayout.JAVA_LONG;
-import static java.lang.foreign.ValueLayout.JAVA_SHORT;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
-
 final class ConnectTokenFixture {
     static final long PROTOCOL = 0xf012_3456_789a_bcdeL;
     static final long CLIENT = 0xef01_2345_6789_abcdL;
     static final String SPOT = "127.0.0.1:40001";
     static final ActorRef ACTOR = new ActorRef("actor", 1, "mesh", RoutingId.from("node"));
-    static final ZLinkStreamHeader LOGIN = new ZLinkStreamHeader("Login", Map.of(), Optional.of(1L));
+    static final ZLinkStreamHeader LOGIN =
+            new ZLinkStreamHeader("Login", Map.of(), Optional.of(1L));
 
     private ConnectTokenFixture() {}
 
@@ -60,32 +62,38 @@ final class ConnectTokenFixture {
         return key;
     }
 
-    static ZLinkConnectTokenVerificationOptions options(byte[] key, byte[] previous, String address) {
+    static ZLinkConnectTokenVerificationOptions options(
+            byte[] key, byte[] previous, String address) {
         return new ZLinkConnectTokenVerificationOptions(
                 true, key, previous, OptionalLong.of(PROTOCOL), address);
     }
 
     static ZLinkMessageFlowTracer flow() {
         return new ZLinkMessageFlowTracer(
-                new ZLinkDispatchOptionsRegistration(), ZLinkHandlerActivator.reflection(),
+                new ZLinkDispatchOptionsRegistration(),
+                ZLinkHandlerActivator.reflection(),
                 Runnable::run);
     }
 
     static byte[] issue(byte[] key, long clientId, String address, Instant issuedAt)
             throws Throwable {
         String directory = System.getenv("ZLINK_UDP_NATIVE_DIR");
-        assumeTrue(directory != null && !directory.isBlank(),
+        assumeTrue(
+                directory != null && !directory.isBlank(),
                 "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
-        Path library = Path.of(directory, System.mapLibraryName("zlink_udp_issuer")).toAbsolutePath();
+        Path library =
+                Path.of(directory, System.mapLibraryName("zlink_udp_issuer")).toAbsolutePath();
         assertTrue(Files.isRegularFile(library), "Core UDP issuer missing at " + library);
         try (Arena arena = Arena.ofConfined()) {
             var lookup = SymbolLookup.libraryLookup(library, arena);
             var linker = Linker.nativeLinker();
             var size = linker.canonicalLayouts().get("size_t");
-            var issue = linker.downcallHandle(
-                    lookup.findOrThrow("zlink_udp_issue_connect_token"),
-                    FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, ADDRESS, size, ADDRESS,
-                            size, JAVA_INT, ADDRESS, size, ADDRESS, size, ADDRESS));
+            var issue =
+                    linker.downcallHandle(
+                            lookup.findOrThrow("zlink_udp_issue_connect_token"),
+                            FunctionDescriptor.of(
+                                    JAVA_INT, JAVA_LONG, JAVA_LONG, ADDRESS, size, ADDRESS, size,
+                                    JAVA_INT, ADDRESS, size, ADDRESS, size, ADDRESS));
 
             MemorySegment addresses = arena.allocate(ADDRESS);
             addresses.set(ADDRESS, 0, arena.allocateFrom(address));
@@ -99,10 +107,20 @@ final class ConnectTokenFixture {
             MemorySegment length = arena.allocate(size);
             boolean wideSize = size.byteSize() == Long.BYTES;
             try {
-                var result = issue.invokeWithArguments(
-                        PROTOCOL, clientId, addresses, sizeValue(1, wideSize),
-                        data, sizeValue(256, wideSize), 30, nativeKey, sizeValue(32, wideSize),
-                        token, sizeValue(2048, wideSize), length);
+                var result =
+                        issue.invokeWithArguments(
+                                PROTOCOL,
+                                clientId,
+                                addresses,
+                                sizeValue(1, wideSize),
+                                data,
+                                sizeValue(256, wideSize),
+                                30,
+                                nativeKey,
+                                sizeValue(32, wideSize),
+                                token,
+                                sizeValue(2048, wideSize),
+                                length);
                 assertEquals(0, result, "Core issuer result");
                 return token.toArray(JAVA_BYTE);
             } finally {
@@ -123,32 +141,54 @@ final class ConnectTokenFixture {
     }
 
     static ZLinkStreamSessionContextState context(
-            ZLinkStreamConnectTokenVerification verification, String peer,
-            CompletionStage<Void> bind, ZLinkMessageFlowTracer flow) {
+            ZLinkStreamConnectTokenVerification verification,
+            String peer,
+            CompletionStage<Void> bind,
+            ZLinkMessageFlowTracer flow) {
         RoutingId routingId = RoutingId.from(peer);
         var serializer = new ZLinkJsonMessageSerializer();
-        var stream = (ZLinkBackendStreamSocket) Proxy.newProxyInstance(
-                ZLinkBackendStreamSocket.class.getClassLoader(),
-                new Class<?>[] {ZLinkBackendStreamSocket.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "bindActor" -> (ZLinkBackendActorBindOperation) timeout -> bind;
-                    case "admitSessionControl", "replyAsync" -> CompletableFuture.completedFuture(null);
-                    case "publishBoundActor" -> null;
-                    case "boundActorBindingGeneration" -> 1L;
-                    case "requestBoundActor" -> CompletableFuture.completedFuture(List.of());
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
+        var stream =
+                (ZLinkBackendStreamSocket)
+                        Proxy.newProxyInstance(
+                                ZLinkBackendStreamSocket.class.getClassLoader(),
+                                new Class<?>[] {ZLinkBackendStreamSocket.class},
+                                (proxy, method, args) ->
+                                        switch (method.getName()) {
+                                            case "bindActor" ->
+                                                    (ZLinkBackendActorBindOperation)
+                                                            timeout -> bind;
+                                            case "admitSessionControl", "replyAsync" ->
+                                                    CompletableFuture.completedFuture(null);
+                                            case "publishBoundActor" -> null;
+                                            case "boundActorBindingGeneration" -> 1L;
+                                            case "requestBoundActor" ->
+                                                    CompletableFuture.completedFuture(List.of());
+                                            default ->
+                                                    throw new UnsupportedOperationException(
+                                                            method.getName());
+                                        });
         var actors = new ZLinkSessionActorsRuntime(stream, routingId, null, serializer);
         return new ZLinkStreamSessionContextState(
-                "test-stream", stream, routingId, actors, serializer, ZLinkStreamCodec.JSON, null,
-                flow, () -> CompletableFuture.completedFuture(null), () -> false, null, verification);
+                "test-stream",
+                stream,
+                routingId,
+                actors,
+                serializer,
+                ZLinkStreamCodec.JSON,
+                null,
+                flow,
+                () -> CompletableFuture.completedFuture(null),
+                () -> false,
+                null,
+                verification);
     }
 
     static CompletionStage<Void> dispatch(
-            ZLinkStreamSessionContextState context, boolean authentication,
+            ZLinkStreamSessionContextState context,
+            boolean authentication,
             Supplier<CompletionStage<Void>> handler) {
-        return context.dispatchStage(LOGIN, ZLinkMessage.empty(),
-                new Session(context, handler), authentication);
+        return context.dispatchStage(
+                LOGIN, ZLinkMessage.empty(), new Session(context, handler), authentication);
     }
 
     record Session(ZLinkSessionContext context, Supplier<CompletionStage<Void>> handler)

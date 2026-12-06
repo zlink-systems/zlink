@@ -1,9 +1,9 @@
-using Zlink.Framework.Contracts.Configuration;
-using Systems.Zlink.Stream.Connector.Runtime.Protocol;
-using Systems.Zlink.Framework.Runtime.Protocol;
-using Systems.Zlink.Stream.Connector.Contracts;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using Systems.Zlink.Framework.Runtime.Protocol;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
+using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Streams;
 
@@ -34,14 +34,26 @@ public sealed partial class SessionActorCoordinatorTests
         var clock = new TestClock();
         var node = ConnectTokenNode(clock);
         var token = IssueConnectToken(clock);
-        Assert.True(ZLinkUdpConnectTokenOpener.TryOpen(
-            node.Keys, node.ProtocolId, token,
-            out var openedClient, out var openedSpot, out var openedIssued, out var openedExpires, out _
-        ));
+        Assert.True(
+            ZLinkUdpConnectTokenOpener.TryOpen(
+                node.Keys,
+                node.ProtocolId,
+                token,
+                out var openedClient,
+                out var openedSpot,
+                out var openedIssued,
+                out var openedExpires,
+                out _
+            )
+        );
         Assert.Equal(ConnectTokenClient, openedClient);
         Assert.Equal(ConnectTokenSpot, openedSpot);
         Assert.Equal(clock.Now, openedIssued);
-        Assert.InRange(openedExpires, DateTimeOffset.UtcNow.AddSeconds(50), DateTimeOffset.UtcNow.AddSeconds(61));
+        Assert.InRange(
+            openedExpires,
+            DateTimeOffset.UtcNow.AddSeconds(50),
+            DateTimeOffset.UtcNow.AddSeconds(61)
+        );
         var context = ConnectTokenContext(node);
         var admission = StartConnectTokenAuthentication(context);
         Assert.True(context.IsAuthenticationDispatch);
@@ -78,9 +90,18 @@ public sealed partial class SessionActorCoordinatorTests
         var token = IssueConnectToken(clock);
         var altered = (byte[])token.Clone();
         altered[offset] ^= 1;
-        Assert.True(ZLinkUdpConnectTokenOpener.TryOpen(
-            node.Keys, node.ProtocolId, altered, out _, out _, out _, out _, out _
-        ));
+        Assert.True(
+            ZLinkUdpConnectTokenOpener.TryOpen(
+                node.Keys,
+                node.ProtocolId,
+                altered,
+                out _,
+                out _,
+                out _,
+                out _,
+                out _
+            )
+        );
 
         var first = ConnectTokenContext(node);
         var firstAdmission = StartConnectTokenAuthentication(first);
@@ -111,9 +132,18 @@ public sealed partial class SessionActorCoordinatorTests
         var node = ConnectTokenNode(clock);
         var altered = IssueConnectToken(clock);
         altered[offset] ^= 1;
-        Assert.False(ZLinkUdpConnectTokenOpener.TryOpen(
-            node.Keys, node.ProtocolId, altered, out _, out _, out _, out _, out _
-        ));
+        Assert.False(
+            ZLinkUdpConnectTokenOpener.TryOpen(
+                node.Keys,
+                node.ProtocolId,
+                altered,
+                out _,
+                out _,
+                out _,
+                out _,
+                out _
+            )
+        );
     }
 
     [Fact]
@@ -166,12 +196,14 @@ public sealed partial class SessionActorCoordinatorTests
             if (instrument.Name == "zlink.stream.connect_token.validations")
                 listener.EnableMeasurementEvents(instrument);
         };
-        meter.SetMeasurementEventCallback<long>((_, _, tags, _) =>
-        {
-            foreach (var tag in tags)
-                if (tag.Key == "result" && tag.Value is string result)
-                    observed.AddOrUpdate(result, 1, static (_, count) => count + 1);
-        });
+        meter.SetMeasurementEventCallback<long>(
+            (_, _, tags, _) =>
+            {
+                foreach (var tag in tags)
+                    if (tag.Key == "result" && tag.Value is string result)
+                        observed.AddOrUpdate(result, 1, static (_, count) => count + 1);
+            }
+        );
         meter.Start();
         var clock = new TestClock();
         var firstNode = ConnectTokenNode(clock);
@@ -189,10 +221,18 @@ public sealed partial class SessionActorCoordinatorTests
             60,
             clock
         );
-        Assert.True(ZLinkUdpConnectTokenOpener.TryOpen(
-            firstNode.Keys, firstNode.ProtocolId, otherSpotToken,
-            out var otherClient, out var otherSpot, out _, out _, out _
-        ));
+        Assert.True(
+            ZLinkUdpConnectTokenOpener.TryOpen(
+                firstNode.Keys,
+                firstNode.ProtocolId,
+                otherSpotToken,
+                out var otherClient,
+                out var otherSpot,
+                out _,
+                out _,
+                out _
+            )
+        );
         Assert.Equal(ConnectTokenClient, otherClient);
         Assert.Equal("127.0.0.1:4001", otherSpot);
         Assert.False(first.ConnectTokens.TryVerify(otherSpotToken, ConnectTokenClient, out _));
@@ -242,9 +282,9 @@ public sealed partial class SessionActorCoordinatorTests
         var contexts = Enumerable.Range(0, 2).Select(_ => ConnectTokenContext(node)).ToArray();
         var admissions = contexts.Select(StartConnectTokenAuthentication).ToArray();
         var results = await Task.WhenAll(
-            contexts.Select(context => Task.Run(() =>
-                context.ConnectTokens.TryVerify(token, ConnectTokenClient, out _)
-            ))
+            contexts.Select(context =>
+                Task.Run(() => context.ConnectTokens.TryVerify(token, ConnectTokenClient, out _))
+            )
         );
         Assert.Single(results.Where(static result => result));
         for (var index = 0; index < contexts.Length; index++)
@@ -304,7 +344,9 @@ public sealed partial class SessionActorCoordinatorTests
             clock
         );
 
-    private static ZLinkSessionContext ConnectTokenContext(ZLinkConnectTokenVerificationRuntime node) =>
+    private static ZLinkSessionContext ConnectTokenContext(
+        ZLinkConnectTokenVerificationRuntime node
+    ) =>
         new(
             CreateRuntime(),
             new TestStream(RoutingId.From(Guid.NewGuid().ToString("N"))),

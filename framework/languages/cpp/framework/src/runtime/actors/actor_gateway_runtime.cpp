@@ -2187,7 +2187,8 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     const auto bound_actor = [&] {
         if (connect_tokens)
             connect_tokens->bound (reservation);
-        return session_actor_t (state, actor_ref, token, without_stream ? nullptr : binding_context);
+        return session_actor_t (state, actor_ref, token,
+                                without_stream ? nullptr : binding_context);
     };
     if (without_stream || reused) {
         co_await detail::request_admitted_t{};

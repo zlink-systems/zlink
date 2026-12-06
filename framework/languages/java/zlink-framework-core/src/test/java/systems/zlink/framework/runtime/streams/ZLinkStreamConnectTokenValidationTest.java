@@ -1,6 +1,13 @@
 package systems.zlink.framework.runtime.streams;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.*;
+
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.streams.ZLinkConnectTokenClaims;
 
@@ -14,11 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.*;
 
 final class ZLinkStreamConnectTokenValidationTest {
     @Test
@@ -37,38 +39,64 @@ final class ZLinkStreamConnectTokenValidationTest {
 
         List<String> results = new ArrayList<>();
         List<Optional<ZLinkConnectTokenClaims>> claims = new ArrayList<>();
-        try (var metrics = ZLinkRuntimeMetrics.install(new ZLinkRuntimeMetrics.Sink() {
-            @Override
-            public void increment(String name, Map<String, String> tags) {
-                if (name.equals("zlink.stream.connect_token.validations")) {
-                    results.add(tags.get("result"));
-                }
-            }
-        })) {
+        try (var metrics =
+                ZLinkRuntimeMetrics.install(
+                        new ZLinkRuntimeMetrics.Sink() {
+                            @Override
+                            public void increment(String name, Map<String, String> tags) {
+                                if (name.equals("zlink.stream.connect_token.validations")) {
+                                    results.add(tags.get("result"));
+                                }
+                            }
+                        })) {
             assertTrue(context.connectTokens().tryVerify(valid, CLIENT).isEmpty());
-            dispatch(context, false, () -> {
-                claims.add(context.connectTokens().tryVerify(valid, CLIENT));
-                return CompletableFuture.completedFuture(null);
-            }).toCompletableFuture().join();
-            dispatch(context, true, () -> {
-                for (byte[] token : List.of(wrongKey, wrongClient, wrongServer, valid, valid)) {
-                    claims.add(context.connectTokens().tryVerify(token, CLIENT));
-                }
-                return CompletableFuture.completedFuture(null);
-            }).toCompletableFuture().join();
+            dispatch(
+                            context,
+                            false,
+                            () -> {
+                                claims.add(context.connectTokens().tryVerify(valid, CLIENT));
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .toCompletableFuture()
+                    .join();
+            dispatch(
+                            context,
+                            true,
+                            () -> {
+                                for (byte[] token :
+                                        List.of(wrongKey, wrongClient, wrongServer, valid, valid)) {
+                                    claims.add(context.connectTokens().tryVerify(token, CLIENT));
+                                }
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .toCompletableFuture()
+                    .join();
 
             clock.now = now.plusSeconds(90);
             var expiredContext =
                     context(verification, "expired", CompletableFuture.completedFuture(null), flow);
-            dispatch(expiredContext, true, () -> {
-                claims.add(expiredContext.connectTokens().tryVerify(valid, CLIENT));
-                return CompletableFuture.completedFuture(null);
-            }).toCompletableFuture().join();
+            dispatch(
+                            expiredContext,
+                            true,
+                            () -> {
+                                claims.add(expiredContext.connectTokens().tryVerify(valid, CLIENT));
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .toCompletableFuture()
+                    .join();
         }
 
-        assertEquals(List.of("invalid_or_expired", "wrong_client", "wrong_server", "accepted",
-                "spent", "invalid_or_expired"), results);
-        assertEquals(List.of(false, false, false, false, true, false, false),
+        assertEquals(
+                List.of(
+                        "invalid_or_expired",
+                        "wrong_client",
+                        "wrong_server",
+                        "accepted",
+                        "spent",
+                        "invalid_or_expired"),
+                results);
+        assertEquals(
+                List.of(false, false, false, false, true, false, false),
                 claims.stream().map(Optional::isPresent).toList());
         var accepted = claims.get(4).orElseThrow();
         assertEquals(CLIENT, accepted.clientId());

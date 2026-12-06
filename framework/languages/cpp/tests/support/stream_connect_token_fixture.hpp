@@ -23,8 +23,10 @@ using token_t = std::array<std::uint8_t, 2048>;
 
 void require (bool condition, std::string_view description);
 connect_token_verification_options_t options ();
-token_t issue (std::uint8_t key = 1, const char *address = spot_address,
-               std::chrono::seconds issued_offset = 0s, std::uint32_t lifetime = 30);
+token_t issue (std::uint8_t key = 1,
+               const char *address = spot_address,
+               std::chrono::seconds issued_offset = 0s,
+               std::uint32_t lifetime = 30);
 
 class session_t final : public packet_stream_session_t
 {
@@ -35,7 +37,8 @@ class session_t final : public packet_stream_session_t
     task_t<void> on_connected (stream_t &) override { co_return; }
     task_t<void> on_disconnected (stream_t &) override { co_return; }
     task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
-    task_t<void> on_packet (stream_t &stream, const session_message_context_t &,
+    task_t<void> on_packet (stream_t &stream,
+                            const session_message_context_t &,
                             const message_t &payload) override
     {
         return handle (stream, payload);
@@ -50,7 +53,9 @@ class fixture_t
 
     stream_t open ();
     actor_ref_t actor ();
-    task_t<void> dispatch (stream_t &stream, session_t &session, bool authentication = true,
+    task_t<void> dispatch (stream_t &stream,
+                           session_t &session,
+                           bool authentication = true,
                            std::shared_ptr<void> admission_lease = {});
 
     detail::actor_gateway_runtime_t gateway;

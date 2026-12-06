@@ -44,10 +44,18 @@ internal sealed class ZLinkSessionConnectTokens(
         Volatile.Read(ref _closed) == 0
         && (Volatile.Read(ref _reservation) is not null || Volatile.Read(ref _bound) != 0);
 
-    public bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims)
+    public bool TryVerify(
+        ReadOnlySpan<byte> token,
+        ulong clientId,
+        out ZLinkConnectTokenClaims claims
+    )
     {
         claims = default;
-        if (verification is null || !context.IsAuthenticationDispatch || Volatile.Read(ref _closed) != 0)
+        if (
+            verification is null
+            || !context.IsAuthenticationDispatch
+            || Volatile.Read(ref _closed) != 0
+        )
             return false;
 
         var result = ZLinkUdpTokenValidation.InvalidOrExpired;

@@ -20,12 +20,15 @@ class host_fixture_t
                              bool authentication_name = true,
                              bool tls = false) :
         runtime (make_runtime (std::move (verification), authentication_name, tls)),
-        host (std::make_shared<runtime::runtime_failure_collector_t> (), runtime,
+        host (std::make_shared<runtime::runtime_failure_collector_t> (),
+              runtime,
               runtime.snapshots (),
-              {{"token-session", [this] (service_provider_t &) -> packet_stream_session_t & {
-                    return session;
-                }}},
-              1s, nullptr, {}, listeners)
+              {{"token-session",
+                [this] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
+              1s,
+              nullptr,
+              {},
+              listeners)
     {
         _services.add_singleton<detail::actor_gateway_runtime_t> ();
         _services.add_factory<session_actor_manager_t> (
@@ -41,8 +44,8 @@ class host_fixture_t
 
   private:
     detail::stream_runtime_t make_runtime (connect_token_verification_options_t verification,
-                                            bool authentication_name,
-                                            bool tls)
+                                           bool authentication_name,
+                                           bool tls)
     {
         auto builder = runtime_failure_builder ();
         handler_registry_t handlers;
@@ -129,8 +132,8 @@ void wire (bool tls)
              "STREAM ingress accepted the configured authentication request");
     const auto error = dispatch (auth_packet, issue (3));
     const auto outside = dispatch (other_packet, current);
-    require (!error && error.error ()->code == connector::error_code_t::remote_error
-               && !outside && outside.error ()->code == connector::error_code_t::remote_error
+    require (!error && error.error ()->code == connector::error_code_t::remote_error && !outside
+               && outside.error ()->code == connector::error_code_t::remote_error
                && error.error ()->message == outside.error ()->message
                && error.error ()->message.find ("Authentication failed.") != std::string::npos
                && error.error ()->message.find ("invalid_or_expired") == std::string::npos,
@@ -161,8 +164,9 @@ void configuration ()
     invalid.previous_key.reset ();
     invalid.spot_address = "[::1]:4321";
     host_fixture_t valid (std::move (invalid));
-    require (detail::connect_token_verification_t::start (
-               valid.runtime.snapshots ().front (), valid.runtime.dispatch_options_ref (), {}) != nullptr,
+    require (detail::connect_token_verification_t::start (valid.runtime.snapshots ().front (),
+                                                          valid.runtime.dispatch_options_ref (), {})
+               != nullptr,
              "startup validation accepted canonical IPv6 and omitted previous key");
 }
 

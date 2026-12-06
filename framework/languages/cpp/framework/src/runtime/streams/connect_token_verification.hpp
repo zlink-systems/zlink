@@ -19,10 +19,10 @@ class monitoring_runtime_state_t;
 class connect_token_verification_t
 {
   public:
-    static std::shared_ptr<connect_token_verification_t> start (
-      const stream_snapshot_t &stream,
-      const dispatch_options_t &dispatch,
-      const std::shared_ptr<monitoring_runtime_state_t> &monitoring);
+    static std::shared_ptr<connect_token_verification_t>
+    start (const stream_snapshot_t &stream,
+           const dispatch_options_t &dispatch,
+           const std::shared_ptr<monitoring_runtime_state_t> &monitoring);
 
     ~connect_token_verification_t ();
 
@@ -93,7 +93,13 @@ class session_connect_tokens_t
     std::shared_ptr<connect_token_verification_t> _verification;
     std::stop_token _closed;
     reservation_t _reservation;
-    enum class phase_t { unverified, reserved, bound, authenticated };
+    enum class phase_t
+    {
+        unverified,
+        reserved,
+        bound,
+        authenticated
+    };
     phase_t _phase = phase_t::unverified;
     std::stop_callback<release_on_close_t> _on_close;
 };

@@ -5,8 +5,8 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
-using Zlink.Framework.Runtime.Streams;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -83,9 +83,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         session.EnqueuePacket(
             Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
-            Message.From(ZLinkStreamPacketPayloadCodec.EncodeJson(
-                new ConnectTokenRequest(token, 42), typeof(ConnectTokenRequest)
-            )),
+            Message.From(
+                ZLinkStreamPacketPayloadCodec.EncodeJson(
+                    new ConnectTokenRequest(token, 42),
+                    typeof(ConnectTokenRequest)
+                )
+            ),
             decoded: header,
             authentication: admission
         );
@@ -144,10 +147,17 @@ public sealed partial class StreamSessionForcedCleanupTests
     ) : IZLinkSession
     {
         public IZLinkSessionContext Context { get; } = context;
-        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
-        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
-        public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken) =>
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
 
         public async ValueTask OnDispatchAsync(
             ZLinkSessionDispatchContext dispatch,
@@ -156,16 +166,19 @@ public sealed partial class StreamSessionForcedCleanupTests
         )
         {
             var request = payload.Decode<ConnectTokenRequest>();
-            state.Verified.TrySetResult(Context.ConnectTokens.TryVerify(
-                request.Token, request.ClientId, out _
-            ));
+            state.Verified.TrySetResult(
+                Context.ConnectTokens.TryVerify(request.Token, request.ClientId, out _)
+            );
             switch (state.Outcome)
             {
                 case "rejected":
                     Assert.True(dispatch.TryClaimReply());
                     await ((ZLinkSessionContext)Context).ReplyErrorAsync(
                         Assert.IsType<ZlinkStreamHeader>(dispatch.RuntimeState),
-                        new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Rejected, "Authentication failed."),
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Rejected,
+                            "Authentication failed."
+                        ),
                         cancellationToken
                     );
                     break;

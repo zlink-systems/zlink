@@ -16,8 +16,8 @@ void validation ()
     const auto foreign_key = issue (3);
     const auto foreign_spot = issue (1, other_spot);
     const auto expired = issue (1, spot_address, -2s, 1);
-    const auto expiry = std::chrono::floor<std::chrono::seconds> (
-                          std::chrono::system_clock::now ()) + 2s;
+    const auto expiry =
+      std::chrono::floor<std::chrono::seconds> (std::chrono::system_clock::now ()) + 2s;
     std::this_thread::sleep_until (expiry);
 
     {
@@ -61,9 +61,11 @@ void validation ()
         require (!tokens.try_verify (current, client_id + 1), "wrong client rejected");
         require (!tokens.try_verify (foreign_spot, client_id), "wrong Spot rejected");
         require (!tokens.try_verify (expired, client_id), "expired token rejected");
-        require (!tokens.try_verify (too_old, client_id), "token issued before startup allowance rejected");
+        require (!tokens.try_verify (too_old, client_id),
+                 "token issued before startup allowance rejected");
         require (!tokens.try_verify (too_long, client_id), "token lifetime above limit rejected");
-        require (!tokens.try_verify (future, client_id), "token issued beyond future allowance rejected");
+        require (!tokens.try_verify (future, client_id),
+                 "token issued beyond future allowance rejected");
         const auto claims = tokens.try_verify (current, client_id);
         require (claims && claims->client_id == client_id && claims->spot_address == spot_address
                    && claims->issued_at <= std::chrono::system_clock::now ()
@@ -91,8 +93,11 @@ void validation ()
                  "validation metric has the expected kind and unit");
         counts[point.at ("result")] += std::stoi (point.at ("value"));
     }
-    const std::map<std::string, int> expected{
-      {"accepted", 2}, {"invalid_or_expired", 5}, {"wrong_client", 1}, {"wrong_server", 1}, {"spent", 1}};
+    const std::map<std::string, int> expected{{"accepted", 2},
+                                              {"invalid_or_expired", 5},
+                                              {"wrong_client", 1},
+                                              {"wrong_server", 1},
+                                              {"spent", 1}};
     require (counts == expected, "metric recorded the five validation results");
     counts.clear ();
     for (const auto &record : logs.captured_records ()) {
@@ -145,7 +150,8 @@ void sealed_identity ()
         if (point.at ("name") == "zlink.stream.connect_token.validations")
             counts[point.at ("result")] += std::stoi (point.at ("value"));
     }
-    const std::map<std::string, int> expected{{"accepted", 5}, {"spent", 4}, {"invalid_or_expired", 1}};
+    const std::map<std::string, int> expected{
+      {"accepted", 5}, {"spent", 4}, {"invalid_or_expired", 1}};
     require (counts == expected, "public byte edits are spent and sealed byte edit is invalid");
     for (const auto &[result, count] : counts)
         std::cout << "sealed_identity result=" << result << " count=" << count << '\n';

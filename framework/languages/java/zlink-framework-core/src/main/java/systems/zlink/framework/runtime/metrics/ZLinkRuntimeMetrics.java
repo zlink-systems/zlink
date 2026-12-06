@@ -233,7 +233,10 @@ public final class ZLinkRuntimeMetrics {
                 Tag.OBJECT_KIND,
                 Tag.POLICY),
         STREAM_CONNECT_TOKEN_VALIDATIONS(
-                "zlink.stream.connect_token.validations", Kind.COUNTER, Unit.VALIDATION, Tag.RESULT),
+                "zlink.stream.connect_token.validations",
+                Kind.COUNTER,
+                Unit.VALIDATION,
+                Tag.RESULT),
         STREAM_CONNECTIONS_ACTIVE(
                 "zlink.stream.connections.active", Kind.UPDOWN, Unit.CONNECTION, Tag.TRANSPORT),
         STREAM_CONNECTIONS_OPENED(

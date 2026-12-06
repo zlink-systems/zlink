@@ -15,6 +15,7 @@ internal sealed class ZLinkUdpConnectTokenRegistry
 {
     private static readonly TimeSpan StartupClockAllowance = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DefaultMaximumLifetime = TimeSpan.FromSeconds(60);
+
     // The issuer and netcode each truncate their own clock to seconds.
     private static readonly TimeSpan IssuerClockDifference = TimeSpan.FromSeconds(1);
 

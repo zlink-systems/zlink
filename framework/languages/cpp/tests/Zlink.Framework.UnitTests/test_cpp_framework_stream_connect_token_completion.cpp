@@ -6,7 +6,14 @@ namespace zlink::framework::test::stream_connect_tokens
 namespace
 {
 
-enum class terminal_t { rejected, exception, cancellation, bind_failure, disconnected };
+enum class terminal_t
+{
+    rejected,
+    exception,
+    cancellation,
+    bind_failure,
+    disconnected
+};
 
 void test_release (fixture_t &fixture, terminal_t terminal, std::string_view description)
 {
@@ -24,7 +31,8 @@ void test_release (fixture_t &fixture, terminal_t terminal, std::string_view des
                  "first session reserved token");
         if (terminal == terminal_t::bind_failure) {
             fixture.gateway.on_bound_session ([] (const actor_ref_t &) {
-                return result_t<void>::failure (framework_error_kind_t::unavailable, "Test bind failure");
+                return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                "Test bind failure");
             });
             co_await active.actors ().bind (actor).async ();
         }
@@ -34,7 +42,8 @@ void test_release (fixture_t &fixture, terminal_t terminal, std::string_view des
         }
         if (terminal == terminal_t::rejected) {
             co_await active.reply_packet (message_t::from (std::string ("denied"))).async ();
-            require (admission.expired (), "reply released admission before authentication completed");
+            require (admission.expired (),
+                     "reply released admission before authentication completed");
         }
         if (terminal == terminal_t::rejected || terminal == terminal_t::cancellation
             || terminal == terminal_t::disconnected) {
@@ -98,14 +107,15 @@ void completion ()
     session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
         for (const auto reuse : {false, true}) {
             try {
-                auto bind = reuse ? active.actors ().bind_or_get (actor) : active.actors ().bind (actor);
+                auto bind =
+                  reuse ? active.actors ().bind_or_get (actor) : active.actors ().bind (actor);
                 co_await bind.async ();
             }
             catch (const framework_exception_t &error) {
                 require (error.kind () == framework_error_kind_t::invalid_operation
                            && std::string_view (error.what ()) == "Authentication failed.",
-                         reuse ? "bind_or_get rejected before verification" :
-                                 "bind rejected before verification");
+                         reuse ? "bind_or_get rejected before verification"
+                               : "bind rejected before verification");
                 continue;
             }
             require (false, "bind succeeded without a reservation");
@@ -124,10 +134,12 @@ void completion ()
     fixture.dispatch (retry, session).result ().value ();
 
     test_release (fixture, terminal_t::rejected, "handler rejection released reservation");
-    test_release (fixture, terminal_t::exception, "handler exception after bind released reservation");
+    test_release (fixture, terminal_t::exception,
+                  "handler exception after bind released reservation");
     test_release (fixture, terminal_t::cancellation, "handler cancellation released reservation");
     test_release (fixture, terminal_t::bind_failure, "bind failure released reservation");
-    test_release (fixture, terminal_t::disconnected, "disconnect released reservation before handler completed");
+    test_release (fixture, terminal_t::disconnected,
+                  "disconnect released reservation before handler completed");
 }
 
 } // namespace zlink::framework::test::stream_connect_tokens

@@ -36,13 +36,13 @@ internal static class ZLinkUdpConnectTokenOpener
                 {
                     key.CopyTo(localKey);
                     return NativeOpen(
-                        protocolId,
-                        tokenBytes,
-                        (nuint)tokenBytes.Length,
-                        in MemoryMarshal.GetReference(localKey),
-                        (nuint)localKey.Length,
-                        out opened
-                    ) == 0;
+                            protocolId,
+                            tokenBytes,
+                            (nuint)tokenBytes.Length,
+                            in MemoryMarshal.GetReference(localKey),
+                            (nuint)localKey.Length,
+                            out opened
+                        ) == 0;
                 }
                 finally
                 {

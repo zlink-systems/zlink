@@ -17,8 +17,8 @@ namespace zlink::framework::test::stream_connect_tokens
 namespace
 {
 
-detail::stream_runtime_t make_runtime (serializer_registry_t &serializers, bool enabled,
-                                       std::optional<logger_t<>> logger)
+detail::stream_runtime_t
+make_runtime (serializer_registry_t &serializers, bool enabled, std::optional<logger_t<>> logger)
 {
     service_collection_t services;
     handler_registry_t handlers;
@@ -44,10 +44,10 @@ const auto &native_issuer ()
     static const auto issuer = [] {
         const char *directory = std::getenv ("ZLINK_UDP_NATIVE_DIR");
         if (!directory || !*directory)
-            throw std::runtime_error ("Set ZLINK_UDP_NATIVE_DIR to the native UDP issuer directory");
-        return boost::dll::shared_library (
-          std::filesystem::path (directory) / "zlink_udp_issuer",
-          boost::dll::load_mode::append_decorations);
+            throw std::runtime_error (
+              "Set ZLINK_UDP_NATIVE_DIR to the native UDP issuer directory");
+        return boost::dll::shared_library (std::filesystem::path (directory) / "zlink_udp_issuer",
+                                           boost::dll::load_mode::append_decorations);
     }();
     return issuer.get<std::remove_pointer_t<decltype (&zlink_udp_issue_connect_token)>> (
       "zlink_udp_issue_connect_token");
@@ -71,7 +71,9 @@ connect_token_verification_options_t options ()
             .spot_address = spot_address};
 }
 
-token_t issue (std::uint8_t key, const char *address, std::chrono::seconds issued_offset,
+token_t issue (std::uint8_t key,
+               const char *address,
+               std::chrono::seconds issued_offset,
                std::uint32_t lifetime)
 {
     using namespace std::chrono;
@@ -89,9 +91,9 @@ token_t issue (std::uint8_t key, const char *address, std::chrono::seconds issue
     key_bytes.fill (key);
     token_t token;
     std::size_t size = 0;
-    const auto result = native_issuer () (
-      protocol_id, client_id, &address, 1, user_data.data (), user_data.size (), lifetime,
-      key_bytes.data (), key_bytes.size (), token.data (), token.size (), &size);
+    const auto result = native_issuer () (protocol_id, client_id, &address, 1, user_data.data (),
+                                          user_data.size (), lifetime, key_bytes.data (),
+                                          key_bytes.size (), token.data (), token.size (), &size);
     key_bytes.fill (0);
     if (result != ZLINK_UDP_ISSUE_OK || size != token.size ())
         throw std::runtime_error ("Native test issuer did not produce a token");
@@ -100,8 +102,9 @@ token_t issue (std::uint8_t key, const char *address, std::chrono::seconds issue
 
 fixture_t::fixture_t (bool enabled, std::optional<logger_t<>> logger) :
     _runtime (make_runtime (_serializers, enabled, std::move (logger))),
-    _verification (detail::connect_token_verification_t::start (
-      _runtime.snapshots ().front (), _runtime.dispatch_options_ref (), runtime_failure_monitoring ()))
+    _verification (detail::connect_token_verification_t::start (_runtime.snapshots ().front (),
+                                                                _runtime.dispatch_options_ref (),
+                                                                runtime_failure_monitoring ()))
 {
     detail::configure_stream_dispatch_executor ();
     gateway.weak_state ().lock ()->serializers = &_serializers;
@@ -124,21 +127,26 @@ stream_t fixture_t::open ()
 actor_ref_t fixture_t::actor ()
 {
     return detail::actor_ref_access_t::make (node_rid_t::from_string ("token-actor-owner"),
-                                             "PlayerActor", "actor-" + std::to_string (++_actor_id), 1);
+                                             "PlayerActor", "actor-" + std::to_string (++_actor_id),
+                                             1);
 }
 
-task_t<void> fixture_t::dispatch (stream_t &stream, session_t &session, bool authentication,
+task_t<void> fixture_t::dispatch (stream_t &stream,
+                                  session_t &session,
+                                  bool authentication,
                                   std::shared_ptr<void> admission_lease)
 {
-    const detail::stream_header_t request (
-      detail::stream_message_kind_t::request, stream_codec_t::json,
-      detail::stream_header_flags_t::has_request_seq, 1,
-      authentication ? auth_packet : other_packet, {});
+    const detail::stream_header_t request (detail::stream_message_kind_t::request,
+                                           stream_codec_t::json,
+                                           detail::stream_header_flags_t::has_request_seq, 1,
+                                           authentication ? auth_packet : other_packet, {});
     auto completion = std::make_shared<task_completion_source_t<void>> ();
-    _runtime.dispatch_packet_async (
-      session, stream, request, zlink::message_t::from ("{}"),
-      [completion] (const result_t<void> &result) { completion->complete (result); },
-      {}, {}, std::move (admission_lease), {}, {}, authentication).value ();
+    _runtime
+      .dispatch_packet_async (
+        session, stream, request, zlink::message_t::from ("{}"),
+        [completion] (const result_t<void> &result) { completion->complete (result); }, {}, {},
+        std::move (admission_lease), {}, {}, authentication)
+      .value ();
     return completion->task ();
 }
 

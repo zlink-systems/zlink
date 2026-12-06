@@ -923,8 +923,8 @@ connect_tokens_t stream_t::connect_tokens () const
     return connect_tokens_t (_connect_token_authentication);
 }
 
-std::optional<connect_token_claims_t> connect_tokens_t::try_verify (
-  std::span<const std::uint8_t> token, std::uint64_t client_id) const
+std::optional<connect_token_claims_t>
+connect_tokens_t::try_verify (std::span<const std::uint8_t> token, std::uint64_t client_id) const
 {
     const auto authentication = _authentication.lock ();
     return authentication ? authentication->try_verify (token, client_id) : std::nullopt;
@@ -2035,10 +2035,10 @@ void stream_runtime_t::dispatch_control_frame (stream_t &stream,
     }
 }
 
-stream_t stream_runtime_t::open_session (
-  std::string stream_name,
-  std::stop_token shutdown_cancellation,
-  std::shared_ptr<connect_token_verification_t> verification) const
+stream_t
+stream_runtime_t::open_session (std::string stream_name,
+                                std::stop_token shutdown_cancellation,
+                                std::shared_ptr<connect_token_verification_t> verification) const
 {
     if (_state->streams.find (stream_name) == _state->streams.end ()) {
         throw framework_exception_t (framework_error_kind_t::not_found,
@@ -2293,8 +2293,8 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     return dispatch_application_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream),
-       packet = std::move (packet), current_flow = std::move (current_flow),
-       flow_tracer, authentication] () mutable {
+       packet = std::move (packet), current_flow = std::move (current_flow), flow_tracer,
+       authentication] () mutable {
           if (packet->reply_submission && packet->reply_submission->admission_limited ()
               && dispatch_stream._state->closed.stop_requested ()) {
               return task_t<void> (result_t<void>::failure (framework_error_kind_t::shutting_down,

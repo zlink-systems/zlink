@@ -577,11 +577,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStreamConnectTokenVerification verification = null;
             if (options != null && options.enabled()) {
                 ZLinkUdpConnectTokenOpener.ensureAvailable();
-                verification = new ZLinkStreamConnectTokenVerification(
-                        options, streamNode.name(), Clock.systemUTC(), flow);
+                verification =
+                        new ZLinkStreamConnectTokenVerification(
+                                options, streamNode.name(), Clock.systemUTC(), flow);
             }
             ZLinkBackendStreamSocket stream = streamAdapter.createStreamSocket(context, meshNode);
-            receiveLoops.put(streamNode.name(), new StreamReceiveLoop(streamNode, stream, verification));
+            receiveLoops.put(
+                    streamNode.name(), new StreamReceiveLoop(streamNode, stream, verification));
             if (streamNode.tlsServer() != null) {
                 stream.setTlsServer(
                         streamNode.tlsServer().certificatePath(),
@@ -1377,7 +1379,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 new java.util.concurrent.atomic.AtomicLong();
 
         private StreamReceiveLoop(
-                StreamNodeRegistration streamNode, ZLinkBackendStreamSocket stream,
+                StreamNodeRegistration streamNode,
+                ZLinkBackendStreamSocket stream,
                 ZLinkStreamConnectTokenVerification connectTokenVerification) {
             this.streamNode = streamNode;
             this.stream = stream;
@@ -2033,7 +2036,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                             .dispatchStage(
                                                                     dispatchHeader,
                                                                     sessionPayload,
-                                                                    state.session(), lease != null);
+                                                                    state.session(),
+                                                                    lease != null);
                                                 });
                                     }
                                 });

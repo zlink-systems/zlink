@@ -59,7 +59,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             Logger.getLogger(ZLinkSessionActorsRuntime.class.getName());
     static final Duration RELAY_SUBMIT_TIMEOUT = Duration.ofSeconds(30);
     private final ZLinkSessionRelayHeaders relayHeaders = new ZLinkSessionRelayHeaders();
-    private Function<Supplier<CompletionStage<ZLinkSessionActor>>, CompletionStage<ZLinkSessionActor>>
+    private Function<
+                    Supplier<CompletionStage<ZLinkSessionActor>>,
+                    CompletionStage<ZLinkSessionActor>>
             authenticationBindGuard;
     private final ZLinkBackendStreamSocket stream;
 
@@ -149,8 +151,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     }
 
     public void guardAuthenticationBind(
-            Function<Supplier<CompletionStage<ZLinkSessionActor>>,
-                    CompletionStage<ZLinkSessionActor>> guard) {
+            Function<
+                            Supplier<CompletionStage<ZLinkSessionActor>>,
+                            CompletionStage<ZLinkSessionActor>>
+                    guard) {
         authenticationBindGuard = Objects.requireNonNull(guard, "guard");
     }
 

@@ -191,37 +191,36 @@ class stream_host_ingress_t
                 auto pending = queue->admit (connection, epoch);
                 auto queued =
                   std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
-                auto settle = [queue, runtime, session, stream, header, payload,
-                               listener = std::move (listener), completion = std::move (completion),
-                               cancelled = std::move (cancelled), queued = std::move (queued),
-                               closed, connection = std::move (connection),
-                               lease = std::move (lease), authentication] (
-                                const result_t<std::shared_ptr<void>> &admission) mutable {
-                    if (closed.stop_requested () || cancelled ())
-                        return;
-                    if (!admission || !admission.value ()) {
-                        queued->release_without_handler ();
-                        lease.reset ();
-                        if (admission)
-                            completion (queue_unavailable (), queue_required ());
-                        else
-                            completion (queue_unavailable ());
-                        return;
-                    }
-                    auto handled = [listener, completion] (const result_t<void> &result) {
-                        (void) listener;
-                        completion (result);
-                    };
-                    auto submitted =
-                      dispatch (runtime, *session, stream, header, payload, std::move (*queued),
-                                std::move (handled), std::move (cancelled), std::move (lease),
-                                admission.value (), [queue, connection = std::move (connection)] {
-                                    queue->used (connection);
-                                },
-                                authentication);
-                    if (!submitted)
-                        completion (submitted);
-                };
+                auto settle =
+                  [queue, runtime, session, stream, header, payload,
+                   listener = std::move (listener), completion = std::move (completion),
+                   cancelled = std::move (cancelled), queued = std::move (queued), closed,
+                   connection = std::move (connection), lease = std::move (lease),
+                   authentication] (const result_t<std::shared_ptr<void>> &admission) mutable {
+                      if (closed.stop_requested () || cancelled ())
+                          return;
+                      if (!admission || !admission.value ()) {
+                          queued->release_without_handler ();
+                          lease.reset ();
+                          if (admission)
+                              completion (queue_unavailable (), queue_required ());
+                          else
+                              completion (queue_unavailable ());
+                          return;
+                      }
+                      auto handled = [listener, completion] (const result_t<void> &result) {
+                          (void) listener;
+                          completion (result);
+                      };
+                      auto submitted = dispatch (
+                        runtime, *session, stream, header, payload, std::move (*queued),
+                        std::move (handled), std::move (cancelled), std::move (lease),
+                        admission.value (),
+                        [queue, connection = std::move (connection)] { queue->used (connection); },
+                        authentication);
+                      if (!submitted)
+                          completion (submitted);
+                  };
                 detail::observe_task_completion (pending, std::move (settle));
             });
             return result_t<void>::success ();

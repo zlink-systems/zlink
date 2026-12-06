@@ -1140,8 +1140,8 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         return;
     }
     auto &session = *created;
-    auto stream_instance = _runtime.open_session (
-      _stream.name, _shutdown_cancellation, _connect_token_verification);
+    auto stream_instance =
+      _runtime.open_session (_stream.name, _shutdown_cancellation, _connect_token_verification);
     _runtime.mark_connection_open (stream_instance);
     const auto session_rid = zlink::routing_id_t::from (stream_instance.session_id ());
     _runtime.set_session_identity (stream_instance, session_rid,
