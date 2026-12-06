@@ -35,6 +35,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 
 import java.nio.ByteBuffer;
 import java.util.OptionalLong;
+import java.util.concurrent.CancellationException;
 import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkUnhandledDispatchAction;
 import systems.zlink.framework.spring.EnableZLinkFramework;
@@ -132,6 +133,16 @@ public class ZLinkFrameworkBenchServer {
             router.setRoutingId(RoutingId.from(BenchContract.SERVER_ROUTING_ID));
             router.options().mandatory(true);
             router.bind(endpoint);
+            boolean permitsEnabled = System.getenv("ZLINK_BENCH_LADDER_L1") != null
+                    || System.getenv("ZLINK_BENCH_LADDER_L2") != null
+                    || System.getenv("ZLINK_BENCH_LADDER_L3") != null
+                    || System.getenv("ZLINK_BENCH_LADDER_L4") != null;
+            ZLinkApplicationJobQueue permits = permitsEnabled
+                    ? new ZLinkApplicationJobQueue(
+                            ZLinkApplicationJobQueueProfile.BALANCED,
+                            OptionalLong.empty(),
+                            ZLinkApplicationJobQueue.productionProcessorCandidates(null))
+                    : null;
             var stats = BenchStatsServer.start(
                     metricsUrl,
                     metrics,
@@ -139,7 +150,7 @@ public class ZLinkFrameworkBenchServer {
                             + "\"shape\":\"binding receive and protobuf reply\","
                             + "\"endpoint\":\"" + endpoint + "\"}");
             Thread owner = new Thread(
-                    () -> pumpLadderL0(router, metrics), "bench-framework-ladder-owner");
+                    () -> pumpLadderL0(router, metrics, permits), "bench-framework-ladder-owner");
             owner.setDaemon(true);
             try {
                 owner.start();
@@ -149,6 +160,9 @@ public class ZLinkFrameworkBenchServer {
                     Thread.currentThread().join();
                 }
             } finally {
+                if (permits != null) {
+                    permits.close();
+                }
                 context.shutdown();
                 owner.join();
                 stats.stop(0);
@@ -156,33 +170,21 @@ public class ZLinkFrameworkBenchServer {
         }
     }
 
-    private static void pumpLadderL0(RouterSocket router, BenchServerMetrics metrics) {
-        boolean permitsEnabled = System.getenv("ZLINK_BENCH_LADDER_L1") != null
-                || System.getenv("ZLINK_BENCH_LADDER_L2") != null
-                || System.getenv("ZLINK_BENCH_LADDER_L3") != null
-                || System.getenv("ZLINK_BENCH_LADDER_L4") != null;
-        ZLinkApplicationJobQueue permits = permitsEnabled
-                ? new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.empty(),
-                        ZLinkApplicationJobQueue.productionProcessorCandidates(null))
-                : null;
+    private static void pumpLadderL0(
+            RouterSocket router, BenchServerMetrics metrics, ZLinkApplicationJobQueue permits) {
         try (Received received = new Received()) {
             while (true) {
                 ZLinkApplicationJobQueue.Permit permit = null;
                 try {
-                    if (permitsEnabled) {
+                    if (permits != null) {
+                        // This thread owns only the ingress ROUTER. The sender drives completions.
                         permit = permits.acquireBlocking(
                                 ZLinkApplicationJobQueue.Origin.REMOTE);
                     }
                     if (!router.recv(received, RecvFlags.NONE)) {
                         continue;
                     }
-                    if (permit != null) {
-                        permit.handlerStarted();
-                        permit = null;
-                    }
-                    handleLadderL0(received, metrics);
+                    handleLadderL0(received, metrics, permit);
                 } catch (ZlinkRecvException failure) {
                     if (failure.getResult() == RecvResult.TERMINATED) {
                         return;
@@ -194,18 +196,16 @@ public class ZLinkFrameworkBenchServer {
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
+                } catch (CancellationException queueClosed) {
+                    return;
                 } catch (RuntimeException failure) {
                     metrics.recordError();
                     System.err.println("L0 owner failed: " + failure);
                 } finally {
                     if (permit != null) {
-                        permit.close();
+                        permit.abandonReservation();
                     }
                 }
-            }
-        } finally {
-            if (permits != null) {
-                permits.close();
             }
         }
     }
@@ -218,13 +218,14 @@ public class ZLinkFrameworkBenchServer {
                 || System.getenv("ZLINK_BENCH_LADDER_L4") != null;
     }
 
-    private static void handleLadderL0(Received received, BenchServerMetrics metrics) {
+    private static void handleLadderL0(
+            Received received, BenchServerMetrics metrics, ZLinkApplicationJobQueue.Permit permit) {
         if (System.getenv("ZLINK_BENCH_LADDER_L4") != null) {
-            handleLadderL4(received, metrics);
+            handleLadderL4(received, metrics, permit);
             return;
         }
         if (System.getenv("ZLINK_BENCH_LADDER_L3") != null) {
-            handleLadderL3(received, metrics);
+            handleLadderL3(received, metrics, permit);
             return;
         }
         var parts = received.parts();
@@ -252,7 +253,7 @@ public class ZLinkFrameworkBenchServer {
             metrics.recordError();
             return;
         }
-        metrics.record(body);
+        enterLadderHandler(metrics, body, permit);
         if (received.replyToken().isPresent()) {
             if (requestHeader != null) {
                 replyLadderL2(received, requestHeader, body);
@@ -263,6 +264,14 @@ public class ZLinkFrameworkBenchServer {
                 }
             }
         }
+    }
+
+    private static void enterLadderHandler(
+            BenchServerMetrics metrics, ByteBuffer body, ZLinkApplicationJobQueue.Permit permit) {
+        if (permit != null) {
+            permit.handlerStarted();
+        }
+        metrics.record(body);
     }
 
     private static void replyLadderL2(
@@ -288,7 +297,8 @@ public class ZLinkFrameworkBenchServer {
         }
     }
 
-    private static void handleLadderL4(Received received, BenchServerMetrics metrics) {
+    private static void handleLadderL4(
+            Received received, BenchServerMetrics metrics, ZLinkApplicationJobQueue.Permit permit) {
         var wireParts = received.parts();
         if (wireParts.size() != 2) {
             metrics.recordError();
@@ -339,7 +349,7 @@ public class ZLinkFrameworkBenchServer {
                 return;
             }
             var body = java.nio.ByteBuffer.wrap(payload.body());
-            metrics.record(body);
+            enterLadderHandler(metrics, body, permit);
             if (received.replyToken().isPresent()) {
                 var responseBody = ZLinkPayloadEncoding.encodeMessage(
                         TypedJsonHolder.SERIALIZER, payload, "application/json");
@@ -367,7 +377,8 @@ public class ZLinkFrameworkBenchServer {
                 new ZLinkJsonMessageSerializer();
     }
 
-    private static void handleLadderL3(Received received, BenchServerMetrics metrics) {
+    private static void handleLadderL3(
+            Received received, BenchServerMetrics metrics, ZLinkApplicationJobQueue.Permit permit) {
         var wireParts = received.parts();
         if (wireParts.size() != 2) {
             metrics.recordError();
@@ -415,7 +426,7 @@ public class ZLinkFrameworkBenchServer {
                 metrics.recordError();
                 return;
             }
-            metrics.record(body);
+            enterLadderHandler(metrics, body, permit);
             if (received.replyToken().isPresent()) {
                 var responseBody = ZLinkFrameworkMultipartView.owned(
                         RawWire.encodeBenchPayloadMessage(body));
