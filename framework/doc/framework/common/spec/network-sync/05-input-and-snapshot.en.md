@@ -27,7 +27,7 @@ When the server receives an input packet, it checks in the following order. If a
 4. If the receiver of the sending Actor is not registered, the server drops the input and does not respond.
 5. If `target_tick` is 0 or less, the result is `InvalidTick`.
 6. If the same Actor sent 120 inputs within the last 1 second, the result is `RateLimited`. An input that arrived exactly 1 second ago is not counted. This count also includes inputs judged `Late` or `TooFarAhead` in the checks below.
-7. If the target tick of the input has already started or equals the current time (the time remaining until the logical start time is 0 or less), the result is `Late`. Overload and late actions owns the details.
+7. If the target tick of the input has already started or equals the current time (the time remaining until the logical start time is 0 or less), the result is `Late`. [Overload and late actions](09-overload-and-late-actions.en.md) owns the details.
 8. If the target tick is ahead of the server's last executed tick by more than one second's worth (as many ticks as ticks per second), the result is `TooFarAhead`.
 9. If the same Actor already has an input for the same target tick, the result is `DuplicateTick`.
 10. If the `action_id` of a one-shot action is not greater than the last number this Actor had accepted in this epoch, or is not greater than the number of the preceding action in the same packet, the result is `DuplicateAction`. In this case the whole input is not accepted.

@@ -2,7 +2,7 @@
 title: "Lag compensation"
 ---
 
-[Network sync table of contents](README.en.md) · [Previous: 06. Prediction and rollback](06-prediction-and-rollback.en.md)
+[Network sync table of contents](README.en.md) · [Previous: 06. Prediction and rollback](06-prediction-and-rollback.en.md) · [Next: 08. Reconnect](08-reconnect.en.md)
 
 # Lag compensation
 

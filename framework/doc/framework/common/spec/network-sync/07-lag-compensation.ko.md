@@ -2,7 +2,7 @@
 title: "지연 보상"
 ---
 
-[네트워크 동기화 목차](README.ko.md) · [이전: 06. 예측과 롤백](06-prediction-and-rollback.ko.md)
+[네트워크 동기화 목차](README.ko.md) · [이전: 06. 예측과 롤백](06-prediction-and-rollback.ko.md) · [다음: 08. 재접속](08-reconnect.ko.md)
 
 # 지연 보상
 

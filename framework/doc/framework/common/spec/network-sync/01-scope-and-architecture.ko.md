@@ -18,8 +18,8 @@ title: "범위와 구성"
 - 입력과 스냅샷의 wire와 처리([입력과 스냅샷](05-input-and-snapshot.ko.md))
 - client의 예측과 되감기([예측과 롤백](06-prediction-and-rollback.ko.md))
 - 서버의 지연 보상([지연 보상](07-lag-compensation.ko.md))
-- 끊겼다 다시 붙을 때의 동작(재접속)
-- 서버가 틱을 따라가지 못할 때와 늦게 온 행동의 기본 동작(과부하와 늦은 행동)
+- 끊겼다 다시 붙을 때의 동작([재접속](08-reconnect.ko.md))
+- 서버가 틱을 따라가지 못할 때와 늦게 온 행동의 기본 동작([과부하와 늦은 행동](09-overload-and-late-actions.ko.md))
 
 ## 2. 정하지 않는 것
 

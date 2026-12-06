@@ -57,7 +57,7 @@ title: "Time synchronization"
 ## 7. Ready state
 
 - The client is not ready until it has at least one RTT sample and at least two stored snapshots. A snapshot whose tick number does not increase over the previous snapshot and a snapshot that is not of the current match and epoch are not counted. Before ready, it does not send inputs and does not interpolate.
-- When the epoch changes or the connection reattaches, the samples and jitter are cleared and the client returns to not ready. [Timeline anchor](03-timeline-anchor.en.md#3-anchor-acceptance-and-epoch-transition) and Reconnect own the detailed conditions.
+- When the epoch changes or the connection reattaches, the samples and jitter are cleared and the client returns to not ready. [Timeline anchor](03-timeline-anchor.en.md#3-anchor-acceptance-and-epoch-transition) and [Reconnect](08-reconnect.en.md) own the detailed conditions.
 
 ## 8. Undecided
 
