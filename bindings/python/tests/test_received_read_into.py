@@ -5,6 +5,7 @@ import ctypes
 
 import pytest
 import zlink
+from zlink._runtime.sockets.socket_base import _MessageSocket
 
 
 def _received(payload):
@@ -166,8 +167,11 @@ def test_read_into_reuses_buffer_without_allocating_blocks():
 def test_ctypes_parts_owner_read_into_contract():
     from unittest.mock import patch
     from zlink._runtime.handles.native_support import _ReceivedPartsOwner
+    from zlink._runtime.sockets.socket_base import _PythonMessageSocket
 
-    with patch("zlink._runtime.sockets.socket_base._native_extension", None):
+    with patch.object(
+        _MessageSocket, "recv_into", _PythonMessageSocket.recv_into
+    ):
         context, sender, receiver, received, part = _received(b"abcdefgh")
         try:
             assert isinstance(part._owner, _ReceivedPartsOwner)

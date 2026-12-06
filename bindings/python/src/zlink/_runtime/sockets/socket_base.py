@@ -665,7 +665,9 @@ class _SubscriberOptionSocket(_Socket):
         return create_sub_socket_options(self)
 
 
-class _MessageSocket(_Socket):
+class _PythonMessageSocket(_Socket):
+    """Fallback receive path, used only when the native extension is absent."""
+
     def recv_into(self, received, *, flags=0):
         """Receives into a caller-provided ``Received`` object.
 
@@ -680,11 +682,6 @@ class _MessageSocket(_Socket):
         """
         if received is None:
             raise TypeError("received must be a Received")
-        if _native_extension is not None:
-            return _native_extension.recv_into(
-                self._socket_handle.handle, int(flags), received,
-                _OwnedReceivedMessage, _NativeReceivedMessage, RoutingId,
-            )
         try:
             routing, owner = _recv_native_parts(self._handle, flags)
         except RecvError as ex:
@@ -693,6 +690,19 @@ class _MessageSocket(_Socket):
             raise
         received._replace(owner, routing)
         return True
+
+
+if _native_extension is not None:
+    _native_extension.bind_recv_types(
+        _OwnedReceivedMessage, _NativeReceivedMessage, RoutingId
+    )
+
+    class _MessageSocket(_native_extension.SocketRecvMixin, _PythonMessageSocket):
+        """``recv_into`` is the native ``SocketRecvMixin`` method."""
+
+else:
+    _MessageSocket = _PythonMessageSocket
+
 
 class _RoutedMessageSocket(_MessageSocket):
     pass

@@ -396,6 +396,17 @@ class _ReplyOp:
 _managed_send_op = getattr(_native_extension, "managed_send_op", _ManagedSendOp)
 
 
+if _native_extension is not None:
+    _SendSocket = _native_extension.SocketSendMixin
+else:
+
+    class _SendSocket:
+        """``send()`` for sockets that need no routing target."""
+
+        def send(self):
+            return _managed_send_op(self)
+
+
 class _CompletionSocket:
     """Lifecycle glue for one socket-local pull completion owner."""
 
@@ -421,18 +432,16 @@ class _CompletionSocket:
             owner.finish_shutdown()
 
 
-class PairSocket(_CompletionSocket, _EndpointSocket, _MessageSocket):
+class PairSocket(_SendSocket, _CompletionSocket, _EndpointSocket, _MessageSocket):
     _socket_type_value = SocketType.PAIR
 
     def __init__(self, context):
         super().__init__(context)
         self._init_completion_socket()
 
-    def send(self):
-        return _managed_send_op(self)
-
 
 class DealerSocket(
+    _SendSocket,
     _CompletionSocket,
     _EndpointSocket,
     _DealerOptionSocket,
@@ -444,9 +453,6 @@ class DealerSocket(
     def __init__(self, context):
         super().__init__(context)
         self._init_completion_socket()
-
-    def send(self):
-        return _managed_send_op(self)
 
     def request(self):
         return _RequestOp(
