@@ -2361,6 +2361,35 @@ test('canonical ActorJoin admission expires while only prepared', (t) => {
   assert.equal(admissions.get('prepared-only'), undefined);
 });
 
+test('canonical ActorJoin fails Unavailable if target preparation expires before PREPARE', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetRequestTimeoutMs = 25;
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeControlSubmit(kind) {
+      if (kind !== 'prepare') return;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      t.mock.timers.tick(targetRequestTimeoutMs - 1);
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      t.mock.timers.tick(1);
+      assert.equal(harness.canonicalAdmissionState(), undefined);
+    }
+  });
+  try {
+    await assert.rejects(harness.relocate(), (error: unknown) => {
+      assert.ok(error instanceof ZLinkFrameworkException);
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      return true;
+    });
+    assert.deepEqual(harness.controlKinds.slice(0, 1), ['prepare']);
+    assert.equal(harness.location.commits, 0);
+    assert.ok(!harness.events.includes('restore:hidden'));
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test('canonical ActorJoin factory failure releases the claimed admission', async () => {
   const harness = createActorJoinHostHarness({ canonicalRecovery: true });
   harness.targetActorManager.prepareRelocationActor = async () => {
@@ -3076,6 +3105,7 @@ interface ActorJoinHarnessOptions {
   readonly sourceLeaveResult?: number;
   readonly dropCutover?: boolean;
   readonly canonicalRecovery?: boolean;
+  readonly targetRequestTimeoutMs?: number;
   readonly activationAdmission?: ZLinkActivationAdmission;
   readonly metrics?: ZLinkRuntimeMetrics;
 }
@@ -3480,7 +3510,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       events.push('restore:aborted');
     }
   };
-  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry(options.targetRequestTimeoutMs);
   let restoredCanonicalRecovery: CanonicalActorJoinRecovery | undefined;
   if (options.canonicalRecovery !== true) {
     admissions.begin({
@@ -3559,8 +3589,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           return SubmitResult.Ok;
         }
       }
+      if (control !== undefined) options.beforeControlSubmit?.(control.kind);
       if (options.transport !== undefined) {
-        if (control !== undefined) options.beforeControlSubmit?.(control.kind);
         return options.transport.source.raw
           .sendService(_targetRid, [bytes])
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
@@ -3624,6 +3654,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           prepareFingerprints.push(Buffer.from(bytes).toString('base64'));
         }
       }
+      if (options.transport === undefined && control !== undefined)
+        options.beforeControlSubmit?.(control.kind);
       if (options.transport !== undefined)
         return options.transport.source.raw.requestService(
           _targetRid,
