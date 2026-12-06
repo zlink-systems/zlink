@@ -2831,6 +2831,103 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     internal ulong LifecycleGeneration => _lifecycleGeneration;
 
+    // The peer and channel inputs are valid only within the callback's node turn.
+    internal T ReadTopology<TState, T>(
+        Func<TState, MeshNodeState, RoutingId, TopologyPeers, T> read,
+        TState state
+    ) =>
+        AwaitStateLane(
+            _lane.RunAsync(
+                static args =>
+                    args.Read(args.State, args.Node._state, args.Node._routingId, new(args.Node)),
+                (Read: read, Node: this, State: state)
+            )
+        );
+
+    internal readonly struct TopologyPeers(ZLinkManagedMeshNode node, RoutingId? filter = null)
+    {
+        internal TopologyPeers WithRid(RoutingId rid) => new(node, rid);
+
+        public Enumerator GetEnumerator() => new(node, filter);
+
+        internal struct Enumerator(ZLinkManagedMeshNode node, RoutingId? filter)
+        {
+            private Dictionary<
+                ulong,
+                ZLinkMeshConnectionIntent
+            >.ValueCollection.Enumerator _intents = node._peersByIntent.Values.GetEnumerator();
+            private Dictionary<RoutingId, Peer>.ValueCollection.Enumerator _inbound =
+                node._peersByRid.Values.GetEnumerator();
+            private bool _checkedInboundRid;
+
+            public TopologyPeer Current { get; private set; }
+
+            public bool MoveNext()
+            {
+                while (_intents.MoveNext())
+                {
+                    var intent = _intents.Current;
+                    var rid = IntentRoutingId(intent);
+                    if (filter is not null && rid != filter)
+                        continue;
+                    var peer = node._peersByRid.GetValueOrDefault(rid);
+                    var bound = intent.IsBoundTo(peer);
+                    var state = bound ? peer!.State : MeshPeerState.Connecting;
+                    var generation = bound ? peer!.LifecycleGeneration : 0;
+                    Current = Input(rid, state, generation, peer);
+                    return true;
+                }
+
+                if (filter is { } inboundRid)
+                {
+                    if (_checkedInboundRid)
+                        return false;
+                    _checkedInboundRid = true;
+                    if (
+                        !node._peersByRid.TryGetValue(inboundRid, out var peer)
+                        || !node.IsVisibleInboundPeer(peer)
+                    )
+                        return false;
+                    Current = Input(peer.RoutingId, peer.State, peer.LifecycleGeneration, peer);
+                    return true;
+                }
+
+                while (_inbound.MoveNext())
+                {
+                    var peer = _inbound.Current;
+                    if (!node.IsVisibleInboundPeer(peer))
+                        continue;
+                    Current = Input(peer.RoutingId, peer.State, peer.LifecycleGeneration, peer);
+                    return true;
+                }
+                return false;
+            }
+
+            private static TopologyPeer Input(
+                RoutingId rid,
+                MeshPeerState state,
+                ulong generation,
+                Peer? peer
+            ) =>
+                new(
+                    rid,
+                    state,
+                    state == MeshPeerState.Closed || rid.IsEmpty
+                        ? null
+                        : ChannelsForGeneration(peer, generation)
+                );
+        }
+    }
+
+    internal readonly record struct TopologyPeer(
+        RoutingId Rid,
+        MeshPeerState State,
+        IReadOnlyDictionary<string, uint>? Channels
+    );
+
+    private static RoutingId IntentRoutingId(ZLinkMeshConnectionIntent intent) =>
+        intent.ResolvedRid.IsEmpty ? intent.ExpectedRid ?? default : intent.ResolvedRid;
+
     internal (
         MeshNodeState State,
         RoutingId RoutingId,
@@ -2863,15 +2960,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return Array.Empty<MeshNodePeer>();
         var peers = new List<MeshNodePeer>(_peersByIntent.Count + _peersByRid.Count);
         foreach (var intent in _peersByIntent.Values)
-            peers.Add(
-                intent.Snapshot(
-                    _peersByRid.GetValueOrDefault(
-                        intent.ResolvedRid.IsEmpty
-                            ? intent.ExpectedRid ?? default
-                            : intent.ResolvedRid
-                    )
-                )
-            );
+            peers.Add(intent.Snapshot(_peersByRid.GetValueOrDefault(IntentRoutingId(intent))));
         foreach (var peer in VisibleInboundPeersUnderLock())
             peers.Add(peer.Snapshot());
         return peers.ToArray();
@@ -2880,26 +2969,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private IEnumerable<Peer> VisibleInboundPeersUnderLock()
     {
         foreach (var peer in _peersByRid.Values)
-        {
-            var bound = false;
-            foreach (var intent in _peersByIntent.Values)
-            {
-                if (
-                    intent.IsBoundTo(peer)
-                    || peer.RouteGeneration == 0
-                        && (
-                            intent.ResolvedRid == peer.RoutingId
-                            || intent.ExpectedRid == peer.RoutingId
-                        )
-                )
-                {
-                    bound = true;
-                    break;
-                }
-            }
-            if (!bound)
+            if (IsVisibleInboundPeer(peer))
                 yield return peer;
-        }
+    }
+
+    private bool IsVisibleInboundPeer(Peer peer)
+    {
+        foreach (var intent in _peersByIntent.Values)
+            if (
+                intent.IsBoundTo(peer)
+                || peer.RouteGeneration == 0
+                    && (
+                        intent.ResolvedRid == peer.RoutingId || intent.ExpectedRid == peer.RoutingId
+                    )
+            )
+                return false;
+        return true;
     }
 
     public MeshPeerChannel[] PeerChannels(RoutingId peerRid, ulong lifecycleGeneration) =>
@@ -2907,15 +2992,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private MeshPeerChannel[] PeerChannelsOnLane(RoutingId peerRid, ulong lifecycleGeneration)
     {
-        if (
-            !_peersByRid.TryGetValue(peerRid, out var peer)
-            || peer.LifecycleGeneration != lifecycleGeneration
-        )
-            return Array.Empty<MeshPeerChannel>();
-        return peer
-            .Channels.Select(static channel => new MeshPeerChannel(channel.Key, channel.Value))
-            .ToArray();
+        return ChannelsForGeneration(_peersByRid.GetValueOrDefault(peerRid), lifecycleGeneration)
+                ?.Select(static channel => new MeshPeerChannel(channel.Key, channel.Value))
+                .ToArray()
+            ?? [];
     }
+
+    private static IReadOnlyDictionary<string, uint>? ChannelsForGeneration(
+        Peer? peer,
+        ulong generation
+    ) => peer is not null && peer.LifecycleGeneration == generation ? peer.Channels : null;
 
     public IMeshNodeMonitor OpenMonitor(MeshMonitorEventMask events = MeshMonitorEventMask.All)
     {
