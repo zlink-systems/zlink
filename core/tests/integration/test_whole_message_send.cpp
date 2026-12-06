@@ -849,6 +849,43 @@ void test_whole_send_anonymous_failures_do_not_accumulate_slots ()
     test_context_socket_close_zero_linger (receiver);
 }
 
+void test_whole_request_dontwait_without_handles_keeps_wait_token ()
+{
+    void *dealer = make_socket (ZLINK_SOCKET_DEALER, "sender");
+    void *router = make_socket (ZLINK_SOCKET_ROUTER, "receiver");
+    set_hwm (dealer, ZLINK_OPT_SNDHWM, 1024);
+    set_hwm (router, ZLINK_OPT_RCVHWM, 1024);
+    connect_sockets (dealer, router, "inproc://whole-request-no-handles");
+    const std::string record[] = {std::string (256, 'r')};
+    size_t accepted = 0;
+    for (; accepted < 256; ++accepted) {
+        zlink_msg_t part;
+        init_part (&part, record[0]);
+        const zlink_submit_result_t result =
+          ::zlink_request (dealer, NULL, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT,
+                           120000, NULL, NULL);
+        const int error = errno;
+        assert_consumed (&part, 1);
+        if (result == ZLINK_SUBMIT_BACKPRESSURED) {
+            TEST_ASSERT_EQUAL_INT (EAGAIN, error);
+            break;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    }
+    TEST_ASSERT_TRUE (accepted > 0 && accepted < 256);
+    for (size_t i = 0; i < accepted; ++i)
+        receive_record (router, true, record, 1);
+    // Request admission registers its token even without caller handles.
+    zlink_completion_t writable = receive_completion (dealer);
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, writable.kind);
+    TEST_ASSERT_NOT_EQUAL (0, writable.completion_id);
+    TEST_ASSERT_NULL (writable.user_context);
+    zlink_completion_close (&writable);
+    assert_completion_no_data (dealer);
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
+
 void test_whole_reply_backpressure_preserves_token_for_record_retry ()
 {
     void *router = make_socket (ZLINK_SOCKET_ROUTER, "router");
@@ -988,6 +1025,7 @@ int main ()
     RUN_TEST (test_whole_send_concurrent_callers_keep_record_boundaries);
     RUN_TEST (test_whole_send_anonymous_dontwait_registers_no_wait_token);
     RUN_TEST (test_whole_send_anonymous_failures_do_not_accumulate_slots);
+    RUN_TEST (test_whole_request_dontwait_without_handles_keeps_wait_token);
     RUN_TEST (test_whole_reply_backpressure_preserves_token_for_record_retry);
     RUN_TEST (test_whole_publish_backpressure_retries_entire_record);
     return UNITY_END ();
