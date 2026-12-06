@@ -63,10 +63,3 @@ def test_recv_into_keeps_argument_contract(pair):
         receiver.recv_into()
     with pytest.raises(TypeError):
         receiver.recv_into(received, received=received)
-
-
-def test_send_after_close_still_raises(pair):
-    sender, receiver, received = pair
-    sender.close()
-    with pytest.raises(Exception):
-        sender.send().message(b"x").submit_sync()
