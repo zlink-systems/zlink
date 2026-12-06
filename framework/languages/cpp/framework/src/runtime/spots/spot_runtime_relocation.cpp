@@ -1808,7 +1808,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     : actor_join_completion_t (actor_join_failed_t{
                         completion.operation_high, completion.operation_low, joined.error_kind ()});
                 runtime.deliver_actor_join_completion_async (
-                  actor, std::move (outcome), completion.target_spot_id,
+                  actor, std::move (outcome),
                   [node, completion_record, joined = std::move (joined), fail_commit,
                    actor_join_dispatch_open] (result_t<void> delivered) mutable noexcept {
                       if (!joined) {

@@ -2739,13 +2739,12 @@ spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
 task_t<result_t<void>>
 spot_node_runtime_t::deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                                     const actor_join_completion_t &completion,
-                                                    std::optional<spot_id_t> source_spot_id,
                                                     const char *stop_deadline_message)
 {
     try {
         auto settled = std::make_shared<task_completion_source_t<result_t<void>>> ();
         deliver_actor_join_completion_async (
-          actor_ref, completion, std::move (source_spot_id),
+          actor_ref, completion,
           [settled] (result_t<void> value) {
               settled->complete (result_t<result_t<void>>::success (std::move (value)));
           },
@@ -2760,15 +2759,12 @@ spot_node_runtime_t::deliver_actor_join_completion (const actor_ref_t &actor_ref
 void spot_node_runtime_t::deliver_actor_join_completion_async (
   actor_ref_t actor_ref,
   actor_join_completion_t completion,
-  std::optional<spot_id_t> source_spot_id,
   std::function<void (result_t<void>)> completed,
   std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery,
   const char *stop_deadline_message)
 {
     /* A commit-preceding failure can arrive after source membership removal.
-     * The Actor instance and generation are the completion fence; the source
-     * Spot is only a routing hint. */
-    (void) source_spot_id;
+     * The Actor instance and generation are the completion fence. */
     std::optional<result_t<void>> immediate;
     std::shared_ptr<join_completion_delivery_fence_scope_t> fallback_delivery_scope;
     if (!settle_delivery) {
@@ -4883,7 +4879,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                             };
                       }
                       spot_node_runtime_t (node).deliver_actor_join_completion_async (
-                        committed, std::move (completion), target_spot_id,
+                        committed, std::move (completion),
                         [node, actor_ref, committed, key, target_spot_id, executor,
                          services = std::move (services), transfer_id,
                          settle_turn] (result_t<void> delivered) mutable noexcept {

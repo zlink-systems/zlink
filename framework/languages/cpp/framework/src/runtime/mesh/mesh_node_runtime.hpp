@@ -585,7 +585,6 @@ class mesh_node_runtime_t
     finalize_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state,
                                             actor_ref_t target_actor);
     task_t<result_t<void>> deliver_actor_join (actor_ref_t actor,
-                                               std::optional<spot_id_t> source_spot,
                                                std::uint64_t operation_high,
                                                std::uint64_t operation_low,
                                                const result_t<actor_join_reply_t> &joined);

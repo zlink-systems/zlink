@@ -88,9 +88,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::fail_remote_actor_join (
     const auto failed = detail::propagate_failure<actor_join_reply_t> (r, std::move (m));
     if (s.route_resolver)
         runtime::invalidate_stale_spot_route (*s.route_resolver, s.target.spot_id, failed.error ());
-    const auto delivered =
-      co_await deliver_actor_join (s.actor, s.source_spot, s.completion_operation_id_high,
-                                   s.completion_operation_id_low, failed);
+    const auto delivered = co_await deliver_actor_join (s.actor, s.completion_operation_id_high,
+                                                        s.completion_operation_id_low, failed);
     co_return delivered ? failed
                         : detail::propagate_failure<actor_join_reply_t> (
                             delivered, "remote Actor Join failure completion callback failed");
@@ -206,9 +205,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (!reply.value ().accepted) {
         const auto rejected = result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, s->actor, zlink::message_t::from (reply.value ().payload)});
-        const auto delivered =
-          co_await deliver_actor_join (s->actor, s->source_spot, s->completion_operation_id_high,
-                                       s->completion_operation_id_low, rejected);
+        const auto delivered = co_await deliver_actor_join (
+          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join rejected completion callback failed");
@@ -491,9 +489,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (tail.join_result == runtime::protocol::actor_join_result_t::rejected) {
         const auto rejected = result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, s->actor, application_reply});
-        const auto delivered =
-          co_await deliver_actor_join (s->actor, s->source_spot, s->completion_operation_id_high,
-                                       s->completion_operation_id_low, rejected);
+        const auto delivered = co_await deliver_actor_join (
+          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join completion callback failed");
@@ -928,8 +925,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                        source->completion_operation_id_low,
                                                        unsettled_error};
                   co_await spot.discard_source_actor_leaves (source->actor);
-                  auto delivery = spot.deliver_actor_join_completion (
-                    source->actor, completion, source->source_spot, unsettled_message);
+                  auto delivery = spot.deliver_actor_join_completion (source->actor, completion,
+                                                                      unsettled_message);
                   detail::observe_task_terminal (
                     delivery, [failures] (const result_t<result_t<void>> &result) {
                         // Delivery failure can fail app.run(). The Spot drain warning only logs diagnostics.

@@ -2406,7 +2406,6 @@ class spot_node_runtime_t
     task_t<result_t<void>>
     deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                    const actor_join_completion_t &completion,
-                                   std::optional<spot_id_t> source_spot_id = std::nullopt,
                                    const char *stop_deadline_message = nullptr);
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     actor_application_queue (std::string_view actor_id) const;
@@ -2796,7 +2795,6 @@ class spot_node_runtime_t
     void deliver_actor_join_completion_async (
       actor_ref_t actor_ref,
       actor_join_completion_t completion,
-      std::optional<spot_id_t> source_spot_id,
       std::function<void (result_t<void>)> completed,
       std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery =
         {},
