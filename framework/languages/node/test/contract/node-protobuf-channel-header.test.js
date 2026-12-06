@@ -1,14 +1,14 @@
 'use strict';
 
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const { decodeChannelHeader } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { decodeChannelHeader: decodeGeneratedHeader, encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 
 const golden = JSON.parse(readFileSync(
-  path.resolve(__dirname, '../../../../runtime/protocol/golden/channel-header-v1.json'),
+  goldenPath('channel-header-v1.json'),
   'utf8'
 ));
 

@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import {
   ZLinkInMemoryProviderLocationStore,
   storeKey
@@ -2435,7 +2436,7 @@ test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () =>
   const golden = require(
     path.resolve(
       process.cwd(),
-      '../../../framework/runtime/protocol/golden/aggregate-storage-v1.json'
+      goldenPath('aggregate-storage-v1.json')
     )
   ).standaloneActorOpaqueStoreVersion;
   const digest = standaloneActorInventoryDigest(

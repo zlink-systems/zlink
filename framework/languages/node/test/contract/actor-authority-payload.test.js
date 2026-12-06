@@ -1,3 +1,4 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
@@ -21,7 +22,7 @@ const {
 test('authority-payload-v1 golden fixture decodes and re-encodes byte-exactly', () => {
   const fixture = JSON.parse(readFileSync(path.resolve(
     __dirname,
-    '../../../../runtime/protocol/golden/durable-authority-v1.json'
+    goldenPath('durable-authority-v1.json')
   ), 'utf8'));
   assert(fixture.consumers.includes('node'));
   const encoded = Buffer.from(fixture.encodedHex, 'hex');

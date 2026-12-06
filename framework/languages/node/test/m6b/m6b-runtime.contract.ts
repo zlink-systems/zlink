@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
 import {
@@ -28,7 +29,7 @@ import { DefaultZLinkActorContext } from '../../packages/framework/src/runtime/a
 import {
   ServiceWireCommand,
   ServiceWireFlag
-} from '../../../../runtime/protocol/generated/node/service_wire_constants';
+} from '../../../../runtime/wire/generated/node/service_wire_constants';
 import {
   OperationCancelledError,
   OperationRegistry,
@@ -5259,7 +5260,7 @@ test('bound session transition wire format fences the binding generation', async
 
 test('boundSessionReplaced command 51 matches its golden and malformed fixtures', async () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/bound-session-replaced-v1.json', 'utf8')
+    readFileSync(goldenPath('bound-session-replaced-v1.json'), 'utf8')
   ) as {
     readonly canonical: {
       readonly bytes: readonly number[];

@@ -239,6 +239,7 @@ jobs:
           python3 scripts/local-package/sync-version.py --write --local-packages
           mkdir -p "${PACKAGES_DIR}/npm"
           cd framework/languages/node
+          bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           for package_dir in \

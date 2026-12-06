@@ -8,13 +8,12 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(scriptDirectory, '..');
-const repository = resolve(workspace, '../../..');
 const protobufCliPackagePath = require.resolve('protobufjs-cli/package.json');
 const protobufCliPackage = JSON.parse(readFileSync(protobufCliPackagePath, 'utf8'));
 const protobufCliDirectory = dirname(protobufCliPackagePath);
 const pbjs = resolve(protobufCliDirectory, protobufCliPackage.bin.pbjs);
 const pbts = resolve(protobufCliDirectory, protobufCliPackage.bin.pbts);
-const schema = join(repository, 'framework/runtime/protocol/channel-header-v1.proto');
+const schema = require('./wire-paths').schemaPath('channel-header-v1.proto');
 const generatedDirectory = join(
   workspace,
   'packages/framework/src/runtime/channels/generated'

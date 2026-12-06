@@ -1,7 +1,8 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { RequestResult } = require('@zlink-systems/zlink');
 const { test } = require('node:test');
-const golden = require('../../../../runtime/protocol/golden/aggregate-storage-v1.json');
+const golden = require(goldenPath('aggregate-storage-v1.json'));
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');

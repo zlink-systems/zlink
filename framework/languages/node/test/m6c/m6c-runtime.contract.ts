@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -64,7 +65,7 @@ import {
 
 test('stateful service wire separates opaque routing IDs from canonical UTF-8 text', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/session-relocation-barrier-v1.json', 'utf8')
+    readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
   ) as { readonly canonical: readonly { readonly command: number; readonly hex: string }[] };
   const sealBytes = Buffer.from(
     fixture.canonical.find((entry) => entry.command === 42)!.hex,
@@ -458,7 +459,7 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
 
 test('canonical command 33 and 46 match the shared reply-relay byte fixture', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/reply-relay-v1.json', 'utf8')
+    readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')
   ) as { readonly canonical: readonly { readonly name: string; readonly hex: string }[] };
   const command33 = Buffer.from(
     fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
@@ -552,7 +553,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
 
 test('batch-3 reply-relay hand/generated codecs are byte-equal and reject the same malformed bytes', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/reply-relay-v1.json', 'utf8')
+    readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')
   ) as { readonly canonical: readonly { readonly name: string; readonly hex: string }[] };
   const command33 = Buffer.from(
     fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,

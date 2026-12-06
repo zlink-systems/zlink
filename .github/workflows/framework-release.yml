@@ -178,6 +178,7 @@ jobs:
       - name: Build and pack
         working-directory: framework/languages/node
         run: |
+          bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           mkdir -p ../../../dist/framework-node
