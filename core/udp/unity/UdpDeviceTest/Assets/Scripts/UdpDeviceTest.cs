@@ -45,6 +45,10 @@ public class UdpDeviceTest : MonoBehaviour
                 case "reliable_payload_bytes": reliablePayloadBytes = int.Parse(kv[1]); break;
             }
         }
+        if (unreliableHz <= 0 || reliableInterval <= 0 || maxUnreliableBurst <= 0
+            || unreliablePayloadBytes < 4 || unreliablePayloadBytes > 48
+            || reliablePayloadBytes < 4 || reliablePayloadBytes > 48)
+            throw new InvalidOperationException("udp_scenario.txt has an out-of-range value");
         Application.targetFrameRate = 60;
         Screen.sleepTimeout = SleepTimeout.NeverSleep; // keep the screen on, else Android pauses the app at the system screen timeout
         try

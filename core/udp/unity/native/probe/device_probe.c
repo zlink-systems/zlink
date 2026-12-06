@@ -27,6 +27,7 @@ static long rss_kb(void){
 }
 static volatile int g_term;
 static void on_term(int s){ (void)s; g_term=1; }
+#define PROBE_PAYLOAD_MAX 48
 typedef struct { double reliable_interval; int hz, max_burst, unreliable_channel, reliable_channel, unreliable_bytes, reliable_bytes; } scenario;
 static int read_scenario(const char *path, scenario *s){
     FILE *f=fopen(path,"r"); char line[128], key[64]; double value;
@@ -40,7 +41,7 @@ static int read_scenario(const char *path, scenario *s){
         else if(!strcmp(key,"unreliable_payload_bytes")) s->unreliable_bytes=(int)value;
         else if(!strcmp(key,"reliable_payload_bytes")) s->reliable_bytes=(int)value;
     }
-    fclose(f); return s->hz>0 && s->reliable_interval>0 && s->max_burst>0 && s->unreliable_bytes>=4 && s->reliable_bytes>=4;
+    fclose(f); return s->hz>0 && s->reliable_interval>0 && s->max_burst>0 && s->unreliable_bytes>=4 && s->unreliable_bytes<=PROBE_PAYLOAD_MAX && s->reliable_bytes>=4 && s->reliable_bytes<=PROBE_PAYLOAD_MAX;
 }
 int main(int argc,char**argv){
     if(argc<8) return 64;
@@ -88,7 +89,7 @@ int main(int argc,char**argv){
             }
             if(dropped){ zlink_udp_client_destroy(c); c=NULL; connected=0; want=1; next_conn=now+1.0; }
             else if(connected && !drain_deadline){
-                uint8_t b[48]; memset(b,0x5a,sizeof b);
+                uint8_t b[PROBE_PAYLOAD_MAX]; memset(b,0x5a,sizeof b);
                 int guard=0; while(now>=next_u && guard++<cfg.max_burst){ next_u+=1.0/cfg.hz; memcpy(b,&su,4); su++; if(!zlink_udp_client_send(c,cfg.unreliable_channel,b,cfg.unreliable_bytes)) tx1++; }
                 if(now>=next_u+1) next_u=now;
                 if(now>=next_r){ next_r+=cfg.reliable_interval; if(next_r<now) next_r=now+cfg.reliable_interval; memcpy(b,&sr,4); sr++; if(!zlink_udp_client_send(c,cfg.reliable_channel,b,cfg.reliable_bytes)) tx0++; }
