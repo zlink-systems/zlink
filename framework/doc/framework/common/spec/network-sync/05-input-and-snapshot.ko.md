@@ -44,6 +44,8 @@ wire에는 아래 네 가지 결과(`disposition`)만 내보낸다.
 
 크기 검사 실패(`InvalidSize`)도 wire에서는 `Rejected`에 대응하지만, 서버 플러그인에서는 1번에서 걸러져 나타나지 않는다.
 
+서버 안에서 입력을 받아들인 결과는 열한 가지(`InputDisposition`)이다: `Accepted`, `WrongMatch`, `WrongEpoch`, `UnknownActor`, `InvalidSize`, `RateLimited`, `InvalidTick`, `TooFarAhead`, `Late`, `DuplicateTick`, `DuplicateAction`. 위 목록에 없는 `UnknownActor`는 틱 코어가 매치에 없는 Actor의 입력을 받았을 때의 결과이고 wire에서는 `Rejected`에 대응한다. 서버 플러그인은 수신자가 없는 Actor의 입력을 4번에서 버리므로 이 결과는 나타나지 않는다.
+
 ## 3. 틱에 쓰는 입력 정하기
 
 서버는 틱을 실행할 때 플레이어마다 입력을 하나 정한다.

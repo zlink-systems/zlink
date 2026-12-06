@@ -44,6 +44,8 @@ The wire carries only the following four results (`disposition`).
 
 A size check failure (`InvalidSize`) also corresponds to `Rejected` on the wire, but in the server plugin it is filtered out at step 1 and does not appear.
 
+Inside the server, the result of accepting an input is one of eleven values (`InputDisposition`): `Accepted`, `WrongMatch`, `WrongEpoch`, `UnknownActor`, `InvalidSize`, `RateLimited`, `InvalidTick`, `TooFarAhead`, `Late`, `DuplicateTick`, and `DuplicateAction`. `UnknownActor`, which is not in the list above, is the result when the tick core receives an input from an Actor that is not in the match, and it corresponds to `Rejected` on the wire. The server plugin drops the input of an Actor without a receiver at step 4, so this result does not appear.
+
 ## 3. Deciding the input used for a tick
 
 When the server executes a tick, it decides one input for each player.

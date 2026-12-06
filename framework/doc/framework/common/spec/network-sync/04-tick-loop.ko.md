@@ -29,6 +29,7 @@ timer가 플러그인을 깨울 때마다 서버는 아래 순서로 처리한�
 - 초당 스냅샷 수: 20. 0보다 커야 한다.
 - 한 번에 실행할 최대 틱 수: 4(고정).
 - 실행 예산: 설정하지 않으면 틱 하나 길이의 절반이다. 설정하면 그 값이다.
+- 실행 예산 값은 0보다 커야 한다. 0 이하이면 builder가 `ArgumentOutOfRangeException`을 던진다.
 - 허용 밀림: 500밀리초(고정). 초당 틱 수가 1이면 허용 밀림은 0틱이다.
 
 builder 옵션은 하나당 한 번만 설정할 수 있다. 값 검증에 실패한 설정도 그 옵션의 한 번을 쓴 것으로 센다.
@@ -47,6 +48,7 @@ builder 옵션은 하나당 한 번만 설정할 수 있다. 값 검증에 실�
 
 - 매치 Spot은 SpotWide 실행 방식으로 등록하고 재배치를 꺼야 한다. 서버 플러그인은 이를 검사하지 않는다.
 - 입력과 ping 패킷은 Actor 단위 handler로 등록한다. 입력 handler는 입력을 검증해 버퍼에 넣고 피드백을 기록하며, ping handler는 pong을 보낸다. 두 handler 모두 게임 상태를 바꾸지 않는다. 상태는 틱 callback만 바꾼다.
+- 패킷 이름은 입력이 `NetworkSyncInputV1`, ping이 `NetworkSyncPingV1`, pong이 `NetworkSyncPongV1`이다. 서버는 입력과 ping을 받고 pong을 보낸다. 스냅샷 패킷의 이름은 `NetworkSyncSnapshotV1`이다.
 
 ## 6. 미정
 
