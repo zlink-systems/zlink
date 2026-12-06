@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.SPOT;
 import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.issue;
@@ -17,14 +18,14 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.spots.ZLinkEntrySpot;
-import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.spots.ZLinkEntrySpot;
+import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
@@ -62,6 +63,11 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"tls", "wss"})
     void tokenIsAcceptedOnceAndBindingsAreEnforced(String scheme) throws Throwable {
+        String nativeDirectory = System.getenv("ZLINK_UDP_NATIVE_DIR");
+        // The node loads the Core UDP issuer at start; without it the runtime cannot start.
+        assumeTrue(
+                nativeDirectory != null && !nativeDirectory.isBlank(),
+                "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
         Zlink.version();
         byte[] current = key((byte) 1);
         var options = new DefaultZLinkFrameworkOptions();
