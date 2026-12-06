@@ -16,7 +16,7 @@ If the fetch method later changes to package publishing, the Runtime reference s
 |---|---|---|
 | `tag` | The version tag of `zlink-wire` (`vMAJOR.MINOR.PATCH`) | The version a person reads |
 | `commit` | The commit SHA the tag points to | A tag can be moved to another commit, so the commit is checked |
-| `sha256` | The sha256 of the bundle (the sha256 of the text made by sorting the tracked files by path and joining one `sha256sum` line per file) | Confirms the bundle built from that commit was not altered. It does not depend on the archive format |
+| `sha256` | The sha256 of the bundle (the sha256 of the output of `git ls-tree -r --full-tree HEAD`) | Confirms the bundle built from that commit was not altered. It is based on git objects, so it does not change with line endings, checkout settings, or platform |
 
 The script verifies all three values. If any one differs, it does not unpack the bundle and exits with a non-zero code (2: commit mismatch, 3: sha256 mismatch, 4: download failure, 1: lock file error). A folder unpacked after verification contains a `.verified-commit` file.
 
