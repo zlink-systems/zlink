@@ -119,11 +119,88 @@ jobs:
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
 
+  build-node-udp-issuer-windows:
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    name: Build the Core UDP issuer and connect token addon (Windows x64) for the Node framework package
+    runs-on: windows-2022
+    needs: resolve
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
+      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so the package carries one
+      # self-contained DLL next to the addon.
+      - name: Build and check the UDP issuer and the addon
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
+          cmake -S core/udp -B $build `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
+            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build $build --config Release --target zlink_udp_issuer
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+
+          # The addon uses the stable Node-API, so it needs the Node headers and node.lib
+          # of the running Node, taken from nodejs.org for exactly this version.
+          $nodeVersion = (node -p "process.version").Trim()
+          $nodeDev = Join-Path $env:RUNNER_TEMP "node-dev"
+          New-Item -ItemType Directory -Force -Path $nodeDev | Out-Null
+          Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/node-$nodeVersion-headers.tar.gz" -OutFile (Join-Path $nodeDev "headers.tar.gz")
+          Invoke-WebRequest "https://nodejs.org/dist/$nodeVersion/win-x64/node.lib" -OutFile (Join-Path $nodeDev "node.lib")
+          tar -xzf (Join-Path $nodeDev "headers.tar.gz") -C $nodeDev
+          if ($LASTEXITCODE -ne 0) { throw "node headers extract failed" }
+
+          $addonBuild = Join-Path $env:RUNNER_TEMP "node-addon-build"
+          $stage = Join-Path $env:RUNNER_TEMP "node-win-x64-udp-issuer"
+          cmake -S framework/languages/node/packages/framework/native/connect-token -B $addonBuild `
+            "-DNODE_INCLUDE_DIR=$nodeDev\node-$nodeVersion\include\node" `
+            "-DNODE_IMPORT_LIBRARY=$nodeDev\node.lib" `
+            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=$PWD\core\udp\issuer\include" `
+            "-DZLINK_UDP_ISSUER_LIBRARY=$build\Release\zlink_udp_issuer.lib"
+          if ($LASTEXITCODE -ne 0) { throw "addon configure failed" }
+          cmake --build $addonBuild --config Release
+          if ($LASTEXITCODE -ne 0) { throw "addon build failed" }
+          cmake --install $addonBuild --config Release --prefix $stage
+          if ($LASTEXITCODE -ne 0) { throw "addon install failed" }
+          $bin = Join-Path $stage "bin"
+          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $bin
+          foreach ($file in "zlink_connect_token.node", "zlink_udp_issuer.dll") {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $file))) { throw "$file was not staged" }
+          }
+
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Select-Object -First 1
+          foreach ($file in "zlink_udp_issuer.dll", "zlink_connect_token.node") {
+            $imports = & $dumpbin.FullName /dependents (Join-Path $bin $file)
+            $imports | Write-Host
+            if ($imports -match 'libcrypto|libssl') {
+              throw "$file must not import OpenSSL DLLs"
+            }
+          }
+
+          # Load the addon the way the framework does, with the DLL next to it.
+          node -e "const a = require(process.argv[1]); if (typeof a.open !== 'function') throw new Error('addon has no open()'); console.log('addon loaded')" (Join-Path $bin "zlink_connect_token.node")
+          if ($LASTEXITCODE -ne 0) { throw "addon load check failed" }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: framework-node-windows-udp-issuer-${{ needs.resolve.outputs.node_version }}
+          path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
+          if-no-files-found: error
+
   release-node:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     name: Build and publish Node framework packages
     runs-on: ubuntu-24.04
-    needs: resolve
+    needs: [resolve, build-node-udp-issuer-windows]
     permissions:
       contents: read
       id-token: write
@@ -175,6 +252,44 @@ jobs:
           npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
           test -f "${dest}/$(basename "${pin#file:}")"
 
+      # The framework package carries the connect token addon and the Core UDP issuer
+      # (native/lib on Linux, native/bin on Windows) so STREAM connect token verification
+      # works without ZLINK_UDP_NATIVE_DIR.
+      - name: Download the Windows x64 UDP issuer and addon
+        uses: actions/download-artifact@v7
+        with:
+          name: framework-node-windows-udp-issuer-${{ needs.resolve.outputs.node_version }}
+          path: framework/languages/node/packages/framework/native/bin
+
+      - name: Build the UDP issuer and the addon (Linux x64)
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
+          node_include="$(dirname "$(dirname "$(command -v node)")")/include/node"
+          test -f "${node_include}/node_api.h"
+          cmake -S framework/languages/node/packages/framework/native/connect-token \
+            -B "${RUNNER_TEMP}/node-addon-build" -DCMAKE_BUILD_TYPE=Release \
+            "-DNODE_INCLUDE_DIR=${node_include}" \
+            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=${PWD}/core/udp/issuer/include" \
+            "-DZLINK_UDP_ISSUER_LIBRARY=${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
+          cmake --build "${RUNNER_TEMP}/node-addon-build" --parallel 2
+          native=framework/languages/node/packages/framework/native
+          mkdir -p "${native}/lib"
+          cmake --install "${RUNNER_TEMP}/node-addon-build" --prefix "${RUNNER_TEMP}/node-addon-stage"
+          cp "${RUNNER_TEMP}/node-addon-stage/lib/zlink_connect_token.node" "${native}/lib/"
+          cp "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so" "${native}/lib/"
+          test -s "${native}/lib/zlink_connect_token.node"
+          test -s "${native}/lib/libzlink_udp_issuer.so"
+          test -s "${native}/bin/zlink_connect_token.node"
+          test -s "${native}/bin/zlink_udp_issuer.dll"
+          ldd "${native}/lib/zlink_connect_token.node"
+          # Loading from the staged folder proves the $ORIGIN rpath finds the issuer.
+          node -e "const a = require(process.argv[1]); if (typeof a.open !== 'function') throw new Error('addon has no open()'); console.log('addon loaded')" "${PWD}/${native}/lib/zlink_connect_token.node"
+
       - name: Build and pack
         working-directory: framework/languages/node
         run: |
@@ -193,6 +308,25 @@ jobs:
             nestjs; do
             npm pack "./packages/${package_dir}" \
               --pack-destination ../../../dist/framework-node
+          done
+
+      - name: Verify the framework package carries the UDP issuer
+        shell: bash
+        run: |
+          shopt -s nullglob
+          tarballs=(dist/framework-node/zlink-systems-framework-[0-9]*.tgz)
+          test "${#tarballs[@]}" -eq 1
+          listing="$(tar -tzf "${tarballs[0]}")"
+          for entry in \
+            package/native/lib/libzlink_udp_issuer.so \
+            package/native/lib/zlink_connect_token.node \
+            package/native/bin/zlink_udp_issuer.dll \
+            package/native/bin/zlink_connect_token.node; do
+            count="$(grep -cFx "${entry}" <<<"${listing}" || true)"
+            if [ "${count}" -ne 1 ]; then
+              echo "::error::${tarballs[0]} must list ${entry} exactly once (found ${count})" >&2
+              exit 1
+            fi
           done
 
       - name: Publish with npm provenance
