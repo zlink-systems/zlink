@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_repository.hpp"
 
 #include <zlink/framework/contracts/errors/error.hpp>
@@ -187,6 +188,23 @@ replace (const std::shared_ptr<const authority_aggregate_t> &current, json_t rel
         value["relocation"] = std::move (relocation);
     return value.empty () ? nullptr : read (std::move (value));
 }
+
+template <typename Json = json_t>
+inline Json aborted_participant_record (const authority_aggregate_t &current)
+{
+    auto relocation = current.encoded.at (location_record_fields::relocation);
+    relocation["phase"] = "aborted";
+    return {{location_record_fields::relocation, std::move (relocation)}};
+}
+
+inline std::shared_ptr<const authority_aggregate_t>
+preserve_source_replacement (const authority_aggregate_t &current)
+{
+    return current.encoded.contains (location_record_fields::aggregateId)
+             ? read (aborted_participant_record (current))
+             : nullptr;
+}
+
 inline bool next_target_attempt (std::uint64_t current, std::uint64_t requested)
 {
     return requested != 0 && requested - 1 == current;
