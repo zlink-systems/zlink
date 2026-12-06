@@ -220,6 +220,11 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
     }
 
     const bool correlation_wait = request_wait_ && !request_wait_->empty ();
+    // Nobody can observe the token: register no wait, reserve no slot.
+    if (!correlation_wait && !user_context_ && !completion_id_out_) {
+        errno = EAGAIN;
+        return 0;
+    }
     socket_completion::reservation_t *reservation = NULL;
     zlink_completion_id_t completion_id = 0;
     bool published = false;
