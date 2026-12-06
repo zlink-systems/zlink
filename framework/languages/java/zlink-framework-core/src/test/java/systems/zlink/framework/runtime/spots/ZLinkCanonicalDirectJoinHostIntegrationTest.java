@@ -327,6 +327,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     @MethodSource("canonicalScenarios")
     void actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(Scenario scenario)
             throws Exception {
+        runCanonicalJoin(scenario, null);
+    }
+
+    void runCanonicalJoinWithPreparationExpiry(
+            ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler) throws Exception {
+        runCanonicalJoin(Scenario.NORMAL, scheduler);
+    }
+
+    private void runCanonicalJoin(
+            Scenario scenario, ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler)
+            throws Exception {
         currentScenario = scenario;
         nextJoined = new CompletableFuture<>();
         nextJoinRelease = new CompletableFuture<>();
@@ -371,7 +382,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
         try (var diagnostics = new JoinFailureDiagnostics();
                 ZLinkFrameworkRuntime targetHost =
-                        ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
+                        scheduler == null
+                                ? ZLinkFrameworkRuntimeTestAccess.start(targetOptions)
+                                : ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                                        targetOptions,
+                                        new ZLinkJavaBackendAdapterFactory(),
+                                        ZLinkHandlerActivator.reflection(),
+                                        null,
+                                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                                .spotTimerExecutor(scheduler));
                 ZLinkFrameworkRuntime sourceHost =
                         ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
                 AutoCloseable releaseGates =
@@ -765,7 +784,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     sourceQueue.enqueueRelocatable(
                             actorRecord("B1"),
                             () -> {
-                                if (scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
+                                if (scheduler != null
+                                        || scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                                     EVENTS.add("source.replay:B1");
                                     return CompletableFuture.completedFuture(null);
                                 }
@@ -799,6 +819,27 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             new byte[0],
                             TIMEOUT);
             targetJoin.admitCanonical(admission);
+            var expiry = scheduler == null ? null : scheduler.due.remove();
+            var expired = new CompletableFuture<Void>();
+            var captureStarted = new CompletableFuture<Void>();
+            var finishCapture = new CompletableFuture<Void>();
+            if (expiry != null) {
+                assertEquals(
+                        ZLinkActorJoinPrewarmRegistry.IngressRoute.PARKED,
+                        targetJoin.routeIngress(
+                                ACTOR_ID,
+                                sourceRef.generation(),
+                                () ->
+                                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                                new byte[0],
+                                                ignored -> fail("parked ingress replied"),
+                                                failure -> expired.complete(null))));
+                ((TrackingActor) sourceActor).captureGate =
+                        () -> {
+                            captureStarted.complete(null);
+                            return finishCapture;
+                        };
+            }
             byte[] missingRecoveryRoot =
                     ZLinkCanonicalActorRelocationEnvelope.encode(
                             relocationId,
@@ -917,6 +958,27 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertFalse(moved.isDone(), "the source turn boundary must own capture admission");
             activeTurn.complete(null);
             blocker.toCompletableFuture().get(1, TimeUnit.SECONDS);
+            if (expiry != null) {
+                try {
+                    captureStarted.get(4, TimeUnit.SECONDS);
+                    expiry.run();
+                    expired.get(4, TimeUnit.SECONDS);
+                } finally {
+                    finishCapture.complete(null);
+                }
+                var failure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> moved.get(4, TimeUnit.SECONDS));
+                b1Accepted.toCompletableFuture().get(4, TimeUnit.SECONDS);
+                assertEquals(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                assertEquals(1, EVENTS.stream().filter("source.replay:B1"::equals).count());
+                assertEquals(0, targetCommits.get());
+                assertFalse(EVENTS.contains("target.stage.enter"));
+                return;
+            }
             if (scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                 RESTORE_ENTERED.get().get(4, TimeUnit.SECONDS);
                 var terminal = targetMachine.sealAcceptedTargetRelocations().toCompletableFuture();
@@ -1042,7 +1104,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                 message.contains("packet=OnJoinCompleted")
                                                         && message.contains("action=drop")
                                                         && message.contains(
-                                                                "injected completion callback failure")),
+                                                                "injected completion callback"
+                                                                        + " failure")),
                         diagnostics.errors.toString());
                 return;
             }
@@ -2476,6 +2539,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     }
 
     public static final class TrackingActor implements ZLinkActor {
+        private java.util.function.Supplier<CompletionStage<Void>> captureGate;
+
         private final ZLinkActorContext context;
 
         public TrackingActor(ZLinkActorContext context) {
@@ -2531,7 +2596,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         public CompletionStage<byte[]> capture(
                 TrackingActor actor, ZLinkRelocationCancellation cancellation) {
             EVENTS.add("source.capture");
-            return CompletableFuture.completedFuture(new byte[] {7, 2, 6});
+            return actor.captureGate == null
+                    ? CompletableFuture.completedFuture(new byte[] {7, 2, 6})
+                    : actor.captureGate.get().thenApply(ignored -> new byte[] {7, 2, 6});
         }
 
         @Override
