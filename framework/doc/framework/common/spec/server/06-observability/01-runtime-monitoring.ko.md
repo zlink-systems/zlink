@@ -415,6 +415,16 @@ Log는 timestamp, source 종류와 등록 이름을 기록한다. 필요한 변�
 weight, reason과 state를 추가한다. Payload, metadata, Actor ID, Spot ID, owner token,
 generation, raw frame와 native handle은 기록하지 않는다.
 
+Framework가 직접 기록하는 log(위 identifier와 Framework 내부 경고·오류)는 처리 경로에서
+logger provider를 호출하지 않는다. I/O, lane, application worker, completion 처리와
+deadline scheduler에서 나온 log는 기록 한 건의 불변 snapshot을 telemetry 전달 경계에
+넘기는 데서 끝나고, 그 경계의 실행 자원만 logger를 호출한다.
+([Message flow tracing 「5. 실행 중 기록 수준 변경과 비용 규칙」](03-message-flow-tracing.ko.md#5-실행-중-기록-수준-변경과-비용-규칙)의
+telemetry 전달 경계와 같은 경계다.) Logger provider가 동기로 출력하거나 막혀도 이
+경로의 처리는 늦어지지 않는다. 용량·포화·provider failure·host 종료 규칙은 그
+경계의 규칙을 따르고, 이 log를 위한 별도 한도나 설정은 두지 않는다. Host 종료 처리 중
+호출하는 log도 같은 경계를 쓴다.
+
 Mailbox에 work가 들어오거나 빠질 때 structured log나 전용 metric을 기록하지 않는다.
 Framework는 mailbox의 개별 enqueue·dequeue와 turn을 운영 event로 만들지 않는다.
 Operation 실패는 drop·timeout·backpressure metric으로 집계하고, 개별 message 지연은

@@ -107,14 +107,15 @@ final class PerfPair {
 
             Thread traffic = new Thread(() -> {
                 try {
-                    Message active = PerfUtil.payloadTemplate(config.size());
+                    byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
+                    Message active = null;
                     long sequence = PerfUtil.nextSequence();
                     try {
                         // C parity: raw one-way uses blocking FLAGS_NONE. A
                         // transient failure waits 1ms, then the next loop
                         // writes a fresh timestamp before retrying the sample.
                         while (System.nanoTime() < activeEnd) {
-                            active = PerfUtil.resetAndWritePayload(active, config.size(),
+                            active = PerfUtil.resetAndWritePayload(active, payloadBuffer, config.size(),
                                 (byte) PerfUtil.PHASE_ACTIVE, sequence, System.nanoTime());
                             if (!trySendBlocking(sender, active)) {
                                 PerfUtil.pauseOneWaySendRetry("pair");
@@ -123,7 +124,9 @@ final class PerfPair {
                             }
                         }
                     } finally {
-                        active.close();
+                        if (active != null) {
+                            active.close();
+                        }
                     }
                     // The managed async send owns any WRITABLE suspension;
                     // the application does not register level-triggered

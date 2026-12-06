@@ -11,7 +11,8 @@ from perf_common import (
     configure_single_tls_client,
     configure_single_tls_server,
     new_payload,
-    measurement_parts,
+    measurement_part_count,
+    MEASUREMENT_EMPTY_TAIL,
     parse_single_args,
     perf_context,
     poll_idle_ms,
@@ -24,7 +25,7 @@ from perf_common import (
     is_transient_submit_error,
     result_metrics,
     run_one_way_subscriber_public_subscribe,
-    stamp_payload,
+    stamp_single_payload,
     wait_monitor_event,
 )
 
@@ -35,19 +36,17 @@ TOPIC = b"bench"
 def _publish_stop_token(publisher):
     """PERF_SINGLE_TEST_POLICY § 1.4 wire-level shutdown signal."""
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             publisher.publish(TOPIC).message(STOP_TOKEN).submit()
             return
         except zlink.SubmitError as exc:
             if exc.result != zlink.SubmitResult.BACKPRESSURED:
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("pubsub stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("pubsub stop token backpressure retry exhausted")
-
-
-def _public_one_way_metrics(sender, receiver, *, msg_size, duration_s, run_id):
-    return None
 
 
 def main(argv=None):
@@ -62,14 +61,19 @@ def main(argv=None):
         flag = int(zlink.SendFlags.NONE)
         publish = publisher.publish
         topic = TOPIC
-        stamp = stamp_payload
+        stamp = stamp_single_payload
+        part_count = measurement_part_count()
         perf_counter = time.perf_counter
         seq = 1
         while perf_counter() < active_end:
             try:
-                publish(topic).messages(
-                    *measurement_parts(stamp(payload, phase=1, run_id=run_id, seq=seq))
-                ).flags(flag).submit()
+                stamped = stamp(payload, run_id, seq)
+                op = publish(topic)
+                if part_count == 1:
+                    op.message(stamped)
+                else:
+                    op.messages(stamped, MEASUREMENT_EMPTY_TAIL)
+                op.flags(flag).submit()
                 seq += 1
             except zlink.SubmitError as exc:
                 if not is_transient_submit_error(exc):
@@ -105,40 +109,32 @@ def main(argv=None):
                     time.sleep(wait_seconds)
 
                 active_end = time.perf_counter() + args.duration
-                metrics = _public_one_way_metrics(
-                    publisher,
-                    subscriber,
-                    msg_size=args.msg_size,
-                    duration_s=args.duration,
-                    run_id=run_id,
+                sender = threading.Thread(
+                    target=send_loop, args=(publisher, active_end), daemon=True
                 )
-                if metrics is None:
-                    sender = threading.Thread(
-                        target=send_loop, args=(publisher, active_end), daemon=True
-                    )
-                    sender.start()
-                    # C perf_pubsub.cpp run_active_phase receiver.
-                    received = run_one_way_subscriber_public_subscribe(
-                        subscriber,
-                        topic=TOPIC,
-                        msg_size=args.msg_size,
-                        run_id=run_id,
-                        active_end=active_end,
-                        received=received,
-                        latency_sampler=latency_sampler,
-                    )
+                sender.start()
+                # C perf_pubsub.cpp run_active_phase receiver.
+                received = run_one_way_subscriber_public_subscribe(
+                    subscriber,
+                    topic=TOPIC,
+                    msg_size=args.msg_size,
+                    run_id=run_id,
+                    active_end=active_end,
+                    received=received,
+                    latency_sampler=latency_sampler,
+                )
 
-                    sender.join()
-                    if received == 0:
-                        raise RuntimeError(
-                            "pubsub benchmark did not receive any active message"
-                        )
-                    metrics = result_metrics(
-                        count=received,
-                        msg_size=args.msg_size,
-                        elapsed_s=args.duration,
-                        latency_sampler=latency_sampler,
+                sender.join()
+                if received == 0:
+                    raise RuntimeError(
+                        "pubsub benchmark did not receive any active message"
                     )
+                metrics = result_metrics(
+                    count=received,
+                    msg_size=args.msg_size,
+                    elapsed_s=args.duration,
+                    latency_sampler=latency_sampler,
+                )
                 print_result_lines("PUBSUB", args.transport, args.msg_size, metrics)
 
 

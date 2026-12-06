@@ -1,7 +1,7 @@
 export declare const SERVICE_WIRE_MAGIC: readonly [90, 77];
 export declare const SERVICE_WIRE_MAJOR: 1;
 export declare const SERVICE_WIRE_METADATA_BYTES: 1024;
-export declare const SERVICE_WIRE_REQUIRED_CAPABILITY: "framework-service-v13";
+export declare const SERVICE_WIRE_REQUIRED_CAPABILITY: "framework-service-v14";
 export declare const SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME: "ZLinkFrameworkMultipart";
 export declare const SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE: "application/x-zlink-multipart";
 export declare const ServiceWireCommand: {
@@ -46,6 +46,7 @@ export declare const ServiceWireCommand: {
     readonly relocationState: 52;
     readonly relocationFailed: 53;
     readonly boundSessionClose: 54;
+    readonly instanceSpotFollow: 55;
 };
 export declare const ServiceWireFlag: {
     readonly metadata: 1;

@@ -21,6 +21,13 @@ class PerfArgsRegressionTest {
     }
 
     @Test
+    void singleArgsDefaultIoThreadsIsOne() {
+        assertEquals(1, PerfUtil.parseSingleArgs(new String[] {
+            "PAIR", "tcp", "64"
+        }).ioThreads());
+    }
+
+    @Test
     void multiArgsRejectMissingOptionValue() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
             () -> PerfUtil.parseMultiArgs(new String[] {

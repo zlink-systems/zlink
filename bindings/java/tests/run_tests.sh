@@ -24,7 +24,7 @@ if [[ "${ZLINK_CORE_SOURCE}" == "local" \
 fi
 zlink_export_local_core_runtime
 if [[ "${ZLINK_CORE_SOURCE}" == "release" && "${ZLINK_CORE_PACKAGE_PREFIX:-}" != /* ]]; then
-  echo "ZLINK_CORE_PACKAGE_PREFIX must name the approved Core 1.25.0 install prefix" >&2
+  echo "ZLINK_CORE_PACKAGE_PREFIX must name the approved Core 1.27.0 install prefix" >&2
   exit 2
 fi
 TASKS=(
@@ -122,6 +122,17 @@ else
   printf '[PASS] samples/run_samples.sh\n'
   printf '[LOG] %s\n' "${sample_log}"
 fi
+
+# Multi perf runner option parsing (no measurement).
+for perf_test in "${ROOT_DIR}"/perf/multi/tests/*.sh; do
+  printf '[RUN] %s\n' "${perf_test#"${ROOT_DIR}/"}"
+  if bash "${perf_test}"; then
+    printf '[PASS] %s\n' "${perf_test#"${ROOT_DIR}/"}"
+  else
+    printf '[FAIL] %s\n' "${perf_test#"${ROOT_DIR}/"}"
+    failures=$((failures + 1))
+  fi
+done
 
 if (( failures > 0 )); then
   printf 'Test summary: %d failed\n' "$failures"

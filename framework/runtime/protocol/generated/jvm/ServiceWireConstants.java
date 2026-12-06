@@ -6,7 +6,7 @@ public final class ServiceWireConstants {
     public static final int MAGIC_1 = 77;
     public static final int WIRE_MAJOR = 1;
     public static final int METADATA_BYTES = 1024;
-    public static final String REQUIRED_CAPABILITY = "framework-service-v13";
+    public static final String REQUIRED_CAPABILITY = "framework-service-v14";
     public static final String FRAMEWORK_MULTIPART_PACKET_NAME = "ZLinkFrameworkMultipart";
     public static final String FRAMEWORK_MULTIPART_CONTENT_TYPE = "application/x-zlink-multipart";
     public static final int COMMAND_HELLO = 1;
@@ -50,6 +50,7 @@ public final class ServiceWireConstants {
     public static final int COMMAND_RELOCATION_STATE = 52;
     public static final int COMMAND_RELOCATION_FAILED = 53;
     public static final int COMMAND_BOUND_SESSION_CLOSE = 54;
+    public static final int COMMAND_INSTANCE_SPOT_FOLLOW = 55;
     public static final int FLAG_METADATA = 1;
     public static final int FLAG_BOUND_SESSION = 2;
     public static final int FLAG_SOURCE_SPOT_ID = 4;

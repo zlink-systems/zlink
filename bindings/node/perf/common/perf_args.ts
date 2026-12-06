@@ -3,9 +3,9 @@
 'use strict';
 
 const MIN_MSG_SIZE = 29;
-const STANDARD_MSG_SIZES = [64, 256, 1024, 65536, 131072, 262144];
+const STANDARD_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const STREAM_MSG_SIZES = [64, 256, 1024, 65536];
-const MULTI_MSG_SIZES = [64, 256, 1024, 4096, 65536, 131072];
+const MULTI_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const DEFAULT_SINGLE_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss', 'inproc', 'ipc'];
 const DEFAULT_MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss'];
 const MULTI_PATTERN_NAMES = [
@@ -56,9 +56,11 @@ function parseStringList(value, fallback) {
 }
 
 function parseCommonArgs(argv, defaults) {
+  const multi = defaults.clients !== undefined;
   const options = {
     pattern: defaults.pattern,
     duration: defaults.duration,
+    latencyDuration: undefined,
     msgSizes: defaults.msgSizes,
     resultsDir: defaults.resultsDir,
     resultsTag: '',
@@ -100,6 +102,18 @@ function parseCommonArgs(argv, defaults) {
     } else if (arg === '--duration') {
       options.duration = Number(argv[i + 1]);
       i += 1;
+    } else if ((multi && arg === '--latency-duration') || arg === '--monitor-hwm-bytes') {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith('--')) {
+        throw new Error(`${arg} requires a value`);
+      }
+      if (arg === '--latency-duration') {
+        options.latencyDuration = value;
+      } else {
+        options.monitorHwm = value;
+      }
+    } else if (multi && arg.startsWith('--latency-duration=')) {
+      options.latencyDuration = arg.slice('--latency-duration='.length);
     } else if (arg === '--msg-size') {
       options.msgSizes = parseSizeList(argv[i + 1], defaults.msgSizes).slice(0, 1);
       options.msgSizesExplicit = true;
@@ -174,9 +188,6 @@ function parseCommonArgs(argv, defaults) {
       i += 1;
     } else if (arg === '--connect-ready-timeout-ms') {
       options.connectReadyTimeoutMs = Number(argv[i + 1]);
-      i += 1;
-    } else if (arg === '--monitor-hwm') {
-      options.monitorHwm = Number(argv[i + 1]);
       i += 1;
     } else if (arg === '--server-shutdown-timeout-ms') {
       options.serverShutdownTimeoutMs = Number(argv[i + 1]);

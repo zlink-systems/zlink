@@ -92,7 +92,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
         private readonly int _handle;
         private int _nextCallId = 1;
         private Task _advance;
-        private ZlinkStreamConnectionState _state = ZlinkStreamConnectionState.Created;
         private ZlinkStreamCloseReason? _closeReason;
         private bool _disposed;
 
@@ -141,7 +140,9 @@ namespace Systems.Zlink.Stream.Connector.Runtime
         public bool IsConnected => !_disposed && ZlinkStreamInterop.IsConnected(_handle) != 0;
 
         public ZlinkStreamConnectionState State =>
-            _disposed ? ZlinkStreamConnectionState.Closed : _state;
+            _disposed
+                ? ZlinkStreamConnectionState.Closed
+                : (ZlinkStreamConnectionState)ZlinkStreamInterop.GetState(_handle);
 
         public ZlinkStreamConnectorOptions Options { get; }
 
@@ -704,7 +705,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
                     break;
                 case ZlinkStreamInterop.EventStateChanged:
                     var change = ParseStateChange(inbound.Text);
-                    _state = change.Current;
                     DispatchOrQueue(DispatchItem.ForStateChange(change));
                     break;
                 case ZlinkStreamInterop.EventActorBound:

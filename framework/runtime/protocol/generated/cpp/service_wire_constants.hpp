@@ -9,7 +9,7 @@
 namespace zlink::framework::runtime::protocol {
 inline constexpr std::uint8_t magic[] = {90, 77};
 inline constexpr std::uint8_t wire_major = 1;
-inline constexpr const char required_capability[] = "framework-service-v13";
+inline constexpr const char required_capability[] = "framework-service-v14";
 inline constexpr const char framework_multipart_packet_name[] = "ZLinkFrameworkMultipart";
 inline constexpr const char framework_multipart_content_type[] = "application/x-zlink-multipart";
 enum class command : std::uint8_t {
@@ -54,6 +54,7 @@ enum class command : std::uint8_t {
     relocationState = 52,
     relocationFailed = 53,
     boundSessionClose = 54,
+    instanceSpotFollow = 55,
 };
 enum class flag : std::uint8_t {
     metadata = 1,
@@ -178,7 +179,7 @@ inline constexpr std::uint64_t authorityEnvelopeBytes = 1048576ULL;
 inline constexpr std::uint64_t descriptorPageBytes = 4194304ULL;
 inline constexpr std::uint64_t authorityScanPageBytes = 4194304ULL;
 inline constexpr std::uint64_t relocationChunkBytes = 67108864ULL;
-inline constexpr std::uint64_t relocationChunkEnvelopeBytes = 67108886ULL;
+inline constexpr std::uint64_t relocationChunkEnvelopeBytes = 67108887ULL;
 inline constexpr std::uint64_t relocationChunkCount = 4096ULL;
 inline constexpr std::uint64_t relocationLogicalBytes = 274877906944ULL;
 inline constexpr std::uint64_t relocationManifestBytes = 33554432ULL;

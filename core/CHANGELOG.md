@@ -12,6 +12,31 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.27.0]
+
+### Changed
+
+- Wake the request completion owner only when the completion queue transitions from empty to non-empty, reducing redundant wakeups (#3560; `68a23494f4`).
+
+### Fixed
+
+- Report the required option size from `getsockopt` when the supplied buffer is too small (`22db582f2e`).
+- Allow readiness queries on a registered poller to proceed while a socket is closing, instead of rejecting close with `BUSY` (#5402, #5514; `56db8d4a85`).
+- Wake an empty request pipe reader after synchronizing public API submission, preventing a missed wakeup (#4724, #5027; `c27111972c`).
+- Drain an already accepted final frame before closing the connection engine (#4889, #4984; `d3cab8d18f`).
+- Preserve the signaler pair failure when its temporary directory cannot be created (#4891, #4981; `7648a71e29`).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.26.0]
+
+### Fixed
+
+- `zlink_disconnect(endpoint)` ends only connect registrations and auto-reconnect intents; `zlink_unbind(endpoint)` ends only the bind registration and the connections accepted through it. Before, both closed every registration of the endpoint, so a disconnect could close a listener bound on the same address. `zlink_disconnect` on a bind-only endpoint returns `ZLINK_CONNECT_NOT_FOUND` (#4846, #4864).
+- A connecter uses the I/O thread of its own session (#3541, #4303).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.25.0]
 
 ### Fixed

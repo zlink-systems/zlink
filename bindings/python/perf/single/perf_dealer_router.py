@@ -21,8 +21,8 @@ from perf_common import (
     resolve_single_endpoint,
     resolve_single_connect_ready_timeout_ms,
     single_routing_probe,
-    send_routed_sync,
-    stamp_payload,
+    stamp_single_payload,
+    send_one_way_sync,
     wait_monitor_event,
 )
 
@@ -30,19 +30,17 @@ from perf_common import (
 def _send_stop_token(sock):
     """PERF_SINGLE_TEST_POLICY § 1.4 wire-level shutdown signal."""
 
-    for _ in range(100):
+    deadline = time.perf_counter() + 10.0
+    while True:
         try:
             sock.send().message(STOP_TOKEN).submit_sync()
             return
         except zlink.SubmitError as exc:
             if exc.result != zlink.SubmitResult.BACKPRESSURED:
                 raise
+            if time.perf_counter() >= deadline:
+                raise TimeoutError("dealer-router stop token send timed out") from exc
             poll_idle_ms(1)
-    raise RuntimeError("dealer-router stop token backpressure retry exhausted")
-
-
-def _public_one_way_metrics(sender, receiver, *, msg_size, duration_s, run_id):
-    return None
 
 
 def main(argv=None):
@@ -54,12 +52,11 @@ def main(argv=None):
 
     def send_loop(dealer, active_end):
         # Core owns blocking HWM admission on this dedicated sender thread.
-        stamp = stamp_payload
+        stamp = stamp_single_payload
+        perf_counter = time.perf_counter
         seq = 1
-        while time.perf_counter() < active_end:
-            sent = send_routed_sync(
-                dealer, stamp(payload, phase=1, run_id=run_id, seq=seq)
-            )
+        while perf_counter() < active_end:
+            sent = send_one_way_sync(dealer, stamp(payload, run_id, seq))
             if sent:
                 seq += 1
         _send_stop_token(dealer)
@@ -94,40 +91,32 @@ def main(argv=None):
                     )
 
                 active_end = time.perf_counter() + args.duration
-                metrics = _public_one_way_metrics(
-                    dealer,
-                    router,
-                    msg_size=args.msg_size,
-                    duration_s=args.duration,
-                    run_id=run_id,
+                sender = threading.Thread(
+                    target=send_loop, args=(dealer, active_end), daemon=True
                 )
-                if metrics is None:
-                    sender = threading.Thread(
-                        target=send_loop, args=(dealer, active_end), daemon=True
-                    )
-                    sender.start()
-                    # C perf_dealer_router.cpp run_active_phase receiver.
-                    received = run_one_way_receiver(
-                        router,
-                        method="recv",
-                        msg_size=args.msg_size,
-                        run_id=run_id,
-                        active_end=active_end,
-                        received=received,
-                        latency_sampler=latency_sampler,
-                    )
+                sender.start()
+                # C perf_dealer_router.cpp run_active_phase receiver.
+                received = run_one_way_receiver(
+                    router,
+                    method="recv",
+                    msg_size=args.msg_size,
+                    run_id=run_id,
+                    active_end=active_end,
+                    received=received,
+                    latency_sampler=latency_sampler,
+                )
 
-                    sender.join()
-                    if received == 0:
-                        raise RuntimeError(
-                            "dealer-router benchmark did not receive any active message"
-                        )
-                    metrics = result_metrics(
-                        count=received,
-                        msg_size=args.msg_size,
-                        elapsed_s=args.duration,
-                        latency_sampler=latency_sampler,
+                sender.join()
+                if received == 0:
+                    raise RuntimeError(
+                        "dealer-router benchmark did not receive any active message"
                     )
+                metrics = result_metrics(
+                    count=received,
+                    msg_size=args.msg_size,
+                    elapsed_s=args.duration,
+                    latency_sampler=latency_sampler,
+                )
                 print_result_lines("DEALER_ROUTER", args.transport, args.msg_size, metrics)
 
 

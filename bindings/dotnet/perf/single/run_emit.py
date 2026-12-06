@@ -66,7 +66,7 @@ PATTERN_TO_BINARY = {
     "ROUTER_ROUTER_REQREP": "Zlink.BindingBench",
 }
 
-DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 65536, 131072, 262144]
+DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
 DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
 if not IS_WINDOWS:
@@ -290,7 +290,8 @@ def enforce_file_retention(report_dir: str) -> None:
             (
                 p
                 for p in os.listdir(report_dir)
-                if os.path.isfile(os.path.join(report_dir, p))
+                if p.startswith(f"perf_{RESULT_LANG}_")
+                and os.path.isfile(os.path.join(report_dir, p))
             )
         )
     except OSError:

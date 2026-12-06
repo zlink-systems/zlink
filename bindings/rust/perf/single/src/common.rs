@@ -1,17 +1,17 @@
 //! Shared perf utilities - metric header, latency stats, phase control.
 
-use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::Path;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use zlink::{
-    Context, DealerSocket, Message, PairSocket, PubSocket, RequestResult, RouterSocket,
-    SocketMonitor, SubSocket, SubmitError, SubmitResult, ZlinkError,
+    Context, DealerSocket, Message, Monitorable, PairSocket, PubSocket, RequestResult,
+    RouterSocket, SocketMonitor, SocketMonitorEventMask, SocketMonitorOpenOptions, SubSocket,
+    SubmitError, SubmitResult, ZlinkError,
 };
 
 // -- Metric header (29 bytes) ------------------------------------------------
@@ -26,6 +26,9 @@ use zlink::{
 // Wire-level stop token used by sender threads to signal phase end to a
 // receiver waiting on a poller. PERF_SINGLE_TEST_POLICY § 1.4 mandates this
 // pattern instead of `AtomicBool sender_done` + short polling.
+// Progress completions once every this many submissions while submitting continuously
+// (C bindings/c/perf/single/common/perf_single_reqrep.hpp:431).
+const REQREP_PROGRESS_EVERY: usize = 64;
 const DEFAULT_TIMEOUT_MS: u64 = 200;
 
 pub const STOP_TOKEN: &[u8] = b"__zlink_perf_stop__";
@@ -124,15 +127,11 @@ macro_rules! perf_submit_measurement {
     ($operation:expr, $payload:expr) => {{
         let operation = $operation.message($payload);
         if $crate::common::measurement_part_count() == 2 {
-            $crate::common::submit_now(
-                operation
-                    .message(
-                        zlink::Message::try_from(&[] as &[u8]).expect("empty measurement tail"),
-                    )
-                    .submit(),
-            )
+            operation
+                .message(zlink::Message::try_from(&[] as &[u8]).expect("empty measurement tail"))
+                .submit_sync()
         } else {
-            $crate::common::submit_now(operation.submit())
+            operation.submit_sync()
         }
     }};
 }
@@ -149,62 +148,6 @@ impl std::task::Wake for ThreadWake {
     }
 }
 
-thread_local! {
-    static SENDER_WAKER: Waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
-    static SENDER_POLLER: std::cell::RefCell<Option<zlink::Poller>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Registers the sender socket with a public `Poller` owned by this thread so
-/// `submit_now` drives parked SEND admission stages from that poller's `wait()`.
-pub fn drive_sends_with_poller(socket: &dyn zlink::Pollable) {
-    let poller = zlink::Poller::new().expect("sender poller");
-    poller
-        .add_socket(socket, zlink::POLLCOMPLETION, 0)
-        .expect("sender poller registration");
-    SENDER_POLLER.with(|slot| *slot.borrow_mut() = Some(poller));
-}
-
-fn wait_for_send_progress() {
-    let waited = SENDER_POLLER.with(|slot| {
-        let slot = slot.borrow();
-        let Some(poller) = slot.as_ref() else {
-            return false;
-        };
-        let mut events = [zlink::PollEvent::default()];
-        match poller.wait(&mut events, -1) {
-            Ok(_) => true,
-            Err(error) if error.native_errno() == libc::EINTR => true,
-            Err(error) => panic!("sender poller wait: {error}"),
-        }
-    });
-    if !waited {
-        std::thread::park();
-    }
-}
-
-pub fn submit_now(
-    submission: Result<zlink::SendSubmission, SubmitError>,
-) -> Result<(), SubmitError> {
-    let submission = submission?;
-    if submission.result == zlink::SubmitResult::Ok {
-        return Ok(());
-    }
-    let mut future = pin!(submission.admitted);
-    SENDER_WAKER.with(|waker| {
-        let mut context = TaskContext::from_waker(waker);
-        loop {
-            match future.as_mut().poll(&mut context) {
-                Poll::Ready(result) => return result,
-                // Preserve this exact packet and token until WRITABLE drives
-                // its retry: this thread's public poller pulls the completion
-                // and wakes the Future.
-                Poll::Pending => wait_for_send_progress(),
-            }
-        }
-    })
-}
-
 pub fn now_ns() -> u64 {
     let mut value = libc::timespec {
         tv_sec: 0,
@@ -217,12 +160,6 @@ pub fn now_ns() -> u64 {
 }
 
 pub struct TlsPaths {
-    pub cert: String,
-    pub key: String,
-    pub ca: String,
-}
-
-pub struct TlsPem {
     pub cert: String,
     pub key: String,
     pub ca: String,
@@ -329,7 +266,9 @@ pub fn resolve_perf_tls_paths() -> Option<TlsPaths> {
         }
     }
 
-    None
+    // Runners may start the binary outside the checkout with CARGO_TARGET_DIR
+    // outside it too; the crate's source folder is always inside the checkout.
+    resolve_perf_tls_paths_from(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
 pub fn setup_raw_tls_server<S: RawTlsSocket>(socket: &S, tls: &TlsPaths) -> Result<(), ZlinkError> {
@@ -345,14 +284,6 @@ pub fn setup_raw_tls_client<S: RawTlsSocket>(socket: &S, tls: &TlsPaths) -> Resu
     Ok(())
 }
 
-pub fn load_tls_pem(tls: &TlsPaths) -> TlsPem {
-    TlsPem {
-        cert: fs::read_to_string(&tls.cert).expect("read tls cert"),
-        key: fs::read_to_string(&tls.key).expect("read tls key"),
-        ca: fs::read_to_string(&tls.ca).expect("read tls ca"),
-    }
-}
-
 pub fn emit_unsupported(pattern: &str, transport: &str, reason: &str) {
     let _ = reason;
     println!("UNSUPPORTED,rust,{pattern},{transport}");
@@ -362,7 +293,7 @@ pub fn emit_unsupported(pattern: &str, transport: &str, reason: &str) {
 
 pub fn is_transport_unsupported_error(err: &ZlinkError) -> bool {
     matches!(
-        err.native_errno(),
+        err.internal_errno(),
         libc::EPERM | libc::EACCES | libc::ENOTSUP
     )
 }
@@ -376,11 +307,21 @@ where
         emit_unsupported(
             pattern,
             transport,
-            &format!("{stage}_errno_{}", err.native_errno()),
+            &format!("{stage}_errno_{}", err.internal_errno()),
         );
         return true;
     }
     false
+}
+
+pub fn open_ready_monitor(socket: &dyn Monitorable) -> Result<SocketMonitor, zlink::ConfigError> {
+    SocketMonitor::open_with_options(
+        socket,
+        SocketMonitorOpenOptions {
+            events: SocketMonitorEventMask::CONNECTION_READY,
+            ..Default::default()
+        },
+    )
 }
 
 pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
@@ -406,15 +347,15 @@ pub fn poll_idle(timeout: Duration) {
 pub fn perf_context() -> Context {
     let ctx = Context::new().expect("context");
     ctx.options().set_blocky(false).expect("set blocky");
-    if let Ok(value) = std::env::var("PERF_IO_THREADS") {
-        if let Ok(io_threads) = value.parse::<i32>() {
-            if io_threads > 0 {
-                ctx.options()
-                    .set_io_threads(io_threads)
-                    .expect("set io threads");
-            }
-        }
-    }
+    // PERF_SINGLE_TEST_POLICY.md section 7: single default I/O threads is 1.
+    let io_threads = std::env::var("PERF_IO_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1);
+    ctx.options()
+        .set_io_threads(io_threads)
+        .expect("set io threads");
     ctx
 }
 
@@ -692,21 +633,19 @@ where
 }
 
 // -- Send loop ---------------------------------------------------------------
-// One-way sends use the managed Future in the sender thread. Each packet stays
-// owned by that Future across WRITABLE and is retried before the next sequence.
 
 /// One-way send loop: active only.
-/// `send_fn` returns false when nonblocking send cannot accept a message yet.
+/// `send_fn` returns false when a transient error prevents admission.
 pub fn send_loop<S>(active_deadline_ns: u64, msg_size: usize, phase: u8, mut send_fn: S)
 where
     S: FnMut(Message) -> bool,
 {
     let mut seq: u64 = 0;
-    let payload_size = msg_size.max(HEADER_SIZE);
+    let mut payload = vec![0u8; msg_size.max(HEADER_SIZE)];
 
     while now_ns() < active_deadline_ns {
-        let mut msg = Message::with_size(payload_size).expect("msg");
-        encode_header(msg.data_mut(), phase, msg_size as u32, seq);
+        encode_header(&mut payload, phase, msg_size as u32, seq);
+        let msg = Message::try_from(payload.as_slice()).expect("msg");
         if send_fn(msg) {
             seq += 1;
             // Read once because this branch is on every admitted-message path.
@@ -728,7 +667,8 @@ fn record_reqrep_completion(
     outcome: Result<Vec<Message>, ZlinkError>,
     expected_size: usize,
     stats: &mut LatencyStats,
-    count_active: bool,
+    completed_at_ns: u64,
+    active_deadline_ns: u64,
 ) -> Result<(), String> {
     let parts = match outcome {
         Ok(parts) => parts,
@@ -742,21 +682,41 @@ fn record_reqrep_completion(
         return Err("request reply returned a non-empty measurement tail".to_string());
     }
     let payload = parts[0].as_bytes();
-    if count_active && is_valid_active_message(payload, expected_size) {
-        // PERF_SINGLE_TEST_POLICY.md 1.1.4: request-reply latency is the whole
-        // round trip, from the request submission stamp to this reply
-        // completion. The C reference records the same interval undivided
-        // (bindings/c/perf/single/common/perf_single_reqrep.hpp
-        // request_completion_callback).
-        let latency_ns = (now_ns() as i64)
-            .saturating_sub(decode_sent_ts_ns(payload))
-            .max(0) as u64;
-        stats.record_ns(latency_ns);
+    if completed_at_ns < active_deadline_ns && is_valid_active_message(payload, expected_size) {
+        // Single REQREP records the full round trip at completion.
+        if let Some(latency_ns) = completed_at_ns.checked_sub(decode_sent_ts_ns(payload) as u64) {
+            stats.record_ns(latency_ns);
+        }
     }
     Ok(())
 }
 
-pub type RequestTask = Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>;
+#[cfg(test)]
+#[test]
+fn reqrep_completion_counts_only_before_active_deadline() {
+    let mut stats = LatencyStats::with_sample_cap(0);
+    let mut payload = Message::with_size(64).expect("measurement message");
+    encode_header(payload.data_mut(), PHASE_ACTIVE, 64, 1);
+    let sent_at_ns = decode_sent_ts_ns(payload.as_bytes()) as u64;
+    let deadline_ns = sent_at_ns + 100;
+    let mut parts = vec![payload];
+    if measurement_part_count() == 2 {
+        parts.push(Message::try_from(&[] as &[u8]).expect("empty measurement tail"));
+    }
+    for completed_at_ns in [deadline_ns, deadline_ns + 1, deadline_ns - 1] {
+        let reply = parts
+            .iter()
+            .map(|part| Message::try_from(part.as_bytes()).expect("reply part"))
+            .collect();
+        record_reqrep_completion(Ok(reply), 64, &mut stats, completed_at_ns, deadline_ns)
+            .expect("completion");
+    }
+    let result = stats.finish();
+    assert_eq!(result.count, 1);
+    assert_eq!(result.mean_ns, 99.0);
+}
+
+type RequestTask = Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>;
 
 /// Poll every un-settled request once and aggregate the ones that finished.
 fn drain_reqrep_completions(
@@ -764,14 +724,21 @@ fn drain_reqrep_completions(
     task_context: &mut TaskContext<'_>,
     stats: &mut LatencyStats,
     expected_size: usize,
-    count_active: bool,
+    active_deadline_ns: u64,
 ) -> Result<bool, String> {
     let mut progressed = false;
     let mut index = 0;
     while index < requests.len() {
         match requests[index].as_mut().poll(task_context) {
             Poll::Ready(outcome) => {
-                record_reqrep_completion(outcome, expected_size, stats, count_active)?;
+                let completed_at_ns = now_ns();
+                record_reqrep_completion(
+                    outcome,
+                    expected_size,
+                    stats,
+                    completed_at_ns,
+                    active_deadline_ns,
+                )?;
                 drop(requests.swap_remove(index));
                 progressed = true;
             }
@@ -790,17 +757,22 @@ pub fn run_reqrep<S>(
 where
     S: FnMut(Message, Duration) -> Result<zlink::RequestSubmission, ZlinkError>,
 {
-    let request_timeout = Duration::from_millis(env_or_u64("PERF_SINGLE_REQREP_TIMEOUT_MS", DEFAULT_TIMEOUT_MS));
+    let request_timeout = Duration::from_millis(env_or_u64(
+        "PERF_SINGLE_REQREP_TIMEOUT_MS",
+        DEFAULT_TIMEOUT_MS,
+    ));
     let drain_timeout = Duration::from_millis(env_or_u64(
         "PERF_SINGLE_REQREP_DRAIN_TIMEOUT_MS",
         (request_timeout.as_millis().saturating_mul(4).max(1_000)) as u64,
     ));
     let payload_size = config.size.max(HEADER_SIZE);
-    let active_deadline = Instant::now() + Duration::from_secs(config.duration_seconds.max(1));
+    let mut payload = vec![0u8; payload_size];
+    let active_ns = config.duration_seconds.max(1).saturating_mul(1_000_000_000);
+    let active_deadline_ns = now_ns().saturating_add(active_ns);
     let mut stats = LatencyStats::new();
     let mut sequence = 1u64;
     let mut requests: Vec<RequestTask> = Vec::new();
-    let mut admission: Option<Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>> = None;
+    let mut admission: Option<zlink::RequestSubmission> = None;
     let poller = zlink::Poller::new().map_err(|error| error.to_string())?;
     poller
         .add_socket(socket, zlink::POLLCOMPLETION, 0)
@@ -808,37 +780,56 @@ where
     let mut events = [zlink::PollEvent::default()];
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
     let mut task_context = TaskContext::from_waker(&waker);
+    let mut submitted_since_progress = 0usize;
 
-    while Instant::now() < active_deadline {
+    while now_ns() < active_deadline_ns {
         let mut progressed = false;
         if admission.is_none() {
-            while Instant::now() < active_deadline {
-                let mut payload =
-                    Message::with_size(payload_size).map_err(|error| error.to_string())?;
+            while now_ns() < active_deadline_ns {
                 encode_header(
-                    payload.data_mut(),
+                    &mut payload,
                     PHASE_ACTIVE,
                     config.size as u32,
                     sequence,
                 );
+                let message =
+                    Message::try_from(payload.as_slice()).map_err(|error| error.to_string())?;
                 sequence = sequence.wrapping_add(1);
                 let submission =
-                    submit(payload, request_timeout).map_err(|error| error.to_string())?;
-                let result = submission.result;
-                requests.push(submission.reply);
+                    submit(message, request_timeout).map_err(|error| error.to_string())?;
                 progressed = true;
-                if result == SubmitResult::Backpressured {
-                    admission = Some(submission.admitted);
+                if submission.result == SubmitResult::Backpressured {
+                    admission = Some(submission);
                     break;
+                }
+                requests.push(submission.reply);
+                submitted_since_progress += 1;
+                if submitted_since_progress == REQREP_PROGRESS_EVERY {
+                    submitted_since_progress = 0;
+                    if poller
+                        .wait(&mut events, 0)
+                        .map_err(|error| error.to_string())?
+                        != 0
+                    {
+                        drain_reqrep_completions(
+                            &mut requests,
+                            &mut task_context,
+                            &mut stats,
+                            config.size,
+                            active_deadline_ns,
+                        )?;
+                    }
                 }
             }
         }
 
-        if let Some(stage) = admission.as_mut() {
-            if let Poll::Ready(result) = stage.as_mut().poll(&mut task_context) {
-                result.map_err(|error| error.to_string())?;
-                admission = None;
-                progressed = true;
+        if let Some(retained) = admission.as_mut() {
+            if now_ns() < active_deadline_ns {
+                if let Poll::Ready(result) = retained.admitted.as_mut().poll(&mut task_context) {
+                    result.map_err(|error| error.to_string())?;
+                    requests.push(admission.take().expect("polled admission").reply);
+                    progressed = true;
+                }
             }
         }
         progressed |= drain_reqrep_completions(
@@ -846,14 +837,13 @@ where
             &mut task_context,
             &mut stats,
             config.size,
-            true,
+            active_deadline_ns,
         )?;
         if !progressed && (admission.is_some() || !requests.is_empty()) {
             poller
                 .wait(
                     &mut events,
-                    active_deadline
-                        .saturating_duration_since(Instant::now())
+                    Duration::from_nanos(active_deadline_ns.saturating_sub(now_ns()))
                         .as_millis()
                         .max(1)
                         .min(i64::MAX as u128) as i64,
@@ -862,24 +852,18 @@ where
         }
     }
 
+    // Dropping retained admission cancels the unaccepted request.
+    drop(admission);
     let drain_deadline = Instant::now() + drain_timeout;
-    while (admission.is_some() || !requests.is_empty()) && Instant::now() < drain_deadline {
-        let mut progressed = false;
-        if let Some(stage) = admission.as_mut() {
-            if let Poll::Ready(result) = stage.as_mut().poll(&mut task_context) {
-                result.map_err(|error| error.to_string())?;
-                admission = None;
-                progressed = true;
-            }
-        }
-        progressed |= drain_reqrep_completions(
+    while !requests.is_empty() && Instant::now() < drain_deadline {
+        let progressed = drain_reqrep_completions(
             &mut requests,
             &mut task_context,
             &mut stats,
             config.size,
-            false,
+            active_deadline_ns,
         )?;
-        if admission.is_some() || !requests.is_empty() {
+        if !requests.is_empty() {
             let remaining = drain_deadline.saturating_duration_since(Instant::now());
             let wait_ms = if progressed {
                 0
@@ -891,7 +875,7 @@ where
                 .map_err(|error| error.to_string())?;
         }
     }
-    if admission.is_some() || !requests.is_empty() {
+    if !requests.is_empty() {
         return Err("request completion drain timed out".to_string());
     }
 
@@ -1092,35 +1076,23 @@ macro_rules! impl_single_socket_hwm_options {
 
 impl_single_socket_hwm_options!(PairSocket, PubSocket, DealerSocket, RouterSocket, SubSocket);
 
-pub fn resolve_single_idle_drain_ms() -> u64 {
-    env_or_u64("PERF_SINGLE_RCVTIMEO_MS", DEFAULT_TIMEOUT_MS)
-}
-
-pub fn resolve_single_send_timeout() -> i32 {
-    env_or_u64("PERF_SINGLE_SNDTIMEO_MS", DEFAULT_TIMEOUT_MS)
-        .try_into().expect("PERF_SINGLE_SNDTIMEO_MS exceeds Core milliseconds")
+pub fn resolve_single_send_timeout() -> Option<std::time::Duration> {
+    let ms = env_or_u64("PERF_SINGLE_SNDTIMEO_MS", DEFAULT_TIMEOUT_MS);
+    let _: i32 = ms
+        .try_into()
+        .expect("PERF_SINGLE_SNDTIMEO_MS exceeds Core milliseconds");
+    Some(std::time::Duration::from_millis(ms))
 }
 
 pub fn is_single_send_retry_error(err: &SubmitError) -> bool {
     matches!(
-        err.native_errno(),
+        err.internal_errno(),
         libc::EAGAIN | libc::EINTR | libc::ETIMEDOUT
-    )
-}
-
-pub fn resolve_single_pubsub_idle_drain_ms() -> u64 {
-    env_or_u64(
-        "PERF_SINGLE_PUBSUB_RCVTIMEO_MS",
-        resolve_single_idle_drain_ms(),
     )
 }
 
 pub fn resolve_single_pubsub_ready_settle() -> Duration {
     Duration::from_millis(env_or_u64("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000))
-}
-
-pub fn resolve_single_stop_wait() -> Duration {
-    Duration::from_millis(env_or_u64("PERF_SINGLE_STOP_WAIT_MS", 20_000))
 }
 
 pub fn resolve_single_ready_timeout() -> Duration {

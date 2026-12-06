@@ -3,6 +3,7 @@ package perfcommon
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -17,6 +18,7 @@ const (
 	PhaseWarmup      uint8  = 0
 	PhaseActive      uint8  = 1
 	PhaseCooldown    uint8  = 2
+	PhaseLatency     uint8  = 3
 )
 
 var metricSequence uint64
@@ -45,21 +47,6 @@ func SubmitMeasurement(op zlink.PublishOp, message *zlink.Message, flags zlink.S
 	return submit.Flags(flags).Submit(context.Background())
 }
 
-func SubmitMeasurementSend(op zlink.SendOp, message *zlink.Message) error {
-	return SubmitMeasurementSendContext(context.Background(), op, message)
-}
-
-func SubmitMeasurementSendContext(ctx context.Context, op zlink.SendOp, message *zlink.Message) error {
-	submission, err := SubmitMeasurementSendSubmission(ctx, op, message)
-	if err != nil {
-		return err
-	}
-	if submission.Result() == zlink.SubmitBackpressured {
-		return submission.Admitted(ctx)
-	}
-	return nil
-}
-
 func SubmitMeasurementSendSubmission(ctx context.Context, op zlink.SendOp, message *zlink.Message) (zlink.SendSubmission, error) {
 	submit := op.MoveMessage(message)
 	if MeasurementPartCount() == 2 {
@@ -70,15 +57,35 @@ func SubmitMeasurementSendSubmission(ctx context.Context, op zlink.SendOp, messa
 	return submit.Submit(ctx)
 }
 
-func SubmitSend(ctx context.Context, submit zlink.SendSubmitOp) error {
-	submission, err := submit.Submit(ctx)
+func AdmitSubmission(poller *zlink.Poller, events []zlink.PollEvent, submission zlink.SendSubmission) error {
+	if submission == nil {
+		return fmt.Errorf("send returned no submission")
+	}
+	if submission.Result() == zlink.SubmitOK {
+		return nil
+	}
+	if submission.Result() != zlink.SubmitBackpressured {
+		return fmt.Errorf("send returned submit result %d", submission.Result())
+	}
+	readyContext, cancelReady := context.WithCancel(context.Background())
+	cancelReady()
+	for {
+		err := submission.Admitted(readyContext)
+		if !errors.Is(err, context.Canceled) {
+			return err
+		}
+		if _, err := poller.Wait(events, -1); err != nil {
+			return err
+		}
+	}
+}
+
+func SubmitSend(poller *zlink.Poller, events []zlink.PollEvent, submit zlink.SendSubmitOp) error {
+	submission, err := submit.Submit(context.Background())
 	if err != nil {
 		return err
 	}
-	if submission.Result() == zlink.SubmitBackpressured {
-		return submission.Admitted(ctx)
-	}
-	return nil
+	return AdmitSubmission(poller, events, submission)
 }
 
 func MeasurementPayload(parts []*zlink.Message) (*zlink.Message, error) {
@@ -116,13 +123,21 @@ func NextMetricSequence() uint64 {
 }
 
 func StampPayloadPhaseAtSequence(payload []byte, phase uint8, nowNs int64, sequence uint64) {
+	stampMetricHeader(payload, len(payload), phase, nowNs, sequence)
+}
+
+func StampPhaseMarker(payload []byte, msgSize int, phase uint8) {
+	stampMetricHeader(payload, msgSize, phase, 0, 0)
+}
+
+func stampMetricHeader(payload []byte, msgSize int, phase uint8, nowNs int64, sequence uint64) {
 	if len(payload) < MetricHeaderSize {
 		Must(&invalidMetricPayloadError{Size: len(payload)})
 	}
 	binary.LittleEndian.PutUint32(payload[0:4], MetricMagic)
 	binary.LittleEndian.PutUint32(payload[4:8], MetricRunID)
 	payload[8] = phase
-	binary.LittleEndian.PutUint32(payload[9:13], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(payload[9:13], uint32(msgSize))
 	binary.LittleEndian.PutUint64(payload[13:21], sequence)
 	binary.LittleEndian.PutUint64(payload[21:29], uint64(nowNs))
 }

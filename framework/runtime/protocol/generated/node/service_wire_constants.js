@@ -5,7 +5,7 @@ exports.isValidServiceWireTerminalFailure = exports.ServiceWireExactTerminalByFa
 exports.SERVICE_WIRE_MAGIC = [90, 77];
 exports.SERVICE_WIRE_MAJOR = 1;
 exports.SERVICE_WIRE_METADATA_BYTES = 1024;
-exports.SERVICE_WIRE_REQUIRED_CAPABILITY = "framework-service-v13";
+exports.SERVICE_WIRE_REQUIRED_CAPABILITY = "framework-service-v14";
 exports.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME = "ZLinkFrameworkMultipart";
 exports.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE = "application/x-zlink-multipart";
 exports.ServiceWireCommand = {
@@ -50,6 +50,7 @@ exports.ServiceWireCommand = {
     relocationState: 52,
     relocationFailed: 53,
     boundSessionClose: 54,
+    instanceSpotFollow: 55,
 };
 exports.ServiceWireFlag = {
     metadata: 1,

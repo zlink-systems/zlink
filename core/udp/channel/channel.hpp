@@ -1,0 +1,144 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <chrono>
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace zlink_udp {
+inline uint64_t ChannelClockMilliseconds() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+struct ChannelMetrics {
+    uint64_t replaced = 0;
+    uint64_t expired = 0;
+    uint64_t stale_sequence = 0;
+    uint64_t stale_binding = 0;
+};
+
+struct UnreliableFrame {
+    uint8_t channel = 0;
+    uint32_t sequence = 0;
+    uint16_t binding_generation = 0;
+    uint16_t header_length = 0;
+    std::vector<uint8_t> body;
+};
+
+class ChannelLayer {
+public:
+    using Clock = std::function<uint64_t()>; // monotonic milliseconds
+    using Sender = std::function<void(const std::vector<uint8_t> &)>;
+    static constexpr uint64_t QueueLifetimeMs = 100;
+    static constexpr size_t PrefixBytes = 10;
+
+    explicit ChannelLayer(Clock clock) : clock_(std::move(clock)) {}
+
+    bool QueueUnreliable(uint8_t channel, uint16_t bind_generation,
+                         uint16_t header_length, const uint8_t *body,
+                         size_t body_size) {
+        if (body_size > 65536u || header_length > body_size || (body_size && !body)) return false;
+        auto &slot = pending_[channel];
+        if (slot.present) ++metrics_.replaced;
+        slot.present = true;
+        slot.queued_at = clock_();
+        slot.sequence = next_sequence_[channel]++;
+        slot.binding_generation = bind_generation;
+        slot.header_length = header_length;
+        if (body_size) slot.body.assign(body, body + body_size);
+        else slot.body.clear();
+        return true;
+    }
+
+    // Drops queued frames without sending them. Used when the transport is gone: "latest only,
+    // 100 ms lifetime" means a frame that missed its connection is never replayed on a later one.
+    void ClearPending() { pending_.clear(); }
+
+    size_t SendPending(const Sender &send) {
+        size_t sent = 0;
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            auto &slot = it->second;
+            if (clock_() - slot.queued_at > QueueLifetimeMs) {
+                ++metrics_.expired;
+                it = pending_.erase(it);
+                continue;
+            }
+            std::vector<uint8_t> wire(PrefixBytes + slot.body.size());
+            wire[0] = 1;
+            wire[1] = it->first;
+            Put32(wire.data() + 2, slot.sequence);
+            Put16(wire.data() + 6, slot.binding_generation);
+            Put16(wire.data() + 8, slot.header_length);
+            std::copy(slot.body.begin(), slot.body.end(), wire.begin() + PrefixBytes);
+            send(wire);
+            ++sent;
+            it = pending_.erase(it);
+        }
+        return sent;
+    }
+
+    bool ReceiveUnreliable(const uint8_t *wire, size_t size,
+                           uint16_t current_binding_generation,
+                           UnreliableFrame &out) {
+        if (!wire || size < PrefixBytes || wire[0] != 1) return false;
+        const uint8_t channel = wire[1];
+        const uint32_t sequence = Get32(wire + 2);
+        const uint16_t binding = Get16(wire + 6);
+        const uint16_t header_length = Get16(wire + 8);
+        if (size - PrefixBytes < header_length) return false;
+        if (binding != current_binding_generation) {
+            ++metrics_.stale_binding;
+            return false;
+        }
+        auto previous = received_sequence_.find(channel);
+        if (previous != received_sequence_.end() && !SequenceNewer(sequence, previous->second)) {
+            ++metrics_.stale_sequence;
+            return false;
+        }
+        received_sequence_[channel] = sequence;
+        out.channel = channel;
+        out.sequence = sequence;
+        out.binding_generation = binding;
+        out.header_length = header_length;
+        out.body.assign(wire + PrefixBytes, wire + size);
+        return true;
+    }
+
+    const ChannelMetrics &Metrics() const { return metrics_; }
+
+    // RFC 1982 serial arithmetic: only forward distances below half the
+    // uint32 range are newer. Exactly half-range is ambiguous and rejected.
+    static bool SequenceNewer(uint32_t candidate, uint32_t previous) {
+        const uint32_t distance = candidate - previous;
+        return distance != 0 && distance < 0x80000000u;
+    }
+
+private:
+    struct Pending {
+        bool present = false;
+        uint64_t queued_at = 0;
+        uint32_t sequence = 0;
+        uint16_t binding_generation = 0;
+        uint16_t header_length = 0;
+        std::vector<uint8_t> body;
+    };
+    static void Put16(uint8_t *p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
+    static void Put32(uint8_t *p, uint32_t v) {
+        p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v);
+    }
+    static uint16_t Get16(const uint8_t *p) { return uint16_t(uint16_t(p[0]) << 8 | p[1]); }
+    static uint32_t Get32(const uint8_t *p) {
+        return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+    }
+    Clock clock_;
+    std::map<uint8_t, Pending> pending_;
+    std::map<uint8_t, uint32_t> next_sequence_;
+    std::map<uint8_t, uint32_t> received_sequence_;
+    ChannelMetrics metrics_;
+};
+}

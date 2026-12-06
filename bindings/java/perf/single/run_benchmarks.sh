@@ -57,7 +57,7 @@ CORE_RUNTIME="${ZLINK_LOCAL_CORE_RUNTIME}"
 RESULTS_ROOT="${PERF_RESULTS_DIR:-${ROOT_DIR}/results}"
 PATTERN="ALL"
 TRANSPORTS=""
-MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,65536,131072,262144}"
+MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,4096,16384,65536}"
 RUNS=1
 DURATION="${PERF_SINGLE_DURATION_SECONDS:-${PERF_DURATION_SECONDS:-5}}"
 PART_COUNT="${PERF_PART_COUNT:-2}"
@@ -270,11 +270,11 @@ trim_csv() {
 prune_reports() {
   local report_dir="$1"
   local count
-  count="$(find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' | wc -l | tr -d ' ')"
+  count="$(find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" | wc -l | tr -d ' ')"
   if [[ -z "${count}" || "${count}" -le 100 ]]; then
     return
   fi
-  find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' -printf '%f\n' \
+  find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" -printf '%f\n' \
     | sort \
     | sed -n "1,$((count - 100))p" \
     | while read -r old_file; do
@@ -353,7 +353,8 @@ fi
 
 platform="$(detect_platform)"
 timestamp="$(date +%Y%m%d_%H%M%S)"
-report="${RESULTS_ROOT}/single/report/perf_java_single_${platform}_${timestamp}"
+REPORT_PREFIX="perf_java_"
+report="${RESULTS_ROOT}/single/report/${REPORT_PREFIX}single_${platform}_${timestamp}"
 if [[ -n "${RESULTS_TAG}" ]]; then
   report="${report}_${RESULTS_TAG}"
 fi
