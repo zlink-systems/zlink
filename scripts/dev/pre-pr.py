@@ -35,6 +35,7 @@ CPP = (
 )
 JAVA_TEST = "Run Framework Java core, integration and Spring starter tests"
 JAVA = (
+    "Fetch zlink-wire",
     "Verify framework relocation conformance inventory",
     "Fetch Core and build the checkout Java binding package on Linux",
     "Verify the packaged Java public contract and API snapshot",

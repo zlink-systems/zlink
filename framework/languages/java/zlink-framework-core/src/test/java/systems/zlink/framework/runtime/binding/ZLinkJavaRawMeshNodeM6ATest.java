@@ -42,6 +42,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -2359,23 +2360,16 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     private static byte[] canonicalRelocationCommand(int command) throws Exception {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture = current.resolve("runtime/protocol/golden/relocation-control-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                var canonical =
-                        new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
-                for (var entry : canonical) {
-                    if (entry.path("command").asInt() == command) {
-                        return HexFormat.of().parseHex(entry.path("hex").asText());
-                    }
-                }
-                throw new IllegalStateException(
-                        "canonical relocation command is unavailable: " + command);
+        Path fixture = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var canonical =
+                new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
+        for (var entry : canonical) {
+            if (entry.path("command").asInt() == command) {
+                return HexFormat.of().parseHex(entry.path("hex").asText());
             }
-            current = current.getParent();
         }
-        throw new IllegalStateException("shared relocation fixture was not found");
+        throw new IllegalStateException(
+                "canonical relocation command is unavailable: " + command);
     }
 
     private static MeshPeerEntry awaitState(ZLinkJavaRawMeshNode node, MeshPeerState state)

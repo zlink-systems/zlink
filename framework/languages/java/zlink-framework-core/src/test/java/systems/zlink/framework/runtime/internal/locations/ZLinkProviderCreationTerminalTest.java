@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -596,15 +597,7 @@ final class ZLinkProviderCreationTerminalTest {
     }
 
     private static Path sharedFixturePath() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/golden/store-record-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared store record golden fixture was not found");
+        return ZLinkWireFiles.golden("store-record-v1.json");
     }
 
     private static <T> T await(CompletionStage<T> stage) {

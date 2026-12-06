@@ -15,6 +15,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.spots.ZLinkSpotKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -1673,8 +1674,7 @@ final class ZLinkEndedSpotRecreationTest {
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        java.nio.file.Path.of(
-                                                "../../../runtime/protocol/golden/relocation-envelope-v1.json")));
+                                        ZLinkWireFiles.golden("relocation-envelope-v1.json")));
         return java.util.HexFormat.of().parseHex(fixtureJson.findValue("logicalHex").asText());
     }
 
@@ -1995,8 +1995,7 @@ final class ZLinkEndedSpotRecreationTest {
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        java.nio.file.Path.of(
-                                                "../../../runtime/protocol/golden/relocation-envelope-v1.json")));
+                                        ZLinkWireFiles.golden("relocation-envelope-v1.json")));
         byte[] root =
                 java.util.HexFormat.of().parseHex(fixtureJson.findValue("logicalHex").asText());
         var relocation =

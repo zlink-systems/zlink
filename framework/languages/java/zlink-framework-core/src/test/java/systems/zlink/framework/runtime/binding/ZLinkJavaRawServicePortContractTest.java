@@ -21,6 +21,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.time.Duration;
 import java.util.List;
@@ -811,23 +812,13 @@ final class ZLinkJavaRawServicePortContractTest {
     }
 
     private static byte[] canonicalCommand(int command) throws Exception {
-        for (java.nio.file.Path current = java.nio.file.Path.of("").toAbsolutePath();
-                current != null;
-                current = current.getParent()) {
-            for (String relative :
-                    List.of(
-                            "framework/runtime/protocol/golden/relocation-control-v1.json",
-                            "runtime/protocol/golden/relocation-control-v1.json")) {
-                var file = current.resolve(relative);
-                if (!java.nio.file.Files.isRegularFile(file)) continue;
-                for (var entry :
-                        new com.fasterxml.jackson.databind.ObjectMapper()
-                                .readTree(java.nio.file.Files.readString(file))
-                                .path("canonical")) {
-                    if (entry.path("command").asInt() == command)
-                        return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
-                }
-            }
+        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        for (var entry :
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(java.nio.file.Files.readString(file))
+                        .path("canonical")) {
+            if (entry.path("command").asInt() == command)
+                return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }
