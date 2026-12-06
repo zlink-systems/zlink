@@ -153,7 +153,7 @@ raw-socket server (`RawCaptureServer`), since the managed Linux
 
 ## 8. Execution Turns And Additional Call Surfaces
 
-`IZLinkHttpExecutionScheduler` captures the current framework execution turn. An HTTP call created inside a turn releases it while the operation runs through `YieldAsync`, then queues its continuation on the same execution line. `Post` queues a completion callback as a new turn, and `ReportError` sends detached operation or callback failures to the framework error boundary. `Capture` returns `null` outside a framework turn.
+`IZLinkHttpExecutionScheduler` captures the current framework execution turn and returns `null` outside a turn. Only `Yield<T>` on a server request calls `YieldAsync` to release the turn while awaiting the HTTP response, then resumes on the same execution line. `AsyncRaw`, `DownloadAsync`, `Async<T>`, and `Fetch<T>` do not release the turn. Callback-form `Async<T>(ZLinkHttpCallback<T>)` passes an operation failure as the callback's `error` argument. With a captured turn, `Post` queues the callback as a new turn, and `ReportError` handles exceptions from the callback or `Post`. Without a turn, the callback runs directly, and a callback exception faults the returned task.
 
 ```csharp
 public interface IZLinkHttpExecutionScheduler

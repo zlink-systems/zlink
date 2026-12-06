@@ -118,7 +118,7 @@ public ValueTask<T> Fetch<T>(
 
 ## 8. 실행 turn과 추가 호출 표면
 
-`IZLinkHttpExecutionScheduler`는 현재 framework 실행 turn을 캡처한다. 실행 turn 안에서 만든 HTTP 호출은 `YieldAsync`로 작업 중 turn을 반납하고 같은 실행 줄에 continuation을 예약한다. `Post`는 완료 callback을 새 turn으로 예약하며, 분리된 작업이나 callback의 예외는 `ReportError`로 framework 오류 경계에 전달한다. `Capture`는 framework turn 밖에서 `null`을 반환한다.
+`IZLinkHttpExecutionScheduler`는 현재 framework 실행 turn을 캡처하며, turn 밖에서는 `null`을 반환한다. 서버 요청의 `Yield<T>`만 `YieldAsync`를 호출해 HTTP 응답 대기 중 turn을 반납하고 같은 실행 줄에서 이어서 실행한다. `AsyncRaw`, `DownloadAsync`, `Async<T>`, `Fetch<T>`는 turn을 반납하지 않는다. callback형 `Async<T>(ZLinkHttpCallback<T>)`는 작업 실패를 callback의 `error` 인자로 전달한다. 캡처한 turn이 있으면 `Post`로 callback을 새 turn에 예약하고, callback 또는 `Post`의 예외는 `ReportError`로 전달한다. turn이 없으면 callback을 바로 실행하며, callback 예외는 반환한 task를 실패시킨다.
 
 ```csharp
 public interface IZLinkHttpExecutionScheduler
