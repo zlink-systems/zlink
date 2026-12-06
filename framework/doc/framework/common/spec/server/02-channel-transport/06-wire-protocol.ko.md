@@ -92,16 +92,6 @@ golden fixture는 언어마다 같은 bytes와 같은 결과를 만드는지 확
   먼저 추가한다.** 기존 입력이 수정 전에도 통과했다면 같은 결함이 다시 들어와도 시험이 잡지 못하기
   때문이다. 기존 입력이 이미 그 결함을 잡았다면 새 입력은 필요 없다.
 
-### 저장소 경계와 버전 고정
-
-canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 언어 Runtime은 그 저장소의 생성 모듈을 참조한다.
-
-- **service wire schema, golden fixture, 언어별 생성기 설정은 `zlink-wire` 저장소가 소유하고 Runtime 저장소에 사본을 두지 않는다.** 규범과 정답 파일이 두 곳에 있으면 한쪽만 바뀌어 네 언어가 서로 다른 bytes를 기준으로 삼을 수 있기 때문이다.
-- **언어별 생성 모듈, 곧 위에서 Runtime과 따로 빌드하는 단위는 `zlink-wire` 저장소가 소유하고, Runtime 쪽 단위는 그 모듈을 참조하는 의존으로 둔다.** Runtime 저장소가 생성 모듈의 사본을 두면 그 사본을 직접 고친 변경이 대조 검사에 걸리지 않기 때문이다.
-- **각 언어 Runtime은 `zlink-wire`의 버전 tag로 고정한 생성 모듈만 참조한다.** branch나 경로로 참조하면 Runtime의 빌드가 schema 변경을 검토 없이 받아들이게 되기 때문이다. wire를 바꾸려면 `zlink-wire`에서 schema 변경을 검토해 새 tag를 만들고, Runtime이 그 tag로 참조를 올린다. 고정한 tag가 다른 커밋을 가리키도록 바뀌면 Runtime 빌드가 실패한다.
-- **생성 결과 대조 검사와 schema self-test는 `zlink-wire`의 검사 절차가 실행한다.** 생성기와 생성 파일이 같은 저장소에 있어야 생성 파일을 직접 고친 변경을 그 자리에서 발견할 수 있기 때문이다.
-- **Runtime 저장소의 언어별 codec 시험은 고정한 tag의 golden fixture를 읽어 같은 bytes와 같은 결과를 확인한다.** 이 시험이 언어별 codec의 conformance를 확인하므로, 교차언어 시험은 형식이 아니라 relocation 순서와 reply 도착 같은 동작을 확인한다.
-
 ### 계층별 규범 형식
 
 | 계층 | 규범 형식 | 소유자와 해석 |
@@ -849,8 +839,6 @@ Schema self-test, 생성된 codec의 golden fixture decode 결과와 checked-in 
 **Schema와 codec**
 - 생성 결과와 checked-in codec table이 schema와 일치한다.
 - 모든 runtime은 typed application message의 `framework-json-v1` golden fixture에서 같은 value와 failure를 만든다.
-- `zlink-wire`의 검사 절차가 schema self-test와 생성 결과 대조 검사를 실행하며, 생성 파일을 직접 고친 변경은 이 검사가 실패시킨다.
-- 각 언어 Runtime의 codec 시험은 고정한 `zlink-wire` tag의 golden fixture를 읽고 같은 bytes와 같은 결과를 확인한다.
 
 **Decode와 admission**
 - 완결되지 않은 길이, item count, UTF-8, enum·flag 값 또는 topology 방향을 담은 record는 application
