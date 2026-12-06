@@ -206,7 +206,8 @@ final class SocketSendPlane {
 
     void sendParts(RoutingId routingId, List<Message> parts,
                    SendFlag flags, boolean nonBlocking) {
-        MemorySegment handle = socket.socketCore().submitHandle();
+        // Multipart sends keep the local IllegalStateException on a closed socket (unchanged public behavior).
+        MemorySegment handle = socket.socketCore().ensureOpen();
         validateParts(parts);
         ensureBlockingSendAllowed(flags);
         WholeSubmitter submitter = sendSubmitter(handle, routingId, flags.getValue());
@@ -218,7 +219,7 @@ final class SocketSendPlane {
 
     SendResult sendNoWaitPartsResult(RoutingId routingId,
                                      List<Message> parts) {
-        MemorySegment handle = socket.socketCore().submitHandle();
+        MemorySegment handle = socket.socketCore().ensureOpen();
         validateParts(parts);
         return sendResult(submitTrackedNoWait(
             sendSubmitter(handle, routingId, SendFlag.DONTWAIT.getValue()), parts));

@@ -102,6 +102,25 @@ class SubmitCloseAdmissionContractTest {
     }
 
     @Test
+    void closedSocketKeepsLocalIllegalStateForMultipartSend() {
+        TestSupport.assumeNative();
+        try (Context context = Zlink.createContext();
+             DealerSocket dealer = context.createDealerSocket()) {
+            NativeSocketRuntime runtime = ((NativeSocketBase) dealer).runtime();
+            dealer.close();
+            List<Message> parts = List.of(Message.from("closed-multipart"));
+            try {
+                assertThrows(IllegalStateException.class, () ->
+                    runtime.sendParts(null, parts, SendFlag.NONE, false));
+                assertThrows(IllegalStateException.class, () ->
+                    runtime.sendNoWaitPartsResult(null, parts));
+            } finally {
+                parts.forEach(Message::close);
+            }
+        }
+    }
+
+    @Test
     void failedNativeActionDoesNotReserveSend() {
         TestSupport.assumeNative();
         try (Context context = Zlink.createContext();
