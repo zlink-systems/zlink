@@ -2136,6 +2136,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 .PrepareForTransferredActivationAsync(actorState, cancellationToken)
                 .ConfigureAwait(false);
             preparedTransfer = true;
+            if (remoteJoinRequest is not null)
+                await runtime
+                    .BeginCanonicalRoutedActorJoinRestoreAsync(
+                        remoteJoinRecovery!.TargetSpotId,
+                        remoteJoinRequest
+                    )
+                    .ConfigureAwait(false);
             var creation = await actorSessions
                 .RelocateAndBindActorAsync(
                     targetAuthority.ActorId,

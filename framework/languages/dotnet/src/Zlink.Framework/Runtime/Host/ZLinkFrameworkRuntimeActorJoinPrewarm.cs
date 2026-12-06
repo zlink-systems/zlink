@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Zlink.Framework.Runtime.Host;
 
 internal sealed partial class ZLinkFrameworkRuntime
@@ -75,12 +73,10 @@ internal sealed partial class ZLinkFrameworkRuntime
         string handoffId,
         string actorId,
         ulong actorGeneration,
-        DateTimeOffset deadline,
+        TimeSpan deadline,
         CancellationToken cancellationToken
     )
     {
-        var localDeadline =
-            Stopwatch.GetElapsedTime(0) + (deadline - TimeProvider.System.GetUtcNow());
         _actorJoinPrewarm.Register(
             handoffId,
             actorId,
@@ -119,12 +115,13 @@ internal sealed partial class ZLinkFrameworkRuntime
             "actor-join-prewarm-expiry",
             async ct =>
             {
-                var remaining = localDeadline - Stopwatch.GetElapsedTime(0);
+                var clock = Registration.TimeProvider;
+                var remaining = deadline - clock.GetElapsedTime(0, clock.GetTimestamp());
                 if (remaining > TimeSpan.Zero)
                 {
                     try
                     {
-                        await Task.Delay(remaining, TimeProvider.System, ct).ConfigureAwait(false);
+                        await Task.Delay(remaining, clock, ct).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
