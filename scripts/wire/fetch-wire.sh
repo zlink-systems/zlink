@@ -7,8 +7,8 @@
 #
 # 검증은 세 값(tag·commit·sha256)을 모두 한다. 하나라도 다르면 폴더를 건드리지 않고 비영 종료한다.
 #   종료 코드: 1 사용법·잠금 파일 오류, 2 tag가 가리키는 commit 불일치, 3 묶음 sha256 불일치, 4 내려받기 실패
-# sha256은 묶음의 추적 파일을 경로 순(LC_ALL=C)으로 정렬해 "sha256sum 줄"을 이은 텍스트의 sha256이다.
-# 압축 파일 형식에 기대지 않으므로 GitHub가 압축 방식을 바꿔도 값이 변하지 않는다.
+# sha256은 `git ls-tree -r --full-tree HEAD`(모드·blob SHA·경로) 출력의 sha256이다. git 객체 기준이라
+# 줄바꿈·체크아웃 설정·압축 형식·플랫폼과 무관하게 같은 값이 나온다.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -39,7 +39,7 @@ git -c core.autocrlf=false -c core.safecrlf=false clone -q --depth 1 --branch "$
   || die 4 "내려받지 못했다(오프라인이거나 읽기 권한이 없다): $(tail -n 1 "$tmp/clone.err" | sed 's#//[^@/]*@#//***@#')"
 
 commit="$(git -C "$tmp/src" rev-parse HEAD)"
-sha="$(cd "$tmp/src" && git ls-files -z | LC_ALL=C sort -z | xargs -0 $SHA | $SHA | cut -d' ' -f1)"
+sha="$(git -C "$tmp/src" ls-tree -r --full-tree HEAD | $SHA | cut -d' ' -f1)"
 
 if [ "$mode" = update ]; then
   printf 'repo=zlink-systems/zlink-wire\ntag=%s\ncommit=%s\nsha256=%s\n' "$tag" "$commit" "$sha" > "$LOCK"
