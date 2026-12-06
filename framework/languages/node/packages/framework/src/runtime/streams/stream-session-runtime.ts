@@ -71,6 +71,7 @@ import {
 } from '../framework-errors-internal';
 import { wrapFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkAuthenticationAdmission } from './authentication-admission';
+import type { ConnectTokenVerification } from './connect-token-verification';
 import type { AdmissionQueueNode, AdmissionResult } from './admission-queue-node';
 import type { ZLinkSerialWorkPreparation } from '../execution/serial-execution-queue';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../routing-id';
@@ -149,7 +150,8 @@ export interface ZLinkStreamSessionContextFactory {
   createSessionContext(
     stream: ZLinkManagedStream,
     close?: (signal?: AbortSignal) => Promise<void>,
-    providerResolver?: ZLinkProviderResolver
+    providerResolver?: ZLinkProviderResolver,
+    connectTokenVerification?: ConnectTokenVerification
   ): DefaultZLinkSessionContext;
 }
 
@@ -173,6 +175,8 @@ export interface ZLinkStreamSessionRuntimeOptions {
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly metrics?: ZLinkRuntimeMetrics;
+  readonly authenticationAdmission?: ZLinkAuthenticationAdmission;
+  readonly tokenVerification?: ConnectTokenVerification;
   /** Internal lifecycle deadline for a stalled replacement callback. */
   readonly replacementCallbackTimeoutMs?: number;
 }
@@ -183,7 +187,6 @@ export interface ZLinkStreamSessionNodeRuntimeOptions extends ZLinkStreamSession
   readonly createPacket: () => ZLinkBackendStreamPacket;
   readonly monitor?: ZLinkBackendSocketMonitor;
   readonly applicationJobQueue: ApplicationJobQueuePort;
-  readonly authenticationAdmission?: ZLinkAuthenticationAdmission;
   readonly admissionQueue?: AdmissionQueueNode;
   readonly enqueueAdmission?: (connection: AdmissionConnection) => Promise<AdmissionUpdate>;
 }
@@ -276,13 +279,17 @@ export class ZLinkStreamSessionRuntime {
       options.meshCompletions,
       undefined,
       options.nativeSessionRouteForMesh,
-      () => this.completeAuthenticationRequests(),
+      () => {
+        this.context.tokenLifecycle.finish(false);
+        this.completeAuthenticationRequests();
+      },
       options.diagnosticLease
     );
     this.context = options.bindingRuntime.createSessionContext(
       this.stream,
       (signal) => this.close(signal),
-      options.providerResolver
+      options.providerResolver,
+      options.tokenVerification
     );
     this.context.setActorBindingReplacementHandler((actor, retiredSession) => {
       this.enqueueActorBindingReplaced(actor, retiredSession);
@@ -669,6 +676,7 @@ export class ZLinkStreamSessionRuntime {
     }
     this.disposed = true;
     this.stream.shutdownSignal ??= shutdownSignal;
+    this.context.tokenLifecycle.finish(false);
     this.completeAuthenticationRequests();
     this.stopLivenessChecks();
     await this.waitForShutdown(this.serial.dispose());
@@ -921,7 +929,17 @@ export class ZLinkStreamSessionRuntime {
             releaseApplicationJobPermitBeforeHandler();
             ticketUsed?.();
             try {
-              await session.onDispatch(sessionDispatchContext, frameworkPayload);
+              const onDispatch = session.onDispatch;
+              if (
+                this.options.tokenVerification !== undefined &&
+                this.options.authenticationAdmission?.isAuthentication(inboundHeader) === true
+              ) {
+                await this.context.tokenLifecycle.dispatch(() =>
+                  onDispatch.call(session, sessionDispatchContext, frameworkPayload)
+                );
+              } else {
+                await onDispatch.call(session, sessionDispatchContext, frameworkPayload);
+              }
             } finally {
               releasePermit?.();
             }

@@ -1,6 +1,7 @@
 import {
   type Type,
   type ZLinkActor,
+  type ZLinkConnectTokenVerificationOptions,
   type ZLinkActorFactory,
   type ZLinkActorFactoryBuilder,
   type ZLinkActorRelocationAdapter,
@@ -672,6 +673,11 @@ class DefaultZLinkNestStreamNodeBuilder
     private readonly streamOptions: Mutable<ZLinkStreamNodeOptions>
   ) {
     super(state);
+  }
+
+  setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this {
+    this.streamOptions.connectTokenVerification = options;
+    return this;
   }
 
   setAuthenticationAdmission(

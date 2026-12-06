@@ -93,6 +93,7 @@ import {
   typeMapToRecord
 } from './RegistrationNormalizers';
 import type {
+  ZLinkConnectTokenVerificationOptions,
   ZLinkActorFactoryConfiguration,
   ZLinkApplicationJobQueueOptions,
   ZLinkChannelPublishHandlerRegistration,
@@ -703,6 +704,11 @@ class DefaultClientServerChannelServerBuilder implements ZLinkClientServerChanne
 }
 
 class DefaultStreamNodeBuilder implements ZLinkStreamNodeBuilder {
+  setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this {
+    this.streamNode.connectTokenVerification = options;
+    return this;
+  }
+
   setAuthenticationAdmission(
     packetName: string,
     maxConcurrentAuthentications?: number,
@@ -1655,6 +1661,7 @@ interface MutablePublisherCapabilityOptions {
 }
 
 interface MutableStreamNodeOptions {
+  connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
   authenticationPacketName?: string;
   maxConcurrentAuthentications?: number;
   authenticationRetryDelayMs?: number;

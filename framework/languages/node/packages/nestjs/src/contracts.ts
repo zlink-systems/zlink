@@ -4,6 +4,7 @@ import type {
   ZLinkActor,
   ZLinkActorFactory,
   ZLinkCodecExtension,
+  ZLinkConnectTokenVerificationOptions,
   ZLinkDispatchOptions,
   ZLinkDispatchOptionsBuilder,
   ZLinkInboundDispatchOptions,
@@ -279,6 +280,7 @@ export interface ZLinkNestClientServerChannelServerBuilder extends ZLinkNestFram
 }
 
 export interface ZLinkNestStreamNodeBuilder extends ZLinkNestFrameworkOptionsBuilder {
+  setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this;
   setAuthenticationAdmission(
     packetName: string,
     maxConcurrentAuthentications?: number,

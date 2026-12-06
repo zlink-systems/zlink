@@ -234,7 +234,16 @@ export interface ZLinkRouteChannelOptions {
   readonly handlers?: readonly ZLinkRouteChannelHandlerOptions[];
 }
 
+export interface ZLinkConnectTokenVerificationOptions {
+  readonly enabled?: boolean;
+  readonly key?: Uint8Array;
+  readonly previousKey?: Uint8Array;
+  readonly protocolId?: bigint;
+  readonly spotAddress?: string;
+}
+
 export interface ZLinkStreamNodeOptions {
+  readonly connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
   readonly authenticationPacketName?: string;
   readonly maxConcurrentAuthentications?: number;
   readonly authenticationRetryDelayMs?: number;
