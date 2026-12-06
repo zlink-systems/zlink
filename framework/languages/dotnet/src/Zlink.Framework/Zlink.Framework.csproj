@@ -21,27 +21,6 @@
         <PackageReference Include="Zlink" Condition="'$(ZLinkUseBindingsSource)' != 'true'"/>
     </ItemGroup>
 
-    <ItemGroup Condition="'$(ZlinkUdpNativeDir)' != ''">
-        <_ZlinkUdpNativeAsset Include="$(ZlinkUdpNativeDir)/*/libzlink_udp_issuer.so;
-                                       $(ZlinkUdpNativeDir)/*/zlink_udp_issuer.dll;
-                                       $(ZlinkUdpNativeDir)/*/libzlink_udp_issuer.dylib">
-            <Rid>$([System.IO.Path]::GetFileName($([System.IO.Path]::GetDirectoryName('%(FullPath)'))))</Rid>
-        </_ZlinkUdpNativeAsset>
-        <None Include="@(_ZlinkUdpNativeAsset)" Pack="true"
-              PackagePath="runtimes/%(Rid)/native/%(Filename)%(Extension)"/>
-    </ItemGroup>
-
-    <Target Name="ValidateZlinkUdpNativeRids"
-            BeforeTargets="PrepareForBuild;_GetPackageFiles"
-            Condition="'$(ZlinkUdpNativeRids)' != ''">
-        <ItemGroup>
-            <_MissingZlinkUdpNativeRid Include="$(ZlinkUdpNativeRids)"/>
-            <_MissingZlinkUdpNativeRid Remove="@(_ZlinkUdpNativeAsset->'%(Rid)')"/>
-        </ItemGroup>
-        <Error Text="UDP issuer native library for RID '%(_MissingZlinkUdpNativeRid.Identity)' was not found under '$(ZlinkUdpNativeDir)'."
-               Condition="'@(_MissingZlinkUdpNativeRid)' != ''"/>
-    </Target>
-
     <ItemGroup Condition="'$(ZLinkUseBindingsSource)' == 'true'">
         <ProjectReference Include="$(ZLinkBindingsProject)"/>
     </ItemGroup>
