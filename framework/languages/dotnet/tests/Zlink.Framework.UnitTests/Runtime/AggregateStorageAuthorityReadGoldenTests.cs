@@ -12,10 +12,7 @@ public sealed class AggregateStorageAuthorityReadGoldenTests
     [Fact]
     public async Task AuthorityReadCases_project_the_committed_aggregate_authority()
     {
-        var path = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/aggregate-storage-v1.json"
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/aggregate-storage-v1.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(path));
         foreach (
             var testCase in fixture.RootElement.GetProperty("authorityReadCases").EnumerateArray()

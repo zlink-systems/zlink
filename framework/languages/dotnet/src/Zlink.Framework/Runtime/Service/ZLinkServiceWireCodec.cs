@@ -734,7 +734,7 @@ internal static partial class ZLinkServiceWireCodec
     //  `joinResult` discriminant (0 accepted / 1 rejected — matches
     //  ActorJoinResult's wire values), body-length-prefixed with u16 and
     //  covering only the selected case. Golden vectors:
-    //  framework/runtime/protocol/golden/actor-join-reply-v1.json.
+    //  framework/runtime/wire/golden/actor-join-reply-v1.json.
     internal static byte[] EncodeActorJoinReply(
         ulong correlation,
         RequestResult terminalResult,

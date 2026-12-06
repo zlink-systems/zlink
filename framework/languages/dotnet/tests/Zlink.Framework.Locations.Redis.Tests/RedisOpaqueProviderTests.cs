@@ -760,7 +760,7 @@ public sealed class RedisOpaqueProviderTests(RedisTestFixture fixture)
     /// expiresAtMs as an *unsigned* MessagePack int), or the tombstone type
     /// (MessagePack bool 0xc2/0xc3, not an integer 0/1) fails here against
     /// the shared golden fixture's encoding rules
-    /// (framework/runtime/protocol/golden/store-record-v1.json).
+    /// (framework/runtime/wire/golden/store-record-v1.json).
     /// </summary>
     [SkippableFact]
     public async Task Opaque_record_wire_bytes_use_the_golden_tag_expiry_and_tombstone_encoding()

@@ -193,6 +193,10 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      - name: Fetch zlink-wire
+        if: matrix.package == 'dotnet'
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Build the .NET packages
         if: matrix.package == 'dotnet'
         shell: bash

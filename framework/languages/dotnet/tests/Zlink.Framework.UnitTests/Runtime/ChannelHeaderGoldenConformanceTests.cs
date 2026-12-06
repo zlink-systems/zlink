@@ -4,10 +4,8 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ChannelHeaderGoldenConformanceTests
 {
-    private static readonly string GoldenPath = Path.Combine(
-        FindRepositoryRoot(),
-        "framework/runtime/protocol/golden/channel-header-v1.json"
-    );
+    private static readonly string GoldenPath =
+        Common.FrameworkTestEnvironment.GetWirePath("golden/channel-header-v1.json");
 
     [Fact]
     public void Valid_golden_headers_decode_and_encode_exact_bytes()
@@ -146,24 +144,5 @@ public sealed class ChannelHeaderGoldenConformanceTests
             foreach (var entry in entries.EnumerateArray())
                 result.Add(entry[0].GetString()!, entry[1].GetString()!);
         return result;
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        for (
-            var directory = new DirectoryInfo(AppContext.BaseDirectory);
-            directory is not null;
-            directory = directory.Parent
-        )
-            if (
-                File.Exists(
-                    Path.Combine(
-                        directory.FullName,
-                        "framework/runtime/protocol/golden/channel-header-v1.json"
-                    )
-                )
-            )
-                return directory.FullName;
-        throw new DirectoryNotFoundException("Could not find repository root.");
     }
 }

@@ -329,6 +329,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Resolve and validate framework version
         id: versions
         shell: bash
