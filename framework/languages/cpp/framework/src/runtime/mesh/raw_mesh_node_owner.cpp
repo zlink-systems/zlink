@@ -51,6 +51,9 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#ifdef ZLINK_CPP_ABLATION_LADDER
+#include <thread>
+#endif
 
 namespace zlink::framework::detail
 {
@@ -600,6 +603,41 @@ void raw_mesh_node_owner_t::start ()
     if (auto failure = deliver_topology_notifications (notifications))
         std::rethrow_exception (failure);
 }
+#ifdef ZLINK_CPP_ABLATION_LADDER
+// L0 starts the owner normally and configures its existing poller for binding completion.
+void raw_mesh_node_owner_t::ablation_start ()
+{
+    start ();
+    _lane.run_sync_result ([this] {
+        _ingress_poller->modify (*_router, zlink::poll_event_flag_t::pollcompletion);
+    });
+}
+
+// The L0 source and target control callback use the ROUTER opened by start().
+zlink::router_socket_t &raw_mesh_node_owner_t::ablation_socket () noexcept
+{
+    return *_router;
+}
+
+// The L0 source drains binding completions on the owner's existing poller.
+zlink::poller_t &raw_mesh_node_owner_t::ablation_poller () noexcept
+{
+    return *_ingress_poller;
+}
+
+// The L0 target runs the binding receive loop and invokes its fixed callback directly.
+void raw_mesh_node_owner_t::ablation_receive (
+  std::atomic<bool> &stop, void (*handler) (void *, zlink::received_t &), void *state)
+{
+    zlink::received_t received;
+    while (!stop.load ()) {
+        if (_router->recv (received, zlink::recv_flags_t::none) == 0)
+            handler (state, received);
+        else
+            std::this_thread::sleep_for (std::chrono::microseconds (50));
+    }
+}
+#endif
 
 // Every read of the local descriptor that is submitted to a route, and every
 // revision change, runs in an owner turn together with its submission, so a
