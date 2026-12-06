@@ -15,6 +15,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/streams/session_serial_executor.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
 
@@ -513,12 +514,24 @@ struct packet_dispatch_state_t
     stream_runtime_t::async_dispatch_started_t ticket_used;
 };
 
-task_t<void> dispatch_packet_session_callback (packet_stream_session_t *session,
-                                               stream_t stream,
-                                               std::shared_ptr<packet_dispatch_state_t> packet)
+task_t<void> dispatch_packet_session_callback (
+  packet_stream_session_t *session,
+  stream_t stream,
+  std::shared_ptr<packet_dispatch_state_t> packet,
+  std::shared_ptr<detail::connect_token_authentication_t> authentication)
 {
     // The callback arguments retire before the coroutine publishes its result.
     auto invocation = std::move (packet);
+    struct authentication_completion_t
+    {
+        std::shared_ptr<detail::connect_token_authentication_t> authentication;
+        bool succeeded = false;
+        ~authentication_completion_t ()
+        {
+            if (authentication)
+                authentication->finish (succeeded);
+        }
+    } completion{std::move (authentication)};
     auto task = [&] {
         const stream_relay_dispatch_scope_t relay_scope (invocation->header,
                                                          invocation->reply_submission);
@@ -526,14 +539,17 @@ task_t<void> dispatch_packet_session_callback (packet_stream_session_t *session,
             invocation->ticket_used ();
         return session->on_packet (stream, invocation->context, invocation->payload);
     }();
-    co_return co_await task;
+    co_await task;
+    completion.succeeded = true;
 }
 
-task_t<void> dispatch_packet_session (packet_stream_session_t *session,
-                                      stream_t stream,
-                                      std::shared_ptr<packet_dispatch_state_t> packet,
-                                      session_actor_manager_t *actors,
-                                      detail::message_flow_tracer_t flow_tracer)
+task_t<void> dispatch_packet_session (
+  packet_stream_session_t *session,
+  stream_t stream,
+  std::shared_ptr<packet_dispatch_state_t> packet,
+  session_actor_manager_t *actors,
+  detail::message_flow_tracer_t flow_tracer,
+  std::shared_ptr<detail::connect_token_authentication_t> authentication = {})
 {
     auto &header = packet->header;
     auto &context = packet->context;
@@ -562,7 +578,8 @@ task_t<void> dispatch_packet_session (packet_stream_session_t *session,
             return stream_packet_flow_event (message_flow_outcome_t::dispatched, header);
         });
     }
-    return dispatch_packet_session_callback (session, std::move (stream), std::move (packet));
+    return dispatch_packet_session_callback (session, std::move (stream), std::move (packet),
+                                             std::move (authentication));
 }
 
 void configure_stream_dispatch_executor ()
@@ -899,6 +916,18 @@ task_t<void> await_stream_connection_closed (std::shared_ptr<detail::stream_stat
 {
     co_await state->connection_closed.task ();
 }
+}
+
+connect_tokens_t stream_t::connect_tokens () const
+{
+    return connect_tokens_t (_connect_token_authentication);
+}
+
+std::optional<connect_token_claims_t> connect_tokens_t::try_verify (
+  std::span<const std::uint8_t> token, std::uint64_t client_id) const
+{
+    const auto authentication = _authentication.lock ();
+    return authentication ? authentication->try_verify (token, client_id) : std::nullopt;
 }
 
 task_t<void> stream_t::close ()
@@ -2006,8 +2035,10 @@ void stream_runtime_t::dispatch_control_frame (stream_t &stream,
     }
 }
 
-stream_t stream_runtime_t::open_session (std::string stream_name,
-                                         std::stop_token shutdown_cancellation) const
+stream_t stream_runtime_t::open_session (
+  std::string stream_name,
+  std::stop_token shutdown_cancellation,
+  std::shared_ptr<connect_token_verification_t> verification) const
 {
     if (_state->streams.find (stream_name) == _state->streams.end ()) {
         throw framework_exception_t (framework_error_kind_t::not_found,
@@ -2017,6 +2048,9 @@ stream_t stream_runtime_t::open_session (std::string stream_name,
     const auto session_id = _state->next_session_id.fetch_add (1, std::memory_order_relaxed);
     state->session_id = std::move (stream_name) + ":" + std::to_string (session_id);
     state->shutdown_cancellation = std::move (shutdown_cancellation);
+    if (verification)
+        state->connect_tokens = std::make_shared<session_connect_tokens_t> (
+          std::move (verification), state->closed.get_token ());
     state->serializers = _state->serializers;
     state->compression_codec = _state->compression_codec;
     return stream_t (state);
@@ -2192,7 +2226,8 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
                                                         async_dispatch_cancel_t cancelled,
                                                         std::shared_ptr<void> admission_lease,
                                                         std::shared_ptr<void> global_permit,
-                                                        async_dispatch_started_t ticket_used) const
+                                                        async_dispatch_started_t ticket_used,
+                                                        bool authentication) const
 {
     std::shared_ptr<packet_dispatch_state_t> packet;
     if (admission_lease) {
@@ -2259,7 +2294,7 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream),
        packet = std::move (packet), current_flow = std::move (current_flow),
-       flow_tracer] () mutable {
+       flow_tracer, authentication] () mutable {
           if (packet->reply_submission && packet->reply_submission->admission_limited ()
               && dispatch_stream._state->closed.stop_requested ()) {
               return task_t<void> (result_t<void>::failure (framework_error_kind_t::shutting_down,
@@ -2267,8 +2302,14 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
           }
           runtime::flow_context_t::scope_t callback_flow (std::move (current_flow));
           auto *actors = dispatch_stream._state->actors.load (std::memory_order_acquire);
+          std::shared_ptr<connect_token_authentication_t> verification;
+          if (authentication && dispatch_stream._state->connect_tokens) {
+              verification = std::make_shared<connect_token_authentication_t> (
+                dispatch_stream._state->connect_tokens);
+              dispatch_stream._connect_token_authentication = verification;
+          }
           return dispatch_packet_session (session, std::move (dispatch_stream), std::move (packet),
-                                          actors, flow_tracer);
+                                          actors, flow_tracer, std::move (verification));
       },
       std::move (completion), std::move (started), std::move (cancelled));
 }

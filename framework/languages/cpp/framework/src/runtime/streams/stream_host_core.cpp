@@ -451,7 +451,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
         return {};
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
-    auto stream = _runtime.open_session (_stream.name);
+    auto stream = _runtime.open_session (_stream.name, {}, _connect_token_verification);
     _runtime.mark_connection_open (stream);
     _runtime.set_session_identity (stream, rid);
     detail::session_actor_manager_access_t::attach (actors, stream);

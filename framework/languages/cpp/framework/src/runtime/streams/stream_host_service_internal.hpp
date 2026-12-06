@@ -592,6 +592,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     detail::stream_runtime_t _runtime;
     stream_snapshot_t _stream;
+    std::shared_ptr<detail::connect_token_verification_t> _connect_token_verification;
     const char *_metric_transport;
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>> _opened_metric,
       _closed_metric;

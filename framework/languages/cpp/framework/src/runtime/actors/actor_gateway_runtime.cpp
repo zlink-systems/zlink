@@ -3,6 +3,7 @@
 #include "actor_gateway_runtime.hpp"
 #include "actor_ref_access.hpp"
 
+#include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
@@ -2097,6 +2098,8 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     const auto actor_id = std::string (actor_ref.actor_id ().value ());
     bool without_stream = false;
     bool reused = false;
+    std::shared_ptr<detail::session_connect_tokens_t> connect_tokens;
+    detail::session_connect_tokens_t::reservation_t reservation;
     std::uint64_t token = 0;
     std::uint16_t actor_slot = 0;
     std::optional<stream_t> stream;
@@ -2133,6 +2136,14 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             found->second.bound = true;
             found->second.disconnected.reset ();
             return;
+        }
+        connect_tokens = binding_context->stream_state->connect_tokens;
+        if (connect_tokens) {
+            auto authorization = connect_tokens->authorize_bind ();
+            if (!authorization)
+                throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                             "Authentication failed.");
+            reservation = std::move (*authorization);
         }
         session_id = binding_context->session_id;
         const auto current = binding_context->actor_tokens.find (actor_id);
@@ -2173,10 +2184,14 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         binding_context->ready_actors.erase (actor_id);
         binding_context->actor_streams[actor_id] = binding_context->stream_state;
     });
+    const auto bound_actor = [&] {
+        if (connect_tokens)
+            connect_tokens->bound (reservation);
+        return session_actor_t (state, actor_ref, token, without_stream ? nullptr : binding_context);
+    };
     if (without_stream || reused) {
         co_await detail::request_admitted_t{};
-        co_return session_actor_t (state, actor_ref, token,
-                                   without_stream ? nullptr : binding_context);
+        co_return bound_actor ();
     }
     try {
         auto publish_stream = [state, actor_ref, actor_slot, token, actor_id, publication,
@@ -2237,7 +2252,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         });
         throw;
     }
-    co_return session_actor_t (state, actor_ref, token, binding_context);
+    co_return bound_actor ();
 }
 
 void detail::session_actor_manager_access_t::attach (session_actor_manager_t &manager,

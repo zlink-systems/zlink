@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
 
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -249,6 +250,8 @@ stream_host_service_t::listener_t::listener_t (
   asio::io_context &liveness_io) :
     _runtime (std::move (runtime)),
     _stream (std::move (stream)),
+    _connect_token_verification (detail::connect_token_verification_t::start (
+      _stream, _runtime.dispatch_options_ref (), monitoring)),
     _metric_transport (stream_uses_websocket (_stream) ? "ws"
                        : stream_uses_tls (_stream)     ? "tls"
                                                        : "tcp"),

@@ -49,6 +49,9 @@ class stream_builder_state_t
     std::optional<std::string> advertise_host;
 };
 
+class connect_token_verification_t;
+class session_connect_tokens_t;
+
 class stream_state_t
 {
   public:
@@ -62,6 +65,7 @@ class stream_state_t
     std::optional<std::string> local_address;
     std::optional<std::string> remote_address;
     std::stop_source closed;
+    std::shared_ptr<session_connect_tokens_t> connect_tokens;
     task_completion_source_t<void> connection_closed;
     std::stop_token shutdown_cancellation;
     std::atomic<stream_codec_t> application_codec{stream_codec_t::raw};
@@ -169,7 +173,8 @@ class stream_runtime_t
     static result_t<void> validate_header (const stream_header_t &header);
 
     stream_t open_session (std::string stream_name,
-                           std::stop_token shutdown_cancellation = {}) const;
+                           std::stop_token shutdown_cancellation = {},
+                           std::shared_ptr<connect_token_verification_t> verification = {}) const;
     void set_session_identity (stream_t &stream,
                                std::optional<zlink::routing_id_t> routing_id,
                                std::optional<std::string> local_address = std::nullopt,
@@ -205,7 +210,8 @@ class stream_runtime_t
                                           async_dispatch_cancel_t cancelled = {},
                                           std::shared_ptr<void> admission_lease = {},
                                           std::shared_ptr<void> global_permit = {},
-                                          async_dispatch_started_t ticket_used = {}) const;
+                                          async_dispatch_started_t ticket_used = {},
+                                          bool authentication = false) const;
     result_t<void> dispatch_disconnected_async (packet_stream_session_t &session,
                                                 stream_t &stream,
                                                 async_dispatch_completion_t completion = {}) const;
