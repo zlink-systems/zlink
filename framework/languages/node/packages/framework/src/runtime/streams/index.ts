@@ -308,9 +308,10 @@ export class ZLinkStreamRuntimeManager {
     const monitoringAdapter = this.options.backendAdapterFactory.createMonitoringAdapter();
     for (const [nodeName, streamNode] of streamNodes) {
       const tokenOptions = streamNode.connectTokenVerification;
-      const connectTokenVerification = tokenOptions?.enabled === true
-        ? new ConnectTokenVerification(tokenOptions, Date.now(), nodeName, this.options.metrics)
-        : undefined;
+      const connectTokenVerification =
+        tokenOptions?.enabled === true
+          ? new ConnectTokenVerification(tokenOptions, Date.now(), nodeName, this.options.metrics)
+          : undefined;
       const actorDispatchEnabled = streamNode.actorDispatchEnabled === true;
       const applicationMeshName = actorDispatchEnabled ? this.options.primaryMeshName : undefined;
       const nativeMeshNode = actorDispatchEnabled ? this.options.nativeMeshNode : undefined;

@@ -175,10 +175,14 @@ function normalizeConnectTokenVerification(
 
   const { key, previousKey, protocolId, spotAddress } = options;
   if (
-    !(key instanceof Uint8Array) || key.length !== 32 ||
-    (previousKey !== undefined && (!(previousKey instanceof Uint8Array) || previousKey.length !== 32)) ||
-    typeof protocolId !== 'bigint' || BigInt.asUintN(64, protocolId) !== protocolId ||
-    typeof spotAddress !== 'string' || !isCanonicalSpotAddress(spotAddress)
+    !(key instanceof Uint8Array) ||
+    key.length !== 32 ||
+    (previousKey !== undefined &&
+      (!(previousKey instanceof Uint8Array) || previousKey.length !== 32)) ||
+    typeof protocolId !== 'bigint' ||
+    BigInt.asUintN(64, protocolId) !== protocolId ||
+    typeof spotAddress !== 'string' ||
+    !isCanonicalSpotAddress(spotAddress)
   ) {
     throw new ZLinkConfigurationException('Invalid STREAM connect token verification settings.');
   }

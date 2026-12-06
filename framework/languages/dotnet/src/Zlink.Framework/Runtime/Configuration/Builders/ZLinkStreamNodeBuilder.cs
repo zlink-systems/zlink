@@ -6,7 +6,9 @@ internal sealed class ZLinkStreamNodeBuilder(ZLinkStreamNodeRegistration registr
     public ZLinkConnectTokenVerificationOptions ConnectTokenVerification
     {
         get => registration.ConnectTokenVerification;
-        set => registration.ConnectTokenVerification = value ?? throw new ArgumentNullException(nameof(value));
+        set =>
+            registration.ConnectTokenVerification =
+                value ?? throw new ArgumentNullException(nameof(value));
     }
 
     public string? AuthenticationPacketName

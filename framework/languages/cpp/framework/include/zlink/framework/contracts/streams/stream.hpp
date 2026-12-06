@@ -251,7 +251,8 @@ class connect_tokens_t
 
   private:
     friend class stream_t;
-    explicit connect_tokens_t (std::weak_ptr<detail::connect_token_authentication_t> authentication) :
+    explicit connect_tokens_t (
+      std::weak_ptr<detail::connect_token_authentication_t> authentication) :
         _authentication (std::move (authentication))
     {
     }

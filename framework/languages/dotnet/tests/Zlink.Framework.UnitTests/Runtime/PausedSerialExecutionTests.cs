@@ -130,10 +130,7 @@ public sealed class PausedSerialExecutionTests
                 {
                     var turn = ZLinkSerialTurn.Current!;
                     started.TrySetResult(turn.Suspended);
-                    await turn.YieldFrameworkCallAsync(
-                        _ => new ValueTask(completeIo.Task),
-                        ct
-                    );
+                    await turn.YieldFrameworkCallAsync(_ => new ValueTask(completeIo.Task), ct);
                     resumed = true;
                 },
                 CancellationToken.None
@@ -141,8 +138,9 @@ public sealed class PausedSerialExecutionTests
             .AsTask();
         try
         {
-            await (await started.Task.WaitAsync(TimeSpan.FromSeconds(5)))
-                .WaitAsync(TimeSpan.FromSeconds(5));
+            await (await started.Task.WaitAsync(TimeSpan.FromSeconds(5))).WaitAsync(
+                TimeSpan.FromSeconds(5)
+            );
             status = ZLinkObjectExecutionStatus.Paused;
             completeIo.TrySetResult();
             await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));

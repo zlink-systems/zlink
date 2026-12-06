@@ -37,11 +37,10 @@ internal static class NativeIssuerTestLibrary
 
     private static string PathFor(string directory, string name)
     {
-        var extension = OperatingSystem.IsWindows()
-            ? ".dll"
-            : OperatingSystem.IsMacOS()
-                ? ".dylib"
-                : ".so";
+        var extension =
+            OperatingSystem.IsWindows() ? ".dll"
+            : OperatingSystem.IsMacOS() ? ".dylib"
+            : ".so";
         var prefix = OperatingSystem.IsWindows() ? "" : "lib";
         var path = Path.GetFullPath(Path.Combine(directory, $"{prefix}{name}{extension}"));
         Assert.True(File.Exists(path), $"The native UDP library is required at {path}.");

@@ -34,10 +34,10 @@ bool canonical_spot_address (std::string_view text)
     const auto host = text.substr (0, separator);
     const auto port_text = text.substr (separator + 1);
     unsigned short port = 0;
-    const auto parsed = std::from_chars (port_text.data (), port_text.data () + port_text.size (),
-                                         port);
-    if (parsed.ec != std::errc{} || parsed.ptr != port_text.data () + port_text.size ()
-        || port == 0 || port_text.front () == '0')
+    const auto parsed =
+      std::from_chars (port_text.data (), port_text.data () + port_text.size (), port);
+    if (parsed.ec != std::errc{} || parsed.ptr != port_text.data () + port_text.size () || port == 0
+        || port_text.front () == '0')
         return false;
     const bool ipv6 = host.starts_with ('[') && host.ends_with (']');
     const auto ip = ipv6 ? host.substr (1, host.size () - 2) : host;
@@ -48,10 +48,10 @@ bool canonical_spot_address (std::string_view text)
 
 } // namespace
 
-std::shared_ptr<connect_token_verification_t> connect_token_verification_t::start (
-  const stream_snapshot_t &stream,
-  const dispatch_options_t &dispatch,
-  const std::shared_ptr<monitoring_runtime_state_t> &monitoring)
+std::shared_ptr<connect_token_verification_t>
+connect_token_verification_t::start (const stream_snapshot_t &stream,
+                                     const dispatch_options_t &dispatch,
+                                     const std::shared_ptr<monitoring_runtime_state_t> &monitoring)
 {
     const auto &options = stream.authentication.connect_token_verification;
     if (!options.enabled)
@@ -62,14 +62,16 @@ std::shared_ptr<connect_token_verification_t> connect_token_verification_t::star
                                      "Invalid STREAM connect token verification settings");
     }
     if (!stream.authentication.packet_name) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "STREAM connect token verification requires an authentication packet name");
+        throw framework_exception_t (
+          framework_error_kind_t::protocol_error,
+          "STREAM connect token verification requires an authentication packet name");
     }
 #ifndef ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER
     (void) dispatch;
     (void) monitoring;
-    throw framework_exception_t (framework_error_kind_t::not_configured,
-                                 "STREAM connect token verification requires zlink_udp_issuer in the Core prefix");
+    throw framework_exception_t (
+      framework_error_kind_t::not_configured,
+      "STREAM connect token verification requires zlink_udp_issuer in the Core prefix");
 #else
     return std::shared_ptr<connect_token_verification_t> (
       new connect_token_verification_t (stream, dispatch, monitoring));
@@ -136,7 +138,9 @@ connect_token_verification_t::open (std::span<const std::uint8_t> token) const
     for (std::size_t i = 0; i < sizeof (issued_at); ++i)
         issued_at |= static_cast<std::uint64_t> (data[i]) << (i * 8);
 
-    return opened_token_t{opened.value.client_id, opened.value.spot_address, issued_at,
+    return opened_token_t{opened.value.client_id,
+                          opened.value.spot_address,
+                          issued_at,
                           opened.value.expire_timestamp,
                           {data + application_start, data + application_start + length}};
 #else
@@ -148,7 +152,8 @@ connect_token_verification_t::open (std::span<const std::uint8_t> token) const
 void connect_token_verification_t::report (std::string_view result) const
 {
     if (_validations)
-        _validations->Add (1, {{"result", opentelemetry::nostd::string_view (result.data (), result.size ())}});
+        _validations->Add (
+          1, {{"result", opentelemetry::nostd::string_view (result.data (), result.size ())}});
     const auto level = result == "accepted" ? log_level_t::info : log_level_t::warn;
     if (_logger && _logger->is_enabled (level))
         diagnostic_event_sink_t::log_if_configured (
@@ -204,8 +209,9 @@ void session_connect_tokens_t::finish_locked (bool succeeded)
     _reservation.reset ();
 }
 
-std::optional<connect_token_claims_t> connect_token_authentication_t::try_verify (
-  std::span<const std::uint8_t> token, std::uint64_t client_id)
+std::optional<connect_token_claims_t>
+connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
+                                            std::uint64_t client_id)
 {
     using namespace std::chrono;
     using phase_t = session_connect_tokens_t::phase_t;
@@ -223,7 +229,8 @@ std::optional<connect_token_claims_t> connect_token_authentication_t::try_verify
     connect_token_verification_t::digest_t digest{};
     if (opened
         && (token.size () < sealed_identity_offset + sealed_identity_size
-            || !SHA256 (token.data () + sealed_identity_offset, sealed_identity_size, digest.data ())))
+            || !SHA256 (token.data () + sealed_identity_offset, sealed_identity_size,
+                        digest.data ())))
         opened.reset ();
 
     std::optional<connect_token_claims_t> claims;
@@ -250,7 +257,8 @@ std::optional<connect_token_claims_t> connect_token_authentication_t::try_verify
             return "invalid_or_expired";
         const system_clock::time_point issued{seconds (opened->issued_at)};
         const system_clock::time_point expires{seconds (opened->expires_at)};
-        const auto allowance = std::clamp (seconds (opened->expires_at - opened->issued_at), 1s, 5s);
+        const auto allowance =
+          std::clamp (seconds (opened->expires_at - opened->issued_at), 1s, 5s);
         if (expires <= now || issued < registry._started_at - allowance || issued > now + allowance)
             return "invalid_or_expired";
         if (opened->client_id != client_id)
@@ -273,8 +281,8 @@ std::optional<connect_token_claims_t> connect_token_authentication_t::try_verify
             tokens.erase (entry);
             throw;
         }
-        claims.emplace (connect_token_claims_t{client_id, std::move (opened->spot_address),
-                                               issued, std::move (opened->application_data)});
+        claims.emplace (connect_token_claims_t{client_id, std::move (opened->spot_address), issued,
+                                               std::move (opened->application_data)});
         return "accepted";
     }();
     if (!result.empty ())

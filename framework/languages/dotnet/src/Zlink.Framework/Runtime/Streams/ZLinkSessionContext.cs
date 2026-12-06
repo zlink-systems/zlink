@@ -331,7 +331,8 @@ internal sealed class ZLinkSessionActorsContext(
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 "Authentication failed."
             );
-        var bound = await actors.BindActorAsync(context, actor, cancellationToken)
+        var bound = await actors
+            .BindActorAsync(context, actor, cancellationToken)
             .ConfigureAwait(false);
         context.TokenLifecycle.Bound();
         return bound;

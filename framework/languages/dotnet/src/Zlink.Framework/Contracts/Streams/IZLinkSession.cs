@@ -100,7 +100,11 @@ file sealed class ZLinkDisabledConnectTokens : IZLinkConnectTokens
 {
     internal static readonly ZLinkDisabledConnectTokens Instance = new();
 
-    public bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims)
+    public bool TryVerify(
+        ReadOnlySpan<byte> token,
+        ulong clientId,
+        out ZLinkConnectTokenClaims claims
+    )
     {
         claims = default;
         return false;

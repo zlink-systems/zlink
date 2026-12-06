@@ -1,5 +1,5 @@
-using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Configuration.Builders;
 
@@ -47,12 +47,19 @@ public sealed class ConnectTokenVerificationTests
     {
         var (registration, stream) = Registration();
         stream.ConnectTokenVerification = new ZLinkConnectTokenVerificationOptions(
-            true, new byte[32], null, 42, "127.0.0.1:4000"
+            true,
+            new byte[32],
+            null,
+            42,
+            "127.0.0.1:4000"
         );
         ZLinkFrameworkRegistrationValidator.Validate(registration);
     }
 
-    private static (ZLinkFrameworkRegistration Registration, IZLinkStreamNodeBuilder Stream) Registration()
+    private static (
+        ZLinkFrameworkRegistration Registration,
+        IZLinkStreamNodeBuilder Stream
+    ) Registration()
     {
         var registration = new ZLinkFrameworkRegistration();
         var stream = new ZLinkFrameworkOptionsBuilder(registration).AddStreamNode("token");
@@ -64,8 +71,16 @@ public sealed class ConnectTokenVerificationTests
     private sealed class EmptySession(IZLinkSessionContext context) : IZLinkSession
     {
         public IZLinkSessionContext Context { get; } = context;
-        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
-        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
-        public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
     }
 }
