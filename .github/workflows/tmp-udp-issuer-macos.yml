@@ -1,0 +1,41 @@
+name: tmp-udp-issuer-macos
+on:
+  pull_request:
+    paths: ['.github/workflows/tmp-udp-issuer-macos.yml']
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSSL (configure requires it even for sodium)
+        run: brew install openssl@3 || true
+      - name: Sodium configure and build issuer
+        run: |
+          uname -m
+          cmake -S core/udp -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=sodium -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          cmake --build build --target zlink_udp_issuer
+      - name: Sodium otool -L
+        run: |
+          otool -L build/libzlink_udp_issuer.dylib
+          if otool -L build/libzlink_udp_issuer.dylib | grep -iE 'openssl|libcrypto|libssl'; then echo "FAIL: OpenSSL referenced"; exit 1; fi
+          echo "OK: no OpenSSL reference"
+      - name: Sodium ctest names
+        run: cd build && ctest -N
+      - name: Sodium issuer and crypto tests
+        run: |
+          cmake --build build --target udp_issuer_abi_tests udp_issuer_layout_tests udp_crypto_tests udp_crypto_sodium_tests udp_crypto_openssl_tests udp_crypto_probe
+          cd build && ctest -R 'udp_issuer|udp_crypto' --output-on-failure
+      - name: ABI version smoke
+        run: |
+          cat > abi.c <<'EOC'
+          #include <stdio.h>
+          #include "zlink_udp_issuer.h"
+          int main(void){ printf("abi_version=%d\n",(int)zlink_udp_issuer_abi_version()); return 0; }
+          EOC
+          clang abi.c -Icore/udp/issuer/include -DZLINK_UDP_ISSUER_SHARED -Lbuild -lzlink_udp_issuer -Wl,-rpath,"$PWD/build" -o abi && ./abi
+      - name: OpenSSL configure and build issuer
+        continue-on-error: true
+        run: |
+          cmake -S core/udp -B build-ossl -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          cmake --build build-ossl --target zlink_udp_issuer
+          otool -L build-ossl/libzlink_udp_issuer.dylib
